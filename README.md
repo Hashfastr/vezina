@@ -37,10 +37,17 @@ Production: copy the repo to `/opt/vezina`, create a `vezina` user, then install
 sudo chown -R vezina:vezina /opt/vezina
 sudo -u vezina ~/.local/bin/uv sync --frozen --no-dev   # as vezina: .venv must be runnable by it
 sudo chown root:root /opt/vezina/.env && sudo chmod 600 /opt/vezina/.env   # systemd reads it as root
-sudo chmod 600 /opt/vezina/vezina.sqlite3   # webhook URLs (post-as-bot secrets), ages, genders
+sudo -u vezina mkdir -p /opt/vezina/var /opt/vezina/data/team_gifs   # the only writable paths
+# config.toml: [bot] db_path = "/opt/vezina/var/vezina.sqlite3"
 ```
 
+The unit sandboxes the bot (read-only code, no home directories, no extra
+privileges); only `var/` (the database) and `data/team_gifs/` are writable.
+
 The bot token and the database are secrets: keep both mode `600`, never in git.
+The database holds members' age answers and genders: a member who leaves has
+their profile, gender requests and moderation reports deleted after
+`[privacy] retain_departed_days` (default 90).
 
 ### Discord application settings
 

@@ -16,9 +16,30 @@ Restart=on-failure
 RestartSec=10
 User=vezina
 UMask=0077
+# Sandbox. The process may only write its database directory and the stored
+# team GIFs; code and .venv stay read-only (set [bot] db_path accordingly).
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/opt/vezina
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+ReadWritePaths=/opt/vezina/var /opt/vezina/data/team_gifs
 
 [Install]
 WantedBy=multi-user.target

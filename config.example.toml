@@ -26,3 +26,6 @@ min_account_days = 7      # nominators, nominees and voters: Discord account age
 min_member_days = 3       # ... and time in this server
 minors_can_moderate = false
 max_open_per_nominator = 1
+
+[privacy]
+retain_departed_days = 90  # a departed member's profile, gender requests and reports are deleted after this

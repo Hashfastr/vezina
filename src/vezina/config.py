@@ -85,6 +85,11 @@ class ArchiveConfig:
 
 
 @dataclass(frozen=True)
+class PrivacyConfig:
+    retain_departed_days: int = 90  # then a departed member's profile and reports go
+
+
+@dataclass(frozen=True)
 class Config:
     token: str = ""
     bot: BotConfig = field(default_factory=BotConfig)
@@ -95,6 +100,7 @@ class Config:
     teammods: TeamModsConfig = field(default_factory=TeamModsConfig)
     feeds: FeedsConfig = field(default_factory=FeedsConfig)
     archive: ArchiveConfig = field(default_factory=ArchiveConfig)
+    privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
 
 
 def _build(cls: type, data: dict[str, Any], where: str) -> Any:
