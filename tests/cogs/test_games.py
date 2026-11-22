@@ -229,3 +229,23 @@ async def test_game_open_command_reports_errors(env):
 def test_command_group():
     assert cog_mod.Games.game.name == "game"
     assert [c.name for c in cog_mod.Games.game.commands] == ["open"]
+
+
+async def test_final_games_keep_getting_slow_updates_until_archived(env, db):
+    """Late assists / a late game-end play still reach the live handlers after final."""
+    cog, m = env
+    m.nhl.schedule.return_value = scheduled("LIVE")
+    await cog.schedule_tick(at(-30))
+    await cog.schedule_tick(at(1))
+    handler = AsyncMock()
+    cog.live_handlers.append(handler)
+    m.nhl.play_by_play.return_value = SimpleNamespace(state="OFF")
+    await cog.live_tick(at(150))
+    assert (await store.get(db, 1)).state == "final"
+    assert handler.await_count == 1
+
+    await cog.live_tick(at(150.5))  # within FINAL_POLL: skipped
+    assert handler.await_count == 1
+    await cog.live_tick(at(151.5))
+    assert handler.await_count == 2
+    assert (await store.get(db, 1)).state == "final"

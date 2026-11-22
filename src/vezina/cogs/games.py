@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import discord
 from discord import app_commands
@@ -45,6 +45,9 @@ from vezina.services.webhooks import DEFAULT_USERNAME, delete_webhook, send_webh
 log = logging.getLogger(__name__)
 REASON = "Vezina: game channels"
 MAX_STEPS = 4  # scheduled -> open -> live -> final -> archived in one pass at most
+# Final games keep being polled (slowly) until archived: the NHL adds late
+# assists and scoring changes, and the game-end play can land after "final".
+FINAL_POLL = timedelta(seconds=60)
 
 LiveHandler = Callable[[GameRow, PlayByPlay], Awaitable[None]]
 
@@ -61,6 +64,7 @@ class Games(commands.Cog):
         self.bot = bot
         self.lock = asyncio.Lock()
         self.live_handlers: list[LiveHandler] = []
+        self.final_polled: dict[int, datetime] = {}  # game_id -> last poll while final
 
     async def cog_load(self) -> None:
         cfg = self.bot.config.games
@@ -111,10 +115,18 @@ class Games(commands.Cog):
     async def live_tick(self, now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
         async with self.lock:
-            for row in await store.list_active(self.bot.db):
+            rows = await store.list_active(self.bot.db)
+            active = {row.game_id for row in rows}
+            self.final_polled = {g: t for g, t in self.final_polled.items() if g in active}
+            for row in rows:
                 started = row.state == State.OPEN and now >= row.start_utc
-                if row.state != State.LIVE and not started:
+                if row.state == State.FINAL:
+                    last = self.final_polled.get(row.game_id)
+                    if last is not None and now - last < FINAL_POLL:
+                        continue
+                elif row.state != State.LIVE and not started:
                     continue
+                self.final_polled[row.game_id] = now  # so the first final poll waits too
                 try:
                     pbp = await self.bot.nhl.play_by_play(row.game_id)
                 except Exception:
