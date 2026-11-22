@@ -245,10 +245,20 @@ async def gate_step(bot: Any, guild: discord.Guild) -> str | None:
 # --- Cog ---------------------------------------------------------------------
 
 
+NOT_ONBOARDED = "Please finish onboarding in #welcome first."
+
+
 async def toggle_role(
     interaction: discord.Interaction, role_name: str, join: bool
 ) -> discord.Role | None:
-    """Add or remove a self-service role; replies and returns None if it is missing."""
+    """Add or remove a self-service role; replies and returns None if it is missing
+    or (joining) the member hasn't finished onboarding: a role that grants view
+    access would otherwise override Unverified's deny and skip the age gate."""
+    if join:
+        profile = await store.get_profile(interaction.client.db, interaction.user.id)
+        if profile is None or profile.onboarded_at is None:
+            await interaction.response.send_message(NOT_ONBOARDED, ephemeral=True)
+            return None
     role = discord.utils.get(interaction.guild.roles, name=role_name)
     if role is None:
         await interaction.response.send_message(

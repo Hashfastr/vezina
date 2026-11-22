@@ -199,6 +199,7 @@ async def test_women_in_hockey_requires_female(bot, member):
 async def test_women_in_hockey_join_and_leave(bot, member):
     cog = ob.Onboarding(bot)
     await store.set_gender(bot.db, member.id, "female")
+    await store.complete_onboarding(bot.db, member.id)
     await cog.wih_join.callback(cog, fake_interaction(bot, member))
     assert role_names(member) == {R.women_in_hockey}
     await cog.wih_leave.callback(cog, fake_interaction(bot, member))
@@ -207,6 +208,7 @@ async def test_women_in_hockey_join_and_leave(bot, member):
 
 async def test_newsfeed_toggle(bot, member):
     cog = ob.Onboarding(bot)
+    await store.complete_onboarding(bot.db, member.id)
     await cog.news_join.callback(cog, fake_interaction(bot, member))
     assert role_names(member) == {R.news}
     await cog.news_leave.callback(cog, fake_interaction(bot, member))
@@ -214,6 +216,7 @@ async def test_newsfeed_toggle(bot, member):
 
 
 async def test_toggle_missing_role_replies(bot, member):
+    await store.complete_onboarding(bot.db, member.id)
     member.guild.roles = []
     interaction = fake_interaction(bot, member)
     cog = ob.Onboarding(bot)
@@ -260,3 +263,13 @@ async def test_gate_runs_on_ready(bot):
 
 def test_gate_step_registered():
     assert (21, ob.gate_step) in ob.Onboarding.setup_steps
+
+
+async def test_self_service_roles_need_finished_onboarding(bot, member):
+    cog = ob.Onboarding(bot)
+    await store.set_gender(bot.db, member.id, "female")  # answered, never finished
+    for command in (cog.news_join, cog.wih_join):
+        inter = fake_interaction(bot, member)
+        await command.callback(cog, inter)
+        assert sent_text(inter) == ob.NOT_ONBOARDED
+    assert role_names(member) == set()
