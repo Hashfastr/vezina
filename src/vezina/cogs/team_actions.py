@@ -19,7 +19,6 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.setup import SETUP_STEPS
 from vezina.cogs.teammods import is_server_mod, team_channels
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.teammods import store
@@ -87,11 +86,8 @@ async def restore_mutes_step(bot: Any, guild: Any) -> str | None:
     return f"Team mutes restored: {restored}" if restored else None
 
 
-if restore_mutes_step not in SETUP_STEPS:
-    SETUP_STEPS.append(restore_mutes_step)
-
-
 class TeamActions(commands.Cog):
+    setup_steps = ((50, restore_mutes_step),)  # run by /setup, see cogs.setup.collect_steps
     group = app_commands.Group(
         name="team", description="Team moderator actions in a team category", guild_only=True
     )

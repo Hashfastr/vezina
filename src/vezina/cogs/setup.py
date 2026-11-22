@@ -1,7 +1,7 @@
 """/setup: build or repair the server layout from the declarative spec.
 
 Thin Discord layer over vezina.layout: snapshot the guild, reconcile, apply the
-actions, then run any extra setup steps registered in SETUP_STEPS.
+actions, then run the extra setup steps declared by loaded cogs (collect_steps).
 """
 
 from __future__ import annotations
@@ -32,8 +32,9 @@ from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
 log = logging.getLogger(__name__)
 REASON = "Vezina /setup"
 
-# Hook point: extra async steps run after the layout is applied (e.g. team-emoji
-# upload). Each receives (bot, guild) and returns a short summary line or None.
+# Extra async steps run after the layout is applied. Each receives (bot, guild)
+# and returns a short summary line or None. Cogs contribute steps by declaring a
+# class attribute `setup_steps = ((order, step), ...)`; see collect_steps.
 SetupStep = Callable[[Any, discord.Guild], Awaitable[str | None]]
 
 
@@ -45,7 +46,14 @@ async def team_emoji_step(bot: Any, guild: discord.Guild) -> str | None:
     return f"Team emojis created: {created}" if created else None
 
 
-SETUP_STEPS: list[SetupStep] = [team_emoji_step]
+def collect_steps(bot: Any) -> list[SetupStep]:
+    """Team emojis first, then every loaded cog's `setup_steps`, sorted by order.
+
+    Declared on cog classes rather than registered at import time, because
+    discord.py's load_extension re-executes modules (import-time registries split).
+    """
+    declared = [pair for cog in bot.cogs.values() for pair in getattr(cog, "setup_steps", ())]
+    return [team_emoji_step, *(step for _, step in sorted(declared, key=lambda p: p[0]))]
 
 
 def live_channels(guild: discord.Guild) -> list[discord.abc.GuildChannel]:
@@ -152,7 +160,8 @@ def summarize(counts: Counter[str], extra: list[str]) -> str:
     return "\n".join(["**Setup complete**", *lines, *extra])
 
 
-async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep]) -> str:
+async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | None = None) -> str:
+    steps = collect_steps(bot) if steps is None else steps
     actions = reconcile(build_spec(bot.config), snapshot_guild(guild))
     counts = await apply_actions(guild, actions)
     extra = [line for step in steps if (line := await step(bot, guild))]
@@ -162,7 +171,7 @@ async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep]) -> s
 class Setup(commands.Cog):
     def __init__(self, bot: commands.Bot, steps: list[SetupStep] | None = None) -> None:
         self.bot = bot
-        self.steps = SETUP_STEPS if steps is None else steps
+        self.steps = steps  # None: collect from loaded cogs at run time
 
     @app_commands.command(name="setup", description="Create or repair the server layout")
     @app_commands.guild_only()

@@ -14,7 +14,6 @@ import discord
 from discord.ext import commands
 
 from vezina import names
-from vezina.cogs.setup import SETUP_STEPS
 from vezina.nhl.teams import Team
 from vezina.roles.selector import (
     SelectionChange,
@@ -81,10 +80,6 @@ async def ensure_selector_messages(bot: Any, guild: Any) -> str | None:
     return f"Team selector messages posted: {posted}" if posted else None
 
 
-if ensure_selector_messages not in SETUP_STEPS:
-    SETUP_STEPS.append(ensure_selector_messages)  # runs after the team-emoji step
-
-
 async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
     if change.remove is not None:
         role = discord.utils.get(guild.roles, name=change.remove.name)
@@ -99,6 +94,8 @@ async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
 
 
 class Roles(commands.Cog):
+    setup_steps = ((10, ensure_selector_messages),)  # run by /setup, see cogs.setup.collect_steps
+
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 

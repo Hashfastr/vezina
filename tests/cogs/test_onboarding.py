@@ -6,7 +6,6 @@ import pytest
 
 from vezina import names
 from vezina.cogs import onboarding as ob
-from vezina.cogs.setup import SETUP_STEPS
 from vezina.config import Config
 from vezina.onboarding import store
 
@@ -185,7 +184,7 @@ async def test_onboarding_step_without_welcome_channel(bot):
 
 
 def test_step_registered_once():
-    assert SETUP_STEPS.count(ob.onboarding_step) == 1
+    assert (20, ob.onboarding_step) in ob.Onboarding.setup_steps
 
 
 async def test_women_in_hockey_requires_female(bot, member):

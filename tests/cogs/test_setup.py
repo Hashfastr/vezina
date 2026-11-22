@@ -145,11 +145,24 @@ async def test_run_setup_on_empty_guild_runs_extra_steps():
     assert "extra done" in summary
 
 
-async def test_cog_registers_and_defaults_to_global_steps():
+async def test_cog_registers_and_collects_steps_at_run_time():
     bot = MagicMock()
     cog = setup_cog.Setup(bot)
-    assert cog.steps is setup_cog.SETUP_STEPS
+    assert cog.steps is None
     assert cog.setup_command.name == "setup"
+
+
+def test_collect_steps_orders_cog_steps_after_emojis():
+    async def a(bot, guild): ...
+    async def b(bot, guild): ...
+
+    cogs = {
+        "Late": SimpleNamespace(setup_steps=((50, b),)),
+        "Early": SimpleNamespace(setup_steps=((10, a),)),
+        "None": SimpleNamespace(),
+    }
+    bot = SimpleNamespace(cogs=cogs)
+    assert setup_cog.collect_steps(bot) == [setup_cog.team_emoji_step, a, b]
 
 
 def test_archived_channels_are_not_live():

@@ -17,7 +17,6 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.setup import SETUP_STEPS
 from vezina.games.standings import render_standings
 from vezina.services.emojis import team_emoji
 
@@ -64,11 +63,8 @@ async def standings_step(bot: Any, guild: discord.Guild) -> str | None:
     return "Standings refreshed." if posted else None
 
 
-if standings_step not in SETUP_STEPS:
-    SETUP_STEPS.append(standings_step)
-
-
 class Standings(commands.Cog):
+    setup_steps = ((30, standings_step),)  # run by /setup, see cogs.setup.collect_steps
     group = app_commands.Group(
         name="standings",
         description="League standings",

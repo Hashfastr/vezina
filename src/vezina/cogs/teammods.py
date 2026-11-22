@@ -18,7 +18,6 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.setup import SETUP_STEPS
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 from vezina.roles.selector import get_user_team
 from vezina.teammods import store
@@ -90,10 +89,6 @@ async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
     return f"Team moderator permissions restored: {restored}" if restored else None
 
 
-if restore_overwrites_step not in SETUP_STEPS:
-    SETUP_STEPS.append(restore_overwrites_step)
-
-
 async def eligible_voters(message: Any, emoji: str, guild: Any, team: Team, nominee_id: int):
     """IDs of users who reacted `emoji` and currently hold the team role."""
     reaction = next((r for r in message.reactions if str(r.emoji) == emoji), None)
@@ -147,6 +142,7 @@ async def team_autocomplete(_interaction: Any, current: str) -> list[app_command
 
 
 class TeamMods(commands.Cog):
+    setup_steps = ((40, restore_overwrites_step),)  # run by /setup, see cogs.setup.collect_steps
     group = app_commands.Group(
         name="teammod", description="Fan-elected team moderators", guild_only=True
     )

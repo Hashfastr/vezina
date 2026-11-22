@@ -6,8 +6,6 @@ import discord
 import pytest
 
 from vezina.cogs import team_actions as cog_mod
-from vezina.cogs.setup import SETUP_STEPS
-from vezina.cogs.teammods import restore_overwrites_step
 from vezina.config import Config
 from vezina.teammods import store
 
@@ -113,10 +111,11 @@ async def mute(env, invoker, target, minutes=10, channel=None):
 
 
 def test_setup_step_registered_after_team_mod_restore():
-    assert SETUP_STEPS.count(cog_mod.restore_mutes_step) == 1
-    assert SETUP_STEPS.index(restore_overwrites_step) < SETUP_STEPS.index(
-        cog_mod.restore_mutes_step
-    )
+    from vezina.cogs.teammods import TeamMods
+
+    (mine,) = cog_mod.TeamActions.setup_steps
+    assert mine == (50, cog_mod.restore_mutes_step)
+    assert TeamMods.setup_steps[0][0] < mine[0]
 
 
 async def test_mute_merges_overwrites_logs_and_records(env):

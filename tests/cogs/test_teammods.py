@@ -6,7 +6,6 @@ import discord
 import pytest
 
 from vezina.cogs import teammods as cog_mod
-from vezina.cogs.setup import SETUP_STEPS
 from vezina.config import Config, TeamModsConfig
 from vezina.roles.selector import set_user_team
 from vezina.teammods import store
@@ -126,7 +125,7 @@ def reply_text(inter):
 
 
 def test_registered_setup_step():
-    assert SETUP_STEPS.count(cog_mod.restore_overwrites_step) == 1
+    assert (40, cog_mod.restore_overwrites_step) in cog_mod.TeamMods.setup_steps
 
 
 def test_is_server_mod():

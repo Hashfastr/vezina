@@ -17,7 +17,6 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
-from vezina.cogs.setup import SETUP_STEPS
 from vezina.onboarding import store
 from vezina.onboarding.flow import (
     Profile,
@@ -203,10 +202,6 @@ async def onboarding_step(bot: Any, guild: discord.Guild) -> str | None:
     return "Onboarding message posted."
 
 
-if onboarding_step not in SETUP_STEPS:
-    SETUP_STEPS.append(onboarding_step)
-
-
 # --- Cog ---------------------------------------------------------------------
 
 
@@ -226,6 +221,7 @@ async def toggle_role(
 
 
 class Onboarding(commands.Cog):
+    setup_steps = ((20, onboarding_step),)  # run by /setup, see cogs.setup.collect_steps
     women_in_hockey = app_commands.Group(
         name="women-in-hockey", description="Join or leave Women in Hockey", guild_only=True
     )

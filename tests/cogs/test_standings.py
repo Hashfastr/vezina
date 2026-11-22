@@ -5,7 +5,6 @@ import discord
 import httpx
 import pytest
 
-from vezina.cogs import setup as setup_cog
 from vezina.cogs import standings as cog_mod
 from vezina.config import Config
 from vezina.nhl.models import parse_standings
@@ -108,7 +107,7 @@ async def test_refresh_command(make_bot):
 
 
 async def test_setup_step_registered_and_handles_errors(make_bot):
-    assert cog_mod.standings_step in setup_cog.SETUP_STEPS
+    assert (30, cog_mod.standings_step) in cog_mod.Standings.setup_steps
     bot, guild = make_bot([fake_channel()])
     bot.nhl.standings.side_effect = httpx.HTTPError("down")
     assert "skipped" in await cog_mod.standings_step(bot, guild)

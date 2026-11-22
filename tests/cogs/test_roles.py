@@ -6,7 +6,6 @@ import discord
 import pytest
 
 from vezina.cogs import roles as roles_cog
-from vezina.cogs.setup import SETUP_STEPS, team_emoji_step
 from vezina.nhl.teams import TEAMS, team
 from vezina.roles.selector import get_user_team, set_user_team
 
@@ -86,10 +85,7 @@ def emoji(guild, abbrev):
 
 
 def test_registered_as_setup_step_after_emojis():
-    assert SETUP_STEPS.count(roles_cog.ensure_selector_messages) == 1
-    assert SETUP_STEPS.index(team_emoji_step) < SETUP_STEPS.index(
-        roles_cog.ensure_selector_messages
-    )
+    assert (10, roles_cog.ensure_selector_messages) in roles_cog.Roles.setup_steps
 
 
 async def test_ensure_posts_and_persists(db):
