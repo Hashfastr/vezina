@@ -8,22 +8,29 @@ the team's approved GIF (team_gifs) or the configured placeholder.
 `last_sort_order` is saved after every successful post, so a crash or failed
 post re-posts at most one event and never skips one. Runs under the Games lock:
 never call back into the Games cog from here.
+
+After a game is final, `summary_loop` posts one post-game summary (three stars
++ goalies) once the NHL publishes the stars; see games.postgame.should_post.
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta
 
 import discord
 import httpx
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from vezina.db import Database
+from vezina.games import store
 from vezina.games.events import Plan, latest_gif, plan
+from vezina.games.lifecycle import State
 from vezina.games.live_render import catch_up_embed, event_embed, status_embed
+from vezina.games.postgame import postgame_embed, should_post
 from vezina.games.store import GameRow
-from vezina.nhl.models import PlayByPlay
+from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services.webhooks import send_webhook
 
 log = logging.getLogger(__name__)
@@ -41,14 +48,30 @@ async def game_for_channel(db: Database, channel_id: int) -> int | None:
     return row["game_id"] if row else None
 
 
+async def summary_pending(db: Database) -> list[int]:
+    """Final games with a webhook whose post-game summary is not posted yet."""
+    rows = await db.fetchall(
+        "SELECT game_id FROM games WHERE state = ? AND summary_posted = 0 "
+        "AND webhook_url IS NOT NULL",
+        (State.FINAL,),
+    )
+    return [r["game_id"] for r in rows]
+
+
+async def mark_summary_posted(db: Database, game_id: int) -> None:
+    await db.execute("UPDATE games SET summary_posted = 1 WHERE game_id = ?", (game_id,))
+
+
 class Live(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
         self.register()
+        self.summary_loop.start()
 
     async def cog_unload(self) -> None:
+        self.summary_loop.cancel()
         games = self.bot.get_cog("Games")
         if games is not None and self.handle in games.live_handlers:
             games.live_handlers.remove(self.handle)
@@ -56,6 +79,47 @@ class Live(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         self.register()
+
+    @tasks.loop(minutes=1)
+    async def summary_loop(self) -> None:
+        for game_id in await summary_pending(self.bot.db):
+            try:
+                await self.post_summary(game_id)
+            except Exception:
+                log.exception("post-game summary for %s failed", game_id)
+
+    @summary_loop.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def post_summary(self, game_id: int, now: datetime | None = None) -> bool:
+        """Post the summary if it's time; True when posted (or given up on)."""
+        row = await store.get(self.bot.db, game_id)
+        if row is None or row.final_at is None:
+            return False
+        try:
+            stars = parse_three_stars(await self.bot.nhl.landing(game_id))
+            archive_after = timedelta(minutes=self.bot.config.games.archive_after_minutes)
+            if not should_post(
+                bool(stars), row.final_at, now or discord.utils.utcnow(), archive_after
+            ):
+                return False
+            goalies = parse_goalies(await self.bot.nhl.boxscore(game_id))
+        except httpx.HTTPError as exc:
+            log.warning("post-game data for %s unavailable: %s", game_id, exc)
+            return False
+        games = self.bot.get_cog("Games")
+        async with games.lock:  # don't race the archive step deleting the webhook
+            row = await store.get(self.bot.db, game_id)
+            if row is None or row.state != State.FINAL or not row.webhook_url:
+                return False
+            try:
+                embed = postgame_embed(row.away, row.home, stars, goalies)
+                await send_webhook(self.bot, row.webhook_url, embed=embed)
+            except discord.NotFound:
+                log.warning("webhook for game %s is gone; skipping summary", game_id)
+            await mark_summary_posted(self.bot.db, game_id)
+        return True
 
     @app_commands.command(name="period", description="Current period, clock and score of this game")
     @app_commands.guild_only()

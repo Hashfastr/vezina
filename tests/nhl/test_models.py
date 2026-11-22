@@ -46,3 +46,25 @@ def test_game_clock(nhl_fixture):
     assert pbp.start_utc.tzinfo is not None
     assert GameClock.from_api({}) is None
     assert GameClock.from_api({"periodDescriptor": {}, "clock": {}}) is None
+
+
+def test_parse_three_stars(nhl_fixture):
+    from vezina.nhl.models import parse_three_stars
+
+    stars = parse_three_stars(nhl_fixture("landing_final"))
+    assert [s.star for s in stars] == [1, 2, 3]
+    first = stars[0]
+    assert (first.name, first.team, first.goals, first.assists) == ("A. Svechnikov", "CAR", 2, 0)
+    assert parse_three_stars({"summary": {"threeStars": []}}) == []
+    assert parse_three_stars({}) == []
+
+
+def test_parse_goalies_only_those_who_played(nhl_fixture):
+    from vezina.nhl.models import parse_goalies
+
+    goalies = parse_goalies(nhl_fixture("boxscore_final"))
+    assert [(g.team, g.name) for g in goalies] == [("EDM", "D. Levi"), ("CAR", "P. Kochetkov")]
+    levi = goalies[0]
+    assert (levi.saves, levi.shots_against, levi.goals_against) == (29, 36, 7)
+    assert round(levi.save_pct, 3) == 0.806
+    assert parse_goalies({}) == []

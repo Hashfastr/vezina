@@ -179,3 +179,78 @@ class PlayByPlay:
 
     def team_abbrev(self, team_id: int | None) -> str | None:
         return {self.away.id: self.away.abbrev, self.home.id: self.home.abbrev}.get(team_id)
+
+
+def _name(d: dict[str, Any]) -> str:
+    return d.get("name", {}).get("default", "")
+
+
+@dataclass(frozen=True)
+class Star:
+    """One of the three stars (landing `summary.threeStars`)."""
+
+    star: int
+    name: str
+    team: str
+    position: str  # C, L, R, D, G
+    goals: int
+    assists: int
+    save_pct: float | None  # goalies only
+
+    @classmethod
+    def from_api(cls, s: dict[str, Any]) -> Star:
+        return cls(
+            star=s["star"],
+            name=_name(s),
+            team=s.get("teamAbbrev", ""),
+            position=s.get("position", ""),
+            goals=s.get("goals", 0),
+            assists=s.get("assists", 0),
+            save_pct=s.get("savePctg"),
+        )
+
+
+def parse_three_stars(landing: dict[str, Any]) -> list[Star]:
+    """Three stars in order; empty until the NHL publishes them after the game."""
+    stars = landing.get("summary", {}).get("threeStars") or []
+    return sorted((Star.from_api(s) for s in stars), key=lambda s: s.star)
+
+
+@dataclass(frozen=True)
+class GoalieLine:
+    """A goalie's game from the boxscore."""
+
+    team: str
+    name: str
+    saves: int
+    shots_against: int
+    save_pct: float | None
+    goals_against: int
+    toi: str
+    decision: str | None  # W, L, O (OT loss) or None
+
+    @property
+    def played(self) -> bool:
+        return self.toi not in ("", "00:00")
+
+
+def parse_goalies(boxscore: dict[str, Any]) -> list[GoalieLine]:
+    """Goalies who played, away team first."""
+    stats = boxscore.get("playerByGameStats", {})
+    lines = []
+    for side in ("awayTeam", "homeTeam"):
+        team = boxscore.get(side, {}).get("abbrev", "")
+        for g in stats.get(side, {}).get("goalies", []):
+            line = GoalieLine(
+                team=team,
+                name=_name(g),
+                saves=g.get("saves", 0),
+                shots_against=g.get("shotsAgainst", 0),
+                save_pct=g.get("savePctg"),
+                goals_against=g.get("goalsAgainst", 0),
+                toi=g.get("toi", ""),
+                decision=g.get("decision"),
+            )
+            if line.played:
+                lines.append(line)
+    return lines

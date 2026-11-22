@@ -145,3 +145,90 @@ async def test_period_command_api_error(db):
     inter = _interaction(999)
     await cog.period.callback(cog, inter)
     assert "NHL API" in inter.followup.send.await_args.args[0]
+
+
+async def _final_game(db, game_id=7, webhook="https://discord.com/api/webhooks/1/x"):
+    game = ScheduledGame(game_id, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "OFF")
+    await store.upsert(db, game)
+    await store.update(
+        db,
+        game_id,
+        state="final",
+        webhook_url=webhook,
+        final_at=datetime(2026, 11, 21, 21, 0, tzinfo=UTC),
+    )
+
+
+def _summary_cog(db, nhl_fixture, stars=True):
+    import asyncio
+
+    landing = nhl_fixture("landing_final")
+    if not stars:
+        landing["summary"]["threeStars"] = []
+    nhl = SimpleNamespace(
+        landing=AsyncMock(return_value=landing),
+        boxscore=AsyncMock(return_value=nhl_fixture("boxscore_final")),
+    )
+    games = SimpleNamespace(lock=asyncio.Lock())
+    bot = SimpleNamespace(db=db, nhl=nhl, config=Config(), get_cog=lambda name: games)
+    return live_mod.Live(bot)
+
+
+async def test_summary_pending(db):
+    await _final_game(db, 7)
+    await _final_game(db, 8, webhook=None)
+    assert await live_mod.summary_pending(db) == [7]
+    await live_mod.mark_summary_posted(db, 7)
+    assert await live_mod.summary_pending(db) == []
+
+
+async def test_post_summary_when_stars_out(db, nhl_fixture, monkeypatch):
+    await _final_game(db)
+    sent = AsyncMock()
+    monkeypatch.setattr(live_mod, "send_webhook", sent)
+    cog = _summary_cog(db, nhl_fixture)
+    now = datetime(2026, 11, 21, 21, 1, tzinfo=UTC)
+    assert await cog.post_summary(7, now=now) is True
+    embed = sent.await_args.kwargs["embed"]
+    assert "Svechnikov" in embed.fields[0].value
+    assert await live_mod.summary_pending(db) == []
+
+
+async def test_post_summary_waits_for_stars(db, nhl_fixture, monkeypatch):
+    await _final_game(db)
+    sent = AsyncMock()
+    monkeypatch.setattr(live_mod, "send_webhook", sent)
+    cog = _summary_cog(db, nhl_fixture, stars=False)
+    early = datetime(2026, 11, 21, 21, 5, tzinfo=UTC)
+    assert await cog.post_summary(7, now=early) is False
+    sent.assert_not_awaited()
+    cog.bot.nhl.boxscore.assert_not_awaited()
+    late = datetime(2026, 11, 21, 21, 21, tzinfo=UTC)
+    assert await cog.post_summary(7, now=late) is True
+    assert sent.await_args.kwargs["embed"].fields[0].value == "Not announced yet."
+
+
+async def test_post_summary_skips_archived_and_gone_webhook(db, nhl_fixture, monkeypatch):
+    import discord
+
+    await _final_game(db)
+    now = datetime(2026, 11, 21, 21, 1, tzinfo=UTC)
+    gone = AsyncMock(side_effect=discord.NotFound(SimpleNamespace(status=404, reason="x"), "gone"))
+    monkeypatch.setattr(live_mod, "send_webhook", gone)
+    cog = _summary_cog(db, nhl_fixture)
+    assert await cog.post_summary(7, now=now) is True  # webhook gone: give up, mark posted
+    assert await live_mod.summary_pending(db) == []
+
+    await _final_game(db, 9)
+    await store.update(db, 9, state="archived")
+    assert await cog.post_summary(9, now=now) is False
+
+
+async def test_post_summary_api_error_retries_later(db, nhl_fixture):
+    import httpx
+
+    await _final_game(db)
+    cog = _summary_cog(db, nhl_fixture)
+    cog.bot.nhl.landing.side_effect = httpx.HTTPError("down")
+    assert await cog.post_summary(7, now=datetime(2026, 11, 21, 21, 1, tzinfo=UTC)) is False
+    assert await live_mod.summary_pending(db) == [7]

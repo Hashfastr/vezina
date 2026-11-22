@@ -64,5 +64,9 @@ class NHLClient:
         """Raw gamecenter landing (pre-game matchup, leaders, goalie comparison)."""
         return await self.get_json(f"/gamecenter/{game_id}/landing")
 
+    async def boxscore(self, game_id: int) -> dict[str, Any]:
+        """Raw gamecenter boxscore (per-player game stats, incl. goalies)."""
+        return await self.get_json(f"/gamecenter/{game_id}/boxscore")
+
     async def play_by_play(self, game_id: int) -> PlayByPlay:
         return PlayByPlay.from_api(await self.get_json(f"/gamecenter/{game_id}/play-by-play"))
