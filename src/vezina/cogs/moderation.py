@@ -1,0 +1,265 @@
+"""Moderation cog: run detectors on every message and act on the verdicts.
+
+HIGH: mute (timeout) the author, delete the offending messages, and post a
+report to #mod-reports that @mentions the moderator role. LOW: post a report
+with no mentions. Reports carry persistent buttons (DynamicItem, so they work
+after a restart) letting a moderator unmute, keep muted, mute, dismiss or ban.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from typing import Any
+
+import discord
+from discord.ext import commands, tasks
+
+from vezina import names
+from vezina.moderation.actions import IncidentThrottle, MessageIndex, Response, plan_response
+from vezina.moderation.detectors import (
+    MessageInfo,
+    Severity,
+    UserHistory,
+    Verdict,
+    build_detectors,
+    evaluate,
+)
+from vezina.moderation.reports import (
+    STATUS_BY_ACTION,
+    create_report,
+    handled_embed,
+    report_embed,
+    set_status,
+)
+from vezina.moderation.wordlists import Wordlists
+
+log = logging.getLogger(__name__)
+COG_NAME = "Moderation"
+
+# action -> (label, style); custom_id is "mod:<action>:<report_id>:<user_id>".
+BUTTONS = {
+    "unmute": ("Unmute", discord.ButtonStyle.success),
+    "keep": ("Keep muted", discord.ButtonStyle.secondary),
+    "mute": ("Mute", discord.ButtonStyle.primary),
+    "dismiss": ("Dismiss", discord.ButtonStyle.secondary),
+    "ban": ("Ban", discord.ButtonStyle.danger),
+}
+HIGH_BUTTONS = ("unmute", "keep", "ban")
+LOW_BUTTONS = ("mute", "dismiss", "ban")
+
+
+def is_moderator(member: Any, moderator_role: str) -> bool:
+    """Members with the moderator role or administrator permission."""
+    perms = getattr(member, "guild_permissions", None)
+    if perms is not None and perms.administrator:
+        return True
+    return any(role.name == moderator_role for role in getattr(member, "roles", ()))
+
+
+def to_message_info(message: discord.Message) -> MessageInfo:
+    return MessageInfo(
+        message_id=message.id,
+        author_id=message.author.id,
+        channel_id=message.channel.id,
+        content=message.content,
+        attachment_filenames=tuple(a.filename for a in message.attachments),
+        created_at=message.created_at,
+        account_created_at=message.author.created_at,
+    )
+
+
+class ReportButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"mod:(?P<action>unmute|keep|mute|dismiss|ban):(?P<report_id>\d+):(?P<user_id>\d+)",
+):
+    def __init__(self, action: str, report_id: int, user_id: int) -> None:
+        label, style = BUTTONS[action]
+        super().__init__(
+            discord.ui.Button(
+                label=label, style=style, custom_id=f"mod:{action}:{report_id}:{user_id}"
+            )
+        )
+        self.action, self.report_id, self.user_id = action, report_id, user_id
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Button, match: Any
+    ) -> ReportButton:
+        return cls(match["action"], int(match["report_id"]), int(match["user_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await handle_report_action(interaction, self.action, self.report_id, self.user_id)
+
+
+def report_view(severity: Severity, report_id: int, user_id: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    for action in HIGH_BUTTONS if severity is Severity.HIGH else LOW_BUTTONS:
+        view.add_item(ReportButton(action, report_id, user_id))
+    return view
+
+
+async def _apply_action(
+    action: str, guild: discord.Guild, user_id: int, clicker: Any, timeout_minutes: int
+) -> str | None:
+    """Do what the button says. Returns an error message for the clicker, or None."""
+    reason = f"Report handled by {clicker}"
+    if action == "ban":
+        await guild.ban(discord.Object(id=user_id), reason=reason)
+        return None
+    if action in ("unmute", "mute"):
+        member = guild.get_member(user_id)
+        if member is None:
+            return "That user is no longer in the server."
+        until = None if action == "unmute" else timedelta(minutes=timeout_minutes)
+        await member.timeout(until, reason=reason)
+    return None
+
+
+async def handle_report_action(
+    interaction: discord.Interaction, action: str, report_id: int, user_id: int
+) -> None:
+    bot, guild, clicker = interaction.client, interaction.guild, interaction.user
+    config = bot.config
+    if guild is None or not is_moderator(clicker, config.roles.moderator):
+        await interaction.response.send_message("Only moderators can do that.", ephemeral=True)
+        return
+    if action == "ban" and not clicker.guild_permissions.ban_members:
+        await interaction.response.send_message(
+            "You need the Ban Members permission.", ephemeral=True
+        )
+        return
+    try:
+        error = await _apply_action(
+            action, guild, user_id, clicker, config.moderation.timeout_minutes
+        )
+    except discord.HTTPException as exc:
+        error = f"Discord refused: {exc.text or exc}"
+    if error:
+        await interaction.response.send_message(error, ephemeral=True)
+        return
+    status = STATUS_BY_ACTION[action]
+    await set_status(bot.db, report_id, status)
+    if action == "unmute" and (cog := bot.get_cog(COG_NAME)):
+        cog.throttle.clear(user_id)
+    embeds = interaction.message.embeds if interaction.message else []
+    if embeds:
+        await interaction.response.edit_message(embed=handled_embed(embeds[0], status, clicker))
+    else:
+        await interaction.response.send_message(f"Report {status}.", ephemeral=True)
+
+
+class Moderation(commands.Cog, name=COG_NAME):
+    def __init__(self, bot: commands.Bot, wordlists: Wordlists | None = None) -> None:
+        self.bot = bot
+        self.detectors = build_detectors(bot.config.moderation, wordlists or Wordlists.load())
+        self.history = UserHistory()
+        self.throttle = IncidentThrottle()
+        self.index = MessageIndex()
+
+    async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(ReportButton)
+        self.prune.start()
+
+    async def cog_unload(self) -> None:
+        self.prune.cancel()
+        self.bot.remove_dynamic_items(ReportButton)
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        author = message.author
+        if author.bot or message.guild is None or not isinstance(author, discord.Member):
+            return
+        if is_moderator(author, self.bot.config.roles.moderator):
+            return
+        self.index.add(message.id, message.channel.id)
+        verdicts = evaluate(self.detectors, to_message_info(message), self.history)
+        if not verdicts:
+            return
+        planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
+        response = self.throttle.admit(author.id, planned, discord.utils.utcnow())
+        await self.apply(message, verdicts, response)
+
+    async def apply(
+        self, message: discord.Message, verdicts: list[Verdict], response: Response
+    ) -> None:
+        """Timeout first (stops the spree), then delete, then report."""
+        problems = []
+        if response.should_timeout:
+            try:
+                await message.author.timeout(
+                    timedelta(minutes=response.timeout_minutes),
+                    reason="Vezina auto-moderation: " + "; ".join(response.reasons),
+                )
+            except discord.HTTPException as exc:
+                log.warning("could not time out %s: %s", message.author, exc)
+                problems.append("Timeout failed (missing permission?).")
+        await self.delete_messages(message, response.delete_ids)
+        if response.should_report:
+            await self.post_report(message, verdicts, response, problems)
+
+    async def delete_messages(self, message: discord.Message, ids: tuple[int, ...]) -> None:
+        for message_id in ids:
+            channel_id = self.index.channel_of(message_id) or message.channel.id
+            channel = message.guild.get_channel_or_thread(channel_id)
+            if channel is None:
+                continue
+            try:
+                await channel.get_partial_message(message_id).delete()
+            except (discord.NotFound, discord.Forbidden):
+                pass
+            except discord.HTTPException as exc:
+                log.warning("could not delete message %s: %s", message_id, exc)
+
+    async def post_report(
+        self,
+        message: discord.Message,
+        verdicts: list[Verdict],
+        response: Response,
+        problems: list[str],
+    ) -> None:
+        guild, author = message.guild, message.author
+        channel = discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
+        if channel is None:
+            log.warning(
+                "no #%s channel in %s; report for %s dropped", names.MOD_REPORTS, guild, author
+            )
+            return
+        content, mentions = None, discord.AllowedMentions.none()
+        if response.ping_moderators:
+            role = discord.utils.get(guild.roles, name=self.bot.config.roles.moderator)
+            if role is None:
+                log.warning(
+                    "moderator role %r missing; report sent without ping",
+                    self.bot.config.roles.moderator,
+                )
+            else:
+                content = role.mention
+                mentions = discord.AllowedMentions(everyone=False, users=False, roles=[role])
+        report_id = await create_report(
+            self.bot.db, author.id, response.severity, "; ".join(response.reasons), message.id
+        )
+        embed = report_embed(
+            author, verdicts, response, message.jump_url, message.content, report_id=report_id
+        )
+        if problems:
+            embed.add_field(name="Problems", value="\n".join(problems), inline=False)
+        try:
+            await channel.send(
+                content=content,
+                embed=embed,
+                allowed_mentions=mentions,
+                view=report_view(response.severity, report_id, author.id),
+            )
+        except discord.HTTPException as exc:
+            log.warning("could not post report #%s: %s", report_id, exc)
+
+    @tasks.loop(minutes=5)
+    async def prune(self) -> None:
+        now = discord.utils.utcnow()
+        self.history.prune(now)
+        self.throttle.prune(now)
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Moderation(bot))

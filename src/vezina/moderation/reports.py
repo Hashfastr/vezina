@@ -1,0 +1,131 @@
+"""Moderator reports: the embed posted to #mod-reports and the `mod_reports` rows.
+
+Message text is shown only as a short excerpt hidden behind a spoiler, and the
+matched word-list term in a reason is spoilered too, so moderators are not
+confronted with slurs when they open the channel.
+"""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import Sequence
+from typing import Any
+
+import discord
+
+from vezina.db import Database, utcnow
+from vezina.moderation.actions import Response
+from vezina.moderation.detectors import Severity, Verdict
+
+EXCERPT_CHARS = 200
+FIELD_CHARS = 1024
+HANDLED_FIELD = "Handled"
+# Detectors whose reason quotes the offending word.
+WORD_DETECTORS = frozenset({"severe_word", "report_word"})
+
+OPEN = "open"
+# Status stored when a moderator presses a report button, by button action.
+STATUS_BY_ACTION = {
+    "unmute": "unmuted",
+    "keep": "kept_muted",
+    "mute": "muted",
+    "dismiss": "dismissed",
+    "ban": "banned",
+}
+STATUS_TEXT = {
+    "unmuted": "Unmuted",
+    "kept_muted": "Kept muted",
+    "muted": "Muted",
+    "dismissed": "Dismissed",
+    "banned": "Banned",
+}
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def excerpt(content: str, limit: int = EXCERPT_CHARS) -> str:
+    """At most `limit` characters of `content`, inside a spoiler that can't be closed early."""
+    if not content.strip():
+        return "(no text)"
+    return "||" + _clip(content, limit).replace("|", "\\|") + "||"
+
+
+def _reason_line(verdict: Verdict) -> str:
+    reason = excerpt(verdict.reason) if verdict.detector in WORD_DETECTORS else verdict.reason
+    return f"- `{verdict.detector}`: {reason}"
+
+
+def _action_text(response: Response) -> str:
+    if response.severity is not Severity.HIGH:
+        return "Reported only (no timeout)."
+    parts = []
+    if response.should_timeout:
+        parts.append(f"Timed out for {response.timeout_minutes} min.")
+    if response.delete_ids:
+        parts.append(f"Deleted {len(response.delete_ids)} message(s).")
+    return " ".join(parts) or "No action."
+
+
+def report_embed(
+    member: Any,
+    verdicts: Sequence[Verdict],
+    response: Response,
+    jump_url: str,
+    content_excerpt: str,
+    *,
+    report_id: int | None = None,
+) -> discord.Embed:
+    """Embed describing one incident. `content_excerpt` is the raw message text;
+    it is truncated and spoilered here."""
+    high = response.severity is Severity.HIGH
+    embed = discord.Embed(
+        title="Member muted: needs a moderator" if high else "Message flagged for review",
+        description=f"{member.mention} (`{member.id}`) - [jump to message]({jump_url})",
+        color=discord.Color.red() if high else discord.Color.orange(),
+        timestamp=discord.utils.utcnow(),
+    )
+    reasons = "\n".join(_reason_line(v) for v in verdicts) or "-"
+    embed.add_field(name="Detected", value=_clip(reasons, FIELD_CHARS), inline=False)
+    embed.add_field(name="Action", value=_action_text(response), inline=False)
+    embed.add_field(name="Message", value=excerpt(content_excerpt), inline=False)
+    if report_id is not None:
+        embed.set_footer(text=f"Report #{report_id}")
+    return embed
+
+
+def handled_embed(embed: discord.Embed, status: str, moderator: Any) -> discord.Embed:
+    """Copy of a report embed recording who handled it and how."""
+    handled = copy.deepcopy(embed)  # Embed.copy() shares the fields list
+    handled.color = discord.Color.green()
+    value = f"{STATUS_TEXT.get(status, status)} by {moderator.mention}"
+    for index, field in enumerate(handled.fields):
+        if field.name == HANDLED_FIELD:
+            handled.set_field_at(index, name=HANDLED_FIELD, value=value, inline=False)
+            return handled
+    handled.add_field(name=HANDLED_FIELD, value=value, inline=False)
+    return handled
+
+
+async def create_report(
+    db: Database, user_id: int, severity: Severity, reason: str, message_id: int | None
+) -> int:
+    """Insert an open report and return its id."""
+    return await db.execute(
+        "INSERT INTO mod_reports (user_id, severity, reason, message_id, status, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (user_id, severity.name.lower(), reason, message_id, OPEN, utcnow()),
+    )
+
+
+async def set_status(db: Database, report_id: int, status: str) -> bool:
+    """Update a report's status; False if no such report."""
+    await db.execute("UPDATE mod_reports SET status = ? WHERE id = ?", (status, report_id))
+    row = await db.fetchone("SELECT status FROM mod_reports WHERE id = ?", (report_id,))
+    return row is not None
+
+
+async def get_report(db: Database, report_id: int) -> dict[str, Any] | None:
+    row = await db.fetchone("SELECT * FROM mod_reports WHERE id = ?", (report_id,))
+    return dict(row) if row else None
