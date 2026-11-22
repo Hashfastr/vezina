@@ -83,3 +83,19 @@ async def test_user_team_upsert(db):
     assert await get_user_team(db, 1) is None
     row = await db.fetchone("SELECT is_minor FROM user_profile WHERE user_id = 1")
     assert row["is_minor"] == 0
+
+
+async def test_team_since_restarts_only_on_a_change(db):
+    from vezina.roles.selector import set_user_team
+
+    async def since():
+        row = await db.fetchone("SELECT team_since FROM user_profile WHERE user_id = 1")
+        return row["team_since"]
+
+    await set_user_team(db, 1, "TOR")
+    first = await since()
+    await set_user_team(db, 1, "TOR")
+    assert await since() == first
+    await db.execute("UPDATE user_profile SET team_since = 'old' WHERE user_id = 1")
+    await set_user_team(db, 1, "EDM")
+    assert await since() not in ("old", None)

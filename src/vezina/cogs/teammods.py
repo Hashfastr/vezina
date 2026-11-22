@@ -1,8 +1,9 @@
 """/teammod: fans vote in moderators for their team's category.
 
 A nomination posts a ✅/❌ poll in the team's general channel. A 5-minute loop
-closes due polls, counting only voters who currently hold the team role (not
-bots, not the nominee). Passing grants manage_messages/manage_threads overwrites
+closes due polls, counting only established voters (onboarded, account and
+membership age, see voting.vote_counts) who held the team role before the poll
+opened (not bots, not the nominee). Passing grants manage_messages/manage_threads overwrites
 on the team category and its channels. Server moderators can veto, remove, list.
 A team moderator who drops the team role or leaves the server is revoked.
 Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
@@ -11,7 +12,7 @@ Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import discord
@@ -23,7 +24,16 @@ from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 from vezina.roles.selector import get_user_team
 from vezina.services.loops import survive
 from vezina.teammods import store
-from vezina.teammods.voting import NO, YES, nomination_error, tally
+from vezina.teammods.voting import (
+    NO,
+    YES,
+    Standing,
+    nomination_error,
+    nominee_error,
+    standing_error,
+    tally,
+    vote_counts,
+)
 
 log = logging.getLogger(__name__)
 REASON = "Vezina team moderator"
@@ -108,19 +118,51 @@ async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
     return "\n".join(lines) or None
 
 
-async def eligible_voters(message: Any, emoji: str, guild: Any, team: Team, nominee_id: int):
-    """IDs of users who reacted `emoji` and currently hold the team role."""
+def _days(since: Any, now: datetime) -> float:
+    return (now - since).total_seconds() / 86400 if since is not None else 0.0
+
+
+def standing(member: Any, row: Any, now: datetime) -> Standing:
+    """A member's election standing from their Discord account and profile row."""
+    since = row["team_since"] if row is not None else None
+    return Standing(
+        onboarded=row is not None and row["onboarded_at"] is not None,
+        is_minor=bool(row["is_minor"]) if row is not None else False,
+        account_days=_days(member.created_at, now),
+        member_days=_days(getattr(member, "joined_at", None), now),
+        team=row["team"] if row is not None else None,
+        team_since=datetime.fromisoformat(since) if since else None,
+    )
+
+
+async def standing_of(db: Any, member: Any) -> Standing:
+    rows = await store.election_profiles(db, [member.id])
+    return standing(member, rows.get(member.id), datetime.now(UTC))
+
+
+async def eligible_voters(
+    bot: Any, message: Any, emoji: str, guild: Any, team: Team, nom: store.Nomination
+):
+    """IDs of users who reacted `emoji`, hold the team role, and pass vote_counts."""
     reaction = next((r for r in message.reactions if str(r.emoji) == emoji), None)
     if reaction is None:
         return set()
-    voters = set()
+    members = []
     async for user in reaction.users():
         member = guild.get_member(user.id)
-        if member is None or member.bot or member.id == nominee_id:
+        if member is None or member.bot or member.id == nom.nominee_id:
             continue
         if holds_team(member, team):
-            voters.add(member.id)
-    return voters
+            members.append(member)
+    rows = await store.election_profiles(bot.db, [m.id for m in members])
+    now = datetime.now(UTC)
+    opened = datetime.fromisoformat(nom.created_at) if nom.created_at else None
+    cfg = bot.config.teammods
+    return {
+        m.id
+        for m in members
+        if vote_counts(standing(m, rows.get(m.id), now), team.abbrev, cfg, opened)
+    }
 
 
 async def close_nomination(bot: Any, nom: store.Nomination) -> str:
@@ -137,8 +179,8 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
         await channel.send(f"Nomination #{nom.id} failed: the poll message was deleted.")
         return "failed"
     guild = channel.guild
-    yes = await eligible_voters(message, YES, guild, team, nom.nominee_id)
-    no = await eligible_voters(message, NO, guild, team, nom.nominee_id)
+    yes = await eligible_voters(bot, message, YES, guild, team, nom)
+    no = await eligible_voters(bot, message, NO, guild, team, nom)
     outcome = tally(yes, no, bot.config.teammods.min_turnout)
     nominee = guild.get_member(nom.nominee_id)
     passed = outcome.passed and nominee is not None and holds_team(nominee, team)
@@ -198,6 +240,15 @@ class TeamMods(commands.Cog):
             nominee_is_mod=team is not None and await store.is_team_mod(db, member.id, team.abbrev),
             nominee_has_open=await store.has_open_nomination(db, member.id),
         )
+        cfg = self.bot.config.teammods
+        if not error:
+            error = standing_error(await standing_of(db, interaction.user), cfg, "You")
+        if not error:
+            error = nominee_error(await standing_of(db, member), cfg)
+        if not error and await store.open_nominations_by(db, interaction.user.id) >= (
+            cfg.max_open_per_nominator
+        ):
+            error = "Your earlier nomination is still open; wait for it to close."
         if error:
             return await self.reply(interaction, error)
         channel_name = names.team_channel(team, "general")

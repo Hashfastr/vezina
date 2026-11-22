@@ -18,6 +18,9 @@ def role(name):
     return SimpleNamespace(name=name)
 
 
+LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
+
+
 def member(uid, *roles, bot=False, manage_guild=False):
     return SimpleNamespace(
         id=uid,
@@ -25,6 +28,19 @@ def member(uid, *roles, bot=False, manage_guild=False):
         roles=[role(r) for r in roles],
         mention=f"<@{uid}>",
         guild_permissions=SimpleNamespace(manage_guild=manage_guild),
+        created_at=LONG_AGO,
+        joined_at=LONG_AGO,
+    )
+
+
+async def established(db, uid, team="TOR"):
+    """An onboarded fan who picked `team` long ago."""
+    from vezina.onboarding import store as profiles
+
+    await profiles.complete_onboarding(db, uid)
+    await db.execute(
+        "UPDATE user_profile SET team = ?, team_since = ? WHERE user_id = ?",
+        (team, LONG_AGO.isoformat(), uid),
     )
 
 
@@ -91,6 +107,9 @@ async def env(db):
     }
     for uid in range(10, 16):
         members[uid] = member(uid, TOR)
+    for uid, m in members.items():
+        if not m.bot:
+            await established(db, uid, "EDM" if uid == 3 else "TOR")
     guild = SimpleNamespace(
         text_channels=[general],
         categories=[category],
@@ -228,7 +247,7 @@ async def test_close_deleted_message_fails(env):
 async def test_close_polls_loop_closes_only_due(env, db):
     await open_poll(env, yes=[1, 10, 11])
     await db.execute("UPDATE nominations SET closes_at = ?", ("2000-01-01T00:00:00+00:00",))
-    await nominate(env, nominator=1, nominee=13)  # second, not yet due
+    await nominate(env, nominator=14, nominee=13)  # second, not yet due
     await env.cog.close_polls.coro(env.cog)
     assert (await store.get_nomination(db, 1)).status == "passed"
     assert (await store.get_nomination(db, 2)).status == "open"
@@ -341,3 +360,33 @@ async def test_restore_step_revokes_mods_off_their_team(env):
         env.bot, env.guild
     )
     assert not await store.is_team_mod(env.db, 3, "TOR")
+
+
+async def test_alts_and_team_hoppers_do_not_count(env):
+    from datetime import UTC, datetime
+
+    fresh = datetime.now(UTC) - timedelta(days=1)
+    env.members[10].created_at = fresh  # alt account
+    env.members[11].joined_at = fresh  # joined yesterday
+    nom = await open_poll(env, yes=[1, 10, 11, 12, 13], no=[14])
+    await env.db.execute(  # 12 switched to TOR after the poll opened
+        "UPDATE user_profile SET team_since = ? WHERE user_id = 12",
+        ((datetime.now(UTC) + timedelta(minutes=1)).isoformat(),),
+    )
+    await cog_mod.close_nomination(env.bot, nom)
+    assert "(✅ 2 / ❌ 1)" in env.general.sent[-1]  # only 1 and 13
+
+
+async def test_nomination_guards(env):
+    from vezina.onboarding import store as profiles
+
+    env.members[1].created_at = datetime.now(UTC)
+    assert "account" in reply_text(await nominate(env))
+    env.members[1].created_at = cog_mod.datetime(2020, 1, 1, tzinfo=UTC)
+
+    await profiles.set_minor(env.db, 2, True)
+    assert "can't be a team moderator" in reply_text(await nominate(env))
+    await profiles.set_minor(env.db, 2, False)
+
+    await nominate(env)
+    assert "still open" in reply_text(await nominate(env, nominator=1, nominee=13))

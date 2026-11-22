@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from vezina.db import Database
+from vezina.db import Database, utcnow
 from vezina.nhl.teams import BY_ABBREV, CONFERENCES, DIVISIONS, TEAMS, Team
 
 MAX_REACTIONS = 20
@@ -119,9 +119,11 @@ async def get_user_team(db: Database, user_id: int) -> str | None:
 
 
 async def set_user_team(db: Database, user_id: int, team: str | None) -> None:
-    """Upsert the user's team (None clears it)."""
+    """Upsert the user's team (None clears it); team_since restarts on a change."""
     await db.execute(
-        "INSERT INTO user_profile (user_id, team) VALUES (?, ?) "
-        "ON CONFLICT (user_id) DO UPDATE SET team = excluded.team",
-        (user_id, team),
+        "INSERT INTO user_profile (user_id, team, team_since) VALUES (?, ?, ?) "
+        "ON CONFLICT (user_id) DO UPDATE SET team = excluded.team, team_since = CASE "
+        "WHEN user_profile.team IS excluded.team THEN user_profile.team_since "
+        "ELSE excluded.team_since END",
+        (user_id, team, utcnow()),
     )

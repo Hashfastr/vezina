@@ -17,3 +17,11 @@ live_poll_seconds = 5.0
 timeout_minutes = 60
 burst_channels = 4
 burst_window_seconds = 30
+
+[teammods]
+poll_hours = 48
+min_turnout = 5
+min_account_days = 7      # nominators, nominees and voters: Discord account age
+min_member_days = 3       # ... and time in this server
+minors_can_moderate = false
+max_open_per_nominator = 1

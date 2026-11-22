@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 
 from vezina.nhl.teams import Team
 
@@ -56,3 +57,43 @@ def nomination_error(
     if nominee_has_open:
         return "They already have an open nomination."
     return None
+
+
+@dataclass(frozen=True)
+class Standing:
+    """What election eligibility depends on, for one member."""
+
+    onboarded: bool
+    is_minor: bool
+    account_days: float  # Discord account age
+    member_days: float  # time in the server
+    team: str | None  # stored team pick
+    team_since: datetime | None  # when it was picked (None: before this was tracked)
+
+
+def standing_error(s: Standing, cfg, who: str) -> str | None:
+    """Why `who` ("You" / "They") can't take part in an election, or None.
+    Guards against fresh alt accounts deciding team-moderator polls."""
+    if not s.onboarded:
+        return f"{who} must finish onboarding first."
+    if s.account_days < cfg.min_account_days:
+        return f"{who} need a Discord account at least {cfg.min_account_days} days old."
+    if s.member_days < cfg.min_member_days:
+        return f"{who} must have been in the server at least {cfg.min_member_days} days."
+    return None
+
+
+def nominee_error(s: Standing, cfg) -> str | None:
+    if error := standing_error(s, cfg, "They"):
+        return error
+    if s.is_minor and not cfg.minors_can_moderate:
+        return "They can't be a team moderator."  # never names the minor role
+    return None
+
+
+def vote_counts(s: Standing, team: str, cfg, nominated_at: datetime | None) -> bool:
+    """A vote counts from an established member who already backed `team` when the
+    poll opened (switching teams to vote in another team's poll doesn't count)."""
+    if standing_error(s, cfg, "") is not None or s.team != team:
+        return False
+    return s.team_since is None or nominated_at is None or s.team_since <= nominated_at

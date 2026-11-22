@@ -28,6 +28,7 @@ class Nomination:
     message_id: int | None
     closes_at: str
     status: str
+    created_at: str | None = None
 
 
 def _nomination(row: Any) -> Nomination:
@@ -83,12 +84,34 @@ async def create_nomination(
     now: datetime | None = None,
 ) -> int:
     """Insert an open nomination closing `poll_hours` from now; returns its id."""
-    closes = (now or datetime.now(UTC)) + timedelta(hours=poll_hours)
+    now = now or datetime.now(UTC)
+    closes = now + timedelta(hours=poll_hours)
     return await db.execute(
-        "INSERT INTO nominations (team, nominee_id, nominator_id, closes_at, status) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (team_abbrev, nominee_id, nominator_id, closes.isoformat(), OPEN),
+        "INSERT INTO nominations (team, nominee_id, nominator_id, closes_at, status, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (team_abbrev, nominee_id, nominator_id, closes.isoformat(), OPEN, now.isoformat()),
     )
+
+
+async def open_nominations_by(db: Database, nominator_id: int) -> int:
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM nominations WHERE nominator_id = ? AND status = ?",
+        (nominator_id, OPEN),
+    )
+    return row["n"]
+
+
+async def election_profiles(db: Database, user_ids: list[int]) -> dict[int, Any]:
+    """user_profile rows (onboarded_at, is_minor, team, team_since) by user id."""
+    if not user_ids:
+        return {}
+    marks = ",".join("?" * len(user_ids))
+    rows = await db.fetchall(
+        "SELECT user_id, onboarded_at, is_minor, team, team_since FROM user_profile "
+        f"WHERE user_id IN ({marks})",
+        user_ids,
+    )
+    return {r["user_id"]: r for r in rows}
 
 
 async def set_poll_message(db: Database, nomination_id: int, channel_id: int, message_id: int):

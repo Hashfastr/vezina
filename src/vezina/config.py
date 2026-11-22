@@ -66,6 +66,11 @@ class ModerationConfig:
 class TeamModsConfig:
     poll_hours: int = 48
     min_turnout: int = 5
+    # Alt-account and team-hopping guards for nominators, nominees and voters.
+    min_account_days: int = 7  # Discord account age
+    min_member_days: int = 3  # time in this server
+    minors_can_moderate: bool = False
+    max_open_per_nominator: int = 1
 
 
 @dataclass(frozen=True)
