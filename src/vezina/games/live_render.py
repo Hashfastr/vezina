@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import discord
 
-from vezina.games.events import CatchingUp, GameEnd, GameEvent, Goal, PeriodEnd, PowerPlay
+from vezina.games.events import (
+    CatchingUp,
+    GameEnd,
+    GameEvent,
+    Goal,
+    PeriodEnd,
+    PeriodStart,
+    PowerPlay,
+)
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay
 from vezina.nhl.teams import BY_ABBREV
 
@@ -48,6 +56,14 @@ def _powerplay(e: PowerPlay) -> discord.Embed:
     return embed
 
 
+def _period_start(e: PeriodStart) -> discord.Embed:
+    if e.period_type == "SO":
+        return discord.Embed(title="🎯 Shootout!", description=str(e.score))
+    return discord.Embed(
+        title=f"🏒 Start of {period_label(e.period, e.period_type)}", description=str(e.score)
+    )
+
+
 def _period_end(e: PeriodEnd) -> discord.Embed:
     return discord.Embed(
         title=f"⏱️ End of {period_label(e.period, e.period_type)}", description=str(e.score)
@@ -67,6 +83,8 @@ def event_embed(event: GameEvent, gif_url: str | None = None) -> discord.Embed:
             embed = _goal(event)
         case PowerPlay():
             embed = _powerplay(event)
+        case PeriodStart():
+            embed = _period_start(event)
         case PeriodEnd():
             embed = _period_end(event)
         case GameEnd():

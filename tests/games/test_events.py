@@ -32,8 +32,9 @@ def of(kind, evs):
 
 
 def test_event_keys():
-    assert events.EVENT_KEYS == ("goal", "powerplay", "period_end", "win")
-    assert {Goal.key, PowerPlay.key, PeriodEnd.key, GameEnd.key} == set(events.EVENT_KEYS)
+    assert events.EVENT_KEYS == ("goal", "powerplay", "period_start", "period_end", "win")
+    keys = {Goal.key, PowerPlay.key, events.PeriodStart.key, PeriodEnd.key, GameEnd.key}
+    assert keys == set(events.EVENT_KEYS)
     assert events.GIF_EVENT_KEYS == ("goal", "powerplay", "win")
 
 
@@ -96,7 +97,11 @@ def test_period_and_game_end(pbp):
     assert ends[0].team == "EDM"
     (game_end,) = of(GameEnd, evs)
     assert (game_end.winner, game_end.decided_in, game_end.team) == ("CAR", "REG", "CAR")
-    assert len(evs) == 11 + 11 + 3 + 1
+    starts = of(events.PeriodStart, evs)
+    assert [(e.period, str(e.score)) for e in starts] == [
+        (1, "EDM 0 - 0 CAR"), (2, "EDM 2 - 0 CAR"), (3, "EDM 4 - 5 CAR"),
+    ]  # fmt: skip
+    assert len(evs) == 11 + 11 + 3 + 3 + 1
 
 
 def test_ignores_other_plays(pbp):
@@ -136,7 +141,7 @@ def test_plan_catch_up_keeps_goals_and_result(pbp):
     assert len(of(Goal, p.events)) == 11
     assert len(of(GameEnd, p.events)) == 1
     assert len(p.events) == 12
-    assert p.catch_up.skipped == 14
+    assert p.catch_up.skipped == 17
     assert str(p.catch_up.score) == "EDM 4 - 7 CAR"
 
 

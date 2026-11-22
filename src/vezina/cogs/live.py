@@ -46,6 +46,7 @@ from vezina.games import intermission, live_posts, store, topic, vc_status
 from vezina.games.events import (
     GIF_EVENT_KEYS,
     Goal,
+    PeriodStart,
     Plan,
     PowerPlay,
     Tracked,
@@ -309,6 +310,9 @@ class Live(commands.Cog):
                         posted[event.fingerprint] = post
                         await live_posts.save(db, row.game_id, event.fingerprint, post)
                 await save_sort_order(db, row.game_id, event.sort_order)
+                if isinstance(event, PeriodStart):  # play resumed: countdown is over
+                    await intermission.clear(db, row.game_id)
+                    self.vc_statuses.pop(row.game_id, None)
                 if intermission.starts_intermission(event):
                     ends = discord.utils.utcnow() + intermission.LENGTH
                     await intermission.start(db, row.game_id, event.period, ends)

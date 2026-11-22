@@ -30,6 +30,7 @@ MAX_URL_LENGTH = 500
 EVENT_LABELS = {
     events.GOAL: "Goal",
     events.POWERPLAY: "Power play",
+    events.PERIOD_START: "Period start",
     events.PERIOD_END: "Period end",
     events.WIN: "Win",
 }

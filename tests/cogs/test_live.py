@@ -502,3 +502,21 @@ async def test_goal_republished_with_corrected_time_is_edited(env, pbp):
     await env.cog.handle(await store.get(env.db, 1), feed(moved))
     env.send.assert_not_awaited()
     assert "13:00" in env.edit.await_args.kwargs["embed"].footer.text
+
+
+async def test_period_start_posts_without_gif_and_ends_countdown(env, pbp):
+    import dataclasses
+    from datetime import timedelta
+
+    from vezina.games import intermission
+
+    start2 = next(p for p in pbp.plays if p.type == "period-start" and p.period == 2)
+    await intermission.start(env.db, 1, 1, START + timedelta(minutes=15))
+    feed = dataclasses.replace(
+        pbp, plays=tuple(p for p in pbp.plays if p.sort_order <= start2.sort_order)
+    )
+    await env.cog.handle(await resume_from(env.db, start2.sort_order - 1), feed)
+    embed = env.send.await_args.kwargs["embed"]
+    assert embed.title == "🏒 Start of 2nd" and embed.image.url is None
+    assert env.send.await_args.kwargs["file"] is None
+    assert await intermission.active(env.db) == []

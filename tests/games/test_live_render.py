@@ -130,3 +130,14 @@ def test_generic_penalty_render():
 
     pp = PowerPlay(1, "NYR", "CAR", "Minor", 2, "William Carrier", 2, "REG", "10:36")
     assert event_embed(pp).description == "William Carrier (CAR): 2 min minor (details to come)"
+
+
+def test_period_start_embed():
+    from vezina.games.events import PeriodStart
+    from vezina.games.live_render import event_embed
+
+    embed = event_embed(PeriodStart(1, 2, "REG", SCORE))
+    assert embed.title == "🏒 Start of 2nd" and embed.description == str(SCORE)
+    assert embed.image.url is None
+    assert event_embed(PeriodStart(1, 4, "OT", SCORE)).title == "🏒 Start of OT"
+    assert event_embed(PeriodStart(1, 5, "SO", SCORE)).title == "🎯 Shootout!"

@@ -3,7 +3,7 @@
 Everything here is pure except `latest_gif`, which reads the `team_gifs` table.
 
 Rules (kept deliberately simple):
-- Only goals, power-play-producing penalties, period ends and the game end are
+- Only goals, power-play-producing penalties, period starts and ends and the game end are
   events; every other play type is ignored. Shootout attempts are ignored.
 - A penalty produces a power play when its typeCode is in `POWERPLAY_TYPES`
   and its duration is > 0. Penalties called at the same period/time are
@@ -34,9 +34,10 @@ from vezina.nhl.models import Play, PlayByPlay
 # Canonical event keys.
 GOAL = "goal"
 POWERPLAY = "powerplay"
+PERIOD_START = "period_start"
 PERIOD_END = "period_end"
 WIN = "win"
-EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, PERIOD_END, WIN)
+EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, PERIOD_START, PERIOD_END, WIN)
 # Events posted with a GIF; these are the keys team_gifs.event may hold.
 GIF_EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, WIN)
 
@@ -127,6 +128,19 @@ class PowerPlay:
 
 
 @dataclass(frozen=True)
+class PeriodStart:
+    sort_order: int
+    period: int
+    period_type: str
+    score: Score
+    key = PERIOD_START
+
+    @property
+    def team(self) -> str | None:
+        return self.score.leader
+
+
+@dataclass(frozen=True)
 class PeriodEnd:
     sort_order: int
     period: int
@@ -160,7 +174,7 @@ class CatchingUp:
     score: Score
 
 
-GameEvent = Goal | PowerPlay | PeriodEnd | GameEnd
+GameEvent = Goal | PowerPlay | PeriodStart | PeriodEnd | GameEnd
 
 
 @dataclass(frozen=True)
@@ -281,6 +295,10 @@ def classify(play: Play, pbp: PlayByPlay) -> GameEvent | None:
             return _goal(play, pbp)
         case "penalty":
             return _powerplay(play, pbp)
+        case "period-start":
+            return PeriodStart(
+                play.sort_order, play.period, play.period_type, score_at(pbp, play.sort_order)
+            )
         case "period-end" if play.period_type != "SO":
             return PeriodEnd(
                 play.sort_order, play.period, play.period_type, score_at(pbp, play.sort_order)
