@@ -23,7 +23,8 @@ def test_clock_text_is_period_only(pbp):
     assert topic.clock_text(at(pbp, "12:34")) == "🏒 2nd period"
     ot = dataclasses.replace(pbp, state="LIVE", clock=GameClock(4, "OT", "04:10", True, False))
     assert topic.clock_text(ot) == "🏒 OT"
-    assert topic.clock_text(at(pbp, "00:00")) == "⏱️ End of 2nd"
+    # straight to what the countdown shows next: one topic edit instead of two
+    assert topic.clock_text(at(pbp, "00:00")) == "⏱️ 2nd intermission"
     assert topic.clock_text(at(pbp, "05:00", in_intermission=True)) == "⏱️ Intermission"
     assert topic.clock_text(at(pbp, "05:00", state="OFF")) == "🏁 Final"
 

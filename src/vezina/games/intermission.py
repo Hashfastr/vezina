@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from vezina.db import Database
 from vezina.games.events import GameEvent, PeriodEnd
 from vezina.games.live_render import period_label
+from vezina.nhl.models import PlayByPlay
 
 LENGTH = timedelta(minutes=15)
 PERIODS = (1, 2)
@@ -31,6 +32,20 @@ def status_text(period: int, ends: datetime, now: datetime) -> str | None:
         return None
     minutes = math.ceil(left / 60)
     return f"⏱️ {period_label(period, 'REG')} intermission · {minutes} min left"
+
+
+def ends_from_clock(pbp: PlayByPlay, now: datetime) -> datetime | None:
+    """When the intermission ends per the NHL clock (it counts the intermission
+    down while `in_intermission`), or None when not in a countdown intermission."""
+    clock = pbp.clock
+    if clock is None or not clock.in_intermission or clock.period_type != "REG":
+        return None
+    if clock.period not in PERIODS:
+        return None
+    mins, _, secs = clock.time_remaining.partition(":")
+    if not (mins.isdigit() and secs.isdigit()):
+        return None
+    return now + timedelta(minutes=int(mins), seconds=int(secs))
 
 
 @dataclass(frozen=True)

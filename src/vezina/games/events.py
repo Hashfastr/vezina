@@ -86,7 +86,6 @@ class Goal:
     period_type: str
     time: str
     strength: str  # PP, SH or EV
-    event_id: int | None = None
     key = GOAL
 
     @property
@@ -252,7 +251,6 @@ def _goal(play: Play, pbp: PlayByPlay) -> Goal | None:
         period_type=play.period_type,
         time=play.time_in_period,
         strength=strength(play, pbp),
-        event_id=play.event_id,
     )
 
 

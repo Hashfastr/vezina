@@ -169,7 +169,7 @@ def test_tracked_fingerprints_and_signatures(pbp):
     assert tracked(pbp, goals[0].sort_order)[-1] == goals[0]
     g = goals[0]
     assert g.fingerprint == f"goal:{g.period}:{g.score.away_goals}-{g.score.home_goals}"
-    assert g.fingerprint == replace(g, time="00:01", sort_order=1, event_id=9).fingerprint
+    assert g.fingerprint == replace(g, time="00:01", sort_order=1).fingerprint
     assert g.signature != replace(g, assists=()).signature
     assert g.signature != replace(g, time="00:01").signature
     pp = pps[0]

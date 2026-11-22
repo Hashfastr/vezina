@@ -636,3 +636,21 @@ async def test_period_command_has_a_per_channel_cooldown(db, pbp):
     await cog.period.callback(cog, again)
     assert "try again" in again.response.send_message.await_args.args[0]
     assert nhl.play_by_play.await_count == 1
+
+
+async def test_running_countdown_follows_the_nhl_clock(env, pbp):
+    import dataclasses
+    from datetime import timedelta
+
+    import discord
+
+    from vezina.games import intermission
+    from vezina.nhl.models import GameClock
+
+    await intermission.start(env.db, 1, 1, START)  # fixed 15 min from the post, now stale
+    clock = GameClock(1, "REG", "12:00", False, True)
+    feed = dataclasses.replace(pbp, state="LIVE", clock=clock)
+    await env.cog.sync_intermission(await store.get(env.db, 1), feed)
+    (countdown,) = await intermission.active(env.db)
+    expected = discord.utils.utcnow() + timedelta(minutes=12)
+    assert abs(countdown.ends - expected) < timedelta(seconds=5)

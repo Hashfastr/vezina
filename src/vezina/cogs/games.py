@@ -240,7 +240,8 @@ class Games(commands.Cog):
         return pregame_embed(row.away, row.home, row.start_utc, standings, landing)
 
     async def archive_game(self, row: GameRow) -> None:
-        """Remove the webhook, archive the text channel and delete the voice channel."""
+        """Remove the webhook and archive both channels (services.archive keeps the text
+        channel in Archive and deletes the voice channel, which has no history)."""
         if row.webhook_url:
             await delete_webhook(self.bot, row.webhook_url, reason=REASON)
         guild = self.guild()

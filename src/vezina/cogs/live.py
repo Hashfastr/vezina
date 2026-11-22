@@ -124,6 +124,7 @@ async def siren_step(bot: Any, guild: Any) -> str | None:
 
 TOPIC_EDIT_TIMEOUT = 10.0  # seconds
 PERIOD_COOLDOWN = 10.0  # seconds between /period uses per channel
+SYNC_SLACK = timedelta(minutes=1)  # countdown drift tolerated before re-syncing
 
 
 def topic_key(game_id: int) -> str:
@@ -211,8 +212,7 @@ class Live(commands.Cog):
         for game_id, clock in list(self.clock_texts.items()):
             row = await store.get(self.bot.db, game_id)
             if row is None or row.state == State.ARCHIVED or row.text_channel_id is None:
-                self.clock_texts.pop(game_id, None)
-                self.topics.pop(game_id, None)
+                self.forget(game_id)
                 await self.bot.db.kv_delete(topic_key(game_id))
                 continue
             countdown = countdowns.get(game_id)
@@ -241,6 +241,13 @@ class Live(commands.Cog):
                 continue
             self.topics[game_id] = (text, now)
             await save_topic(self.bot.db, game_id, text, now)
+
+    def forget(self, game_id: int) -> None:
+        """Drop the in-memory state of a game that is over (archived or gone)."""
+        self.clock_texts.pop(game_id, None)
+        self.topics.pop(game_id, None)
+        self.vc_statuses.pop(game_id, None)
+        self.missing_goals = {k: v for k, v in self.missing_goals.items() if k[0] != game_id}
 
     async def tick_one(self, countdown: intermission.Countdown, now: datetime) -> None:
         """show_intermission, logging failures (the next minute retries)."""
@@ -333,8 +340,21 @@ class Live(commands.Cog):
         if todo.through > row.last_sort_order:
             await self.post(row, todo)
         await self.refresh_posts(row, pbp)
+        await self.sync_intermission(row, pbp)
         await self.update_clock_status(row, pbp)
         self.clock_texts[row.game_id] = topic.clock_text(pbp)  # applied by tick_topics
+
+    async def sync_intermission(self, row: GameRow, pbp: PlayByPlay) -> None:
+        """Move a running countdown's end to the NHL's intermission clock: the
+        countdown starts at a fixed LENGTH when the period end is posted, which
+        runs late after a slow poll or a restart, and real intermissions vary."""
+        now = discord.utils.utcnow()
+        ends = intermission.ends_from_clock(pbp, now)
+        if ends is None:
+            return
+        for countdown in await intermission.active(self.bot.db):
+            if countdown.game_id == row.game_id and abs(countdown.ends - ends) > SYNC_SLACK:
+                await intermission.start(self.bot.db, row.game_id, countdown.period, ends)
 
     async def update_clock_status(
         self, row: GameRow, pbp: PlayByPlay, now: datetime | None = None
@@ -441,7 +461,8 @@ class Live(commands.Cog):
             log.exception("editing %s of game %s failed", fingerprint, row.game_id)
 
     async def edit_post(self, row: GameRow, event: Tracked, post: LivePost) -> None:
-        """Edit the event's message if it changed. A deleted message is forgotten."""
+        """Edit the event's message if it changed. If the message was deleted the edit is
+        skipped (see replace) and the new signature recorded, so it isn't retried."""
         if post.signature == event.signature:
             return
         image, file = media(post.gif_url)

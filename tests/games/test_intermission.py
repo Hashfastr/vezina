@@ -34,3 +34,24 @@ async def test_start_active_clear(db):
     assert await intermission.active(db) == [intermission.Countdown(1, 77, 2, T)]
     await intermission.clear(db, 1)
     assert await intermission.active(db) == []
+
+
+def test_countdown_end_follows_the_nhl_intermission_clock(nhl_fixture):
+    import dataclasses
+    from datetime import UTC, datetime
+
+    from vezina.nhl.models import GameClock, PlayByPlay
+
+    pbp = PlayByPlay.from_api(nhl_fixture("pbp_final"))
+    now = datetime(2026, 11, 22, tzinfo=UTC)
+
+    def clock(period, remaining, in_intermission=True, kind="REG"):
+        c = GameClock(period, kind, remaining, False, in_intermission)
+        return dataclasses.replace(pbp, clock=c)
+
+    assert intermission.ends_from_clock(clock(1, "17:30"), now) == now + timedelta(
+        minutes=17, seconds=30
+    )
+    assert intermission.ends_from_clock(clock(1, "17:30", in_intermission=False), now) is None
+    assert intermission.ends_from_clock(clock(3, "10:00"), now) is None  # no countdown after 3rd
+    assert intermission.ends_from_clock(clock(1, "--"), now) is None

@@ -24,6 +24,9 @@ def clock_text(pbp: PlayByPlay) -> str | None:
     """vc_status.clock_status without the time left, or None before puck drop."""
     text = vc_status.clock_status(pbp)
     clock = pbp.clock
+    if clock is not None and text and text.startswith("⏱️ End of") and clock.period_type == "REG":
+        # what the intermission countdown will show next: one topic edit, not two
+        return f"⏱️ {period_label(clock.period, 'REG')} intermission"
     if text is None or clock is None or " min left" not in text:
         return text
     label = period_label(clock.period, clock.period_type)

@@ -17,6 +17,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
+from vezina.cogs.team_actions import main_guild
 from vezina.games.standings import render_standings
 from vezina.services.emojis import team_emoji
 from vezina.services.loops import survive
@@ -86,7 +87,8 @@ class Standings(commands.Cog):
     @tasks.loop(minutes=10)
     @survive
     async def refresh_loop(self) -> None:
-        for guild in self.bot.guilds:
+        guild = main_guild(self.bot)
+        if guild is not None:
             try:
                 await refresh_standings(self.bot, guild)
             except (httpx.HTTPError, discord.HTTPException) as exc:

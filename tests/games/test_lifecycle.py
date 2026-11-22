@@ -24,7 +24,7 @@ def at(minutes: float) -> datetime:
         ("scheduled", "LIVE", None, at(40), OpenChannels()),
         ("scheduled", "CRIT", None, at(170), OpenChannels()),
         # already final: open only if it finished recently
-        ("scheduled", "OFF", at(150), at(170), OpenChannels()),
+        ("scheduled", "OFF", at(150), at(170), Archive()),  # missed: no channels
         ("scheduled", "FINAL", at(150), at(180), Archive()),
         ("scheduled", "OFF", None, at(170), Archive()),
         # open -> live / final

@@ -86,10 +86,11 @@ async def test_refresh_without_channel(make_bot):
 
 async def test_loop_survives_httpx_error(make_bot):
     bot, guild = make_bot([fake_channel()])
-    bot.guilds = [guild, guild]
+    bot.guilds = [guild]
     cog = cog_mod.Standings(bot)
     failing = AsyncMock(side_effect=[httpx.HTTPError("down"), True])
     with patch.object(cog_mod, "refresh_standings", failing):
+        await cog.refresh_loop.coro(cog)  # logged, loop keeps running
         await cog.refresh_loop.coro(cog)
     assert failing.await_count == 2
 
