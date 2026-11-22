@@ -29,6 +29,7 @@ async def send_webhook(
     username: str = DEFAULT_USERNAME,
     avatar_url: str | None = None,
     file: discord.File | None = None,
+    allowed_mentions: discord.AllowedMentions | None = None,
     wait: bool = False,
 ) -> discord.WebhookMessage | None:
     """Post a message through the webhook at `url`; with `wait`, return the message."""
@@ -41,6 +42,8 @@ async def send_webhook(
         kwargs["avatar_url"] = avatar_url
     if file is not None:
         kwargs["file"] = file
+    if allowed_mentions is not None:
+        kwargs["allowed_mentions"] = allowed_mentions
     if wait:
         kwargs["wait"] = True
     return await _webhook(session_or_client, url).send(**kwargs)

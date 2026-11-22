@@ -1,0 +1,196 @@
+"""/skrum: bump up to five members out of a channel and into #skrum.
+
+For each member, their messages in the current channel from the last
+`skrum.logic.WINDOW` are reposted in #skrum through a webhook that uses the
+member's display name and avatar (mentions disabled). The members are then
+muted in the source channel (member overwrite, as in team mutes) for `minutes`
+and pinged in #skrum. Originals are left in place. Mutes are stored in
+channel_mutes, lifted by a 1-minute loop, and re-applied by a /setup step.
+Server moderators only; logged to #mod-reports without pings.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from vezina import names
+from vezina.cogs.team_actions import NO_PINGS, log_action, main_guild
+from vezina.cogs.teammods import is_server_mod
+from vezina.services.webhooks import DEFAULT_USERNAME, send_webhook
+from vezina.skrum import logic, store
+from vezina.teammods.mutes import merge_overwrite, mute_flags, strip_overwrite
+
+log = logging.getLogger(__name__)
+REASON = "Vezina /skrum"
+
+
+def skrum_channel(guild: Any) -> Any:
+    return discord.utils.get(guild.text_channels, name=names.SKRUM)
+
+
+async def set_channel_muted(channel: Any, member: Any, muted: bool) -> None:
+    """Add (True) or remove (False) the mute denies for `member` in one channel."""
+    flags = mute_flags(voice=isinstance(channel, discord.VoiceChannel))
+    current = channel.overwrites_for(member)
+    overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
+    await channel.set_permissions(member, overwrite=overwrite, reason=REASON)
+
+
+async def skrum_webhook(bot: Any, channel: Any) -> str:
+    """The stored #skrum webhook URL, creating the webhook if needed."""
+    url = await bot.db.kv_get(store.WEBHOOK_KEY)
+    if not url:
+        webhook = await channel.create_webhook(name=DEFAULT_USERNAME, reason=REASON)
+        url = webhook.url
+        await bot.db.kv_set(store.WEBHOOK_KEY, url)
+    return url
+
+
+async def lift(bot: Any, guild: Any, channel_id: int, user_id: int) -> None:
+    channel, member = guild.get_channel(channel_id), guild.get_member(user_id)
+    if channel is not None and member is not None:
+        await set_channel_muted(channel, member, muted=False)
+    await store.remove_mute(bot.db, channel_id, user_id)
+
+
+async def restore_mutes_step(bot: Any, guild: Any) -> str | None:
+    """/setup step: re-apply active channel mutes a layout sync may have reset."""
+    now, restored = datetime.now(UTC), 0
+    for channel_id, user_id, at in await store.all_mutes(bot.db):
+        channel, member = guild.get_channel(channel_id), guild.get_member(user_id)
+        if channel is None or member is None or datetime.fromisoformat(at) <= now:
+            continue
+        await set_channel_muted(channel, member, muted=True)
+        restored += 1
+    return f"Skrum mutes restored: {restored}" if restored else None
+
+
+class Skrum(commands.Cog):
+    setup_steps = ((55, restore_mutes_step),)
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    async def cog_load(self) -> None:
+        self.expire_mutes.start()
+
+    async def cog_unload(self) -> None:
+        self.expire_mutes.cancel()
+
+    async def reply(self, interaction: discord.Interaction, text: str) -> None:
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @app_commands.command(name="skrum", description="Move members' last 5 minutes to #skrum")
+    @app_commands.guild_only()
+    @app_commands.describe(
+        member1="Member to bump",
+        member2="Another member",
+        member3="Another member",
+        member4="Another member",
+        member5="Another member",
+        minutes=f"How long they stay muted here (default {logic.DEFAULT_MUTE_MINUTES})",
+    )
+    async def skrum(
+        self,
+        interaction: discord.Interaction,
+        member1: discord.Member,
+        member2: discord.Member | None = None,
+        member3: discord.Member | None = None,
+        member4: discord.Member | None = None,
+        member5: discord.Member | None = None,
+        minutes: app_commands.Range[int, 1, logic.MAX_MUTE_MINUTES] = logic.DEFAULT_MUTE_MINUTES,
+    ) -> None:
+        user, config, source = interaction.user, self.bot.config, interaction.channel
+        if not is_server_mod(user, config):
+            return await self.reply(interaction, "Only server moderators can use /skrum.")
+        target = skrum_channel(interaction.guild)
+        if target is None:
+            return await self.reply(interaction, "#skrum doesn't exist; run /setup.")
+        if isinstance(source, discord.Thread) or not hasattr(source, "set_permissions"):
+            return await self.reply(interaction, "Use /skrum in a channel, not a thread.")
+        if source.id == target.id:
+            return await self.reply(interaction, "They're already in #skrum.")
+        members = list(
+            {m.id: m for m in (member1, member2, member3, member4, member5) if m}.values()
+        )
+        for m in members:
+            problem = logic.target_problem(
+                is_self=m.id == user.id, is_bot=m.bot, is_moderator=is_server_mod(m, config)
+            )
+            if problem:
+                return await self.reply(interaction, f"{m.mention}: {problem}")
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        since = discord.utils.utcnow() - logic.WINDOW
+        raw = [
+            (msg.author.id, msg.created_at, msg.content, [a.url for a in msg.attachments])
+            async for msg in source.history(limit=500, after=since)
+        ]
+        moved = logic.pick_messages(raw, (m.id for m in members), since)
+        by_id = {m.id: m for m in members}
+        url = await skrum_webhook(self.bot, target)
+        try:
+            await self.repost(url, moved, by_id)
+        except discord.NotFound:  # webhook deleted: make a new one and retry once
+            await self.bot.db.kv_set(store.WEBHOOK_KEY, "")
+            await self.repost(await skrum_webhook(self.bot, target), moved, by_id)
+
+        expires = datetime.now(UTC) + timedelta(minutes=minutes)
+        for m in members:
+            await set_channel_muted(source, m, muted=True)
+            await store.set_mute(self.bot.db, source.id, m.id, expires)
+
+        mentions = [m.mention for m in members]
+        await target.send(
+            logic.skrum_notice(mentions, source.mention, len(moved)),
+            allowed_mentions=discord.AllowedMentions(users=members, everyone=False, roles=False),
+        )
+        await source.send(
+            logic.source_notice(mentions, target.mention, minutes), allowed_mentions=NO_PINGS
+        )
+        await log_action(
+            interaction.guild,
+            f"{user.mention} bumped {' '.join(mentions)} from {source.mention} to "
+            f"{target.mention} ({len(moved)} messages, muted {minutes} min).",
+        )
+        await interaction.followup.send(
+            f"Moved {len(moved)} messages; muted {len(members)} member(s) here for {minutes} min.",
+            ephemeral=True,
+        )
+
+    async def repost(self, url: str, moved: list[logic.Moved], members: dict[int, Any]) -> None:
+        for item in moved:
+            member = members[item.author_id]
+            await send_webhook(
+                self.bot,
+                url,
+                content=item.content,
+                username=logic.webhook_name(member.display_name),
+                avatar_url=member.display_avatar.url,
+                allowed_mentions=NO_PINGS,
+            )
+
+    @tasks.loop(minutes=1)
+    async def expire_mutes(self) -> None:
+        guild = main_guild(self.bot)
+        if guild is None:
+            return
+        for channel_id, user_id in logic.due(await store.all_mutes(self.bot.db), datetime.now(UTC)):
+            try:
+                await lift(self.bot, guild, channel_id, user_id)
+            except discord.HTTPException:
+                log.exception("lifting skrum mute %s/%s failed; will retry", channel_id, user_id)
+
+    @expire_mutes.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Skrum(bot))

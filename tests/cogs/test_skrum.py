@@ -1,0 +1,194 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import discord
+import pytest
+
+from vezina.cogs import skrum as cog_mod
+from vezina.config import Config
+from vezina.skrum import store
+
+NONE = discord.AllowedMentions.none().to_dict()
+
+
+def member(uid, *roles, bot=False):
+    return SimpleNamespace(
+        id=uid,
+        bot=bot,
+        roles=[SimpleNamespace(name=r) for r in roles],
+        mention=f"<@{uid}>",
+        display_name=f"user{uid}",
+        display_avatar=SimpleNamespace(url=f"https://avatar/{uid}"),
+        guild_permissions=SimpleNamespace(manage_guild=False),
+    )
+
+
+class FakeChannel:
+    def __init__(self, cid, name, history=()):
+        self.id, self.name, self.mention = cid, name, f"#{name}"
+        self.overwrites, self.sent, self._history = {}, [], list(history)
+        self.create_webhook = AsyncMock(return_value=SimpleNamespace(url=f"https://hook/{cid}"))
+
+    def overwrites_for(self, obj):
+        return self.overwrites.get(obj.id, discord.PermissionOverwrite())
+
+    async def set_permissions(self, obj, overwrite, reason):
+        if overwrite is None:
+            self.overwrites.pop(obj.id, None)
+        else:
+            self.overwrites[obj.id] = overwrite
+
+    async def send(self, content, allowed_mentions=None):
+        self.sent.append((content, allowed_mentions))
+
+    async def history(self, limit, after):
+        for m in self._history:
+            if m.created_at >= after:
+                yield m
+
+
+def msg(author, content, ago_s, attachments=()):
+    created = discord.utils.utcnow() - timedelta(seconds=ago_s)
+    return SimpleNamespace(
+        author=author,
+        content=content,
+        created_at=created,
+        attachments=[SimpleNamespace(url=u) for u in attachments],
+    )
+
+
+@pytest.fixture
+async def env(db, monkeypatch):
+    mod, a, b, c = member(1, "Moderator"), member(2), member(3), member(4)
+    history = [
+        msg(a, "you're wrong", 200),
+        msg(c, "bystander", 150),
+        msg(b, "no YOU", 100, ["https://cdn/x.png"]),
+        msg(a, "old take", 600),  # outside the 5-minute window
+    ]
+    general = FakeChannel(10, "general", history)
+    skrum = FakeChannel(20, "skrum")
+    reports = FakeChannel(30, "mod-reports")
+    guild = SimpleNamespace(
+        text_channels=[general, skrum, reports],
+        get_channel={10: general, 20: skrum}.get,
+        get_member={1: mod, 2: a, 3: b, 4: c}.get,
+    )
+    bot = SimpleNamespace(db=db, config=Config(), guilds=[guild], get_guild=lambda _: guild)
+    send = AsyncMock()
+    monkeypatch.setattr(cog_mod, "send_webhook", send)
+    return SimpleNamespace(
+        cog=cog_mod.Skrum(bot),
+        bot=bot,
+        guild=guild,
+        general=general,
+        skrum=skrum,
+        reports=reports,
+        send=send,
+        mod=mod,
+        a=a,
+        b=b,
+        c=c,
+        db=db,
+    )
+
+
+def interaction(env, user=None, channel=None):
+    inter = SimpleNamespace(user=user or env.mod, guild=env.guild, channel=channel or env.general)
+    inter.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+    inter.followup = SimpleNamespace(send=AsyncMock())
+    return inter
+
+
+async def run(env, inter, *members, minutes=15):
+    padded = [*members, None, None, None, None][:5]
+    await env.cog.skrum.callback(env.cog, inter, *padded, minutes=minutes)
+
+
+async def test_bump_moves_mutes_and_pings(env):
+    inter = interaction(env)
+    await run(env, inter, env.a, env.b, env.a)  # duplicate ignored
+
+    calls = env.send.await_args_list
+    assert [c.kwargs["content"] for c in calls] == ["you're wrong", "no YOU\nhttps://cdn/x.png"]
+    assert calls[0].args[1] == "https://hook/20"
+    assert calls[0].kwargs["username"] == "user2"
+    assert calls[1].kwargs["avatar_url"] == "https://avatar/3"
+    assert all(c.kwargs["allowed_mentions"].to_dict() == NONE for c in calls)
+    assert await env.db.kv_get(store.WEBHOOK_KEY) == "https://hook/20"
+
+    for m in (env.a, env.b):
+        assert env.general.overwrites[m.id].send_messages is False
+    assert env.c.id not in env.general.overwrites
+    mutes = await store.all_mutes(env.db)
+    assert sorted((c, u) for c, u, _ in mutes) == [(10, 2), (10, 3)]
+
+    ((ping, allowed),) = env.skrum.sent
+    assert ping.startswith("🥊 <@2> <@3>: take it here.") and "2 messages" in ping
+    assert {u.id for u in allowed.users} == {2, 3} and allowed.everyone is False
+    ((note, quiet),) = env.general.sent
+    assert "moved to #skrum" in note and quiet.to_dict() == NONE
+    assert "bumped <@2> <@3>" in env.reports.sent[0][0]
+    assert "Moved 2 messages" in inter.followup.send.await_args.args[0]
+
+
+async def test_reuses_webhook_and_recreates_when_gone(env):
+    await env.db.kv_set(store.WEBHOOK_KEY, "https://hook/old")
+    gone = discord.NotFound(SimpleNamespace(status=404, reason="x"), "gone")
+    env.send.side_effect = [gone, None]
+    await run(env, interaction(env), env.a)
+    urls = [c.args[1] for c in env.send.await_args_list]
+    assert urls == ["https://hook/old", "https://hook/20"]
+    assert await env.db.kv_get(store.WEBHOOK_KEY) == "https://hook/20"
+
+
+@pytest.mark.parametrize(
+    ("who", "where", "target", "expected"),
+    [
+        ("a", "general", "b", "Only server moderators"),
+        ("mod", "skrum", "a", "already in #skrum"),
+        ("mod", "general", "mod", "yourself"),
+        ("mod", "general", "bot", "Bots"),
+    ],
+)
+async def test_refusals(env, who, where, target, expected):
+    env.bot_member = member(9, bot=True)
+    users = {"a": env.a, "mod": env.mod, "b": env.b, "bot": env.bot_member}
+    inter = interaction(env, users[who], getattr(env, where))
+    await run(env, inter, users[target])
+    assert expected in inter.response.send_message.await_args.args[0]
+    env.send.assert_not_awaited()
+    assert env.general.overwrites == {}
+
+
+async def test_refuses_without_skrum_channel_and_in_threads(env):
+    env.guild.text_channels = [env.general]
+    inter = interaction(env)
+    await run(env, inter, env.a)
+    assert "doesn't exist" in inter.response.send_message.await_args.args[0]
+
+    env.guild.text_channels = [env.general, env.skrum]
+    thread = SimpleNamespace(id=99)  # no set_permissions: not a real channel
+    inter = interaction(env, channel=thread)
+    await run(env, inter, env.a)
+    assert "not a thread" in inter.response.send_message.await_args.args[0]
+
+
+async def test_expiry_lifts_and_setup_restores(env):
+    past = datetime.now(UTC) - timedelta(minutes=1)
+    future = datetime.now(UTC) + timedelta(minutes=10)
+    await cog_mod.set_channel_muted(env.general, env.a, muted=True)
+    await store.set_mute(env.db, 10, 2, past)
+    await store.set_mute(env.db, 10, 3, future)
+
+    await env.cog.expire_mutes.coro(env.cog)
+    assert env.a.id not in env.general.overwrites
+    assert [(c, u) for c, u, _ in await store.all_mutes(env.db)] == [(10, 3)]
+
+    assert await cog_mod.restore_mutes_step(env.bot, env.guild) == "Skrum mutes restored: 1"
+    assert env.general.overwrites[env.b.id].send_messages is False
+
+
+def test_setup_step_declared():
+    assert cog_mod.Skrum.setup_steps == ((55, cog_mod.restore_mutes_step),)

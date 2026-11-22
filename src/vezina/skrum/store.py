@@ -1,0 +1,29 @@
+"""Persistence for /skrum: single-channel mutes and the #skrum webhook URL."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+from vezina.db import Database
+
+WEBHOOK_KEY = "skrum_webhook_url"
+
+
+async def set_mute(db: Database, channel_id: int, user_id: int, expires_at: datetime) -> None:
+    """Insert or extend a channel mute."""
+    await db.execute(
+        "INSERT INTO channel_mutes (channel_id, user_id, expires_at) VALUES (?, ?, ?) "
+        "ON CONFLICT (channel_id, user_id) DO UPDATE SET expires_at = excluded.expires_at",
+        (channel_id, user_id, expires_at.isoformat()),
+    )
+
+
+async def all_mutes(db: Database) -> list[tuple[int, int, str]]:
+    rows = await db.fetchall("SELECT channel_id, user_id, expires_at FROM channel_mutes")
+    return [(r["channel_id"], r["user_id"], r["expires_at"]) for r in rows]
+
+
+async def remove_mute(db: Database, channel_id: int, user_id: int) -> None:
+    await db.execute(
+        "DELETE FROM channel_mutes WHERE channel_id = ? AND user_id = ?", (channel_id, user_id)
+    )

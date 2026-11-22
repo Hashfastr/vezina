@@ -29,6 +29,7 @@ STANDINGS = "standings"
 NEWS_FEED = "news-feed"
 MOD_REPORTS = "mod-reports"
 MOD_APPROVALS = "mod-approvals"
+SKRUM = "skrum"
 
 TEAM_CHANNEL_SUFFIXES = ("general", "memes", "feed")
 

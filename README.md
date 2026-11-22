@@ -15,6 +15,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Standings | One message in `#standings`, an embed per division, refreshed every 10 min. | `/standings refresh` |
 | Games | `away-at-home` text + voice channels 30 min before puck drop, pre-game stats via webhook, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (goals default to the bundled `src/vezina/games/data/goal.gif`), archived 30 min after the final. | `/game open` (debug) |
 | Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, executables, phishing, spam. Quiet reports for milder issues. Report buttons: unmute / keep / ban. | — |
+| Skrum | Moves up to 5 members' last 5 min of messages from a channel into `#skrum` (webhook as each member, no pings), mutes them in the source channel for N min, pings them in `#skrum`. Server mods. | `/skrum` |
 | Team mods | Fans nominate; 48 h poll counts only that team's fans. Team mods can mute/purge in their category and propose GIFs, which server mods approve with ✅/❌ in `#mod-approvals`. | `/teammod`, `/team`, `/teamgif` |
 | Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`. | `/feed add/remove/list` |
 
@@ -73,6 +74,7 @@ recorded NHL API responses in `tests/fixtures/nhl/`. Work is tracked with `bd`
 - [ ] Post a known phishing domain from the alt: timed out, message deleted, `@Moderator` ping in `#mod-reports`; "Unmute" works.
 - [ ] Post a mild report-list word: report without ping.
 - [ ] `/game open <id>` for today's game: text + voice channel, pre-game webhook post; live events appear during the game; archived 30 min after final.
+- [ ] `/skrum member1:@alt` in `#general`: alt's recent messages appear in `#skrum` under its name/avatar, alt is pinged there and can't post in `#general` until the mute ends.
 - [ ] `/teammod nominate`, poll closes after `teammods.poll_hours`; new team mod can `/team mute` in that category only.
 - [ ] `/teamgif set goal <url>` → ✅ in `#mod-approvals` → next goal uses that GIF.
 - [ ] `/feed add` a team feed; new entries appear in that team's `-feed` channel.

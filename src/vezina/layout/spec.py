@@ -196,7 +196,7 @@ def build_spec(config: Config) -> ServerSpec:
             (
                 *_text("general", "serious", "memes"),
                 ChannelSpec("freaky-memes", access=Access(deny=(r.minor,))),
-                ChannelSpec("skrum"),
+                ChannelSpec(names.SKRUM),
             ),
         ),
         CategorySpec(names.COMMUNITY, _text("food", "other-sports", "gaming", "hobbies")),
