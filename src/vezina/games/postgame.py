@@ -38,7 +38,7 @@ def goalie_line(g: GoalieLine) -> str:
 def postgame_embed(
     away: str, home: str, stars: list[Star], goalies: list[GoalieLine]
 ) -> discord.Embed:
-    embed = discord.Embed(title=f"📋 Game summary: {away} at {home}")
+    embed = discord.Embed(title=f"Game summary: {away} at {home}")
     embed.add_field(
         name="Three stars",
         value="\n".join(star_line(s) for s in stars) or "Not announced yet.",

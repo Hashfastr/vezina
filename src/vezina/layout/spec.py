@@ -219,7 +219,9 @@ def build_spec(config: Config) -> ServerSpec:
             (ChannelSpec(names.NEWS_FEED),),
             Access(view=(r.news,), read_only=True),
         ),
-        CategorySpec(names.STAFF, _text(names.MOD_REPORTS, names.MOD_APPROVALS), mods_only),
+        CategorySpec(
+            names.STAFF, _text(names.MOD_REPORTS, names.MOD_APPROVALS, names.GAME_SIM), mods_only
+        ),
         CategorySpec(names.ARCHIVE, (), mods_only),
         *(_team_category(t) for t in TEAMS),
     )

@@ -40,7 +40,7 @@ def test_postgame_embed_from_fixtures(nhl_fixture):
     stars = parse_three_stars(nhl_fixture("landing_final"))
     goalies = parse_goalies(nhl_fixture("boxscore_final"))
     embed = postgame_embed("EDM", "CAR", stars, goalies)
-    assert embed.title == "📋 Game summary: EDM at CAR"
+    assert embed.title == "Game summary: EDM at CAR"
     assert embed.fields[0].value.count("\n") == 2
     assert "Kochetkov" in embed.fields[1].value
 

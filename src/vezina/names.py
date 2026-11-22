@@ -30,6 +30,7 @@ NEWS_FEED = "news-feed"
 MOD_REPORTS = "mod-reports"
 MOD_APPROVALS = "mod-approvals"
 SKRUM = "skrum"
+GAME_SIM = "game-sim"
 
 TEAM_CHANNEL_SUFFIXES = ("general", "memes", "feed")
 
