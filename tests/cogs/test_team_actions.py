@@ -1,0 +1,257 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+import pytest
+
+from vezina.cogs import team_actions as cog_mod
+from vezina.cogs.setup import SETUP_STEPS
+from vezina.cogs.teammods import restore_overwrites_step
+from vezina.config import Config
+from vezina.teammods import store
+
+TOR = "Toronto Maple Leafs"
+NO_PINGS = discord.AllowedMentions.none().to_dict()
+
+
+def member(uid, *roles, bot=False):
+    return SimpleNamespace(
+        id=uid,
+        bot=bot,
+        roles=[SimpleNamespace(name=r) for r in roles],
+        mention=f"<@{uid}>",
+        guild_permissions=SimpleNamespace(manage_guild=False),
+    )
+
+
+class FakeTarget:
+    """A category or channel storing member overwrites; channels can send and purge."""
+
+    def __init__(self, name, channels=(), category=None):
+        self.name = name
+        self.mention = f"#{name}"
+        self.channels = list(channels)
+        self.category = category
+        self.overwrites = {}
+        self.sent = []
+        self.purge = AsyncMock(return_value=[object(), object()])
+
+    def overwrites_for(self, obj):
+        return self.overwrites.get(obj.id, discord.PermissionOverwrite())
+
+    async def set_permissions(self, obj, overwrite, reason):
+        if overwrite is None:
+            self.overwrites.pop(obj.id, None)
+        else:
+            self.overwrites[obj.id] = overwrite
+
+    async def send(self, content, allowed_mentions=None):
+        self.sent.append((content, allowed_mentions))
+
+
+@pytest.fixture
+async def env(db):
+    category = FakeTarget(TOR)
+    general = FakeTarget("maple-leafs-general", category=category)
+    feed = FakeTarget("maple-leafs-feed", category=category)
+    category.channels = [general, feed]
+    outside = FakeTarget("hockey-general", category=SimpleNamespace(name="Hockey"))
+    reports = FakeTarget("mod-reports")
+    members = {
+        1: member(1, TOR),  # team mod
+        2: member(2, TOR),  # regular fan
+        3: member(3, "Moderator"),  # server mod
+        4: member(4, TOR, bot=True),
+        6: member(6, TOR),  # another team mod
+    }
+    guild = SimpleNamespace(
+        categories=[category], text_channels=[general, reports], get_member=members.get
+    )
+    await store.add_team_mod(db, 1, "TOR")
+    await store.add_team_mod(db, 6, "TOR")
+    bot = SimpleNamespace(db=db, config=Config(), guilds=[guild], get_guild=lambda _id: guild)
+    return SimpleNamespace(
+        cog=cog_mod.TeamActions(bot),
+        bot=bot,
+        db=db,
+        guild=guild,
+        category=category,
+        general=general,
+        outside=outside,
+        reports=reports,
+        members=members,
+    )
+
+
+def interaction(env, uid, channel=None):
+    return SimpleNamespace(
+        user=env.members[uid],
+        guild=env.guild,
+        channel=channel or env.general,
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+def denied(inter):
+    return inter.response.send_message.await_args.args[0]
+
+
+def done(inter):
+    return inter.followup.send.await_args.args[0]
+
+
+def targets(env):
+    return [env.category, *env.category.channels]
+
+
+async def mute(env, invoker, target, minutes=10, channel=None):
+    inter = interaction(env, invoker, channel)
+    await env.cog.mute.callback(env.cog, inter, env.members[target], minutes, "spam")
+    return inter
+
+
+def test_setup_step_registered_after_team_mod_restore():
+    assert SETUP_STEPS.count(cog_mod.restore_mutes_step) == 1
+    assert SETUP_STEPS.index(restore_overwrites_step) < SETUP_STEPS.index(
+        cog_mod.restore_mutes_step
+    )
+
+
+async def test_mute_merges_overwrites_logs_and_records(env):
+    env.general.overwrites[2] = discord.PermissionOverwrite(view_channel=True)
+    inter = await mute(env, 1, 2)
+    assert "Muted" in done(inter)
+    for target in targets(env):
+        assert target.overwrites[2].send_messages is False
+        assert target.overwrites[2].add_reactions is False
+    assert env.general.overwrites[2].view_channel is True
+    row = await store.get_mute(env.db, "TOR", 2)
+    expires = datetime.fromisoformat(row.expires_at)
+    assert timedelta(minutes=9) < expires - datetime.now(UTC) <= timedelta(minutes=10)
+    notice, mentions = env.general.sent[0]
+    assert "<@2>" in notice and mentions.to_dict() == NO_PINGS
+    log_line, mentions = env.reports.sent[0]
+    assert "<@1> muted <@2>" in log_line and "spam" in log_line
+    assert mentions.to_dict() == NO_PINGS
+
+
+async def test_server_mod_can_mute_team_mod(env):
+    inter = await mute(env, 3, 6)
+    assert "Muted" in done(inter)
+
+
+@pytest.mark.parametrize(
+    ("invoker", "target", "expected"),
+    [
+        (2, 1, "Only this team's moderators"),  # non-mod
+        (1, 6, "Team moderators can't mute each other"),
+        (1, 3, "Server moderators"),
+        (1, 4, "Bots"),
+        (1, 1, "yourself"),
+    ],
+)
+async def test_mute_refused(env, invoker, target, expected):
+    inter = await mute(env, invoker, target)
+    assert expected in denied(inter)
+    assert await store.all_mutes(env.db) == []
+    assert env.general.overwrites == {}
+
+
+async def test_mute_outside_team_category_refused(env):
+    inter = await mute(env, 3, 2, channel=env.outside)
+    assert "team category" in denied(inter)
+    assert await store.all_mutes(env.db) == []
+
+
+async def test_unmute_strips_only_mute_flags(env):
+    env.general.overwrites[2] = discord.PermissionOverwrite(view_channel=True)
+    await mute(env, 1, 2)
+    inter = interaction(env, 1)
+    await env.cog.unmute.callback(env.cog, inter, env.members[2])
+    assert env.general.overwrites[2] == discord.PermissionOverwrite(view_channel=True)
+    assert 2 not in env.category.overwrites
+    assert await store.get_mute(env.db, "TOR", 2) is None
+    assert "Unmuted" in done(inter)
+
+
+async def test_unmute_refused_for_non_mod(env):
+    await mute(env, 1, 2)
+    inter = interaction(env, 2)
+    await env.cog.unmute.callback(env.cog, inter, env.members[2])
+    assert "Only" in denied(inter)
+    assert await store.get_mute(env.db, "TOR", 2) is not None
+
+
+async def test_purge_filters_by_member(env):
+    inter = interaction(env, 1)
+    await env.cog.purge.callback(env.cog, inter, 50, env.members[2])
+    kwargs = env.general.purge.await_args.kwargs
+    assert kwargs["limit"] == 50
+    check = kwargs["check"]
+    assert check(SimpleNamespace(author=SimpleNamespace(id=2)))
+    assert not check(SimpleNamespace(author=SimpleNamespace(id=3)))
+    assert "Deleted 2" in done(inter)
+    assert "purged 2 messages by <@2>" in env.reports.sent[0][0]
+
+
+async def test_purge_refused_outside_team_category_and_for_non_mod(env):
+    outside = interaction(env, 3, env.outside)
+    await env.cog.purge.callback(env.cog, outside, 10, None)
+    assert "team category" in denied(outside)
+    fan = interaction(env, 2)
+    await env.cog.purge.callback(env.cog, fan, 10, None)
+    assert "Only" in denied(fan)
+    env.general.purge.assert_not_awaited()
+
+
+async def test_expire_loop_lifts_due_mutes_only(env):
+    await mute(env, 1, 2)
+    now = datetime.now(UTC)
+    await store.set_mute(env.db, "TOR", 2, now - timedelta(seconds=1))
+    await store.set_mute(env.db, "TOR", 99, now - timedelta(seconds=1))  # member left
+    await store.set_mute(env.db, "EDM", 3, now + timedelta(hours=1))
+    await env.cog.expire_mutes.coro(env.cog)
+    assert [(m.team, m.user_id) for m in await store.all_mutes(env.db)] == [("EDM", 3)]
+    assert all(2 not in t.overwrites for t in targets(env))
+    assert any("expired" in line for line, _ in env.reports.sent)
+
+
+async def test_expire_loop_keeps_row_on_http_error(env):
+    await store.set_mute(env.db, "TOR", 2, datetime.now(UTC) - timedelta(seconds=1))
+    env.category.set_permissions = AsyncMock(
+        side_effect=discord.Forbidden(MagicMock(status=403), "no")
+    )
+    await env.cog.expire_mutes.coro(env.cog)
+    assert await store.get_mute(env.db, "TOR", 2) is not None
+
+
+async def test_expire_loop_without_guild_is_noop(env):
+    await store.set_mute(env.db, "TOR", 2, datetime.now(UTC) - timedelta(seconds=1))
+    env.bot.guilds = []
+    await env.cog.expire_mutes.coro(env.cog)
+    assert await store.get_mute(env.db, "TOR", 2) is not None
+
+
+async def test_expire_tolerates_missing_channel(env):
+    await mute(env, 1, 2)
+    env.general.set_permissions = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), ""))
+    await store.set_mute(env.db, "TOR", 2, datetime.now(UTC) - timedelta(seconds=1))
+    await env.cog.expire_mutes.coro(env.cog)
+    assert await store.get_mute(env.db, "TOR", 2) is None
+    assert 2 not in env.category.overwrites
+
+
+async def test_restore_mutes_step(env):
+    now = datetime.now(UTC)
+    await store.set_mute(env.db, "TOR", 2, now + timedelta(hours=1))
+    await store.set_mute(env.db, "TOR", 6, now - timedelta(hours=1))  # expired
+    await store.set_mute(env.db, "TOR", 99, now + timedelta(hours=1))  # left
+    assert await cog_mod.restore_mutes_step(env.bot, env.guild) == "Team mutes restored: 1"
+    assert env.general.overwrites[2].send_messages is False
+    assert 6 not in env.general.overwrites
+    assert (
+        await cog_mod.restore_mutes_step(env.bot, SimpleNamespace(get_member=lambda _: None))
+        is None
+    )

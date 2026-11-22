@@ -1,0 +1,61 @@
+from datetime import UTC, datetime, timedelta
+
+import discord
+import pytest
+
+from vezina.teammods.mutes import can_act, due_mutes, merge_overwrite, mute_flags, strip_overwrite
+from vezina.teammods.store import TeamMute
+
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def test_mute_flags():
+    assert "send_messages" in mute_flags()
+    assert "speak" not in mute_flags()
+    assert {"speak", "connect"} <= set(mute_flags(voice=True))
+
+
+def test_merge_keeps_other_flags_and_does_not_mutate():
+    existing = discord.PermissionOverwrite(manage_messages=True, send_messages=True)
+    merged = merge_overwrite(existing, mute_flags())
+    assert merged.manage_messages is True
+    assert merged.send_messages is False and merged.add_reactions is False
+    assert existing.send_messages is True
+
+
+def test_merge_from_none():
+    merged = merge_overwrite(None, ("send_messages",))
+    assert merged == discord.PermissionOverwrite(send_messages=False)
+
+
+def test_strip():
+    muted = merge_overwrite(discord.PermissionOverwrite(manage_messages=True), mute_flags())
+    assert strip_overwrite(muted, mute_flags()) == discord.PermissionOverwrite(manage_messages=True)
+    assert strip_overwrite(merge_overwrite(None, mute_flags()), mute_flags()) is None
+    assert strip_overwrite(None, mute_flags()) is None
+
+
+@pytest.mark.parametrize(
+    ("team_mod", "server_mod", "target", "allowed"),
+    [
+        (False, False, {}, False),
+        (True, False, {}, True),
+        (False, True, {}, True),
+        (True, False, {"target_is_self": True}, False),
+        (True, False, {"target_is_bot": True}, False),
+        (False, True, {"target_is_bot": True}, False),
+        (True, False, {"target_is_server_mod": True}, False),
+        (False, True, {"target_is_server_mod": True}, False),
+        (True, False, {"target_is_team_mod": True}, False),
+        (False, True, {"target_is_team_mod": True}, True),
+    ],
+)
+def test_can_act(team_mod, server_mod, target, allowed):
+    assert (can_act(team_mod, server_mod, **target) is None) is allowed
+
+
+def test_due_mutes():
+    early = TeamMute("TOR", 1, (NOW - timedelta(minutes=1)).isoformat())
+    exact = TeamMute("TOR", 2, NOW.isoformat())
+    later = TeamMute("TOR", 3, (NOW + timedelta(minutes=1)).isoformat())
+    assert due_mutes([early, exact, later], NOW) == [early, exact]

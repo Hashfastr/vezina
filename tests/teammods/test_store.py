@@ -51,3 +51,16 @@ async def test_team_for_channel():
     assert (await store.team_for_channel(chan("Toronto Maple Leafs"))).abbrev == "TOR"
     assert await store.team_for_channel(chan("Hockey")) is None
     assert await store.team_for_channel(chan(None)) is None
+
+
+async def test_mute_rows(db):
+    assert await store.get_mute(db, "TOR", 1) is None
+    await store.set_mute(db, "TOR", 1, NOW)
+    await store.set_mute(db, "TOR", 1, NOW + timedelta(hours=1))  # extends
+    await store.set_mute(db, "EDM", 2, NOW)
+    mute = await store.get_mute(db, "TOR", 1)
+    assert mute == store.TeamMute("TOR", 1, (NOW + timedelta(hours=1)).isoformat())
+    assert [(m.team, m.user_id) for m in await store.all_mutes(db)] == [("EDM", 2), ("TOR", 1)]
+    assert await store.remove_mute(db, "TOR", 1)
+    assert not await store.remove_mute(db, "TOR", 1)
+    assert [m.user_id for m in await store.all_mutes(db)] == [2]

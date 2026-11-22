@@ -1,4 +1,4 @@
-"""Team-moderator persistence (team_mods, nominations) and lookup helpers.
+"""Team-moderator persistence (team_mods, nominations, team_mutes) and lookups.
 
 Other features (scoped mutes, GIF proposals) use is_team_mod, team_mods_for
 and team_for_channel to check team-moderator rights.
@@ -126,3 +126,40 @@ async def team_for_channel(channel: Any) -> Team | None:
     """The team whose category contains `channel` (or a thread in it), else None."""
     category = getattr(channel, "category", None)
     return team_for_category_name(getattr(category, "name", None))
+
+
+@dataclass(frozen=True)
+class TeamMute:
+    team: str
+    user_id: int
+    expires_at: str
+
+
+async def set_mute(db: Database, team_abbrev: str, user_id: int, expires_at: datetime) -> None:
+    """Insert or extend a team mute."""
+    await db.execute(
+        "INSERT INTO team_mutes (team, user_id, expires_at) VALUES (?, ?, ?) "
+        "ON CONFLICT (team, user_id) DO UPDATE SET expires_at = excluded.expires_at",
+        (team_abbrev, user_id, expires_at.isoformat()),
+    )
+
+
+async def get_mute(db: Database, team_abbrev: str, user_id: int) -> TeamMute | None:
+    row = await db.fetchone(
+        "SELECT * FROM team_mutes WHERE team = ? AND user_id = ?", (team_abbrev, user_id)
+    )
+    return TeamMute(row["team"], row["user_id"], row["expires_at"]) if row else None
+
+
+async def all_mutes(db: Database) -> list[TeamMute]:
+    rows = await db.fetchall("SELECT * FROM team_mutes ORDER BY team, user_id")
+    return [TeamMute(r["team"], r["user_id"], r["expires_at"]) for r in rows]
+
+
+async def remove_mute(db: Database, team_abbrev: str, user_id: int) -> bool:
+    """Delete the mute row; True if one existed."""
+    existed = await get_mute(db, team_abbrev, user_id) is not None
+    await db.execute(
+        "DELETE FROM team_mutes WHERE team = ? AND user_id = ?", (team_abbrev, user_id)
+    )
+    return existed
