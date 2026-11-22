@@ -1,0 +1,22 @@
+# systemd unit for Vezina. Install:
+#   sudo cp deploy/vezina.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now vezina
+[Unit]
+Description=Vezina Discord bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/vezina
+EnvironmentFile=/opt/vezina/.env
+ExecStart=/opt/vezina/.venv/bin/python -m vezina /opt/vezina/config.toml
+Restart=on-failure
+RestartSec=10
+User=vezina
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/vezina
+
+[Install]
+WantedBy=multi-user.target

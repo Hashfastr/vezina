@@ -1,0 +1,78 @@
+# Vezina
+
+A Discord bot for an NHL fan community, named after Georges Vézina. It builds and
+maintains the server layout, ties members to their NHL team, runs live per-game
+channels from the public NHL API, and gives moderators light-touch tooling.
+
+## Features
+
+| Area | What it does | Commands |
+|---|---|---|
+| Layout | Creates/repairs every category, channel, role and permission from `layout/spec.py`. Never deletes. | `/setup` (admin) |
+| Archive | Removed channels go home or to a mods-only Archive, pruned after `archive.retain_days`. | `/archive` |
+| Teams | 32 logo emojis; react on the two `#team-select` messages to pick one team, unlocking its category. | — |
+| Onboarding | New members see only `#welcome` until they answer age (hidden minor role) and gender (locked). | `/gender-request`, `/women-in-hockey`, `/newsfeed` |
+| Standings | One message in `#standings`, an embed per division, refreshed every 10 min. | `/standings refresh` |
+| Games | `away-at-home` text + voice channels 30 min before puck drop, pre-game stats via webhook, live goals / power plays / periods / result with GIFs, archived 30 min after the final. | `/game open` (debug) |
+| Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, executables, phishing, spam. Quiet reports for milder issues. Report buttons: unmute / keep / ban. | — |
+| Team mods | Fans nominate; 48 h poll counts only that team's fans. Team mods can mute/purge in their category and propose GIFs, which server mods approve with ✅/❌ in `#mod-approvals`. | `/teammod`, `/team`, `/teamgif` |
+| Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`. | `/feed add/remove/list` |
+
+## Running
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh   # once
+uv sync
+cp .env.example .env                 # set DISCORD_TOKEN and VEZINA_GUILD_ID
+cp config.example.toml config.toml   # optional; every key has a default
+uv run python -m vezina
+```
+
+Production: copy the repo to `/opt/vezina`, `uv sync --no-dev`, create a `vezina`
+user, then install `deploy/vezina.service` (instructions in the file).
+
+### Discord application settings
+
+- Privileged intents: **Server Members** and **Message Content**.
+- Invite with the `bot` and `applications.commands` scopes. Simplest is the
+  **Administrator** permission; otherwise grant Manage Roles, Manage Channels,
+  Manage Expressions, Manage Webhooks, Manage Messages, Moderate Members,
+  Ban Members, Add Reactions, and ensure the bot role sits above all team roles.
+- Unboosted servers have 50 static emoji slots; 32 are used for team logos.
+
+### First run
+
+1. Run `/setup` as an administrator. It creates the layout, uploads team emojis,
+   posts the onboarding, team-select and standings messages. Re-run any time.
+2. Give staff the `Moderator` role (name configurable in `[roles]`).
+3. Add feeds with `/feed add url:<rss> team:<ABBR>`.
+
+## Moderation data
+
+Word lists and phishing domains live in `src/vezina/moderation/data/` (one entry
+per line, `#` comments, `re:` prefix for regex lines). Edit and restart.
+
+## Development
+
+```bash
+uv run pytest -q
+uv run ruff format . && uv run ruff check .
+uv sync --extra logos && uv run python scripts/fetch_logos.py   # regenerate data/logos
+```
+
+Logic lives in pure packages under `src/vezina/` and is unit-tested without
+Discord; `src/vezina/cogs/` is the thin Discord layer (auto-loaded). Tests use
+recorded NHL API responses in `tests/fixtures/nhl/`. Work is tracked with `bd`
+(beads); see `CLAUDE.md`.
+
+## Dev-guild verification checklist
+
+- [ ] `/setup` twice: the second run reports "already up to date" plus only step lines.
+- [ ] Alt account joins, sees only `#welcome`, completes onboarding, lands in `#team-select`.
+- [ ] React with a team emoji: role granted, team category visible; switching teams swaps it.
+- [ ] Post a known phishing domain from the alt: timed out, message deleted, `@Moderator` ping in `#mod-reports`; "Unmute" works.
+- [ ] Post a mild report-list word: report without ping.
+- [ ] `/game open <id>` for today's game: text + voice channel, pre-game webhook post; live events appear during the game; archived 30 min after final.
+- [ ] `/teammod nominate`, poll closes after `teammods.poll_hours`; new team mod can `/team mute` in that category only.
+- [ ] `/teamgif set goal <url>` → ✅ in `#mod-approvals` → next goal uses that GIF.
+- [ ] `/feed add` a team feed; new entries appear in that team's `-feed` channel.

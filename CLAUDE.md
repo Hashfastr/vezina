@@ -60,18 +60,28 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
+uv lives at `~/.local/bin/uv` (Python 3.12 is pinned in `.python-version`).
 
 ```bash
-# Example:
-# npm install
-# npm test
+uv sync                      # install deps (+ --extra logos to regenerate logo PNGs)
+uv run pytest -q             # full test suite (no network)
+uv run ruff format . && uv run ruff check .
+uv run python -m vezina      # run the bot (needs DISCORD_TOKEN, see README)
 ```
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+discord.py bot, one guild. `bot.py` opens shared services (`bot.db` SQLite via
+`db.py` + `migrations/*.sql`, `bot.nhl` NHL API client) and auto-loads every
+module in `vezina/cogs/`. Decision logic lives in pure packages (`layout`,
+`games`, `moderation`, `feeds`, `onboarding`, `roles`, `teammods`); cogs are the
+thin Discord layer. Channel/category names come only from `names.py`.
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- Pure logic + unit tests first; cogs stay thin and are tested with fakes/AsyncMock.
+- Never hard-delete text channels: use `services.archive.archive_channel`.
+- Cogs contribute `/setup` work via a class attribute `setup_steps = ((order, fn),)`;
+  never use import-time registries (load_extension re-executes cog modules).
+- Persistent buttons use `DynamicItem`/`View(timeout=None)` registered in `cog_load`.
+- Schema changes: add a new numbered migration; never edit an applied one.
