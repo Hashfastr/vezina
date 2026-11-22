@@ -1,0 +1,80 @@
+import pytest
+
+from vezina.config import RolesConfig
+from vezina.onboarding.flow import (
+    Profile,
+    RoleChange,
+    Step,
+    accepts,
+    age_roles,
+    completion_roles,
+    gender_locked,
+    gender_roles,
+    may_join_women_in_hockey,
+    may_set_gender,
+    next_step,
+)
+
+R = RolesConfig()
+
+
+@pytest.mark.parametrize(
+    ("profile", "step"),
+    [
+        (None, Step.AGE),
+        (Profile(1), Step.AGE),
+        (Profile(1, is_minor=False), Step.GENDER),
+        (Profile(1, is_minor=True, gender="female"), Step.COMPLETE),
+        (Profile(1, gender="male"), Step.AGE),
+        (Profile(1, is_minor=False, gender="male", onboarded_at="t"), Step.DONE),
+        (Profile(1, is_minor=False, onboarded_at="t"), Step.DONE),
+    ],
+)
+def test_next_step(profile, step):
+    assert next_step(profile) is step
+
+
+def test_accepts_only_current_step():
+    p = Profile(1, is_minor=False)
+    assert accepts(p, Step.GENDER)
+    assert not accepts(p, Step.AGE)
+    assert not accepts(Profile(1, is_minor=False, gender="male"), Step.GENDER)
+
+
+def test_gender_lock_and_force():
+    assert not gender_locked(None)
+    assert may_set_gender(None, "female")
+    locked = Profile(1, gender="male")
+    assert gender_locked(locked)
+    assert not may_set_gender(locked, "female")
+    assert may_set_gender(locked, "female", force=True)
+    with pytest.raises(ValueError):
+        may_set_gender(None, "other")
+
+
+def test_age_roles():
+    assert age_roles(True, R) == RoleChange(add=(R.minor,))
+    assert age_roles(False, R) == RoleChange(remove=(R.minor,))
+
+
+def test_gender_roles():
+    assert gender_roles("female", R) == RoleChange(add=(R.female,), remove=(R.male, R.unspecified))
+    male = gender_roles("male", R)
+    assert male.add == (R.male,)
+    assert set(male.remove) == {R.female, R.unspecified, R.women_in_hockey}
+
+
+def test_completion_roles():
+    change = completion_roles(Profile(1, is_minor=True, gender="unspecified"), R)
+    assert set(change.add) == {R.minor, R.unspecified}
+    assert R.unverified in change.remove and R.minor not in change.remove
+    adult = completion_roles(Profile(1, is_minor=False), R)
+    assert adult.add == () and set(adult.remove) == {R.unverified, R.minor}
+
+
+def test_women_in_hockey_eligibility():
+    assert may_join_women_in_hockey(Profile(1, gender="female"))
+    assert not may_join_women_in_hockey(Profile(1, gender="male"))
+    assert not may_join_women_in_hockey(Profile(1, gender="unspecified"))
+    assert not may_join_women_in_hockey(Profile(1))
+    assert not may_join_women_in_hockey(None)
