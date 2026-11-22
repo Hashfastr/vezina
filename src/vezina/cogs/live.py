@@ -15,6 +15,8 @@ reposted, including when the updated play comes back under a new sortOrder.
 post re-posts at most one event and never skips one. Runs under the Games lock:
 never call back into the Games cog from here.
 
+Each live tick also keeps a rough period / time left in the game voice
+channel's status (games.vc_status), at most once a minute.
 After the 1st and 2nd periods, `intermission_loop` counts 15 minutes down in
 the game voice channel's status, once a minute (games.intermission).
 
@@ -33,7 +35,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina.db import Database
-from vezina.games import goal_posts, intermission, store
+from vezina.games import goal_posts, intermission, store, vc_status
 from vezina.games.events import GIF_EVENT_KEYS, Goal, Plan, goals, latest_gif, plan
 from vezina.games.goal_posts import GoalPost
 from vezina.games.lifecycle import State
@@ -76,6 +78,8 @@ async def mark_summary_posted(db: Database, game_id: int) -> None:
 class Live(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        # game_id -> (status text, when set); in memory, a restart just re-sets it
+        self.vc_statuses: dict[int, tuple[str | None, datetime]] = {}
 
     async def cog_load(self) -> None:
         self.register()
@@ -135,6 +139,7 @@ class Live(commands.Cog):
                 channel = None
         if text is None or channel is None:
             await intermission.clear(self.bot.db, countdown.game_id)
+            self.vc_statuses.pop(countdown.game_id, None)  # clock status takes over
 
     async def post_summary(self, game_id: int, now: datetime | None = None) -> bool:
         """Post the summary if it's time; True when posted (or given up on)."""
@@ -197,6 +202,30 @@ class Live(commands.Cog):
         if todo.through > row.last_sort_order:
             await self.post(row, todo)
         await self.refresh_goals(row, pbp)
+        await self.update_clock_status(row, pbp)
+
+    async def update_clock_status(
+        self, row: GameRow, pbp: PlayByPlay, now: datetime | None = None
+    ) -> None:
+        """Rough period/time left in the voice channel status; failures only log."""
+        now = now or discord.utils.utcnow()
+        if row.voice_channel_id is None:
+            return
+        if any(c.game_id == row.game_id for c in await intermission.active(self.bot.db)):
+            return  # the intermission countdown owns the status
+        text = vc_status.clock_status(pbp)
+        last_text, last_at = self.vc_statuses.get(row.game_id, (None, None))
+        if not vc_status.should_update(text, last_text, last_at, now):
+            return
+        channel = self.bot.get_channel(row.voice_channel_id)
+        if channel is None:
+            return
+        try:
+            await channel.edit(status=text, reason="Game clock")
+        except Exception:
+            log.exception("game clock status for %s failed", row.game_id)
+            return
+        self.vc_statuses[row.game_id] = (text, now)
 
     async def post(self, row: GameRow, todo: Plan) -> None:
         """Post the plan in order; stop (without advancing) at the first failure."""

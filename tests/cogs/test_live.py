@@ -374,3 +374,31 @@ async def test_period_end_starts_countdown(env, pbp, monkeypatch):
     await intermission.clear(env.db, 1)
     await env.cog.handle(await resume_from(env.db, third_end.sort_order - 1), upto(third_end))
     assert await intermission.active(env.db) == []
+
+
+async def test_clock_status_throttled_and_yields_to_intermission(db, pbp):
+    import dataclasses
+    from datetime import timedelta
+
+    from vezina.games import intermission
+    from vezina.nhl.models import GameClock
+
+    voice = FakeVoice()
+    cog, _ = await _intermission_cog(db, voice)
+    row = await store.get(db, 5)
+
+    def live(t):
+        return dataclasses.replace(pbp, state="LIVE", clock=GameClock(1, "REG", t, True, False))
+
+    await cog.update_clock_status(row, live("12:34"), now=START)
+    await cog.update_clock_status(row, live("11:50"), now=START + timedelta(seconds=20))
+    await cog.update_clock_status(row, live("11:20"), now=START + timedelta(seconds=70))
+    assert voice.statuses == ["🏒 1st · 13 min left", "🏒 1st · 12 min left"]
+
+    await intermission.start(db, 5, 1, START + timedelta(minutes=15))
+    await cog.update_clock_status(row, live("00:00"), now=START + timedelta(minutes=5))
+    assert len(voice.statuses) == 2  # countdown owns it
+
+    await intermission.clear(db, 5)
+    await cog.update_clock_status(row, dataclasses.replace(pbp, state="OFF"), now=START)
+    assert voice.statuses[-1] == "🏁 Final"
