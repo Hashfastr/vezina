@@ -8,6 +8,7 @@ Discord I/O.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 from typing import Any
@@ -21,6 +22,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.feeds.render import entry_embed
+from vezina.feeds.safe_http import TooLarge, UnsafeURL, safe_get
 from vezina.feeds.store import Feed, add_feed, list_feeds, poll_feed, remove_feed
 from vezina.nhl import teams
 from vezina.nhl.teams import Team
@@ -52,11 +54,14 @@ def is_http_url(url: str) -> bool:
 async def check_feed(http: httpx.AsyncClient, url: str) -> str | None:
     """Fetch `url` once; return an error message if it isn't a usable feed, else None."""
     try:
-        resp = await http.get(url, follow_redirects=True)
-        resp.raise_for_status()
-    except httpx.HTTPError as exc:
-        return f"Could not fetch feed: {exc}"
-    parsed = feedparser.parse(resp.content)
+        resp = await safe_get(http, url)
+    except (UnsafeURL, TooLarge) as exc:
+        return f"Can't use that feed: {exc}."
+    except httpx.HTTPStatusError as exc:
+        return f"Could not fetch feed: HTTP {exc.response.status_code}."
+    except (httpx.HTTPError, TimeoutError):
+        return "Could not fetch feed: the site didn't answer."
+    parsed = await asyncio.to_thread(feedparser.parse, resp.content)
     if not parsed.entries and not parsed.version:
         return "That URL does not look like an RSS or Atom feed."
     return None

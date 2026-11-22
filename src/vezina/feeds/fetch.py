@@ -7,6 +7,7 @@ uses conditional GET so unchanged feeds cost a 304.
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import hashlib
 import re
@@ -17,6 +18,8 @@ from typing import Any
 
 import feedparser
 import httpx
+
+from vezina.feeds.safe_http import safe_get
 
 SUMMARY_MAX = 300
 
@@ -134,13 +137,12 @@ async def fetch_feed(
         headers["If-None-Match"] = etag
     if last_modified:
         headers["If-Modified-Since"] = last_modified
-    resp = await http.get(url, headers=headers, follow_redirects=True)
+    resp = await safe_get(http, url, headers)
     if resp.status_code == 304:
         return FetchResult(304, [], etag, last_modified)
-    resp.raise_for_status()
     return FetchResult(
         status=resp.status_code,
-        entries=parse_feed(resp.content),
+        entries=await asyncio.to_thread(parse_feed, resp.content),  # CPU-bound
         etag=resp.headers.get("ETag"),
         last_modified=resp.headers.get("Last-Modified"),
     )
