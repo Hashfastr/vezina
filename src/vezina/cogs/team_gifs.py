@@ -15,6 +15,7 @@ import logging
 from typing import Any
 
 import discord
+import httpx
 from discord import app_commands
 from discord.ext import commands
 
@@ -22,11 +23,12 @@ from vezina import names, permissions
 from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.services import gifs
-from vezina.teamgifs import rules, store
+from vezina.teamgifs import rehost, rules, store
 from vezina.teammods.store import is_team_mod, team_for_channel
 
 log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
+USER_AGENT = "Vezina Discord bot"
 EVENT_CHOICES = [app_commands.Choice(name=rules.event_label(k), value=k) for k in GIF_EVENT_KEYS]
 OUTCOMES = {  # status -> (embed field label, colour)
     rules.APPROVED: ("Approved by", discord.Colour.green()),
@@ -103,6 +105,14 @@ class TeamGifs(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self.http: httpx.AsyncClient | None = None
+
+    async def cog_load(self) -> None:
+        self.http = httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=15.0)
+
+    async def cog_unload(self) -> None:
+        if self.http is not None:
+            await self.http.aclose()
 
     async def reply(self, interaction: discord.Interaction, text: str) -> None:
         await interaction.response.send_message(text, ephemeral=True)
@@ -213,11 +223,30 @@ class TeamGifs(commands.Cog):
         status = rules.decision_for(str(payload.emoji))
         if status is None or not is_server_mod(member, self.bot.config):
             return await self.remove_reaction(channel, payload, member)
+        copy = None
+        if status == rules.APPROVED:
+            # store our own copy: the host can't swap the file after approval
+            try:
+                copy = await rehost.download(
+                    self.http, proposal.url, f"{proposal.team}-{proposal.event}-{proposal.id}"
+                )
+            except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
+                log.info("GIF proposal %s not downloadable: %s", proposal.id, exc)
+                await self.remove_reaction(channel, payload, member)
+                if channel is not None:
+                    await channel.send(
+                        f"Proposal #{proposal.id} can't be approved: couldn't download "
+                        "a GIF/PNG/WebP/MP4 file from that link (a page link isn't enough).",
+                        allowed_mentions=NO_MENTIONS,
+                    )
+                return
         if not await store.resolve(self.bot.db, proposal.id, status):
+            if copy is not None:
+                copy.unlink(missing_ok=True)
             return  # already handled
         team = BY_ABBREV[proposal.team]
-        if status == rules.APPROVED:
-            await store.set_team_gif(self.bot.db, proposal.team, proposal.event, proposal.url)
+        if copy is not None:
+            await store.set_team_gif(self.bot.db, proposal.team, proposal.event, str(copy))
         await stamp_message(channel, proposal.approval_message_id, status, member.mention)
         await notify_team(
             guild,

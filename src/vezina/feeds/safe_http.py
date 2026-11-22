@@ -61,9 +61,13 @@ async def check_public(url: str) -> None:
             raise UnsafeURL(f"{parsed.hostname} is not a public address")
 
 
-async def safe_get(http: httpx.AsyncClient, url: str, headers: dict | None = None) -> Fetched:
-    """GET following redirects by hand (each hop checked), body capped, whole
-    exchange bounded by DEADLINE_SECONDS. Raises httpx errors (UnsafeURL, TooLarge)."""
+async def safe_get(
+    http: httpx.AsyncClient, url: str, headers: dict | None = None, max_bytes: int | None = None
+) -> Fetched:
+    """GET following redirects by hand (each hop checked), body capped (MAX_BYTES
+    unless `max_bytes`), whole exchange bounded by DEADLINE_SECONDS. Raises httpx
+    errors (UnsafeURL, TooLarge) or TimeoutError."""
+    limit = max_bytes or MAX_BYTES
     async with asyncio.timeout(DEADLINE_SECONDS):
         for _ in range(MAX_REDIRECTS + 1):
             await check_public(url)
@@ -74,8 +78,8 @@ async def safe_get(http: httpx.AsyncClient, url: str, headers: dict | None = Non
                 body = bytearray()
                 async for chunk in resp.aiter_bytes():
                     body += chunk
-                    if len(body) > MAX_BYTES:
-                        raise TooLarge(f"feed larger than {MAX_BYTES // (1024 * 1024)} MB")
+                    if len(body) > limit:
+                        raise TooLarge(f"larger than {limit // (1024 * 1024)} MB")
                 if resp.status_code != 304:
                     resp.raise_for_status()
                 return Fetched(resp.status_code, resp.headers, bytes(body))

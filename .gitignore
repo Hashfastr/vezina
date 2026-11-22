@@ -21,3 +21,6 @@ config.toml
 
 # Agent worktrees
 .claude/worktrees/
+
+# Approved team GIF copies (runtime)
+data/team_gifs/

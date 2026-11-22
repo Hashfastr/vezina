@@ -24,5 +24,9 @@ def media(gif: str | None) -> tuple[str | None, discord.File | None]:
 
 
 def label(gif: str) -> str:
-    """How a GIF is shown in text: URLs as-is, built-in files by name."""
-    return gif if is_url(gif) else f"{Path(gif).name} (built-in)"
+    """How a GIF is shown in text: URLs as-is, local files by name (approved team
+    GIFs are stored copies, the rest ship with the bot)."""
+    if is_url(gif):
+        return gif
+    kind = "approved copy" if "team_gifs" in Path(gif).parts else "built-in"
+    return f"{Path(gif).name} ({kind})"

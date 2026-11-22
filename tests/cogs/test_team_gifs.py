@@ -61,6 +61,22 @@ class FakeChannel:
         return self.messages[mid]
 
 
+@pytest.fixture(autouse=True)
+def fake_download(monkeypatch, tmp_path):
+    """Approval downloads the GIF; here it is "saved" as <tmp>/<stem>.gif."""
+    calls = []
+
+    async def download(http, url, stem):
+        calls.append(url)
+        path = tmp_path / "team_gifs" / f"{stem}.gif"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"GIF89a")
+        return path
+
+    monkeypatch.setattr(cog_mod.rehost, "download", download)
+    return SimpleNamespace(calls=calls, dir=tmp_path / "team_gifs")
+
+
 @pytest.fixture
 def env(db):
     tor_cat = SimpleNamespace(name="Toronto Maple Leafs")
@@ -224,7 +240,8 @@ async def test_mod_approves(env, team_mod):
     await propose(env)
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
     assert (await store.get_proposal(env.db, 1)).status == rules.APPROVED
-    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert stored.endswith("TOR-goal-1.gif")  # our copy, not the link
     fields = {f.name: f.value for f in env.approvals.messages[5000].embeds[0].fields}
     assert fields["Approved by"] == "<@12>"
     assert "<@10>" in env.general.sent[-1] and "approved" in env.general.sent[-1]
@@ -271,7 +288,7 @@ async def test_double_handling_ignored(env, team_mod):
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
     await env.cog.handle_reaction(payload(env, 13, 5000, "❌"))
     assert (await store.get_proposal(env.db, 1)).status == rules.APPROVED
-    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}
+    assert list(await store.team_gifs(env.db, "TOR")) == ["goal"]
     assert len(env.general.sent) == 1
 
 
@@ -332,3 +349,15 @@ def test_period_end_not_offered_for_gifs():
     from vezina.cogs import team_gifs
 
     assert [c.value for c in team_gifs.EVENT_CHOICES] == ["goal", "powerplay", "win"]
+
+
+async def test_approval_needs_a_downloadable_media_file(env, team_mod, monkeypatch):
+    async def not_media(http, url, stem):
+        raise cog_mod.rehost.NotMedia("page, not a file")
+
+    monkeypatch.setattr(cog_mod.rehost, "download", not_media)
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    assert (await store.get_proposal(env.db, 1)).status == rules.PENDING  # still decidable
+    assert await store.team_gifs(env.db, "TOR") == {}
+    assert "can't be approved" in env.approvals.sent[-1]
