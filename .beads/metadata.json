@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "vezina",
+  "project_id": "24ce5c6c-0a65-49de-a065-017e896abf98"
+}
