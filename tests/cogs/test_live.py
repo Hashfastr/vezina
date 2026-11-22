@@ -66,7 +66,9 @@ async def test_handler_posts_and_persists(env, pbp):
     assert env.send.await_args_list[0].args[1] == "https://hook/1"
     embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
     assert embeds[3].title == "🚨 CAR PP GOAL!"
-    assert embeds[3].image.url == Config().games.placeholder_gif
+    assert embeds[3].image.url == "attachment://goal.gif"  # built-in default, uploaded
+    assert env.send.await_args_list[3].kwargs["file"].filename == "goal.gif"
+    assert env.send.await_args_list[4].kwargs["file"] is None
     assert embeds[4].title.startswith("⏱️ End of")  # period end: no GIF
     assert embeds[4].image.url is None
     assert embeds[-1].title == "🏆 CAR WIN!"
@@ -130,7 +132,8 @@ async def test_goal_tracked_and_edited_when_assists_arrive(env, pbp):
     args, kwargs = env.edit.await_args
     assert args[1:] == ("https://hook/1", 5000)
     assert kwargs["embed"].fields[0].value != "Unassisted"
-    assert kwargs["embed"].image.url == Config().games.placeholder_gif  # keeps its GIF
+    assert kwargs["embed"].image.url == "attachment://goal.gif"  # keeps its GIF
+    assert kwargs["file"].filename == "goal.gif"  # re-attached
 
     env.edit.reset_mock()
     await env.cog.handle(await store.get(env.db, 1), pbp)

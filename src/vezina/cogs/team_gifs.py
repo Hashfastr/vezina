@@ -19,9 +19,10 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
-from vezina.games.events import GIF_EVENT_KEYS, latest_gif
+from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.onboarding.requests import is_moderator
+from vezina.services import gifs
 from vezina.teamgifs import rules, store
 from vezina.teammods.store import is_team_mod, team_for_channel
 
@@ -47,7 +48,7 @@ def proposal_embed(team: Team, proposal: store.Proposal, current: str) -> discor
     event = rules.event_label(proposal.event)
     embed = discord.Embed(title=f"GIF proposal: {team.name} · {event}", colour=team.color)
     embed.add_field(name="Proposed by", value=f"<@{proposal.proposer_id}>")
-    embed.add_field(name="Current", value=current, inline=False)
+    embed.add_field(name="Current", value=gifs.label(current), inline=False)
     embed.add_field(name="Proposed", value=proposal.url, inline=False)
     embed.add_field(
         name="Moderators",
@@ -65,6 +66,15 @@ def outcome_embed(message: Any, status: str, by: str) -> discord.Embed:
     embed = embeds[0].copy() if embeds else discord.Embed(title="GIF proposal")
     embed.colour = colour
     return embed.add_field(name=label, value=by, inline=False)
+
+
+def gif_status(approved: dict[str, str], key: str) -> str:
+    """What /teamgif show prints for one event."""
+    if key in approved:
+        return approved[key]
+    if key in DEFAULT_GIFS:
+        return f"(default: {gifs.label(DEFAULT_GIFS[key])})"
+    return "(default placeholder)"
 
 
 def approvals_channel(guild: Any) -> Any:
@@ -168,11 +178,9 @@ class TeamGifs(commands.Cog):
         team = await self.channel_team(interaction)
         if team is None:
             return
-        gifs = await store.team_gifs(self.bot.db, team.abbrev)
+        approved = await store.team_gifs(self.bot.db, team.abbrev)
         keys = [event.value] if event else list(GIF_EVENT_KEYS)
-        lines = [
-            f"**{rules.event_label(k)}**: {gifs.get(k, '(default placeholder)')}" for k in keys
-        ]
+        lines = [f"**{rules.event_label(k)}**: {gif_status(approved, k)}" for k in keys]
         await self.reply(interaction, f"{team.name} GIFs:\n" + "\n".join(lines))
 
     @group.command(name="reset", description="Reset a team GIF to the default (server moderators)")

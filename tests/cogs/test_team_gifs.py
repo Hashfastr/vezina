@@ -141,7 +141,7 @@ async def test_set_posts_proposal(env, team_mod):
     embed = msg.embeds[0]
     assert embed.image.url == URL
     fields = {f.name: f.value for f in embed.fields}
-    assert fields["Current"] == CFG.games.placeholder_gif
+    assert fields["Current"] == "goal.gif (built-in)"
     assert fields["Proposed"] == URL
     assert fields["Proposed by"] == "<@10>"
     assert "Toronto Maple Leafs" in embed.title and "Goal" in embed.title
@@ -291,6 +291,7 @@ async def test_show_all_and_one(env):
     await env.cog.show.callback(env.cog, inter, None)
     text = reply_text(inter)
     assert f"**Goal**: {URL}" in text and "**Win**: (default placeholder)" in text
+    assert cog_mod.gif_status({}, "goal") == "(default: goal.gif (built-in))"
     inter = interaction(env, 11)
     await env.cog.show.callback(env.cog, inter, WIN)
     assert "Goal" not in reply_text(inter)

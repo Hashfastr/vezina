@@ -141,8 +141,13 @@ def test_plan_catch_up_keeps_goals_and_result(pbp):
 
 
 async def test_latest_gif(db):
-    assert await latest_gif(db, "CAR", "goal", "ph") == "ph"
-    assert await latest_gif(db, None, "goal", "ph") == "ph"
+    from pathlib import Path
+
+    default = events.DEFAULT_GIFS["goal"]
+    assert Path(default).is_file() and Path(default).read_bytes()[:6] == b"GIF89a"
+    assert await latest_gif(db, "CAR", "goal", "ph") == default
+    assert await latest_gif(db, None, "goal", "ph") == default
+    assert await latest_gif(db, None, "win", "ph") == "ph"
     await db.execute("INSERT INTO team_gifs VALUES ('CAR', 'goal', 'https://gif/car')")
     assert await latest_gif(db, "CAR", "goal", "ph") == "https://gif/car"
     assert await latest_gif(db, "CAR", "win", "ph") == "ph"

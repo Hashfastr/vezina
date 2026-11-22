@@ -28,6 +28,7 @@ async def send_webhook(
     content: str | None = None,
     username: str = DEFAULT_USERNAME,
     avatar_url: str | None = None,
+    file: discord.File | None = None,
     wait: bool = False,
 ) -> discord.WebhookMessage | None:
     """Post a message through the webhook at `url`; with `wait`, return the message."""
@@ -38,16 +39,27 @@ async def send_webhook(
         kwargs["content"] = content
     if avatar_url is not None:
         kwargs["avatar_url"] = avatar_url
+    if file is not None:
+        kwargs["file"] = file
     if wait:
         kwargs["wait"] = True
     return await _webhook(session_or_client, url).send(**kwargs)
 
 
 async def edit_webhook_message(
-    session_or_client: Any, url: str, message_id: int, *, embed: discord.Embed
+    session_or_client: Any,
+    url: str,
+    message_id: int,
+    *,
+    embed: discord.Embed,
+    file: discord.File | None = None,
 ) -> None:
-    """Replace the embed of a message the webhook at `url` posted."""
-    await _webhook(session_or_client, url).edit_message(message_id, embed=embed)
+    """Replace the embed of a message the webhook at `url` posted. With `file`,
+    the message's attachments are replaced by it (for attachment:// images)."""
+    kwargs: dict[str, Any] = {"embed": embed}
+    if file is not None:
+        kwargs["attachments"] = [file]
+    await _webhook(session_or_client, url).edit_message(message_id, **kwargs)
 
 
 async def delete_webhook(session_or_client: Any, url: str, *, reason: str) -> None:

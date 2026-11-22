@@ -21,6 +21,7 @@ Rules (kept deliberately simple):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from vezina.db import Database
 from vezina.nhl.models import Play, PlayByPlay
@@ -33,6 +34,11 @@ WIN = "win"
 EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, PERIOD_END, WIN)
 # Events posted with a GIF; these are the keys team_gifs.event may hold.
 GIF_EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, WIN)
+
+# Built-in GIFs (local files, uploaded as attachments) used when a team has no
+# approved GIF for the event; other events fall back to games.placeholder_gif.
+GIF_DIR = Path(__file__).parent / "data"
+DEFAULT_GIFS: dict[str, str] = {GOAL: str(GIF_DIR / "goal.gif")}
 
 POWERPLAY_TYPES = frozenset({"MIN", "BEN", "MAJ", "MAT"})  # minor, bench minor, major, match
 MAX_EVENTS_PER_TICK = 6
@@ -278,10 +284,12 @@ def plan(pbp: PlayByPlay, last_sort_order: int) -> Plan:
 
 
 async def latest_gif(db: Database, team: str | None, event_key: str, placeholder: str) -> str:
-    """The team's approved GIF for `event_key`, else `placeholder`."""
+    """The team's approved GIF for `event_key`, else the built-in default, else
+    `placeholder`. Returns a URL or a local file path (see services.gifs)."""
+    default = DEFAULT_GIFS.get(event_key, placeholder)
     if team is None:
-        return placeholder
+        return default
     row = await db.fetchone(
         "SELECT url FROM team_gifs WHERE team = ? AND event = ?", (team, event_key)
     )
-    return row["url"] if row else placeholder
+    return row["url"] if row else default

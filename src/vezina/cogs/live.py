@@ -3,7 +3,8 @@
 Registers `handle` on the Games cog's `live_handlers` (in cog_load if Games is
 already loaded, else on_ready; registration is idempotent). Each live tick it
 posts the events since `games.last_sort_order` through the game's webhook, with
-the team's approved GIF (team_gifs) or the configured placeholder; period-end
+the team's approved GIF (team_gifs), else the built-in default (events.DEFAULT_GIFS,
+uploaded as an attachment), else the configured placeholder; period-end
 posts carry no GIF (see events.GIF_EVENT_KEYS).
 
 Goal messages are remembered by eventId (games.goal_posts). When the NHL later
@@ -37,6 +38,7 @@ from vezina.games.live_render import catch_up_embed, event_embed, status_embed
 from vezina.games.postgame import postgame_embed, should_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
+from vezina.services.gifs import media
 from vezina.services.webhooks import edit_webhook_message, send_webhook
 
 log = logging.getLogger(__name__)
@@ -176,8 +178,9 @@ class Live(commands.Cog):
                     if event.key in GIF_EVENT_KEYS:
                         gif = await latest_gif(db, event.team, event.key, placeholder)
                     track = isinstance(event, Goal) and event.event_id is not None
+                    image, file = media(gif)
                     msg = await send_webhook(
-                        self.bot, url, embed=event_embed(event, gif), wait=track
+                        self.bot, url, embed=event_embed(event, image), file=file, wait=track
                     )
                     if track and msg is not None:
                         post = GoalPost(msg.id, event.signature, gif)
@@ -207,8 +210,11 @@ class Live(commands.Cog):
         if post.signature == goal.signature:
             return
         try:
-            embed = event_embed(goal, post.gif_url)
-            await edit_webhook_message(self.bot, row.webhook_url, post.message_id, embed=embed)
+            image, file = media(post.gif_url)
+            embed = event_embed(goal, image)
+            await edit_webhook_message(
+                self.bot, row.webhook_url, post.message_id, embed=embed, file=file
+            )
         except discord.NotFound:
             log.warning("goal message %s of game %s is gone", post.message_id, row.game_id)
         updated = GoalPost(post.message_id, goal.signature, post.gif_url)
