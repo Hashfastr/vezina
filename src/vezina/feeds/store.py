@@ -72,6 +72,9 @@ async def update_cache(
     )
 
 
+SEEN_KEEP = 1000  # remembered entry ids per feed
+
+
 async def select_new(
     db: Database, feed_id: int, entries: Sequence[FeedEntry], first_run_limit: int = 1
 ) -> list[FeedEntry]:
@@ -94,6 +97,13 @@ async def select_new(
     await db.conn.executemany(
         "INSERT OR IGNORE INTO feed_seen (feed_id, entry_id) VALUES (?, ?)",
         [(feed_id, e.id) for e in unseen],
+    )
+    # keep the newest SEEN_KEEP ids: far more than any feed lists at once, so an
+    # entry still in the feed is never forgotten (and reposted)
+    await db.conn.execute(
+        "DELETE FROM feed_seen WHERE feed_id = ? AND rowid NOT IN ("
+        "SELECT rowid FROM feed_seen WHERE feed_id = ? ORDER BY rowid DESC LIMIT ?)",
+        (feed_id, feed_id, SEEN_KEEP),
     )
     await db.conn.commit()
     if first_run:

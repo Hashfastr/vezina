@@ -188,6 +188,8 @@ class Games(commands.Cog):
             case Archive():
                 await self.archive_game(row)
                 await store.update(db, row.game_id, state=State.ARCHIVED, webhook_url=None)
+                # its posts can't be edited any more (webhook deleted): drop them
+                await db.execute("DELETE FROM live_posts WHERE game_id = ?", (row.game_id,))
 
     async def open_channels(self, row: GameRow) -> None:
         """Create (or reuse) the game's channels and webhook, then post pre-game stats.

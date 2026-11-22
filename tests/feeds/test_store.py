@@ -134,3 +134,21 @@ async def test_poll_feed_posts_new_entries_after_first_run(db):
         "No guid story",
         "Newest story",
     ]
+
+
+async def test_seen_ids_are_capped_per_feed(db, monkeypatch):
+    from datetime import datetime
+
+    from vezina.feeds import store as feed_store
+    from vezina.feeds.fetch import FeedEntry
+
+    monkeypatch.setattr(feed_store, "SEEN_KEEP", 3)
+    fid = await feed_store.add_feed(db, "https://x/rss", 1)
+
+    def entries(*ids):
+        return [FeedEntry(i, i, "https://x/" + i, datetime(2026, 1, 1), "", None) for i in ids]
+
+    await feed_store.select_new(db, fid, entries("a", "b"))
+    await feed_store.select_new(db, fid, entries("e", "d", "c", "b", "a"))
+    rows = await db.fetchall("SELECT entry_id FROM feed_seen WHERE feed_id = ?", (fid,))
+    assert sorted(r["entry_id"] for r in rows) == ["c", "d", "e"]

@@ -249,3 +249,19 @@ async def test_final_games_keep_getting_slow_updates_until_archived(env, db):
     await cog.live_tick(at(151.5))
     assert handler.await_count == 2
     assert (await store.get(db, 1)).state == "final"
+
+
+async def test_archiving_drops_live_posts(env, db):
+    cog, m = env
+    m.nhl.schedule.return_value = scheduled("LIVE")
+    await cog.schedule_tick(at(-30))
+    await cog.schedule_tick(at(1))
+    await db.execute(
+        "INSERT INTO live_posts (game_id, fingerprint, message_id, signature) "
+        "VALUES (1, 'goal:1:1-0', 5, 's')"
+    )
+    m.nhl.schedule.return_value = scheduled("OFF")
+    await cog.schedule_tick(at(150))
+    await cog.schedule_tick(at(300))
+    assert (await store.get(db, 1)).state == "archived"
+    assert await db.fetchall("SELECT * FROM live_posts") == []
