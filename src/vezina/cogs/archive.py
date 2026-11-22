@@ -1,0 +1,67 @@
+"""Archive cog: /archive command and periodic pruning of the Archive category."""
+
+from __future__ import annotations
+
+import logging
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from vezina.services.archive import ArchiveIt, Relocate, archive_channel, prune_archive
+
+log = logging.getLogger(__name__)
+
+
+def describe(decision: object, channel_name: str) -> str:
+    if isinstance(decision, Relocate):
+        return f"Moved #{channel_name} back to {decision.category}."
+    if isinstance(decision, ArchiveIt):
+        return f"Archived #{channel_name} (moderators only)."
+    return f"Deleted voice channel {channel_name}."
+
+
+class Archive(commands.Cog):
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    async def cog_load(self) -> None:
+        self.prune.start()
+
+    async def cog_unload(self) -> None:
+        self.prune.cancel()
+
+    @app_commands.command(name="archive", description="Archive a channel (moderators only).")
+    @app_commands.describe(channel="Channel to archive", reason="Why it is being archived")
+    @app_commands.default_permissions(manage_channels=True)
+    @app_commands.checks.has_permissions(manage_channels=True)
+    @app_commands.guild_only()
+    async def archive(
+        self, interaction: discord.Interaction, channel: discord.TextChannel, reason: str
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        decision = await archive_channel(
+            interaction.guild,
+            channel,
+            self.bot.db,
+            moderator_role_name=self.bot.config.roles.moderator,
+            reason=f"{reason} (by {interaction.user})",
+        )
+        await interaction.followup.send(describe(decision, channel.name), ephemeral=True)
+
+    @tasks.loop(hours=6)
+    async def prune(self) -> None:
+        for guild in self.bot.guilds:
+            pruned = await prune_archive(
+                guild, self.bot.db, retain_days=self.bot.config.archive.retain_days
+            )
+            if pruned:
+                log.info("pruned %d archived channels in %s", len(pruned), guild.name)
+
+    @prune.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Archive(bot))
