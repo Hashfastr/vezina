@@ -182,15 +182,52 @@ class ExecutableAttachmentDetector:
 
 
 _URL_HOST = re.compile(r"https?://(?:[^\s/@<>()\[\]]*@)?([^\s/:?#<>()\[\]]+)", re.IGNORECASE)
-_BARE_HOST = re.compile(r"\b((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])\b")
-_LINK = re.compile(r"https?://|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/\S", re.IGNORECASE)
+# Linear-time pieces only: a single regex scanning bare domains across the whole
+# message backtracks quadratically on input like "a.a.a.…" (4000 chars froze
+# the event loop for ~0.4 s), so text is cut into tokens and each is checked
+# with anchored per-label patterns.
+_HOSTISH = re.compile(r"[a-z0-9.-]+")
+_HOST_CHAR = re.compile(r"[a-z0-9.-]")
+_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
+_TLD = re.compile(r"[a-z][a-z0-9-]*[a-z0-9]")
+_WORD_START = re.compile(r"(?:^|-)[a-z0-9]")  # where a regex \b could start a domain
+_SCHEME_OR_WWW = re.compile(r"https?://|(?<![a-z0-9_])www\.", re.IGNORECASE)
+
+
+def _bare_hosts(token: str) -> list[str]:
+    """Domains in one run of [a-z0-9.-]: runs of valid labels ending at the last
+    label that can be a TLD (same results as a backtracking domain regex)."""
+    hosts: list[str] = []
+    run: list[str] = []
+
+    def flush() -> None:
+        tld = max((i for i in range(1, len(run)) if _TLD.fullmatch(run[i].rstrip("-"))), default=0)
+        if tld:
+            hosts.append(".".join([*run[:tld], run[tld].rstrip("-")]))
+        run.clear()
+
+    for label in token.split("."):
+        if not run:
+            label = label.lstrip("-")
+        if _LABEL.fullmatch(label):
+            run.append(label)
+        elif run and _TLD.fullmatch(label.rstrip("-")):  # "evil.com-": host ends here
+            run.append(label)
+            flush()
+        else:
+            flush()
+            if _LABEL.fullmatch(label.lstrip("-")):
+                run.append(label.lstrip("-"))
+    flush()
+    return hosts
 
 
 def extract_hostnames(text: str) -> set[str]:
     """Hostnames in URLs, markdown links and bare domains, lowercased."""
     lowered = text.casefold()
     hosts = {h.strip(".") for h in _URL_HOST.findall(lowered)}
-    hosts.update(h.strip(".") for h in _BARE_HOST.findall(lowered))
+    for token in _HOSTISH.findall(lowered):
+        hosts.update(_bare_hosts(token))
     return {h for h in hosts if "." in h}
 
 
@@ -238,9 +275,29 @@ class SpamRateDetector:
         return None
 
 
+def _domain_with_path(chunk: str) -> bool:
+    """`chunk` (no whitespace) has label(.label)+ right before a "/" and something after it."""
+    for i, ch in enumerate(chunk):
+        if ch != "/" or i + 1 >= len(chunk):
+            continue
+        start = i
+        while start > 0 and _HOST_CHAR.fullmatch(chunk[start - 1]):
+            start -= 1
+        labels = chunk[start:i].split(".")
+        # trailing non-empty labels; the domain must start on a letter/digit
+        for tail, label in enumerate(reversed(labels), start=1):
+            if not label:
+                break
+            if tail >= 2 and _WORD_START.search(label):
+                return True
+    return False
+
+
 def has_link(text: str) -> bool:
     """True for scheme URLs, www. hosts, or bare domains with a path (discord.gg/x)."""
-    return bool(_LINK.search(text))
+    if _SCHEME_OR_WWW.search(text):
+        return True
+    return any(_domain_with_path(chunk) for chunk in text.casefold().split() if "/" in chunk)
 
 
 class NewAccountLinkDetector:

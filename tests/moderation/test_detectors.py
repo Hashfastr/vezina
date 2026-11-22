@@ -286,3 +286,19 @@ def test_evaluate_records_history_and_sorts_high_first(lists, history):
 
 def test_evaluate_clean_message(lists, history):
     assert evaluate(build_detectors(ModerationConfig(), lists), msg("go habs go"), history) == []
+
+
+@pytest.mark.parametrize("text", ["a." * 2000, ".a" * 2000, "a-" * 2000, ("a." * 300 + "/") * 6])
+def test_link_scans_are_linear_on_adversarial_text(text):
+    """A backtracking domain regex took ~0.4 s per 4000-char message like this."""
+    import time
+
+    start = time.perf_counter()
+    extract_hostnames(text)
+    has_link(text)
+    assert time.perf_counter() - start < 0.05
+
+
+def test_hostnames_edge_cases():
+    assert extract_hostnames("-evil.com- and a..b.io x.1 y.c0m") == {"evil.com", "b.io", "y.c0m"}
+    assert has_link("see -a.bb/b") and not has_link("-.b/a") and not has_link("a.b/")
