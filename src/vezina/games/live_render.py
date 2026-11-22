@@ -114,6 +114,17 @@ def offsetting_embed(fingerprint: str) -> discord.Embed:
     ).set_footer(text=f"{time} {period_label(int(period), 'REG')}")
 
 
+def overturned_embed(fingerprint: str, scorer: str | None) -> discord.Embed:
+    """Replaces a goal post once the goal disappears from the feed (overturned)."""
+    _, period, score = fingerprint.split(":", 2)
+    who = f"{scorer}'s goal" if scorer else "The goal"
+    return discord.Embed(
+        title="❌ No goal",
+        description=f"{who} was overturned (score was {score})",
+        colour=discord.Colour.dark_grey(),
+    ).set_footer(text=period_label(int(period), "REG"))
+
+
 def catch_up_embed(summary: CatchingUp) -> discord.Embed:
     return discord.Embed(
         title="⏩ Catching up",

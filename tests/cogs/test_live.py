@@ -578,3 +578,30 @@ async def test_republished_period_start_and_end_post_once(env, pbp):
     start2 = Play(50, "period-start", 2, "00:00", None, {}, event_id=130)
     await env.cog.handle(await store.get(env.db, 1), feed(start, end, start2))
     assert env.send.await_args.kwargs["embed"].title == "🏒 Start of 2nd"
+
+
+async def test_overturned_goal_is_marked_and_next_goal_posts_fresh(env, pbp):
+    """A goal leaves the feed (overturned); a later goal producing the same score
+    must get its own post, not an edit of the overturned one."""
+    import dataclasses
+
+    goal = next(p for p in pbp.plays if p.sort_order == 804)
+    await env.cog.handle(await resume_from(env.db, 800), _unassisted(pbp, 804))
+    without = dataclasses.replace(pbp, plays=tuple(p for p in pbp.plays if p.sort_order != 804))
+
+    env.send.reset_mock()
+    for _ in range(live_mod.OVERTURN_POLLS - 1):  # a republish gap: not yet
+        await env.cog.handle(await store.get(env.db, 1), without)
+    assert not any(c.kwargs["embed"].title == "❌ No goal" for c in env.edit.await_args_list)
+    await env.cog.handle(await store.get(env.db, 1), without)
+    overturned = [c for c in env.edit.await_args_list if c.kwargs["embed"].title == "❌ No goal"]
+    assert len(overturned) == 1 and overturned[0].args[2] == 5000
+
+    env.send.reset_mock()
+    env.edit.reset_mock()
+    later = dataclasses.replace(goal, sort_order=990, event_id=4242)
+    again = dataclasses.replace(without, plays=(*without.plays, later))
+    await env.cog.handle(await store.get(env.db, 1), again)
+    texts = [c.kwargs["embed"].description or "" for c in env.send.await_args_list]
+    assert any("GOAL" in t for t in texts)  # posted, not swallowed
+    assert not any(c.kwargs["embed"].title == "❌ No goal" for c in env.edit.await_args_list)

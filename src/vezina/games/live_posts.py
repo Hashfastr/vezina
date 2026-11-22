@@ -34,3 +34,12 @@ async def save(db: Database, game_id: int, fingerprint: str, post: LivePost) -> 
         "gif_url = excluded.gif_url",
         (game_id, fingerprint, post.message_id, post.signature, post.gif_url),
     )
+
+
+async def retire(db: Database, game_id: int, fingerprint: str, post: LivePost) -> None:
+    """Move a post off its fingerprint (kept under `<fingerprint>#<message_id>`), so a
+    later event with the same fingerprint gets a new message instead of an edit."""
+    await db.execute(
+        "DELETE FROM live_posts WHERE game_id = ? AND fingerprint = ?", (game_id, fingerprint)
+    )
+    await save(db, game_id, f"{fingerprint}#{post.message_id}", post)

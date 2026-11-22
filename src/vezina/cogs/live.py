@@ -63,6 +63,7 @@ from vezina.games.live_render import (
     catch_up_embed,
     event_embed,
     offsetting_embed,
+    overturned_embed,
     status_embed,
 )
 from vezina.games.postgame import postgame_embed, should_post
@@ -75,6 +76,10 @@ from vezina.services.webhooks import edit_webhook_message, send_webhook
 
 log = logging.getLogger(__name__)
 OFFSETTING = "offsetting"  # live_posts.signature of a power play turned into "No power play"
+OVERTURNED = "overturned"  # live_posts.signature of a goal turned into "No goal"
+# Polls (5 s apart) a posted goal must be missing from the feed before it counts
+# as overturned; the NHL briefly drops plays while republishing them.
+OVERTURN_POLLS = 3
 
 
 async def save_sort_order(db: Database, game_id: int, sort_order: int) -> None:
@@ -122,6 +127,7 @@ class Live(commands.Cog):
         self.vc_statuses: dict[int, tuple[str | None, datetime]] = {}
         self.clock_texts: dict[int, str | None] = {}  # game_id -> rough clock, from live ticks
         self.topics: dict[int, tuple[str, datetime]] = {}  # game_id -> (topic, when set)
+        self.missing_goals: dict[tuple[int, str], int] = {}  # (game, goal fp) -> polls absent
 
     async def cog_load(self) -> None:
         self.register()
@@ -371,6 +377,18 @@ class Live(commands.Cog):
         for fingerprint, post in posted.items():
             if post.signature != OFFSETTING and offsetting(pbp, fingerprint):
                 await self.safely(self.mark_offsetting(row, fingerprint, post), row, fingerprint)
+        goals_now = {e.fingerprint for e in tracked(pbp, through) if isinstance(e, Goal)}
+        for fingerprint, post in posted.items():
+            key = (row.game_id, fingerprint)
+            if not fingerprint.startswith("goal:") or "#" in fingerprint:
+                continue  # not a goal, or an already retired one
+            if fingerprint in goals_now:
+                self.missing_goals.pop(key, None)
+                continue
+            self.missing_goals[key] = self.missing_goals.get(key, 0) + 1
+            if self.missing_goals[key] >= OVERTURN_POLLS:
+                self.missing_goals.pop(key)
+                await self.safely(self.mark_overturned(row, fingerprint, post), row, fingerprint)
 
     async def safely(self, edit: Any, row: GameRow, fingerprint: str) -> None:
         try:
@@ -386,6 +404,14 @@ class Live(commands.Cog):
         await self.replace(row, post, event_embed(event, image, self.siren()), file)
         updated = LivePost(post.message_id, event.signature, post.gif_url)
         await live_posts.save(self.bot.db, row.game_id, event.fingerprint, updated)
+
+    async def mark_overturned(self, row: GameRow, fingerprint: str, post: LivePost) -> None:
+        """The goal left the feed: say so on its post and free its fingerprint, so a
+        later goal producing the same score (e.g. 1-0 again) is posted, not edited in."""
+        scorer = post.signature.split("|", 1)[0] or None
+        await self.replace(row, post, overturned_embed(fingerprint, scorer), None, drop_files=True)
+        retired = LivePost(post.message_id, OVERTURNED, None)
+        await live_posts.retire(self.bot.db, row.game_id, fingerprint, retired)
 
     async def mark_offsetting(self, row: GameRow, fingerprint: str, post: LivePost) -> None:
         await self.replace(row, post, offsetting_embed(fingerprint), None, drop_files=True)
