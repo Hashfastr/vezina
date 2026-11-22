@@ -1,0 +1,85 @@
+"""Thin async SQLite wrapper with numbered SQL migrations.
+
+Feature modules write their own SQL against this; keeping queries next to the
+feature that owns them makes each feature auditable on its own.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from importlib import resources
+from typing import Any
+
+import aiosqlite
+
+Row = aiosqlite.Row
+
+
+def utcnow() -> str:
+    """Current UTC time as an ISO-8601 string (the DB timestamp format)."""
+    return datetime.now(UTC).isoformat()
+
+
+def _migrations() -> list[tuple[int, str]]:
+    files = resources.files("vezina.migrations")
+    out = []
+    for f in files.iterdir():
+        if f.name.endswith(".sql"):
+            out.append((int(f.name.split("_", 1)[0]), f.read_text()))
+    return sorted(out)
+
+
+class Database:
+    def __init__(self, conn: aiosqlite.Connection) -> None:
+        self.conn = conn
+
+    @classmethod
+    async def open(cls, path: str) -> Database:
+        conn = await aiosqlite.connect(path)
+        conn.row_factory = aiosqlite.Row
+        await conn.execute("PRAGMA foreign_keys = ON")
+        db = cls(conn)
+        await db.migrate()
+        return db
+
+    async def close(self) -> None:
+        await self.conn.close()
+
+    async def migrate(self) -> int:
+        """Apply pending migrations; returns the resulting schema version."""
+        await self.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER)")
+        row = await self.fetchone("SELECT MAX(version) AS v FROM schema_version")
+        current = (row["v"] if row else None) or 0
+        for version, sql in _migrations():
+            if version > current:
+                await self.conn.executescript(sql)
+                await self.conn.execute("INSERT INTO schema_version VALUES (?)", (version,))
+                current = version
+        await self.conn.commit()
+        return current
+
+    async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
+        """Run a write statement and commit. Returns lastrowid."""
+        cur = await self.conn.execute(sql, tuple(params))
+        await self.conn.commit()
+        return cur.lastrowid or 0
+
+    async def fetchone(self, sql: str, params: Iterable[Any] = ()) -> Row | None:
+        async with self.conn.execute(sql, tuple(params)) as cur:
+            return await cur.fetchone()
+
+    async def fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[Row]:
+        async with self.conn.execute(sql, tuple(params)) as cur:
+            return list(await cur.fetchall())
+
+    async def kv_get(self, key: str) -> str | None:
+        row = await self.fetchone("SELECT value FROM kv WHERE key = ?", (key,))
+        return row["value"] if row else None
+
+    async def kv_set(self, key: str, value: str) -> None:
+        await self.execute(
+            "INSERT INTO kv (key, value) VALUES (?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
