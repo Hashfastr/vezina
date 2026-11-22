@@ -65,6 +65,41 @@ def _context(section: Mapping[str, Any]) -> str:
     return f" ({CONTEXT_LABELS.get(label, label.replace('_', ' '))})" if label else ""
 
 
+COUNTRY_FLAGS = {"US": "🇺🇸", "CA": "🇨🇦"}
+# Official streaming the API doesn't list per game. Regional blackouts apply.
+# Keep in sync with current NHL rights deals when they change.
+STREAMING_NOTE = (
+    "Out-of-market streams: ESPN+ (US), Sportsnet+ (Canada), NHL.TV (elsewhere). "
+    "Local blackouts apply."
+)
+
+
+def broadcast_lines(broadcasts: list[Mapping[str, Any]], away: str, home: str) -> list[str]:
+    """One line per country from the API's tvBroadcasts, e.g.
+    '🇺🇸 TNT, truTV · CAR: CARNHL'. National networks first, then each team's regional."""
+    markets = {"N": "", "H": home, "A": away}
+    grouped: dict[str, dict[str, list[str]]] = {}
+    for b in sorted(broadcasts, key=lambda b: b.get("sequenceNumber", 0)):
+        network = str(b.get("network", "")).strip()
+        market = markets.get(b.get("market", ""))
+        if not network or market is None:
+            continue
+        nets = grouped.setdefault(b.get("countryCode", ""), {}).setdefault(market, [])
+        if network not in nets:
+            nets.append(network)
+    lines = []
+    order = [*COUNTRY_FLAGS, *sorted(set(grouped) - set(COUNTRY_FLAGS))]
+    for country in (c for c in order if c in grouped):
+        by_market = grouped[country]
+        parts = [
+            ", ".join(by_market[m]) if not m else f"{m}: {', '.join(by_market[m])}"
+            for m in ("", away, home)
+            if m in by_market
+        ]
+        lines.append(f"{COUNTRY_FLAGS.get(country, country)} " + " · ".join(parts))
+    return lines
+
+
 def pregame_embed(
     away: str,
     home: str,
@@ -90,4 +125,7 @@ def pregame_embed(
     for abbrev, key in ((away, "awayTeam"), (home, "homeTeam")):
         if lines := goalie_lines(goalies.get(key) or {}):
             embed.add_field(name=f"{abbrev} goalies", value="\n".join(lines), inline=False)
+
+    tv = broadcast_lines((landing or {}).get("tvBroadcasts") or [], away, home)
+    embed.add_field(name="📺 Where to watch", value="\n".join([*tv, STREAMING_NOTE]), inline=False)
     return embed

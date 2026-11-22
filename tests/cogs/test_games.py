@@ -172,7 +172,7 @@ async def test_pregame_survives_nhl_errors(env):
     m.nhl.landing.side_effect = RuntimeError("y")
     row = SimpleNamespace(game_id=1, away="EDM", home="CAR", start_utc=START)
     embed = await cog.pregame(row)
-    assert [f.name for f in embed.fields] == ["EDM", "CAR"]
+    assert [f.name for f in embed.fields] == ["EDM", "CAR", "📺 Where to watch"]
 
 
 async def test_live_handler_errors_do_not_stop_finalising(env, db):

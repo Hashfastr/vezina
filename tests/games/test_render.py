@@ -32,9 +32,10 @@ def test_pregame_embed_without_matchup_or_standings(nhl_fixture):
     landing = nhl_fixture("landing_pre")
     del landing["matchup"]
     embed = render.pregame_embed("CAR", "NYR", START, {}, landing)
-    assert list(fields(embed)) == ["CAR", "NYR"]
+    assert list(fields(embed)) == ["CAR", "NYR", "📺 Where to watch"]
     assert fields(embed)["CAR"] == "No standings yet"
-    assert len(render.pregame_embed("CAR", "NYR", START, {}, None).fields) == 2
+    bare = render.pregame_embed("CAR", "NYR", START, {}, None)
+    assert fields(bare)["📺 Where to watch"] == render.STREAMING_NOTE
 
 
 def test_partial_matchup_is_tolerated():
@@ -48,4 +49,32 @@ def test_partial_matchup_is_tolerated():
         "XXX": "No standings yet",
         "YYY": "No standings yet",
         "YYY goalies": "X",
+        "📺 Where to watch": render.STREAMING_NOTE,
     }
+
+
+def test_broadcast_lines(nhl_fixture):
+    tv = nhl_fixture("landing_pre")["tvBroadcasts"]
+    assert render.broadcast_lines(tv, "CAR", "NYR") == [
+        "🇺🇸 NHLN · CAR: HHN, CARNHL · NYR: MSG",
+        "🇨🇦 SN, TVAS",
+    ]
+
+
+def test_broadcast_lines_skips_junk_and_duplicates():
+    tv = [
+        {"countryCode": "US", "market": "N", "network": "TNT ", "sequenceNumber": 1},
+        {"countryCode": "US", "market": "N", "network": "TNT", "sequenceNumber": 2},
+        {"countryCode": "US", "market": "?", "network": "X"},
+        {"countryCode": "SE", "market": "N", "network": "Viaplay"},
+        {"countryCode": "US", "market": "H", "network": ""},
+    ]
+    assert render.broadcast_lines(tv, "AAA", "BBB") == ["🇺🇸 TNT", "SE Viaplay"]
+    assert render.broadcast_lines([], "AAA", "BBB") == []
+
+
+def test_pregame_embed_where_to_watch(nhl_fixture):
+    embed = render.pregame_embed("CAR", "NYR", START, {}, nhl_fixture("landing_pre"))
+    watch = fields(embed)["📺 Where to watch"]
+    assert watch.splitlines()[0].startswith("🇺🇸 NHLN")
+    assert watch.endswith(render.STREAMING_NOTE)
