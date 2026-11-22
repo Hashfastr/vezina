@@ -302,3 +302,20 @@ def test_link_scans_are_linear_on_adversarial_text(text):
 def test_hostnames_edge_cases():
     assert extract_hostnames("-evil.com- and a..b.io x.1 y.c0m") == {"evil.com", "b.io", "y.c0m"}
     assert has_link("see -a.bb/b") and not has_link("-.b/a") and not has_link("a.b/")
+
+
+@pytest.mark.parametrize("content", ["GOAL", "gg", "LETS GO", ""])
+def test_burst_ignores_short_chatter_and_screenshots(history, content):
+    detector = CrossChannelBurstDetector(channels=4, window_seconds=30)
+    verdicts = []
+    for i, ch in enumerate((1, 2, 3, 4, 5)):
+        m = msg(content, channel=ch, seconds=i, files=("image.png",))
+        history.add(m)
+        verdicts.append(detector.check(m, history))
+    assert verdicts == [None] * 5
+
+
+def test_burst_still_catches_short_links_and_pings(history):
+    detector = CrossChannelBurstDetector(channels=3, window_seconds=30)
+    assert _burst(history, [("discord.gg/x", c) for c in (1, 2, 3)], detector)[-1][1]
+    assert _burst(history, [("@everyone", c) for c in (4, 5, 6)], detector)[-1][1]

@@ -127,10 +127,19 @@ class ReportWordDetector(_WordDetector):
     label = "report-list term"
 
 
+BURST_MIN_TEXT = 15  # normalized chars; shorter chatter ("GOAL", "gg") isn't a burst
+_PINGS = re.compile(r"@everyone|@here|<@[!&]?\d+>")
+
+
 def _signature(msg: MessageInfo) -> str:
-    """Content used to compare messages for cross-channel duplicates."""
-    files = " ".join(sorted(f.casefold() for f in msg.attachment_filenames))
-    return f"{normalize(msg.content)} {files}".strip()
+    """Content used to compare messages for cross-channel duplicates, or "" when
+    the message can't be told apart from normal fan chatter: short text without a
+    link or ping ("GOAL" in four game channels), or attachments alone (screenshots
+    are all called image.png). Those are left to the spam-rate detector."""
+    text = normalize(msg.content)
+    if len(text) >= BURST_MIN_TEXT or has_link(msg.content) or _PINGS.search(msg.content):
+        return text
+    return ""
 
 
 def _similar(a: str, b: str) -> bool:
