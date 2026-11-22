@@ -605,3 +605,21 @@ async def test_overturned_goal_is_marked_and_next_goal_posts_fresh(env, pbp):
     texts = [c.kwargs["embed"].description or "" for c in env.send.await_args_list]
     assert any("GOAL" in t for t in texts)  # posted, not swallowed
     assert not any(c.kwargs["embed"].title == "❌ No goal" for c in env.edit.await_args_list)
+
+
+async def test_topic_spacing_survives_a_restart(db):
+    from datetime import timedelta
+
+    text, voice = FakeText(), FakeVoice()
+    cog, _ = await _intermission_cog(db, voice)
+    await store.update(db, 5, text_channel_id=88)
+    cog.bot.get_channel = {77: voice, 88: text}.get
+    cog.clock_texts[5] = "🏒 1st period"
+    await cog.tick_topics(now=START)
+
+    restarted = live_mod.Live(cog.bot)  # fresh memory, same DB
+    restarted.clock_texts[5] = "🏒 2nd period"
+    await restarted.tick_topics(now=START + timedelta(minutes=3))
+    assert text.topics == ["EDM at CAR · 🏒 1st period"]  # still within the 5 minutes
+    await restarted.tick_topics(now=START + timedelta(minutes=5))
+    assert text.topics[-1] == "EDM at CAR · 🏒 2nd period"

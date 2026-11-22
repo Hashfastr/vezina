@@ -96,6 +96,9 @@ class Database:
         row = await self.fetchone("SELECT value FROM kv WHERE key = ?", (key,))
         return row["value"] if row else None
 
+    async def kv_delete(self, key: str) -> None:
+        await self.execute("DELETE FROM kv WHERE key = ?", (key,))
+
     async def kv_set(self, key: str, value: str) -> None:
         await self.execute(
             "INSERT INTO kv (key, value) VALUES (?, ?) "

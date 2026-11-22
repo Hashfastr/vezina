@@ -32,6 +32,8 @@ After a game is final, `summary_loop` posts one post-game summary (three stars
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from datetime import datetime, timedelta
 from typing import Any
@@ -118,6 +120,27 @@ async def siren_step(bot: Any, guild: Any) -> str | None:
     return "Siren emoji created." if created else None
 
 
+TOPIC_EDIT_TIMEOUT = 10.0  # seconds
+
+
+def topic_key(game_id: int) -> str:
+    return f"topic:{game_id}"
+
+
+async def load_topic(db: Database, game_id: int) -> tuple[str | None, datetime | None]:
+    """The last topic set for a game and when, persisted so Discord's channel-edit
+    limit (2 per 10 minutes) holds across restarts too."""
+    raw = await db.kv_get(topic_key(game_id))
+    if not raw:
+        return None, None
+    data = json.loads(raw)
+    return data["text"], datetime.fromisoformat(data["at"])
+
+
+async def save_topic(db: Database, game_id: int, text: str, at: datetime) -> None:
+    await db.kv_set(topic_key(game_id), json.dumps({"text": text, "at": at.isoformat()}))
+
+
 class Live(commands.Cog):
     setup_steps = ((5, siren_step),)  # run by /setup, see cogs.setup.collect_steps
 
@@ -186,6 +209,7 @@ class Live(commands.Cog):
             if row is None or row.state == State.ARCHIVED or row.text_channel_id is None:
                 self.clock_texts.pop(game_id, None)
                 self.topics.pop(game_id, None)
+                await self.bot.db.kv_delete(topic_key(game_id))
                 continue
             countdown = countdowns.get(game_id)
             status = (
@@ -194,18 +218,25 @@ class Live(commands.Cog):
                 else None
             ) or clock
             text = topic.topic(row.away, row.home, status)
-            last_text, last_at = self.topics.get(game_id, (None, None))
+            if game_id not in self.topics:  # after a restart: the last edit is in the DB
+                self.topics[game_id] = await load_topic(self.bot.db, game_id)
+            last_text, last_at = self.topics[game_id]
             if not topic.should_update(text, last_text, last_at, now):
                 continue
             channel = self.bot.get_channel(row.text_channel_id)
             if channel is None:
                 continue
             try:
-                await channel.edit(topic=text, reason="Game clock")
+                # bounded: a rate-limit sleep inside edit must not stall the
+                # intermission countdowns that share this loop
+                await asyncio.wait_for(
+                    channel.edit(topic=text, reason="Game clock"), TOPIC_EDIT_TIMEOUT
+                )
             except Exception:
                 log.exception("game topic for %s failed", game_id)
                 continue
             self.topics[game_id] = (text, now)
+            await save_topic(self.bot.db, game_id, text, now)
 
     async def tick_one(self, countdown: intermission.Countdown, now: datetime) -> None:
         """show_intermission, logging failures (the next minute retries)."""
