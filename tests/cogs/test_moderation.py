@@ -330,3 +330,23 @@ async def test_button_checks_timeout_permission_and_role_order(env):
     late = fake_interaction(env, staff(7, env.role, top=10, ban_members=True))
     await mod.handle_report_action(late, "ban", rid, 42)
     env.guild.ban.assert_not_awaited()
+
+
+async def test_edited_in_slur_is_caught_once(env):
+    msg = fake_message(env.author, env.guild, env.general, "nice goal")
+    await env.cog.on_message(msg)
+    env.author.timeout.assert_not_awaited()
+
+    msg.content = "nice goal you badword"
+    await env.cog.on_raw_message_edit(SimpleNamespace(message=msg))
+    env.author.timeout.assert_awaited_once()
+
+    await env.cog.on_raw_message_edit(SimpleNamespace(message=msg))  # link-preview edit
+    env.author.timeout.assert_awaited_once()
+
+
+async def test_forwarded_message_content_is_scanned(env):
+    msg = fake_message(env.author, env.guild, env.general, "")
+    msg.message_snapshots = [SimpleNamespace(content="badword", attachments=[])]
+    await env.cog.on_message(msg)
+    env.author.timeout.assert_awaited_once()

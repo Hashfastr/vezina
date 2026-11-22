@@ -327,6 +327,25 @@ def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Dete
     ]
 
 
+# Detectors that judge one message's content alone (no history): the ones worth
+# re-running when a message is edited.
+CONTENT_DETECTORS = frozenset(
+    {"severe_word", "report_word", "executable_attachment", "phishing_domain", "new_account_link"}
+)
+
+
+def evaluate_edit(detectors: Iterable[Detector], msg: MessageInfo) -> list[Verdict]:
+    """Verdicts for an edited message: content detectors only, history untouched
+    (an edit is not a new message for rate or burst purposes)."""
+    empty = UserHistory()
+    verdicts = [
+        v
+        for d in detectors
+        if d.name in CONTENT_DETECTORS and (v := d.check(msg, empty)) is not None
+    ]
+    return sorted(verdicts, key=lambda v: v.severity, reverse=True)
+
+
 def evaluate(
     detectors: Iterable[Detector], msg: MessageInfo, history: UserHistory
 ) -> list[Verdict]:

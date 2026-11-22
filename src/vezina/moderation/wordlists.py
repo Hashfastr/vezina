@@ -48,6 +48,9 @@ def _leet_token(token: str) -> str:
 
 def _clean(text: str) -> str:
     """Steps 1-3 of the pipeline: lowercase ASCII words separated by single spaces."""
+    # Format characters (zero-width space/joiners, soft hyphen, ...) are invisible:
+    # drop them so "b\u200badword" reads as one word instead of splitting it.
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
     text = text.casefold().translate(_LOOKALIKES)
     text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
     text = " ".join(_leet_token(t) for t in text.split())

@@ -24,6 +24,7 @@ from vezina.moderation.detectors import (
     Verdict,
     build_detectors,
     evaluate,
+    evaluate_edit,
 )
 from vezina.moderation.reports import (
     STATUS_BY_ACTION,
@@ -48,6 +49,7 @@ BUTTONS = {
     "ban": ("Ban", discord.ButtonStyle.danger),
 }
 HIGH_BUTTONS = ("unmute", "keep", "ban")
+SCANNED_MAX = 5000  # remembered message scans (edits of older messages are re-scanned)
 LOW_BUTTONS = ("mute", "dismiss", "ban")
 
 
@@ -55,12 +57,16 @@ is_moderator = is_server_mod  # see vezina.permissions
 
 
 def to_message_info(message: discord.Message) -> MessageInfo:
+    """Forwarded messages carry their text and files in snapshots, not content."""
+    snapshots = getattr(message, "message_snapshots", None) or ()
+    content = "\n".join([message.content, *(s.content for s in snapshots if s.content)])
+    files = [*message.attachments, *(a for s in snapshots for a in s.attachments)]
     return MessageInfo(
         message_id=message.id,
         author_id=message.author.id,
         channel_id=message.channel.id,
-        content=message.content,
-        attachment_filenames=tuple(a.filename for a in message.attachments),
+        content=content.strip("\n"),
+        attachment_filenames=tuple(a.filename for a in files),
         created_at=message.created_at,
         account_created_at=message.author.created_at,
     )
@@ -171,6 +177,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         self.history = UserHistory()
         self.throttle = IncidentThrottle()
         self.index = MessageIndex()
+        self.scanned: dict[int, int] = {}  # message id -> hash of the content last scanned
 
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(ReportButton)
@@ -180,6 +187,17 @@ class Moderation(commands.Cog, name=COG_NAME):
         self.prune.cancel()
         self.bot.remove_dynamic_items(ReportButton)
 
+    def first_scan(self, info: MessageInfo) -> bool:
+        """Remember what was scanned per message; False if this exact content was
+        already checked (Discord sends edits for link previews too)."""
+        key = hash((info.content, info.attachment_filenames))
+        if self.scanned.get(info.message_id) == key:
+            return False
+        self.scanned[info.message_id] = key
+        while len(self.scanned) > SCANNED_MAX:
+            self.scanned.pop(next(iter(self.scanned)))
+        return True
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         author = message.author
@@ -188,7 +206,29 @@ class Moderation(commands.Cog, name=COG_NAME):
         if is_moderator(author, self.bot.config):
             return
         self.index.add(message.id, message.channel.id)
-        verdicts = evaluate(self.detectors, to_message_info(message), self.history)
+        info = to_message_info(message)
+        self.first_scan(info)
+        verdicts = evaluate(self.detectors, info, self.history)
+        if not verdicts:
+            return
+        planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
+        response = self.throttle.admit(author.id, planned, discord.utils.utcnow())
+        await self.apply(message, verdicts, response)
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        """Re-check edited content: posting clean text and editing in a slur or a
+        phishing link must not slip past the content detectors."""
+        message = payload.message
+        author = message.author
+        if message.guild is None or author.bot or not isinstance(author, discord.Member):
+            return
+        if is_moderator(author, self.bot.config):
+            return
+        info = to_message_info(message)
+        if not self.first_scan(info):
+            return
+        verdicts = evaluate_edit(self.detectors, info)
         if not verdicts:
             return
         planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)

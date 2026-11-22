@@ -82,3 +82,8 @@ def test_report_list_threats(lists, text):
 def test_phishing_domains_loaded_lowercase(lists):
     assert "steamcommunlty.com" in lists.phishing_domains
     assert all(d == d.casefold() for d in lists.phishing_domains)
+
+
+@pytest.mark.parametrize("text", ["b​adword", "bad​word", "b­adword", "bad‌word", "bad⁠word"])
+def test_invisible_format_characters_do_not_split_words(text):
+    assert WordMatcher(frozenset({"badword"})).find(text) == "badword"
