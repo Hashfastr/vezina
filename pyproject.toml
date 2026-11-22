@@ -1,0 +1,39 @@
+[project]
+name = "vezina"
+version = "0.1.0"
+description = "Discord bot for an NHL fan community"
+requires-python = ">=3.12"
+dependencies = [
+    "discord.py>=2.4",
+    "httpx>=0.27",
+    "aiosqlite>=0.20",
+    "feedparser>=6.0",
+]
+
+[project.optional-dependencies]
+logos = ["cairosvg>=2.7"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "respx>=0.21", "ruff>=0.6"]
+
+[project.scripts]
+vezina = "vezina.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vezina"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

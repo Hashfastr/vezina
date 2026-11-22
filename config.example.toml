@@ -1,0 +1,15 @@
+# Copy to config.toml. Every key is optional; defaults shown.
+[bot]
+guild_id = 0          # or env VEZINA_GUILD_ID
+db_path = "vezina.sqlite3"
+log_level = "INFO"
+
+[games]
+open_before_minutes = 30
+archive_after_minutes = 30
+live_poll_seconds = 5.0
+
+[moderation]
+timeout_minutes = 60
+burst_channels = 4
+burst_window_seconds = 30
