@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+from functools import partial
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from vezina.layout.spec import build_spec, home_category
 from vezina.services.archive import ArchiveIt, Relocate, archive_channel, prune_archive
 
 log = logging.getLogger(__name__)
@@ -45,6 +47,7 @@ class Archive(commands.Cog):
             channel,
             self.bot.db,
             moderator_role_name=self.bot.config.roles.moderator,
+            home_category=partial(home_category, build_spec(self.bot.config)),
             reason=f"{reason} (by {interaction.user})",
         )
         await interaction.followup.send(describe(decision, channel.name), ephemeral=True)

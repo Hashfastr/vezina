@@ -109,21 +109,21 @@ async def test_apply_creates_in_order_and_tracks_new_objects():
 
 
 async def test_apply_move_and_sync_skips_unchanged():
-    info, archive = fake_category("Information"), fake_category("Archive")
-    rules = fake_channel("rules", archive)
-    guild = fake_guild(categories=[info, archive], channels=[rules])
+    info, hockey = fake_category("Information"), fake_category("Hockey")
+    rules = fake_channel("rules", hockey)
+    guild = fake_guild(categories=[info, hockey], channels=[rules])
     deny_all = {EVERYONE: (frozenset(), frozenset({"view_channel"}))}
-    archive.overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False)}
+    hockey.overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False)}
     counts = await setup_cog.apply_actions(
         guild,
         [
             MoveChannel("rules", "Information"),
-            SyncOverwrites("Archive", True, deny_all),
+            SyncOverwrites("Hockey", True, deny_all),
             SyncOverwrites("rules", False, deny_all),
         ],
     )
     rules.edit.assert_any_await(category=info, reason=setup_cog.REASON)
-    archive.edit.assert_not_awaited()
+    hockey.edit.assert_not_awaited()
     assert counts == {"MoveChannel": 1, "SyncOverwrites": 1}
 
 
@@ -150,3 +150,23 @@ async def test_cog_registers_and_defaults_to_global_steps():
     cog = setup_cog.Setup(bot)
     assert cog.steps is setup_cog.SETUP_STEPS
     assert cog.setup_command.name == "setup"
+
+
+def test_archived_channels_are_not_live():
+    archive, hockey = fake_category("Archive"), fake_category("Hockey")
+    old = fake_channel("general", archive)
+    guild = fake_guild(categories=[archive, hockey], channels=[old])
+    assert setup_cog.live_channels(guild) == []
+    snap = setup_cog.snapshot_guild(guild)
+    assert "general" not in snap.locations
+
+
+async def test_team_emoji_step(monkeypatch):
+    guild = fake_guild()
+    monkeypatch.setattr(setup_cog, "ensure_team_emojis", AsyncMock(return_value=3))
+    assert await setup_cog.team_emoji_step(None, guild) == "Team emojis created: 3"
+    monkeypatch.setattr(setup_cog, "ensure_team_emojis", AsyncMock(return_value=0))
+    assert await setup_cog.team_emoji_step(None, guild) is None
+    err = AsyncMock(side_effect=setup_cog.EmojiSlotsError("need 32"))
+    monkeypatch.setattr(setup_cog, "ensure_team_emojis", err)
+    assert "need 32" in await setup_cog.team_emoji_step(None, guild)

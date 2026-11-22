@@ -15,6 +15,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vezina import names
 from vezina.layout.reconcile import (
     Action,
     CreateCategory,
@@ -26,6 +27,7 @@ from vezina.layout.reconcile import (
     reconcile,
 )
 from vezina.layout.spec import EVERYONE, Overwrites, build_spec
+from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /setup"
@@ -33,15 +35,34 @@ REASON = "Vezina /setup"
 # Hook point: extra async steps run after the layout is applied (e.g. team-emoji
 # upload). Each receives (bot, guild) and returns a short summary line or None.
 SetupStep = Callable[[Any, discord.Guild], Awaitable[str | None]]
-SETUP_STEPS: list[SetupStep] = []
+
+
+async def team_emoji_step(bot: Any, guild: discord.Guild) -> str | None:
+    try:
+        created = await ensure_team_emojis(guild)
+    except EmojiSlotsError as exc:
+        return f"Team emojis skipped: {exc}"
+    return f"Team emojis created: {created}" if created else None
+
+
+SETUP_STEPS: list[SetupStep] = [team_emoji_step]
+
+
+def live_channels(guild: discord.Guild) -> list[discord.abc.GuildChannel]:
+    """Non-category channels outside Archive. Archived channels count as removed,
+    so /setup recreates a fresh channel instead of un-archiving the old one."""
+    return [
+        ch
+        for ch in guild.channels
+        if not isinstance(ch, discord.CategoryChannel)
+        and (ch.category is None or ch.category.name != names.ARCHIVE)
+    ]
 
 
 def snapshot_guild(guild: discord.Guild) -> GuildSnapshot:
     categories: dict[str, dict] = {c.name: {} for c in guild.categories}
     locations: dict[str, str | None] = {}
-    for ch in guild.channels:
-        if isinstance(ch, discord.CategoryChannel):
-            continue
+    for ch in live_channels(guild):
         kind = "voice" if isinstance(ch, discord.VoiceChannel) else "text"
         parent = ch.category.name if ch.category else None
         locations[ch.name] = parent
@@ -73,9 +94,7 @@ class Applier:
         self.roles: dict[str, discord.Role] = {r.name: r for r in guild.roles}
         self.roles[EVERYONE] = guild.default_role
         self.categories = {c.name: c for c in guild.categories}
-        self.channels = {
-            c.name: c for c in guild.channels if not isinstance(c, discord.CategoryChannel)
-        }
+        self.channels = {c.name: c for c in live_channels(guild)}
 
     def _ow(self, mapping: Overwrites) -> dict[discord.Role, discord.PermissionOverwrite]:
         return to_permission_overwrites(mapping, self.roles)
