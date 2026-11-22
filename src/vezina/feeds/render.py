@@ -14,6 +14,12 @@ DESCRIPTION_MAX = 4096
 NEUTRAL_COLOUR = 0x5865F2
 
 
+def is_http(url: str | None) -> bool:
+    """Only http(s) links go into embeds: Discord rejects others (javascript:,
+    data:) with a 400, which would drop the entry."""
+    return bool(url) and urlparse(url).scheme in ("http", "https")
+
+
 def _host(url: str) -> str:
     return urlparse(url).hostname or ""
 
@@ -23,16 +29,20 @@ def entry_embed(entry: FeedEntry, team: Team | None, feed_url: str = "") -> disc
 
     The footer uses `feed_url`'s host when given, else the entry link's host.
     """
-    title = truncate(entry.title or entry.link or "Untitled", TITLE_MAX)
+    link = entry.link if is_http(entry.link) else None
+    title = truncate(entry.title or link or "Untitled", TITLE_MAX)
+    # feeds are third-party text: no masked links ("[NHL statement](https://phish)")
+    # or other markdown in the description
+    summary = discord.utils.escape_markdown(entry.summary or "")
     embed = discord.Embed(
         title=title,
-        url=entry.link or None,
-        description=truncate(entry.summary, DESCRIPTION_MAX) or None,
+        url=link,
+        description=truncate(summary, DESCRIPTION_MAX) or None,
         colour=team.color if team else NEUTRAL_COLOUR,
         timestamp=entry.published,
     )
-    if entry.image_url:
+    if is_http(entry.image_url):
         embed.set_image(url=entry.image_url)
-    if host := _host(feed_url or entry.link):
+    if host := _host(feed_url or link or ""):
         embed.set_footer(text=host)
     return embed

@@ -161,7 +161,7 @@ class TeamActions(commands.Cog):
         interaction: discord.Interaction,
         member: discord.Member,
         minutes: app_commands.Range[int, 1, 10080],
-        reason: str,
+        reason: app_commands.Range[str, 1, 300],
     ) -> None:
         team = await self.authorize(interaction, member)
         if team is None:

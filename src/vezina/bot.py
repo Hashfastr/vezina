@@ -94,7 +94,13 @@ class Vezina(commands.Bot):
     nhl: NHLClient
 
     def __init__(self, config: Config) -> None:
-        super().__init__(command_prefix=commands.when_mentioned, intents=make_intents())
+        super().__init__(
+            command_prefix=commands.when_mentioned,
+            intents=make_intents(),
+            # default for every send: never @everyone/@here or role pings unless a
+            # send asks for them (report pings name the moderator role explicitly)
+            allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
+        )
         self.config = config
 
     async def setup_hook(self) -> None:

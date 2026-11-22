@@ -28,6 +28,7 @@ from vezina.feeds.store import Feed, add_feed, list_feeds, poll_feed, remove_fee
 from vezina.nhl import teams
 from vezina.nhl.teams import Team
 from vezina.services.loops import survive
+from vezina.services.text import join_lines
 
 log = logging.getLogger(__name__)
 
@@ -112,19 +113,6 @@ async def post_feed(bot: Any, http: httpx.AsyncClient, feed: Feed) -> int:
 def feed_line(feed: Feed) -> str:
     team = f" [{feed.team}]" if feed.team else ""
     return f"`{feed.id}` <#{feed.channel_id}>{team} {feed.url}"
-
-
-def join_lines(lines: list[str], limit: int = MESSAGE_MAX) -> str:
-    """Join lines, replacing the overflow with an '…and N more' line to fit `limit`."""
-    out: list[str] = []
-    size = 0
-    for i, line in enumerate(lines):
-        if size + len(line) + 1 > limit - 20:
-            out.append(f"…and {len(lines) - i} more")
-            break
-        out.append(line)
-        size += len(line) + 1
-    return "\n".join(out)
 
 
 class Feeds(commands.Cog):

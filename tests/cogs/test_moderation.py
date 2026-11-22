@@ -370,3 +370,10 @@ async def test_moderators_pinged_once_per_minute_across_users(env):
     await env.cog.on_message(fake_message(other, env.guild, env.general, "badword"))
     contents = [c.kwargs["content"] for c in env.reports.send.await_args_list]
     assert contents == ["<@&500>", None]  # second report arrives, without a ping
+
+
+async def test_system_messages_are_not_moderated(env):
+    pin = fake_message(env.author, env.guild, env.general, "badword")
+    pin.type = discord.MessageType.pins_add
+    await env.cog.on_message(pin)
+    env.author.timeout.assert_not_awaited()

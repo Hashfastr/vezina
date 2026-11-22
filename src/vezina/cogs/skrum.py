@@ -167,10 +167,10 @@ class Skrum(commands.Cog):
         by_id = {m.id: m for m in members}
         url = await skrum_webhook(self.bot, target)
         try:
-            await self.repost(url, moved, by_id)
+            failed = await self.repost(url, moved, by_id)
         except discord.NotFound:  # webhook deleted: make a new one and retry once
             await self.bot.db.kv_set(store.WEBHOOK_KEY, "")
-            await self.repost(await skrum_webhook(self.bot, target), moved, by_id)
+            failed = await self.repost(await skrum_webhook(self.bot, target), moved, by_id)
 
         expires = datetime.now(UTC) + timedelta(minutes=minutes)
         for m in members:
@@ -191,22 +191,34 @@ class Skrum(commands.Cog):
             f"{target.mention} ({len(moved)} messages, muted {minutes} min).",
         )
         await interaction.followup.send(
-            f"Moved {len(moved)} messages; muted {len(members)} member(s) here for {minutes} min.",
+            f"Moved {len(moved) - failed} messages; muted {len(members)} member(s) here for "
+            f"{minutes} min." + (f" {failed} couldn't be reposted." if failed else ""),
             ephemeral=True,
         )
 
-    async def repost(self, url: str, moved: list[logic.Moved], members: dict[int, Any]) -> None:
+    async def repost(self, url: str, moved: list[logic.Moved], members: dict[int, Any]) -> int:
+        """Repost in order; returns how many posts failed. One rejected post (rate
+        limit, odd content) doesn't stop the rest or the mutes. A deleted webhook
+        (NotFound) propagates so the caller can make a new one."""
+        failed = 0
         for item in moved:
             member = members[item.author_id]
-            await send_webhook(
-                self.bot,
-                url,
-                content=item.content,
-                username=logic.webhook_name(member.display_name),
-                avatar_url=member.display_avatar.url,
-                allowed_mentions=NO_PINGS,
-                wait=True,  # Discord confirms each post before the next, keeping order
-            )
+            try:
+                await send_webhook(
+                    self.bot,
+                    url,
+                    content=item.content,
+                    username=logic.webhook_name(member.display_name),
+                    avatar_url=member.display_avatar.url,
+                    allowed_mentions=NO_PINGS,
+                    wait=True,  # Discord confirms each post before the next, keeping order
+                )
+            except discord.NotFound:
+                raise
+            except discord.HTTPException:
+                log.exception("skrum repost failed")
+                failed += 1
+        return failed
 
     @tasks.loop(minutes=1)
     @survive

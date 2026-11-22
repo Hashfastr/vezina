@@ -50,3 +50,23 @@ def test_missing_fields():
     assert embed.timestamp is None
     assert embed.image.url is None
     assert embed.footer.text is None
+
+
+def test_unsafe_links_and_markdown_are_dropped():
+    from datetime import datetime
+
+    from vezina.feeds.fetch import FeedEntry
+    from vezina.feeds.render import entry_embed
+
+    entry = FeedEntry(
+        "1",
+        "Statement",
+        "javascript:alert(1)",
+        datetime(2026, 1, 1),
+        "[NHL statement](https://phish.example) **now**",
+        "data:image/png;base64,xx",
+    )
+    embed = entry_embed(entry, None)
+    assert embed.url is None and embed.image.url is None
+    assert embed.description.startswith("\\[NHL statement]")  # no masked link
+    assert "\\*\\*now" in embed.description

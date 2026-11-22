@@ -37,6 +37,7 @@ from vezina.moderation.reports import (
 from vezina.moderation.wordlists import Wordlists
 from vezina.permissions import is_server_mod, moderator_role, outranks
 from vezina.services.loops import survive
+from vezina.services.text import REASON_MAX, clip
 
 log = logging.getLogger(__name__)
 COG_NAME = "Moderation"
@@ -51,6 +52,7 @@ BUTTONS = {
 }
 HIGH_BUTTONS = ("unmute", "keep", "ban")
 PING_SPACING = timedelta(seconds=60)
+USER_MESSAGE_TYPES = (discord.MessageType.default, discord.MessageType.reply)
 SCANNED_MAX = 5000  # remembered message scans (edits of older messages are re-scanned)
 LOW_BUTTONS = ("mute", "dismiss", "ban")
 
@@ -219,6 +221,8 @@ class Moderation(commands.Cog, name=COG_NAME):
         author = message.author
         if author.bot or message.guild is None or not isinstance(author, discord.Member):
             return
+        if getattr(message, "type", discord.MessageType.default) not in USER_MESSAGE_TYPES:
+            return  # pins, thread notices, boosts: not something the member wrote
         if is_moderator(author, self.bot.config):
             return
         self.index.add(message.id, message.channel.id)
@@ -260,7 +264,9 @@ class Moderation(commands.Cog, name=COG_NAME):
             try:
                 await message.author.timeout(
                     timedelta(minutes=response.timeout_minutes),
-                    reason="Vezina auto-moderation: " + "; ".join(response.reasons),
+                    reason=clip(
+                        "Vezina auto-moderation: " + "; ".join(response.reasons), REASON_MAX
+                    ),
                 )
             except discord.HTTPException as exc:
                 log.warning("could not time out %s: %s", message.author, exc)

@@ -284,7 +284,7 @@ class Games(commands.Cog):
             message = await self.force_open(game_id)
         except Exception as exc:
             log.exception("/game open %s failed", game_id)
-            message = f"Could not open game {game_id}: {exc}"
+            message = f"Could not open game {game_id} ({type(exc).__name__}); see the bot log."
         await interaction.followup.send(message, ephemeral=True)
 
 

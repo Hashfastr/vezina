@@ -24,6 +24,7 @@ from vezina import names, permissions
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 from vezina.roles.selector import get_user_team
 from vezina.services.loops import survive
+from vezina.services.text import join_lines
 from vezina.teammods import store
 from vezina.teammods.voting import (
     NO,
@@ -335,7 +336,7 @@ class TeamMods(commands.Cog):
             for abbrev, uid in pairs
             if picked is None or abbrev == picked.abbrev
         ]
-        await self.reply(interaction, "\n".join(lines) or "No team moderators.")
+        await self.reply(interaction, join_lines(lines) or "No team moderators.")
 
     @tasks.loop(minutes=5)
     @survive

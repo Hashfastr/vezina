@@ -58,9 +58,10 @@ def test_due():
 
 
 def test_webhook_name():
-    assert logic.webhook_name("Mitch") == "Mitch"
-    assert logic.webhook_name("  ") == "member"
+    assert logic.webhook_name("Mitch") == "Mitch (moved)"
+    assert logic.webhook_name("Vezina") == "Vezina (moved)"  # can't pass for the bot
+    assert logic.webhook_name("  ") == "member (moved)"
     name = logic.webhook_name("DiscordFan clyde")
     assert "discord" not in name.lower() and "clyde" not in name.lower()
-    assert name.replace("​", "") == "DiscordFan clyde"
+    assert name.replace("​", "") == "DiscordFan clyde (moved)"
     assert len(logic.webhook_name("x" * 100)) == 80

@@ -81,9 +81,13 @@ def due(expiries: Iterable[tuple[int, int, str]], now: datetime) -> list[tuple[i
 _RESERVED = ("discord", "clyde")  # Discord rejects webhook names containing these
 
 
+MOVED_SUFFIX = " (moved)"
+
+
 def webhook_name(display_name: str) -> str:
-    """A webhook username Discord accepts that still reads as the member."""
-    name = display_name.strip()[:80] or "member"
+    """A webhook username Discord accepts that still reads as the member, marked
+    as a repost so a member nicknamed "Vezina" or "Moderator" can't pass for staff."""
+    name = (display_name.strip()[: 80 - len(MOVED_SUFFIX)] or "member") + MOVED_SUFFIX
     for word in _RESERVED:
         lowered = name.lower()
         while word in lowered:

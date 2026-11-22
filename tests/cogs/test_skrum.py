@@ -122,7 +122,7 @@ async def test_bump_moves_mutes_and_pings(env):
     assert [c.kwargs["content"] for c in calls] == ["you're wrong", "no YOU\nhttps://cdn/x.png"]
     assert calls[0].args[1] == "https://hook/20"
     assert all(c.kwargs["wait"] is True for c in calls)
-    assert calls[0].kwargs["username"] == "user2"
+    assert calls[0].kwargs["username"] == "user2 (moved)"
     assert calls[1].kwargs["avatar_url"] == "https://avatar/3"
     assert all(c.kwargs["allowed_mentions"].to_dict() == NONE for c in calls)
     assert json.loads(await env.db.kv_get(store.WEBHOOK_KEY)) == {
@@ -277,3 +277,13 @@ async def test_team_channels_may_use_skrum(env):
     inter = interaction(env)
     await run(env, inter, env.a)
     env.send.assert_awaited()
+
+
+async def test_a_rejected_repost_does_not_stop_the_rest_or_the_mutes(env):
+    rejected = discord.HTTPException(SimpleNamespace(status=400, reason="x"), "bad")
+    env.send.side_effect = [rejected, None]
+    inter = interaction(env)
+    await run(env, inter, env.a, env.b)
+    assert env.send.await_count == 2
+    assert env.general.overwrites[env.a.id].send_messages is False
+    assert "1 couldn't be reposted" in inter.followup.send.await_args.args[0]
