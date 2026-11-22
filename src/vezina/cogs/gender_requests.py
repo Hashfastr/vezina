@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import discord
@@ -97,6 +98,8 @@ def decision_view(request_id: int) -> discord.ui.View:
     return view
 
 
+REQUEST_COOLDOWN = timedelta(hours=1)  # between requests (e.g. right after a denial)
+
 # --- Handlers ----------------------------------------------------------------
 
 
@@ -112,6 +115,9 @@ async def handle_request(
     has_pending = await requests.pending_for(bot.db, user.id) is not None
     if error := requests.validate_request(profile, requested, has_pending):
         return await reply(interaction, error)
+    last = await requests.last_request_at(bot.db, user.id)
+    if last is not None and datetime.now(UTC) - last < REQUEST_COOLDOWN:
+        return await reply(interaction, "You asked recently; please wait an hour between requests.")
     channel = discord.utils.get(interaction.guild.text_channels, name=names.MOD_APPROVALS)
     if channel is None:
         return await reply(interaction, "Requests aren't set up yet. Please ask a moderator.")

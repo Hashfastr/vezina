@@ -35,6 +35,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -121,6 +123,7 @@ async def siren_step(bot: Any, guild: Any) -> str | None:
 
 
 TOPIC_EDIT_TIMEOUT = 10.0  # seconds
+PERIOD_COOLDOWN = 10.0  # seconds between /period uses per channel
 
 
 def topic_key(game_id: int) -> str:
@@ -151,6 +154,7 @@ class Live(commands.Cog):
         self.clock_texts: dict[int, str | None] = {}  # game_id -> rough clock, from live ticks
         self.topics: dict[int, tuple[str, datetime]] = {}  # game_id -> (topic, when set)
         self.missing_goals: dict[tuple[int, str], int] = {}  # (game, goal fp) -> polls absent
+        self.period_used: dict[int, float] = {}  # channel id -> last /period (monotonic)
 
     async def cog_load(self) -> None:
         self.register()
@@ -295,6 +299,14 @@ class Live(commands.Cog):
         if game_id is None:
             await interaction.response.send_message("Run this in a game channel.", ephemeral=True)
             return
+        now = time.monotonic()
+        wait = PERIOD_COOLDOWN - (now - self.period_used.get(interaction.channel_id, -1e9))
+        if wait > 0:
+            await interaction.response.send_message(
+                f"Someone just asked; try again in {math.ceil(wait)} s.", ephemeral=True
+            )
+            return
+        self.period_used[interaction.channel_id] = now
         await interaction.response.defer(ephemeral=True)
         try:
             pbp = await self.bot.nhl.play_by_play(game_id)

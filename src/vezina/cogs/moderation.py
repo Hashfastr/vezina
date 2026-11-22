@@ -9,7 +9,7 @@ after a restart) letting a moderator unmute, keep muted, mute, dismiss or ban.
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import discord
@@ -35,7 +35,7 @@ from vezina.moderation.reports import (
     set_status,
 )
 from vezina.moderation.wordlists import Wordlists
-from vezina.permissions import is_server_mod, outranks
+from vezina.permissions import is_server_mod, moderator_role, outranks
 from vezina.services.loops import survive
 
 log = logging.getLogger(__name__)
@@ -50,6 +50,7 @@ BUTTONS = {
     "ban": ("Ban", discord.ButtonStyle.danger),
 }
 HIGH_BUTTONS = ("unmute", "keep", "ban")
+PING_SPACING = timedelta(seconds=60)
 SCANNED_MAX = 5000  # remembered message scans (edits of older messages are re-scanned)
 LOW_BUTTONS = ("mute", "dismiss", "ban")
 
@@ -192,6 +193,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         self.throttle = IncidentThrottle()
         self.index = MessageIndex()
         self.scanned: dict[int, int] = {}  # message id -> hash of the content last scanned
+        self.last_ping: datetime | None = None
 
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(ReportButton)
@@ -295,8 +297,13 @@ class Moderation(commands.Cog, name=COG_NAME):
             )
             return
         content, mentions = None, discord.AllowedMentions.none()
-        if response.ping_moderators:
-            role = discord.utils.get(guild.roles, name=self.bot.config.roles.moderator)
+        now = discord.utils.utcnow()
+        # one @Moderator ping per PING_SPACING across all reports: N alt accounts
+        # posting at once mustn't mean N pings (later reports still arrive)
+        recent_ping = self.last_ping is not None and now - self.last_ping < PING_SPACING
+        if response.ping_moderators and not recent_ping:
+            self.last_ping = now
+            role = moderator_role(guild, self.bot.config)
             if role is None:
                 log.warning(
                     "moderator role %r missing; report sent without ping",

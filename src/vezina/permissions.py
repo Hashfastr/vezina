@@ -19,6 +19,14 @@ def has_moderator_role(member: Any, config: Any) -> bool:
     return any(r.name == config.roles.moderator for r in roles)
 
 
+def moderator_role(guild: Any, config: Any) -> Any:
+    """The guild's moderator role (by ID when configured), or None."""
+    role_id = getattr(config.roles, "moderator_id", 0)
+    if role_id:
+        return guild.get_role(role_id)
+    return next((r for r in guild.roles if r.name == config.roles.moderator), None)
+
+
 def is_server_mod(member: Any, config: Any) -> bool:
     perms = getattr(member, "guild_permissions", None)
     if perms is not None and (

@@ -57,3 +57,20 @@ async def test_4xx_not_retried(client):
     with pytest.raises(httpx.HTTPStatusError):
         await client.get_json("/x")
     assert route.call_count == 1
+
+
+@respx.mock
+async def test_play_by_play_is_cached_briefly(client, nhl_fixture, monkeypatch):
+    from vezina.nhl import client as client_mod
+
+    route = respx.get(f"{BASE_URL}/gamecenter/7/play-by-play").respond(
+        json=nhl_fixture("pbp_final")
+    )
+    clock = [100.0]
+    monkeypatch.setattr(client_mod.time, "monotonic", lambda: clock[0])
+    await client.play_by_play(7)
+    await client.play_by_play(7)  # /period spam within the window: no new request
+    assert route.call_count == 1
+    clock[0] += client_mod.PBP_CACHE_SECONDS
+    await client.play_by_play(7)
+    assert route.call_count == 2

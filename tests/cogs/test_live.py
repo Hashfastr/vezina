@@ -623,3 +623,16 @@ async def test_topic_spacing_survives_a_restart(db):
     assert text.topics == ["EDM at CAR · 🏒 1st period"]  # still within the 5 minutes
     await restarted.tick_topics(now=START + timedelta(minutes=5))
     assert text.topics[-1] == "EDM at CAR · 🏒 2nd period"
+
+
+async def test_period_command_has_a_per_channel_cooldown(db, pbp):
+    game = ScheduledGame(pbp.game_id, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "OFF")
+    await store.upsert(db, game)
+    await store.update(db, pbp.game_id, text_channel_id=999)
+    nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
+    cog = live_mod.Live(SimpleNamespace(db=db, nhl=nhl))
+    await cog.period.callback(cog, _interaction(999))
+    again = _interaction(999)
+    await cog.period.callback(cog, again)
+    assert "try again" in again.response.send_message.await_args.args[0]
+    assert nhl.play_by_play.await_count == 1

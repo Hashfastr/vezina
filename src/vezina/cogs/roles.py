@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any
 
 import discord
@@ -94,6 +95,9 @@ async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
             await member.add_roles(role, reason=REASON)
 
 
+PICK_LIMIT, PICK_WINDOW = 5, 60.0  # team picks per member per minute
+
+
 class Roles(commands.Cog):
     setup_steps = ((10, ensure_selector_messages),)  # run by /setup, see cogs.setup.collect_steps
 
@@ -102,6 +106,7 @@ class Roles(commands.Cog):
         # one reaction at a time per member: two quick picks both read "no team"
         # before either wrote, and the member kept two team roles
         self.locks: dict[int, asyncio.Lock] = {}
+        self.picks: dict[int, list[float]] = {}  # member -> recent team picks (monotonic)
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -132,6 +137,13 @@ class Roles(commands.Cog):
                     guild, payload.channel_id, payload.message_id, payload.emoji, member
                 )
             return
+        if added and self.too_fast(member.id):
+            # toggling teams in a loop costs role edits and audit-log entries for
+            # the whole bot; ignore the pick and take the reaction back
+            await self.remove_reaction(
+                guild, payload.channel_id, payload.message_id, payload.emoji, member
+            )
+            return
         current = await get_user_team(self.bot.db, member.id)
         change = resolve_selection(current, team, added)
         await apply_roles(guild, member, change)
@@ -139,6 +151,16 @@ class Roles(commands.Cog):
             await set_user_team(self.bot.db, member.id, change.team)
         if added and change.remove is not None:
             await self.remove_old_reaction(guild, change.remove, member)
+
+    def too_fast(self, user_id: int) -> bool:
+        """True once a member made PICK_LIMIT team picks within PICK_WINDOW seconds."""
+        now = time.monotonic()
+        recent = [t for t in self.picks.get(user_id, []) if now - t < PICK_WINDOW]
+        if len(recent) >= PICK_LIMIT:
+            self.picks[user_id] = recent
+            return True
+        self.picks[user_id] = [*recent, now]
+        return False
 
     async def remove_old_reaction(self, guild: Any, old: Team, member: Any) -> None:
         """Drop the member's reaction for their previous team (on either message)."""

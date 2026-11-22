@@ -262,3 +262,10 @@ async def test_role_failure_still_closes_the_request_cleanly(bot, guild, request
     inter.edit_original_response.assert_awaited_once()  # buttons disabled anyway
     assert "roles couldn't be changed" in inter.followup.send.await_args.args[0]
     assert "approved" in requester.send.await_args.args[0]
+
+
+async def test_request_cooldown_after_a_denial(bot, guild, requester, moderator):
+    rid = await pending_id(bot, requester)
+    await gr.handle_decision(interaction(bot, moderator, request_message(guild)), rid, False)
+    inter = await make_request(bot, requester)
+    assert "wait an hour" in reply_text(inter)

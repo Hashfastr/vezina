@@ -7,6 +7,7 @@ below read and write the `gender_requests` table.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 
 from vezina.db import Database, Row, utcnow
 from vezina.onboarding.flow import GENDERS, Profile
@@ -61,6 +62,13 @@ async def create(db: Database, user_id: int, requested: str, reason: str | None)
 async def get(db: Database, request_id: int) -> GenderRequest | None:
     row = await db.fetchone(f"SELECT {COLUMNS} FROM gender_requests WHERE id = ?", (request_id,))
     return _from_row(row) if row else None
+
+
+async def last_request_at(db: Database, user_id: int) -> datetime | None:
+    row = await db.fetchone(
+        "SELECT MAX(created_at) AS at FROM gender_requests WHERE user_id = ?", (user_id,)
+    )
+    return datetime.fromisoformat(row["at"]) if row and row["at"] else None
 
 
 async def pending_for(db: Database, user_id: int) -> GenderRequest | None:

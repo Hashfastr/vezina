@@ -362,3 +362,11 @@ async def test_report_handled_once_even_with_two_clicks(env):
     env.guild.ban.assert_not_awaited()
     assert (await get_report(env.bot.db, rid))["status"] == "unmuted"
     assert first.response.edit_message.await_args.kwargs["view"] is None  # buttons gone
+
+
+async def test_moderators_pinged_once_per_minute_across_users(env):
+    other = fake_member(43)
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword"))
+    await env.cog.on_message(fake_message(other, env.guild, env.general, "badword"))
+    contents = [c.kwargs["content"] for c in env.reports.send.await_args_list]
+    assert contents == ["<@&500>", None]  # second report arrives, without a ping

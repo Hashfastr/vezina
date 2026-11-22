@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import date
 from typing import Any
 
@@ -20,6 +21,7 @@ from vezina.nhl.models import (
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://api-web.nhle.com/v1"
+PBP_CACHE_SECONDS = 4.0  # under the 5 s live poll, so live posts stay current
 
 
 class NHLClient:
@@ -34,6 +36,9 @@ class NHLClient:
         )
         self.retries = retries
         self.backoff = backoff
+        # game_id -> (fetched at, play-by-play): /period and the live loop share it,
+        # so members spamming /period can't multiply calls to the NHL API
+        self._pbp: dict[int, tuple[float, PlayByPlay]] = {}
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -69,4 +74,10 @@ class NHLClient:
         return await self.get_json(f"/gamecenter/{game_id}/boxscore")
 
     async def play_by_play(self, game_id: int) -> PlayByPlay:
-        return PlayByPlay.from_api(await self.get_json(f"/gamecenter/{game_id}/play-by-play"))
+        cached = self._pbp.get(game_id)
+        if cached is not None and time.monotonic() - cached[0] < PBP_CACHE_SECONDS:
+            return cached[1]
+        pbp = PlayByPlay.from_api(await self.get_json(f"/gamecenter/{game_id}/play-by-play"))
+        self._pbp = {g: v for g, v in self._pbp.items() if time.monotonic() - v[0] < 60}
+        self._pbp[game_id] = (time.monotonic(), pbp)
+        return pbp

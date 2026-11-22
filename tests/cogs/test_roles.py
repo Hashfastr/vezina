@@ -227,3 +227,17 @@ async def test_reactions_from_one_member_are_handled_one_at_a_time():
     payload = SimpleNamespace(user_id=1)
     await asyncio.gather(cog.handle_reaction(payload, True), cog.handle_reaction(payload, True))
     assert peak == 1
+
+
+def test_team_picks_rate_limited(monkeypatch):
+    from types import SimpleNamespace
+
+    from vezina.cogs import roles as roles_mod
+
+    cog = roles_mod.Roles(SimpleNamespace())
+    clock = [0.0]
+    monkeypatch.setattr(roles_mod.time, "monotonic", lambda: clock[0])
+    assert [cog.too_fast(1) for _ in range(6)] == [False] * 5 + [True]
+    assert not cog.too_fast(2)  # per member
+    clock[0] += roles_mod.PICK_WINDOW
+    assert not cog.too_fast(1)
