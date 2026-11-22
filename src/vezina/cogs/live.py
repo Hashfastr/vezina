@@ -38,7 +38,7 @@ import logging
 import math
 import time
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import discord
 import httpx
@@ -52,6 +52,7 @@ from vezina.games.events import (
     GIF_EVENT_KEYS,
     Goal,
     Once,
+    PeriodEnd,
     PeriodStart,
     Plan,
     PowerPlay,
@@ -78,12 +79,17 @@ from vezina.services.gifs import media
 from vezina.services.loops import survive
 from vezina.services.webhooks import edit_webhook_message, send_webhook
 
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
+    from vezina.cogs.games import Games
+
 log = logging.getLogger(__name__)
 OFFSETTING = "offsetting"  # live_posts.signature of a power play turned into "No power play"
 OVERTURNED = "overturned"  # live_posts.signature of a goal turned into "No goal"
 # Polls (5 s apart) a posted goal must be missing from the feed before it counts
 # as overturned; the NHL briefly drops plays while republishing them.
 OVERTURN_POLLS = 3
+monotonic = time.monotonic  # module attribute so tests can fake elapsed time
 
 
 async def save_sort_order(db: Database, game_id: int, sort_order: int) -> None:
@@ -148,12 +154,13 @@ async def save_topic(db: Database, game_id: int, text: str, at: datetime) -> Non
 class Live(commands.Cog):
     setup_steps = ((5, siren_step),)  # run by /setup, see cogs.setup.collect_steps
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         # game_id -> (status text, when set); in memory, a restart just re-sets it
         self.vc_statuses: dict[int, tuple[str | None, datetime]] = {}
         self.clock_texts: dict[int, str | None] = {}  # game_id -> rough clock, from live ticks
-        self.topics: dict[int, tuple[str, datetime]] = {}  # game_id -> (topic, when set)
+        # game_id -> (topic, when set)
+        self.topics: dict[int, tuple[str | None, datetime | None]] = {}
         self.missing_goals: dict[tuple[int, str], int] = {}  # (game, goal fp) -> polls absent
         self.period_used: dict[int, float] = {}  # channel id -> last /period (monotonic)
 
@@ -165,7 +172,7 @@ class Live(commands.Cog):
     async def cog_unload(self) -> None:
         self.summary_loop.cancel()
         self.intermission_loop.cancel()
-        games = self.bot.get_cog("Games")
+        games = self.games()
         if games is not None and self.handle in games.live_handlers:
             games.live_handlers.remove(self.handle)
 
@@ -175,6 +182,10 @@ class Live(commands.Cog):
         guild = main_guild(self.bot)
         if guild is not None:
             await siren_step(self.bot, guild)
+
+    def games(self) -> Games | None:
+        """The Games cog, if loaded (get_cog is untyped: it returns a plain Cog)."""
+        return cast("Games | None", self.bot.get_cog("Games"))
 
     def siren(self) -> str:
         return emojis.siren(main_guild(self.bot))
@@ -208,6 +219,7 @@ class Live(commands.Cog):
     async def tick_topics(self, now: datetime | None = None) -> None:
         """Mirror the game status into each live game's text channel topic."""
         now = now or discord.utils.utcnow()
+        started = monotonic()
         countdowns = {c.game_id: c for c in await intermission.active(self.bot.db)}
         for game_id, clock in list(self.clock_texts.items()):
             row = await store.get(self.bot.db, game_id)
@@ -215,12 +227,7 @@ class Live(commands.Cog):
                 self.forget(game_id)
                 await self.bot.db.kv_delete(topic_key(game_id))
                 continue
-            countdown = countdowns.get(game_id)
-            status = (
-                topic.intermission_text(countdown.period, countdown.ends, now)
-                if countdown
-                else None
-            ) or clock
+            status = topic.status(clock, countdowns.get(game_id), now)
             text = topic.topic(row.away, row.home, status)
             if game_id not in self.topics:  # after a restart: the last edit is in the DB
                 self.topics[game_id] = await load_topic(self.bot.db, game_id)
@@ -228,7 +235,7 @@ class Live(commands.Cog):
             if not topic.should_update(text, last_text, last_at, now):
                 continue
             channel = self.bot.get_channel(row.text_channel_id)
-            if channel is None:
+            if not isinstance(channel, discord.TextChannel):
                 continue
             try:
                 # bounded: a rate-limit sleep inside edit must not stall the
@@ -239,8 +246,11 @@ class Live(commands.Cog):
             except Exception:
                 log.exception("game topic for %s failed", game_id)
                 continue
-            self.topics[game_id] = (text, now)
-            await save_topic(self.bot.db, game_id, text, now)
+            # when the edit finished, not when the tick began: earlier edits or a
+            # rate-limit wait inside this one would otherwise shorten the next gap
+            at = now + timedelta(seconds=monotonic() - started)
+            self.topics[game_id] = (text, at)
+            await save_topic(self.bot.db, game_id, text, at)
 
     def forget(self, game_id: int) -> None:
         """Drop the in-memory state of a game that is over (archived or gone)."""
@@ -261,6 +271,8 @@ class Live(commands.Cog):
         channel = (
             self.bot.get_channel(countdown.voice_channel_id) if countdown.voice_channel_id else None
         )
+        if not isinstance(channel, discord.VoiceChannel):
+            channel = None
         if channel is not None:
             try:
                 await channel.edit(status=text, reason="Intermission countdown")
@@ -286,7 +298,9 @@ class Live(commands.Cog):
         except httpx.HTTPError as exc:
             log.warning("post-game data for %s unavailable: %s", game_id, exc)
             return False
-        games = self.bot.get_cog("Games")
+        games = self.games()
+        if games is None:
+            return False
         async with games.lock:  # don't race the archive step deleting the webhook
             row = await store.get(self.bot.db, game_id)
             if row is None or row.state != State.FINAL or not row.webhook_url:
@@ -302,18 +316,19 @@ class Live(commands.Cog):
     @app_commands.command(name="period", description="Current period, clock and score of this game")
     @app_commands.guild_only()
     async def period(self, interaction: discord.Interaction) -> None:
-        game_id = await game_for_channel(self.bot.db, interaction.channel_id)
-        if game_id is None:
+        channel_id = interaction.channel_id
+        game_id = None if channel_id is None else await game_for_channel(self.bot.db, channel_id)
+        if channel_id is None or game_id is None:
             await interaction.response.send_message("Run this in a game channel.", ephemeral=True)
             return
         now = time.monotonic()
-        wait = PERIOD_COOLDOWN - (now - self.period_used.get(interaction.channel_id, -1e9))
+        wait = PERIOD_COOLDOWN - (now - self.period_used.get(channel_id, -1e9))
         if wait > 0:
             await interaction.response.send_message(
                 f"Someone just asked; try again in {math.ceil(wait)} s.", ephemeral=True
             )
             return
-        self.period_used[interaction.channel_id] = now
+        self.period_used[channel_id] = now
         await interaction.response.defer(ephemeral=True)
         try:
             pbp = await self.bot.nhl.play_by_play(game_id)
@@ -325,7 +340,7 @@ class Live(commands.Cog):
 
     def register(self) -> bool:
         """Add `handle` to the Games cog once; False if Games is not loaded yet."""
-        games = self.bot.get_cog("Games")
+        games = self.games()
         if games is None:
             return False
         if self.handle not in games.live_handlers:
@@ -370,7 +385,7 @@ class Live(commands.Cog):
         if not vc_status.should_update(text, last_text, last_at, now):
             return
         channel = self.bot.get_channel(row.voice_channel_id)
-        if channel is None:
+        if not isinstance(channel, discord.VoiceChannel):
             return
         try:
             await channel.edit(status=text, reason="Game clock")
@@ -382,6 +397,8 @@ class Live(commands.Cog):
     async def post(self, row: GameRow, todo: Plan) -> None:
         """Post the plan in order; stop (without advancing) at the first failure."""
         db, url = self.bot.db, row.webhook_url
+        if not url:  # handle() checks; keeps the type narrow
+            return
         placeholder = self.bot.config.games.placeholder_gif
         posted = await live_posts.load(db, row.game_id)
         try:
@@ -416,7 +433,7 @@ class Live(commands.Cog):
                 if isinstance(event, PeriodStart):  # play resumed: countdown is over
                     await intermission.clear(db, row.game_id)
                     self.vc_statuses.pop(row.game_id, None)
-                if intermission.starts_intermission(event):
+                if isinstance(event, PeriodEnd) and intermission.starts_intermission(event):
                     ends = discord.utils.utcnow() + intermission.LENGTH
                     await intermission.start(db, row.game_id, event.period, ends)
                     countdown = intermission.Countdown(
@@ -441,7 +458,9 @@ class Live(commands.Cog):
         for fingerprint, post in posted.items():
             if post.signature != OFFSETTING and offsetting(pbp, fingerprint):
                 await self.safely(self.mark_offsetting(row, fingerprint, post), row, fingerprint)
-        goals_now = {e.fingerprint for e in tracked(pbp, through) if isinstance(e, Goal)}
+        # the whole feed, not just up to the cursor: while posting is stuck behind a
+        # failing event, a goal republished past the cursor must not look overturned
+        goals_now = {e.fingerprint for e in tracked(pbp) if isinstance(e, Goal)}
         for fingerprint, post in posted.items():
             key = (row.game_id, fingerprint)
             if not fingerprint.startswith("goal:") or "#" in fingerprint:
@@ -486,6 +505,8 @@ class Live(commands.Cog):
     async def replace(
         self, row: GameRow, post: LivePost, embed: discord.Embed, file: Any, drop_files=False
     ) -> None:
+        if not row.webhook_url:  # handle() checks first
+            return
         try:
             await edit_webhook_message(
                 self.bot,
@@ -499,5 +520,5 @@ class Live(commands.Cog):
             log.warning("live message %s of game %s is gone", post.message_id, row.game_id)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Live(bot))

@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 import httpx
@@ -21,6 +21,9 @@ from vezina.cogs.team_actions import main_guild
 from vezina.games.standings import render_standings
 from vezina.services.emojis import team_emoji
 from vezina.services.loops import survive
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 KV_KEY = "standings:message"
@@ -74,7 +77,7 @@ class Standings(commands.Cog):
         default_permissions=discord.Permissions(manage_guild=True),
     )
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
@@ -103,6 +106,8 @@ class Standings(commands.Cog):
     @group.command(name="refresh", description="Refresh the standings message now")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def refresh(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:  # guild_only group
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             posted = await refresh_standings(self.bot, interaction.guild)
@@ -113,5 +118,5 @@ class Standings(commands.Cog):
         await interaction.followup.send(text, ephemeral=True)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Standings(bot))

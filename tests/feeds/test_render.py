@@ -26,18 +26,19 @@ def test_full_entry_with_team():
     assert embed.description == "Details"
     assert embed.image.url == "https://img.example.com/x.png"
     assert embed.timestamp == WHEN
-    assert embed.colour.value == team("TOR").color
+    assert embed.colour is not None and embed.colour.value == team("TOR").color
     assert embed.footer.text == "feeds.example.org"
 
 
 def test_neutral_colour_and_link_host_footer():
     embed = entry_embed(make(), None)
-    assert embed.colour.value == NEUTRAL_COLOUR
+    assert embed.colour is not None and embed.colour.value == NEUTRAL_COLOUR
     assert embed.footer.text == "news.example.com"
 
 
 def test_long_title_truncated():
     embed = entry_embed(make(title="word " * 100), None)
+    assert embed.title is not None
     assert len(embed.title) <= TITLE_MAX
     assert embed.title.endswith("…")
 
@@ -68,5 +69,6 @@ def test_unsafe_links_and_markdown_are_dropped():
     )
     embed = entry_embed(entry, None)
     assert embed.url is None and embed.image.url is None
+    assert embed.description is not None
     assert embed.description.startswith("\\[NHL statement]")  # no masked link
     assert "\\*\\*now" in embed.description

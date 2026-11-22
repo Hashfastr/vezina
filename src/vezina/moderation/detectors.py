@@ -102,6 +102,7 @@ def _verdict(detector: Detector, severity: Severity, reason: str, ids: Iterable[
 
 
 class _WordDetector:
+    name: str
     severity: Severity
     label: str
 

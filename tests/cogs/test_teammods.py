@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -7,6 +8,7 @@ import pytest
 
 from vezina.cogs import teammods as cog_mod
 from vezina.config import Config, TeamModsConfig
+from vezina.nhl.teams import BY_ABBREV
 from vezina.roles.selector import set_user_team
 from vezina.teammods import store
 
@@ -79,7 +81,7 @@ class FakeChannel:
         self.mention = "#maple-leafs-general"
         self.messages = {}
         self.sent = []
-        self.guild = None
+        self.guild: Any = None
 
     async def send(self, content=None, embed=None):
         msg = SimpleNamespace(id=900 + len(self.messages), embed=embed, reactions=[])
@@ -117,7 +119,7 @@ async def env(db):
     )
     general.guild = guild
     config = Config(teammods=TeamModsConfig(poll_hours=48, min_turnout=3))
-    bot = SimpleNamespace(
+    bot: Any = SimpleNamespace(
         db=db, config=config, get_channel=lambda cid: general if cid == GENERAL_ID else None
     )
     return SimpleNamespace(
@@ -139,6 +141,12 @@ def interaction(env, user):
     )
 
 
+async def nomination(db, nomination_id) -> store.Nomination:
+    nom = await store.get_nomination(db, nomination_id)
+    assert nom is not None
+    return nom
+
+
 def reply_text(inter):
     return inter.response.send_message.await_args.args[0]
 
@@ -156,9 +164,11 @@ def test_is_server_mod():
 
 async def test_member_team_prefers_stored_pick(db):
     both = member(1, "Edmonton Oilers", TOR)
-    assert (await cog_mod.member_team(db, both)).abbrev == "TOR"  # first in TEAMS order
+    team = await cog_mod.member_team(db, both)
+    assert team is not None and team.abbrev == "TOR"  # first in TEAMS order
     await set_user_team(db, 1, "EDM")
-    assert (await cog_mod.member_team(db, both)).abbrev == "EDM"
+    team = await cog_mod.member_team(db, both)
+    assert team is not None and team.abbrev == "EDM"
     assert await cog_mod.member_team(db, member(2)) is None
 
 
@@ -171,7 +181,7 @@ async def nominate(env, nominator=1, nominee=2):
 async def test_nominate_posts_poll(env):
     inter = await nominate(env)
     assert "Nomination #1 posted" in reply_text(inter)
-    nom = await store.get_nomination(env.db, 1)
+    nom = await nomination(env.db, 1)
     assert (nom.team, nom.nominee_id, nom.nominator_id, nom.status) == ("TOR", 2, 1, "open")
     msg = env.general.messages[nom.message_id]
     assert nom.channel_id == GENERAL_ID
@@ -194,7 +204,7 @@ async def test_nominate_rejections(env):
 
 async def open_poll(env, yes=(), no=()):
     await nominate(env)
-    nom = await store.get_nomination(env.db, 1)
+    nom = await nomination(env.db, 1)
     msg = env.general.messages[nom.message_id]
     users = env.members
     msg.reactions = [
@@ -217,7 +227,7 @@ async def test_close_pass_grants_overwrites(env):
     nom = await open_poll(env, yes=[1, 10, 11], no=[12])
     assert await cog_mod.close_nomination(env.bot, nom) == "passed"
     assert await store.is_team_mod(env.db, 2, "TOR")
-    assert (await store.get_nomination(env.db, 1)).status == "passed"
+    assert (await nomination(env.db, 1)).status == "passed"
     for target in [env.category, *env.category.channels]:
         ow = target.overwrites[2]
         assert ow.manage_messages and ow.manage_threads
@@ -249,8 +259,43 @@ async def test_close_polls_loop_closes_only_due(env, db):
     await db.execute("UPDATE nominations SET closes_at = ?", ("2000-01-01T00:00:00+00:00",))
     await nominate(env, nominator=14, nominee=13)  # second, not yet due
     await env.cog.close_polls.coro(env.cog)
-    assert (await store.get_nomination(db, 1)).status == "passed"
-    assert (await store.get_nomination(db, 2)).status == "open"
+    assert (await nomination(db, 1)).status == "passed"
+    assert (await nomination(db, 2)).status == "open"
+
+
+class VetoingReaction(FakeReaction):
+    """A server-mod veto lands while the closing poll is still counting votes."""
+
+    def __init__(self, emoji, users, env):
+        super().__init__(emoji, users)
+        self.env = env
+
+    async def users(self):
+        inter = interaction(self.env, self.env.members[5])
+        await self.env.cog.veto.callback(self.env.cog, inter, 1)
+        async for u in super().users():
+            yield u
+
+
+async def test_veto_during_close_wins(env):
+    nom = await open_poll(env, yes=[1, 10, 11], no=[12])
+    msg = env.general.messages[nom.message_id]
+    first = msg.reactions[0]
+    msg.reactions[0] = VetoingReaction(first.emoji, first._users, env)
+    assert await cog_mod.close_nomination(env.bot, nom) == "vetoed"
+    assert (await nomination(env.db, 1)).status == "vetoed"
+    assert not await store.is_team_mod(env.db, 2, "TOR")
+    assert env.category.overwrites == {}
+    assert "vetoed" in env.general.sent[-1]
+
+
+async def test_veto_after_close_is_refused(env):
+    nom = await open_poll(env, yes=[1, 10, 11], no=[12])
+    assert await cog_mod.close_nomination(env.bot, nom) == "passed"
+    inter = interaction(env, env.members[5])
+    await env.cog.veto.callback(env.cog, inter, 1)
+    assert "No open nomination" in reply_text(inter)
+    assert (await nomination(env.db, 1)).status == "passed"
 
 
 async def test_veto(env):
@@ -260,7 +305,7 @@ async def test_veto(env):
     assert "Only server moderators" in reply_text(denied)
     inter = interaction(env, env.members[5])
     await env.cog.veto.callback(env.cog, inter, 1)
-    assert (await store.get_nomination(env.db, 1)).status == "vetoed"
+    assert (await nomination(env.db, 1)).status == "vetoed"
     assert "vetoed" in env.general.sent[-1]
     await env.cog.veto.callback(env.cog, inter, 1)
     assert "No open nomination" in reply_text(inter)
@@ -269,7 +314,7 @@ async def test_veto(env):
 async def test_remove_clears_row_and_overwrites(env):
     target = env.members[2]
     await store.add_team_mod(env.db, 2, "TOR")
-    await cog_mod.set_mod_overwrites(env.guild, cog_mod.parse_team("TOR"), target, grant=True)
+    await cog_mod.set_mod_overwrites(env.guild, BY_ABBREV["TOR"], target, grant=True)
     inter = interaction(env, env.members[5])
     await env.cog.remove.callback(env.cog, inter, target, "tor")
     assert "Removed" in reply_text(inter)
@@ -285,7 +330,7 @@ async def test_remove_clears_row_and_overwrites(env):
 async def test_remove_keeps_other_overwrite_flags(env):
     target = env.members[2]
     env.category.overwrites[2] = discord.PermissionOverwrite(view_channel=True)
-    team = cog_mod.parse_team("TOR")
+    team = BY_ABBREV["TOR"]
     await cog_mod.set_mod_overwrites(env.guild, team, target, grant=True)
     await cog_mod.set_mod_overwrites(env.guild, team, target, grant=False)
     assert env.category.overwrites[2] == discord.PermissionOverwrite(view_channel=True)
@@ -319,7 +364,7 @@ async def test_team_autocomplete():
 
 
 async def test_switching_team_revokes_team_mod(env):
-    team = cog_mod.parse_team("TOR")
+    team = BY_ABBREV["TOR"]
     mod = env.members[2]
     await store.add_team_mod(env.db, 2, "TOR")
     await cog_mod.set_mod_overwrites(env.guild, team, mod, grant=True)
@@ -356,9 +401,8 @@ async def test_remove_departed_mod_by_user(env):
 
 async def test_restore_step_revokes_mods_off_their_team(env):
     await store.add_team_mod(env.db, 3, "TOR")  # member 3 holds Edmonton, not Toronto
-    assert "revoked (left their team): 1" in await cog_mod.restore_overwrites_step(
-        env.bot, env.guild
-    )
+    summary = await cog_mod.restore_overwrites_step(env.bot, env.guild)
+    assert summary is not None and "revoked (left their team): 1" in summary
     assert not await store.is_team_mod(env.db, 3, "TOR")
 
 
@@ -390,3 +434,62 @@ async def test_nomination_guards(env):
 
     await nominate(env)
     assert "still open" in reply_text(await nominate(env, nominator=1, nominee=13))
+
+
+class FakeDiscordTarget:
+    """Like a real channel: overwrites keyed by target objects, edit(overwrites=)."""
+
+    def __init__(self, name, channels=(), overwrites=None):
+        self.name, self.channels = name, list(channels)
+        self.ows = dict(overwrites or {})
+        self.edit = AsyncMock(side_effect=self._edit)
+
+    @property
+    def overwrites(self):
+        return {discord.Object(uid): ow for uid, ow in self.ows.items()}
+
+    def overwrites_for(self, obj):
+        return self.ows.get(obj.id, discord.PermissionOverwrite())
+
+    async def set_permissions(self, obj, overwrite, reason):
+        raise AssertionError("set_permissions rejects a discord.Object")
+
+    async def _edit(self, overwrites, reason):
+        self.ows = {k.id: v for k, v in overwrites.items()}
+
+
+async def test_restore_step_revokes_mods_who_left_while_offline(env):
+    mod_flags = discord.PermissionOverwrite(manage_messages=True, manage_threads=True)
+    feed = FakeDiscordTarget(
+        "maple-leafs-feed",
+        overwrites={77: discord.PermissionOverwrite(manage_messages=True, send_messages=True)},
+    )
+    category = FakeDiscordTarget(TOR, [feed], overwrites={77: mod_flags, 99: mod_flags})
+    guild = SimpleNamespace(categories=[category], chunked=True, get_member=lambda uid: None)
+    await store.add_team_mod(env.db, 77, "TOR")
+    assert await cog_mod.restore_overwrites_step(env.bot, guild) == (
+        "Team moderators revoked (left the server): 1"
+    )
+    assert not await store.is_team_mod(env.db, 77, "TOR")
+    assert set(category.ows) == {99}  # someone else's overwrite untouched
+    assert feed.ows[77] == discord.PermissionOverwrite(send_messages=True)  # other flags kept
+    # rewritten as a member overwrite: discord.Object without type=Role
+    gone = next(k for k in feed.edit.await_args_list[-1].kwargs["overwrites"] if k.id == 77)
+    assert gone.type is not discord.Role
+
+
+async def test_departed_mods_kept_until_member_list_complete(env):
+    await store.add_team_mod(env.db, 77, "TOR")
+    guild = SimpleNamespace(categories=[], chunked=False, get_member=lambda uid: None)
+    assert await cog_mod.revoke_departed_mods(env.bot, guild) == 0
+    assert await store.is_team_mod(env.db, 77, "TOR")
+
+
+async def test_on_ready_revokes_departed_mods(env):
+    await store.add_team_mod(env.db, 77, "TOR")
+    await store.add_team_mod(env.db, 2, "TOR")
+    env.guild.chunked = True
+    env.bot.get_guild = lambda gid: env.guild
+    await env.cog.on_ready()
+    assert not await store.is_team_mod(env.db, 77, "TOR")
+    assert await store.is_team_mod(env.db, 2, "TOR")

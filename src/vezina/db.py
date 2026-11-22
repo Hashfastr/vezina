@@ -2,11 +2,19 @@
 
 Feature modules write their own SQL against this; keeping queries next to the
 feature that owns them makes each feature auditable on its own.
+
+The one aiosqlite connection is shared by every task. Each `execute` commits,
+so a multi-statement write must run inside `async with db.transaction():` —
+otherwise another task's `execute` could commit it half done. Every method
+here waits while another task holds a transaction; inside its own transaction
+a task calls the same methods, which then neither wait nor commit.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import asyncio
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from importlib import resources
 from typing import Any
@@ -33,6 +41,47 @@ def _migrations() -> list[tuple[int, str]]:
 class Database:
     def __init__(self, conn: aiosqlite.Connection) -> None:
         self.conn = conn
+        self._lock = asyncio.Lock()
+        self._owner: asyncio.Task[Any] | None = None  # task holding the transaction
+
+    def _in_transaction(self) -> bool:
+        return self._owner is not None and self._owner is asyncio.current_task()
+
+    @asynccontextmanager
+    async def _turn(self) -> AsyncIterator[bool]:
+        """Wait for any other task's transaction; yields whether to commit
+        (False when the calling task is itself inside a transaction)."""
+        if self._in_transaction():
+            yield False
+            return
+        async with self._lock:
+            yield True
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[Database]:
+        """Run several statements atomically: COMMIT on success, ROLLBACK on any
+        exception (cancellation included). Other tasks' calls wait until it ends;
+        this task keeps using `execute`/`fetch*` (they don't commit inside).
+        A nested `transaction()` in the same task joins the outer one."""
+        if self._in_transaction():
+            yield self
+            return
+        async with self._lock:
+            if self.conn.in_transaction:
+                # a statement run straight on `conn` and not yet committed: it
+                # was meant to commit anyway, and BEGIN would fail on top of it
+                await self.conn.commit()
+            await self.conn.execute("BEGIN")
+            self._owner = asyncio.current_task()
+            try:
+                yield self
+            except BaseException:
+                await self.conn.rollback()
+                raise
+            else:
+                await self.conn.commit()
+            finally:
+                self._owner = None
 
     @classmethod
     async def open(cls, path: str) -> Database:
@@ -73,23 +122,36 @@ class Database:
 
     async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
         """Run a write statement and commit. Returns lastrowid."""
-        cur = await self.conn.execute(sql, tuple(params))
-        await self.conn.commit()
+        async with self._turn() as commit:
+            cur = await self.conn.execute(sql, tuple(params))
+            if commit:
+                await self.conn.commit()
         return cur.lastrowid or 0
 
     async def execute_count(self, sql: str, params: Iterable[Any] = ()) -> int:
         """Run a write statement and commit. Returns the number of rows changed, so
         a conditional UPDATE/DELETE can tell whether it won (claim-once writes)."""
-        cur = await self.conn.execute(sql, tuple(params))
-        await self.conn.commit()
+        async with self._turn() as commit:
+            cur = await self.conn.execute(sql, tuple(params))
+            if commit:
+                await self.conn.commit()
         return cur.rowcount
 
+    async def executemany(self, sql: str, seq_of_params: Iterable[Iterable[Any]]) -> None:
+        """Run a write statement once per parameter tuple and commit."""
+        async with self._turn() as commit:
+            await self.conn.executemany(sql, [tuple(p) for p in seq_of_params])
+            if commit:
+                await self.conn.commit()
+
     async def fetchone(self, sql: str, params: Iterable[Any] = ()) -> Row | None:
-        async with self.conn.execute(sql, tuple(params)) as cur:
+        # reads wait too: another task's uncommitted (maybe rolled back) rows
+        # are visible on this shared connection
+        async with self._turn(), self.conn.execute(sql, tuple(params)) as cur:
             return await cur.fetchone()
 
     async def fetchall(self, sql: str, params: Iterable[Any] = ()) -> list[Row]:
-        async with self.conn.execute(sql, tuple(params)) as cur:
+        async with self._turn(), self.conn.execute(sql, tuple(params)) as cur:
             return list(await cur.fetchall())
 
     async def kv_get(self, key: str) -> str | None:

@@ -10,13 +10,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord.ext import commands
 
 from vezina import names
 from vezina.nhl.teams import Team
+from vezina.onboarding.store import get_profile
 from vezina.roles.selector import (
     SelectionChange,
     SelectorMessage,
@@ -30,6 +31,9 @@ from vezina.roles.selector import (
     set_user_team,
 )
 from vezina.services.emojis import team_emoji, team_from_emoji
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 REASON = "Vezina team selector"
@@ -95,13 +99,18 @@ async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
             await member.add_roles(role, reason=REASON)
 
 
+async def onboarded(db: Any, user_id: int) -> bool:
+    profile = await get_profile(db, user_id)
+    return profile is not None and profile.onboarded_at is not None
+
+
 PICK_LIMIT, PICK_WINDOW = 5, 60.0  # team picks per member per minute
 
 
 class Roles(commands.Cog):
     setup_steps = ((10, ensure_selector_messages),)  # run by /setup, see cogs.setup.collect_steps
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         # one reaction at a time per member: two quick picks both read "no team"
         # before either wrote, and the member kept two team roles
@@ -136,6 +145,13 @@ class Roles(commands.Cog):
                 await self.remove_reaction(
                     guild, payload.channel_id, payload.message_id, payload.emoji, member
                 )
+            return
+        if added and not await onboarded(self.bot.db, member.id):
+            # a team role grants view access past Unverified's deny: no team
+            # before the age question is answered
+            await self.remove_reaction(
+                guild, payload.channel_id, payload.message_id, payload.emoji, member
+            )
             return
         if added and self.too_fast(member.id):
             # toggling teams in a loop costs role edits and audit-log entries for
@@ -181,5 +197,5 @@ class Roles(commands.Cog):
             log.warning("could not remove reaction %s: %s", emoji, exc)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Roles(bot))

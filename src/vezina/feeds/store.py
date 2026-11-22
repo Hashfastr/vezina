@@ -84,28 +84,30 @@ async def select_new(
     first run (nothing seen yet) every entry is marked seen but only the newest
     `first_run_limit` are returned, so adding a feed doesn't flood the channel.
     """
-    rows = await db.fetchall("SELECT entry_id FROM feed_seen WHERE feed_id = ?", (feed_id,))
-    seen = {r["entry_id"] for r in rows}
-    first_run = not seen
-    unseen: list[FeedEntry] = []
-    for entry in entries:
-        if entry.id not in seen:
-            seen.add(entry.id)
-            unseen.append(entry)
-    if not unseen:
-        return []
-    await db.conn.executemany(
-        "INSERT OR IGNORE INTO feed_seen (feed_id, entry_id) VALUES (?, ?)",
-        [(feed_id, e.id) for e in unseen],
-    )
-    # keep the newest SEEN_KEEP ids: far more than any feed lists at once, so an
-    # entry still in the feed is never forgotten (and reposted)
-    await db.conn.execute(
-        "DELETE FROM feed_seen WHERE feed_id = ? AND rowid NOT IN ("
-        "SELECT rowid FROM feed_seen WHERE feed_id = ? ORDER BY rowid DESC LIMIT ?)",
-        (feed_id, feed_id, SEEN_KEEP),
-    )
-    await db.conn.commit()
+    async with db.transaction():
+        # read and write in one transaction: two polls of the same feed can't
+        # both see an entry as new (and post it twice)
+        rows = await db.fetchall("SELECT entry_id FROM feed_seen WHERE feed_id = ?", (feed_id,))
+        seen = {r["entry_id"] for r in rows}
+        first_run = not seen
+        unseen: list[FeedEntry] = []
+        for entry in entries:
+            if entry.id not in seen:
+                seen.add(entry.id)
+                unseen.append(entry)
+        if not unseen:
+            return []
+        await db.executemany(
+            "INSERT OR IGNORE INTO feed_seen (feed_id, entry_id) VALUES (?, ?)",
+            [(feed_id, e.id) for e in unseen],
+        )
+        # keep the newest SEEN_KEEP ids: far more than any feed lists at once, so an
+        # entry still in the feed is never forgotten (and reposted)
+        await db.execute(
+            "DELETE FROM feed_seen WHERE feed_id = ? AND rowid NOT IN ("
+            "SELECT rowid FROM feed_seen WHERE feed_id = ? ORDER BY rowid DESC LIMIT ?)",
+            (feed_id, feed_id, SEEN_KEEP),
+        )
     if first_run:
         unseen = unseen[:first_run_limit]
     return list(reversed(unseen))

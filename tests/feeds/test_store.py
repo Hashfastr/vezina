@@ -1,3 +1,4 @@
+import asyncio
 import sqlite3
 
 import httpx
@@ -152,3 +153,10 @@ async def test_seen_ids_are_capped_per_feed(db, monkeypatch):
     await feed_store.select_new(db, fid, entries("e", "d", "c", "b", "a"))
     rows = await db.fetchall("SELECT entry_id FROM feed_seen WHERE feed_id = ?", (fid,))
     assert sorted(r["entry_id"] for r in rows) == ["c", "d", "e"]
+
+
+async def test_concurrent_select_new_returns_each_entry_once(db):
+    fid = await add_feed(db, URL, 1)
+    await select_new(db, fid, newest_first(1))
+    got = await asyncio.gather(*(select_new(db, fid, newest_first(1, 2)) for _ in range(2)))
+    assert sorted(got, key=len) == [[], [entry(2)]]

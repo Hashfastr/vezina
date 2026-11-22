@@ -100,3 +100,9 @@ def completion_roles(profile: Profile, roles: RolesConfig) -> RoleChange:
 
 def may_join_women_in_hockey(profile: Profile | None) -> bool:
     return profile is not None and profile.gender == "female"
+
+
+def gated_roles(roles: RolesConfig) -> RoleChange:
+    """Roles a member still in onboarding must not hold: each grants channel
+    access that would override Unverified's deny (and skip the age gate)."""
+    return RoleChange(remove=(*(t.name for t in teams.TEAMS), roles.women_in_hockey, roles.news))

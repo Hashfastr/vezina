@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 import httpx
@@ -31,6 +31,9 @@ from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
 from vezina.services.gifs import media
 from vezina.services.webhooks import channel_webhook, send_webhook
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 WEBHOOK_KEY = "game_sim_webhook_url"
@@ -51,7 +54,7 @@ class GameSim(commands.Cog):
         name="gamesim", description="Moderator game simulation in #game-sim", guild_only=True
     )
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.task: asyncio.Task | None = None
 
@@ -75,6 +78,8 @@ class GameSim(commands.Cog):
     ) -> None:
         if not is_server_mod(interaction.user, self.bot.config):
             return await self.reply(interaction, "Only server moderators can run simulations.")
+        if interaction.guild is None:  # guild_only group
+            return
         channel = discord.utils.get(interaction.guild.text_channels, name=names.GAME_SIM)
         if channel is None:
             return await self.reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
@@ -111,6 +116,8 @@ class GameSim(commands.Cog):
     async def clear(self, interaction: discord.Interaction) -> None:
         if not is_server_mod(interaction.user, self.bot.config):
             return await self.reply(interaction, "Only server moderators can clear #game-sim.")
+        if interaction.guild is None:  # guild_only group
+            return
         channel = discord.utils.get(interaction.guild.text_channels, name=names.GAME_SIM)
         if channel is None:
             return await self.reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
@@ -180,5 +187,5 @@ class GameSim(commands.Cog):
             return None
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(GameSim(bot))

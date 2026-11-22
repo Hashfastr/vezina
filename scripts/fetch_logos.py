@@ -20,7 +20,7 @@ DEFAULT_OUT = Path(__file__).resolve().parent.parent / "data" / "logos"
 
 def svg_to_png(svg: bytes, size: int = SIZE) -> bytes:
     """Render an SVG to a size x size PNG; aspect ratio kept, transparent padding."""
-    import cairosvg  # optional dependency ("logos" extra)
+    import cairosvg  # pyright: ignore[reportMissingImports]  # optional "logos" extra
 
     return cairosvg.svg2png(bytestring=svg, output_width=size, output_height=size)
 

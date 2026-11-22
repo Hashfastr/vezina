@@ -15,3 +15,9 @@ async def test_mutes_roundtrip(db):
     ]
     await store.remove_mute(db, 10, 1)
     assert await store.all_mutes(db) == [(11, 2, T.isoformat())]
+
+
+async def test_remute_never_shortens(db):
+    await store.set_mute(db, 10, 1, T.replace(hour=21))
+    await store.set_mute(db, 10, 1, T)  # shorter: ignored
+    assert await store.all_mutes(db) == [(10, 1, T.replace(hour=21).isoformat())]

@@ -16,7 +16,9 @@ async def test_survive_logs_and_keeps_loop_running(caplog):
         raise KeyError("bad row")
 
     loop.start()
-    await asyncio.wait_for(loop.get_task(), 2)
+    task = loop.get_task()
+    assert task is not None
+    await asyncio.wait_for(task, 2)
     assert len(calls) == 3  # a bare tasks.loop would have stopped after the first
     assert "background loop" in caplog.text
 

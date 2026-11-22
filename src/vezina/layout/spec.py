@@ -5,7 +5,9 @@ turns it into {role_name: (allow_flags, deny_flags)} using discord.Permissions
 flag names. Nothing here talks to Discord, so the whole layout is unit-testable.
 
 Rules baked into `overwrites()`:
-- Moderator can always view (and post, even in read-only channels).
+- Moderator can always view (and post, even in read-only channels). Overwrites
+  name it by `[roles] moderator`; `layout.materialize.guild_roles` maps that
+  name to the role `permissions.moderator_role` resolves (by ID when set).
 - Unverified is denied view unless the Access says `unverified=True`.
 - `view=None` means public; a tuple restricts view to those roles (+Moderator).
 """
@@ -134,6 +136,15 @@ def home_category(spec: ServerSpec, channel_name: str) -> str | None:
     for category in spec.categories:
         if any(ch.name == channel_name for ch in category.channels):
             return category.name
+    return None
+
+
+def channel_overwrites(spec: ServerSpec, channel_name: str) -> Overwrites | None:
+    """The overwrites a spec channel should carry, or None if not in the spec."""
+    for category in spec.categories:
+        for channel in category.channels:
+            if channel.name == channel_name:
+                return overwrites(category.channel_access(channel), spec.role_names)
     return None
 
 

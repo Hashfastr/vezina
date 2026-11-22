@@ -33,18 +33,46 @@ def team_line(row: StandingRow | None) -> str:
     return f"{row.record} · {row.points} pts\nL10 {row.l10} · Streak {row.streak or '-'}"
 
 
-def skater_lines(matchup: Mapping[str, Any]) -> list[str]:
-    """'Points: S. Aho (9) | A. Lafrenière (6)' per leader category (away | home)."""
-    lines = []
+CELL_MAX = 20  # keeps a three-column row narrow enough for mobile
+
+
+def _cell(text: str) -> str:
+    text = text.replace("`", "'")  # a backtick would close the code block
+    return text if len(text) <= CELL_MAX else text[: CELL_MAX - 1] + "…"
+
+
+def skater_rows(matchup: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    """('Points', 'S. Aho (9)', 'A. Lafrenière (6)') per leader category (away, home)."""
+    rows = []
     for leader in matchup.get("skaterComparison", {}).get("leaders", []):
         away, home = leader.get("awayLeader"), leader.get("homeLeader")
         if not (away and home and leader.get("category")):
             continue
-        lines.append(
-            f"{leader['category'].capitalize()}: {_name(away)} ({away.get('value', '-')})"
-            f" | {_name(home)} ({home.get('value', '-')})"
+        rows.append(
+            (
+                leader["category"].capitalize(),
+                f"{_name(away)} ({away.get('value', '-')})",
+                f"{_name(home)} ({home.get('value', '-')})",
+            )
         )
-    return lines
+    return rows
+
+
+def skater_table(matchup: Mapping[str, Any], away: str, home: str) -> str | None:
+    """Leaders as an aligned monospace table (Discord has no markdown tables):
+
+    ```
+            EDM               STL
+    Points  L. Draisaitl (9)  J. Neighbours (9)
+    ```
+    """
+    rows = skater_rows(matchup)
+    if not rows:
+        return None
+    table = [("", away, home), *((_cell(a), _cell(b), _cell(c)) for a, b, c in rows)]
+    widths = [max(len(r[i]) for r in table) for i in range(2)]
+    lines = [f"{a.ljust(widths[0])}  {b.ljust(widths[1])}  {c}".rstrip() for a, b, c in table]
+    return "```\n" + "\n".join(lines) + "\n```"
 
 
 def goalie_lines(side: Mapping[str, Any]) -> list[str]:
@@ -118,9 +146,9 @@ def pregame_embed(
     embed.add_field(name=home, value=team_line(standings.get(home)))
 
     matchup = (landing or {}).get("matchup") or {}
-    if skaters := skater_lines(matchup):
+    if skaters := skater_table(matchup, away, home):
         title = "Skater leaders" + _context(matchup.get("skaterComparison", {}))
-        embed.add_field(name=title, value="\n".join(skaters), inline=False)
+        embed.add_field(name=title, value=skaters, inline=False)
     goalies = matchup.get("goalieComparison") or {}
     for abbrev, key in ((away, "awayTeam"), (home, "homeTeam")):
         if lines := goalie_lines(goalies.get(key) or {}):

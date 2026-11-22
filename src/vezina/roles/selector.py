@@ -82,7 +82,11 @@ def resolve_selection(current_team: str | None, reacted: Team, added: bool) -> S
     - removing any other reaction (e.g. the bot cleaning up after a switch) does nothing.
     """
     if added:
-        old = BY_ABBREV.get(current_team) if current_team != reacted.abbrev else None
+        old = (
+            BY_ABBREV.get(current_team)
+            if current_team is not None and current_team != reacted.abbrev
+            else None
+        )
         return SelectionChange(add=reacted, remove=old, team=reacted.abbrev)
     if current_team == reacted.abbrev:
         return SelectionChange(add=None, remove=reacted, team=None)

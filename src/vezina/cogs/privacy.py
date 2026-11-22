@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import discord
 from discord.ext import commands, tasks
@@ -11,11 +12,14 @@ from discord.ext import commands, tasks
 from vezina import privacy
 from vezina.services.loops import survive
 
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
+
 log = logging.getLogger(__name__)
 
 
 class Privacy(commands.Cog):
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
@@ -34,9 +38,25 @@ class Privacy(commands.Cog):
         if not member.bot:
             await privacy.mark_returned(self.bot.db, member.id)
 
+    async def sync_members(self) -> None:
+        """Mark leaves and rejoins that happened while the bot was offline. Skipped
+        until the member list is complete, or present members would be marked left."""
+        guild = self.bot.get_guild(self.bot.config.bot.guild_id)
+        if guild is None or not guild.chunked:
+            return
+        left, returned = await privacy.sync_departures(self.bot.db, (m.id for m in guild.members))
+        if left or returned:
+            log.info("caught up on %d departure(s) and %d return(s)", left, returned)
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        await self.sync_members()  # on_ready also follows reconnects
+
     @tasks.loop(hours=24)
     @survive
     async def purge_loop(self) -> None:
+        # first: a member who rejoined while offline must not be purged on a stale left_at
+        await self.sync_members()
         days = self.bot.config.privacy.retain_departed_days
         cutoff = datetime.now(UTC) - timedelta(days=days)
         if purged := await privacy.purge_departed(self.bot.db, cutoff):
@@ -47,5 +67,5 @@ class Privacy(commands.Cog):
         await self.bot.wait_until_ready()
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Privacy(bot))

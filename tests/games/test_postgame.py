@@ -41,8 +41,10 @@ def test_postgame_embed_from_fixtures(nhl_fixture):
     goalies = parse_goalies(nhl_fixture("boxscore_final"))
     embed = postgame_embed("EDM", "CAR", stars, goalies)
     assert embed.title == "Game summary: EDM at CAR"
-    assert embed.fields[0].value.count("\n") == 2
-    assert "Kochetkov" in embed.fields[1].value
+    stars_text, goalies_text = embed.fields[0].value, embed.fields[1].value
+    assert stars_text is not None and goalies_text is not None
+    assert stars_text.count("\n") == 2
+    assert "Kochetkov" in goalies_text
 
 
 def test_postgame_embed_empty():

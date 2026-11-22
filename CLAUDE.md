@@ -66,6 +66,7 @@ uv lives at `~/.local/bin/uv` (Python 3.12 is pinned in `.python-version`).
 uv sync                      # install deps (+ --extra logos to regenerate logo PNGs)
 uv run pytest -q             # full test suite (no network)
 uv run ruff format . && uv run ruff check .
+uv run pyright               # type check (dev dep; needs libatomic for its bundled node)
 uv run python -m vezina      # run the bot (needs DISCORD_TOKEN, see README)
 ```
 

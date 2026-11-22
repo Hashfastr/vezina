@@ -98,7 +98,7 @@ async def open_nominations_by(db: Database, nominator_id: int) -> int:
         "SELECT COUNT(*) AS n FROM nominations WHERE nominator_id = ? AND status = ?",
         (nominator_id, OPEN),
     )
-    return row["n"]
+    return row["n"] if row else 0  # COUNT(*) always yields a row
 
 
 async def election_profiles(db: Database, user_ids: list[int]) -> dict[int, Any]:
@@ -135,10 +135,13 @@ async def due_nominations(db: Database, now: datetime | None = None) -> list[Nom
     return [_nomination(r) for r in rows]
 
 
-async def set_status(db: Database, nomination_id: int, status: str) -> None:
+async def set_status(db: Database, nomination_id: int, status: str) -> bool:
+    """Close an open nomination. Claim-once: only succeeds (True) while it is still
+    open, so a veto and the closing poll can't both apply."""
     if status not in CLOSED_STATUSES:
         raise ValueError(f"unknown nomination status: {status}")
-    await db.execute("UPDATE nominations SET status = ? WHERE id = ?", (status, nomination_id))
+    sql = "UPDATE nominations SET status = ? WHERE id = ? AND status = ?"
+    return await db.execute_count(sql, (status, nomination_id, OPEN)) > 0
 
 
 def team_for_category_name(name: str | None) -> Team | None:
@@ -165,15 +168,22 @@ def _mute(row: Any) -> TeamMute:
 
 async def set_mute(
     db: Database, team_abbrev: str, user_id: int, expires_at: datetime, by_server_mod=False
-) -> None:
-    """Insert or extend a team mute. Once a server moderator imposed it, it stays
-    theirs (a team moderator extending it doesn't make it liftable by team mods)."""
+) -> TeamMute:
+    """Insert or extend a team mute; returns the mute as stored. A re-mute never
+    shortens it (the later expiry wins), and once a server moderator imposed it, it
+    stays theirs (a team moderator extending it doesn't make it liftable by team mods)."""
     await db.execute(
         "INSERT INTO team_mutes (team, user_id, expires_at, by_server_mod) VALUES (?, ?, ?, ?) "
-        "ON CONFLICT (team, user_id) DO UPDATE SET expires_at = excluded.expires_at, "
+        "ON CONFLICT (team, user_id) DO UPDATE SET expires_at = CASE "
+        "WHEN julianday(excluded.expires_at) > julianday(team_mutes.expires_at) "
+        "THEN excluded.expires_at ELSE team_mutes.expires_at END, "
         "by_server_mod = MAX(team_mutes.by_server_mod, excluded.by_server_mod)",
         (team_abbrev, user_id, expires_at.isoformat(), int(by_server_mod)),
     )
+    mute = await get_mute(db, team_abbrev, user_id)
+    if mute is None:  # pragma: no cover - the upsert above guarantees a row
+        raise RuntimeError("team mute vanished after upsert")
+    return mute
 
 
 async def get_mute(db: Database, team_abbrev: str, user_id: int) -> TeamMute | None:

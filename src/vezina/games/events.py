@@ -325,9 +325,11 @@ Tracked = Goal | PowerPlay  # events whose messages are edited when the feed cha
 Once = PeriodStart | PeriodEnd | GameEnd  # posted once; a republish is skipped
 
 
-def tracked(pbp: PlayByPlay, through: int) -> list[Tracked]:
-    """Goals and power plays at or before sort order `through` (already handled)."""
-    events = (classify(p, pbp) for p in pbp.plays if p.sort_order <= through)
+def tracked(pbp: PlayByPlay, through: int | None = None) -> list[Tracked]:
+    """Goals and power plays at or before sort order `through` (already handled),
+    or in the whole feed when `through` is None."""
+    plays = pbp.plays if through is None else (p for p in pbp.plays if p.sort_order <= through)
+    events = (classify(p, pbp) for p in plays)
     return [e for e in events if isinstance(e, Goal | PowerPlay)]
 
 
@@ -336,8 +338,7 @@ def offsetting(pbp: PlayByPlay, fingerprint: str) -> bool:
     its penalty is still there: a coincidental penalty was added later."""
     kind, period, team, time = [*fingerprint.split(":", 3), "", "", ""][:4]
     if kind != "pp" or any(
-        isinstance(e, PowerPlay) and e.fingerprint == fingerprint
-        for e in tracked(pbp, pbp.plays[-1].sort_order if pbp.plays else -1)
+        isinstance(e, PowerPlay) and e.fingerprint == fingerprint for e in tracked(pbp)
     ):
         return False
     return any(

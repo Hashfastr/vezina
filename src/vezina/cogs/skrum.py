@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -29,6 +29,9 @@ from vezina.services.webhooks import channel_webhook, send_webhook
 from vezina.skrum import logic, store
 from vezina.teammods import store as teammods_store
 from vezina.teammods.mutes import merge_overwrite, mute_flags, strip_overwrite
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /skrum"
@@ -101,7 +104,7 @@ async def restore_mutes_step(bot: Any, guild: Any) -> str | None:
 class Skrum(commands.Cog):
     setup_steps = ((55, restore_mutes_step),)
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
@@ -133,7 +136,9 @@ class Skrum(commands.Cog):
         member5: discord.Member | None = None,
         minutes: app_commands.Range[int, 1, logic.MAX_MUTE_MINUTES] = logic.DEFAULT_MUTE_MINUTES,
     ) -> None:
-        user, config, source = interaction.user, self.bot.config, interaction.channel
+        user, config = interaction.user, self.bot.config
+        # duck-typed below: any guild channel with member overwrites (text, voice, stage)
+        source: Any = interaction.channel
         if not is_server_mod(user, config):
             return await self.reply(interaction, "Only server moderators can use /skrum.")
         target = skrum_channel(interaction.guild)
@@ -237,5 +242,5 @@ class Skrum(commands.Cog):
         await self.bot.wait_until_ready()
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Skrum(bot))

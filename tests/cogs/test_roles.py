@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -7,6 +8,7 @@ import pytest
 
 from vezina.cogs import roles as roles_cog
 from vezina.nhl.teams import TEAMS, team
+from vezina.onboarding import store as profiles
 from vezina.roles.selector import get_user_team, set_user_team
 
 CHANNEL_ID = 500
@@ -123,7 +125,7 @@ async def test_ensure_reposts_deleted_message(db):
 
 async def test_ensure_without_channel(db):
     result = await roles_cog.ensure_selector_messages(SimpleNamespace(db=db), fake_guild())
-    assert "not found" in result
+    assert result is not None and "not found" in result
 
 
 @pytest.fixture
@@ -134,7 +136,8 @@ async def env(db):
     guild = fake_guild(channel, [member])
     await db.kv_set("team_select:east", f"{CHANNEL_ID}:{EAST_ID}")
     await db.kv_set("team_select:west", f"{CHANNEL_ID}:{WEST_ID}")
-    bot = SimpleNamespace(db=db, get_guild=lambda gid: guild)
+    await profiles.complete_onboarding(db, member.id)
+    bot: Any = SimpleNamespace(db=db, get_guild=lambda gid: guild)  # duck-typed Vezina
     cog = roles_cog.Roles(bot)
     return SimpleNamespace(cog=cog, db=db, guild=guild, member=member, east=east, west=west)
 
@@ -207,13 +210,23 @@ async def test_unknown_or_wrong_message_emoji_removed(env):
     env.member.add_roles.assert_not_awaited()
 
 
+async def test_pick_needs_finished_onboarding(env):
+    newcomer = fake_member(8)
+    env.guild.get_member = lambda uid: newcomer if uid == 8 else None
+    tor = emoji(env.guild, "TOR")
+    await env.cog.on_raw_reaction_add(payload(EAST_ID, tor, user_id=8))
+    newcomer.add_roles.assert_not_awaited()
+    env.east.remove_reaction.assert_awaited_with(tor, newcomer)
+    assert await get_user_team(env.db, 8) is None
+
+
 async def test_reactions_from_one_member_are_handled_one_at_a_time():
     import asyncio
     from types import SimpleNamespace
 
     from vezina.cogs import roles as roles_mod
 
-    cog = roles_mod.Roles(SimpleNamespace())
+    cog = roles_mod.Roles(cast(Any, SimpleNamespace()))
     running, peak = 0, 0
 
     async def slow(payload, added):
@@ -234,7 +247,7 @@ def test_team_picks_rate_limited(monkeypatch):
 
     from vezina.cogs import roles as roles_mod
 
-    cog = roles_mod.Roles(SimpleNamespace())
+    cog = roles_mod.Roles(cast(Any, SimpleNamespace()))
     clock = [0.0]
     monkeypatch.setattr(roles_mod.time, "monotonic", lambda: clock[0])
     assert [cog.too_fast(1) for _ in range(6)] == [False] * 5 + [True]

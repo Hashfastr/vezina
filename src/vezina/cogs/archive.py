@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import logging
-from functools import partial
+from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina.cogs.team_actions import main_guild
-from vezina.layout.spec import build_spec, home_category
+from vezina.layout.spec import build_spec
 from vezina.services.archive import ArchiveIt, Relocate, archive_channel, prune_archive
 from vezina.services.loops import survive
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +29,7 @@ def describe(decision: object, channel_name: str) -> str:
 
 
 class Archive(commands.Cog):
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
@@ -43,13 +46,16 @@ class Archive(commands.Cog):
     async def archive(
         self, interaction: discord.Interaction, channel: discord.TextChannel, reason: str
     ) -> None:
+        guild = interaction.guild
+        if guild is None:  # guild_only
+            return
         await interaction.response.defer(ephemeral=True)
         decision = await archive_channel(
-            interaction.guild,
+            guild,
             channel,
             self.bot.db,
-            moderator_role_name=self.bot.config.roles.moderator,
-            home_category=partial(home_category, build_spec(self.bot.config)),
+            config=self.bot.config,
+            spec=build_spec(self.bot.config),
             reason=f"{reason} (by {interaction.user})",
         )
         await interaction.followup.send(describe(decision, channel.name), ephemeral=True)
@@ -73,5 +79,5 @@ class Archive(commands.Cog):
         await self.bot.wait_until_ready()
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Archive(bot))

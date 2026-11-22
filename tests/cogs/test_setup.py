@@ -1,10 +1,12 @@
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
 from vezina.cogs import setup as setup_cog
-from vezina.config import Config
+from vezina.config import Config, RolesConfig
+from vezina.layout.materialize import to_permission_overwrites
 from vezina.layout.reconcile import (
     CreateCategory,
     CreateChannel,
@@ -14,10 +16,12 @@ from vezina.layout.reconcile import (
 )
 from vezina.layout.spec import EVERYONE, build_spec
 
+CFG = Config()
 
-def fake_role(name):
+
+def fake_role(name, role_id=0):
     role = MagicMock(spec=discord.Role)
-    role.name = name
+    role.name, role.id = name, role_id
     return role
 
 
@@ -29,7 +33,7 @@ def fake_category(name):
     return cat
 
 
-def fake_channel(name, category, cls=discord.TextChannel):
+def fake_channel(name, category, cls: type[discord.abc.GuildChannel] = discord.TextChannel):
     ch = MagicMock(spec=cls)
     ch.name = name
     ch.category = category
@@ -43,6 +47,7 @@ def fake_guild(roles=(), categories=(), channels=()):
     guild.default_role = fake_role(EVERYONE)
     guild.self_role = None
     guild.roles = [guild.default_role, *roles]
+    guild.get_role = {r.id: r for r in roles if r.id}.get
     guild.categories = list(categories)
     guild.channels = [*categories, *channels]
     guild.create_role = AsyncMock(side_effect=lambda name, **kw: fake_role(name))
@@ -67,7 +72,7 @@ def test_snapshot_guild():
             fake_channel("loose", None),
         ],
     )
-    snap = setup_cog.snapshot_guild(guild)
+    snap = setup_cog.snapshot_guild(guild, CFG)
     assert snap.roles == {EVERYONE, "Moderator"}
     assert snap.categories == {"Games": {"standings": "text"}, "Voice": {"vc-chat-1": "voice"}}
     assert snap.locations == {"standings": "Games", "vc-chat-1": "Voice", "loose": None}
@@ -80,7 +85,7 @@ def test_to_permission_overwrites_maps_roles_and_skips_unknown():
         "Moderator": (frozenset({"view_channel", "send_messages"}), frozenset()),
         "Ghost": (frozenset({"view_channel"}), frozenset()),
     }
-    result = setup_cog.to_permission_overwrites(mapping, {EVERYONE: everyone, "Moderator": mod})
+    result = to_permission_overwrites(mapping, {EVERYONE: everyone, "Moderator": mod})
     assert result == {
         everyone: discord.PermissionOverwrite(view_channel=False),
         mod: discord.PermissionOverwrite(view_channel=True, send_messages=True),
@@ -96,7 +101,7 @@ async def test_apply_creates_in_order_and_tracks_new_objects():
         CreateChannel("news-feed", "text", "News", "topic", ow),
         CreateChannel("vc", "voice", "News", "", {}),
     ]
-    counts = await setup_cog.apply_actions(guild, actions)
+    counts = await setup_cog.apply_actions(guild, actions, CFG)
     assert counts == {"CreateRole": 1, "CreateCategory": 1, "CreateChannel": 2}
     guild.create_role.assert_awaited_once()
     assert guild.create_role.await_args.kwargs["colour"] == discord.Colour(0x123456)
@@ -122,6 +127,7 @@ async def test_apply_move_and_sync_skips_unchanged():
             SyncOverwrites("Hockey", True, deny_all),
             SyncOverwrites("rules", False, deny_all),
         ],
+        CFG,
     )
     rules.edit.assert_any_await(category=info, reason=setup_cog.REASON)
     hockey.edit.assert_not_awaited()
@@ -129,8 +135,8 @@ async def test_apply_move_and_sync_skips_unchanged():
 
 
 def test_summarize():
-    assert "already up to date" in setup_cog.summarize({}, [])
-    text = setup_cog.summarize({"CreateRole": 3}, ["Emoji: 32"])
+    assert "already up to date" in setup_cog.summarize(Counter(), [])
+    text = setup_cog.summarize(Counter({"CreateRole": 3}), ["Emoji: 32"])
     assert "CreateRole: 3" in text and "Emoji: 32" in text
 
 
@@ -171,7 +177,7 @@ def test_archived_channels_are_not_live():
     old = fake_channel("general", archive)
     guild = fake_guild(categories=[archive, hockey], channels=[old])
     assert setup_cog.live_channels(guild) == []
-    snap = setup_cog.snapshot_guild(guild)
+    snap = setup_cog.snapshot_guild(guild, CFG)
     assert "general" not in snap.locations
 
 
@@ -183,7 +189,7 @@ async def test_team_emoji_step(monkeypatch):
     assert await setup_cog.team_emoji_step(None, guild) is None
     err = AsyncMock(side_effect=setup_cog.EmojiSlotsError("need 32"))
     monkeypatch.setattr(setup_cog, "ensure_team_emojis", err)
-    assert "need 32" in await setup_cog.team_emoji_step(None, guild)
+    assert "need 32" in (await setup_cog.team_emoji_step(None, guild) or "")
 
 
 async def test_sync_keeps_member_overwrites():
@@ -195,12 +201,12 @@ async def test_sync_keeps_member_overwrites():
     hidden = discord.PermissionOverwrite(view_channel=False)
 
     hockey.overwrites = {guild.default_role: hidden, member: muted}
-    counts = await setup_cog.apply_actions(guild, [SyncOverwrites("Hockey", True, deny_all)])
+    counts = await setup_cog.apply_actions(guild, [SyncOverwrites("Hockey", True, deny_all)], CFG)
     assert counts == {}  # roles already match; the member overwrite doesn't count
     hockey.edit.assert_not_awaited()
 
     hockey.overwrites = {member: muted}
-    await setup_cog.apply_actions(guild, [SyncOverwrites("Hockey", True, deny_all)])
+    await setup_cog.apply_actions(guild, [SyncOverwrites("Hockey", True, deny_all)], CFG)
     sent = hockey.edit.await_args.kwargs["overwrites"]
     assert sent == {member: muted, guild.default_role: hidden}
 
@@ -227,7 +233,36 @@ async def test_bot_role_allowed_where_everyone_is_denied():
     await setup_cog.apply_actions(
         guild,
         [SyncOverwrites("Hockey", True, deny_all), SyncOverwrites("Information", True, open_)],
+        CFG,
     )
     sent = hockey.edit.await_args.kwargs["overwrites"]
     assert sent[guild.self_role].view_channel and sent[guild.self_role].manage_permissions
     assert guild.self_role not in info.edit.await_args.kwargs["overwrites"]
+
+
+async def test_setup_uses_moderator_id_role_whatever_its_name():
+    """moderator_id set: no new "Moderator" role, staff access goes to the configured
+    role, not to a same-named lookalike."""
+    staff, lookalike = fake_role("Staff", 77), fake_role("Moderator", 78)
+    guild = fake_guild(roles=[staff, lookalike])
+    bot = SimpleNamespace(config=Config(roles=RolesConfig(moderator_id=77)))
+    await setup_cog.run_setup(bot, guild, [])
+    created = [c.kwargs["name"] for c in guild.create_role.await_args_list]
+    assert "Moderator" not in created
+    staff_kwargs = next(
+        c.kwargs for c in guild.create_category.await_args_list if c.args == ("Staff",)
+    )
+    assert staff_kwargs["overwrites"][staff].view_channel is True
+    assert lookalike not in staff_kwargs["overwrites"]
+
+
+async def test_setup_doesnt_create_moderator_when_configured_id_is_missing():
+    guild = fake_guild(roles=[fake_role("Moderator", 78)])
+    bot = SimpleNamespace(config=Config(roles=RolesConfig(moderator_id=77)))
+    await setup_cog.run_setup(bot, guild, [])
+    created = [c.kwargs["name"] for c in guild.create_role.await_args_list]
+    assert "Moderator" not in created
+    staff_kwargs = next(
+        c.kwargs for c in guild.create_category.await_args_list if c.args == ("Staff",)
+    )
+    assert all(r.name != "Moderator" for r in staff_kwargs["overwrites"])

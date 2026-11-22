@@ -20,6 +20,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import discord
 from discord import app_commands
@@ -42,6 +43,9 @@ from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay, ScheduledGa
 from vezina.services.archive import archive_channel
 from vezina.services.webhooks import DEFAULT_USERNAME, delete_webhook, send_webhook
 
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
+
 log = logging.getLogger(__name__)
 REASON = "Vezina: game channels"
 MAX_STEPS = 4  # scheduled -> open -> live -> final -> archived in one pass at most
@@ -60,7 +64,7 @@ class Games(commands.Cog):
         guild_only=True,
     )
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.lock = asyncio.Lock()
         self.live_handlers: list[LiveHandler] = []
@@ -171,7 +175,10 @@ class Games(commands.Cog):
             if action is None:
                 break
             await self.apply(row, action, now)
-            row = await store.get(self.bot.db, row.game_id)
+            fresh = await store.get(self.bot.db, row.game_id)
+            if fresh is None:  # games rows are never deleted
+                break
+            row = fresh
         return row
 
     async def apply(self, row: GameRow, action: Action, now: datetime) -> None:
@@ -187,9 +194,7 @@ class Games(commands.Cog):
                 await store.update(db, row.game_id, state=State.FINAL, final_at=now)
             case Archive():
                 await self.archive_game(row)
-                await store.update(db, row.game_id, state=State.ARCHIVED, webhook_url=None)
-                # its posts can't be edited any more (webhook deleted): drop them
-                await db.execute("DELETE FROM live_posts WHERE game_id = ?", (row.game_id,))
+                await store.mark_archived(db, row.game_id)
 
     async def open_channels(self, row: GameRow) -> None:
         """Create (or reuse) the game's channels and webhook, then post pre-game stats.
@@ -206,7 +211,9 @@ class Games(commands.Cog):
         name = names.game_channel(row.away, row.home)
         db = self.bot.db
 
-        text = _existing(guild, row.text_channel_id) or await guild.create_text_channel(
+        existing = _existing(guild, row.text_channel_id)
+        text = existing if isinstance(existing, discord.TextChannel) else None
+        text = text or await guild.create_text_channel(  # a text channel: it gets the webhook
             name,
             category=category,
             overwrites=category.overwrites,
@@ -254,7 +261,7 @@ class Games(commands.Cog):
                     guild,
                     channel,
                     self.bot.db,
-                    moderator_role_name=self.bot.config.roles.moderator,
+                    config=self.bot.config,
                     reason=f"{REASON} (game {row.game_id} over)",
                 )
 
@@ -273,6 +280,8 @@ class Games(commands.Cog):
             elif row.state != State.SCHEDULED:
                 return f"Game {game_id} is already {row.state}."
             row = await store.get(db, game_id)
+            if row is None:  # just upserted above
+                raise RuntimeError(f"game {game_id} missing after upsert")
             await self.apply(row, OpenChannels(), now)
         return f"Opened #{names.game_channel(row.away, row.home)} for game {game_id}."
 
@@ -293,5 +302,5 @@ def _existing(guild: discord.Guild, channel_id: int | None) -> discord.abc.Guild
     return guild.get_channel(channel_id) if channel_id else None
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Games(bot))

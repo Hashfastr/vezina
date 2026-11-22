@@ -9,7 +9,9 @@ SPEC = build_spec(Config())
 
 def can(spec: ServerSpec, channel: str, member_roles: set[str], flag: str = "view_channel"):
     """Evaluate Discord's overwrite order: @everyone, then role denies, then role allows."""
-    cat = spec.category(home_category(spec, channel))
+    home = home_category(spec, channel)
+    assert home is not None
+    cat = spec.category(home)
     ch = next(c for c in cat.channels if c.name == channel)
     ow = overwrites(cat.channel_access(ch), spec.role_names)
     allowed = True
@@ -143,3 +145,14 @@ def test_unique_channel_names_and_discord_limits():
     assert all(len(c.channels) <= 50 for c in SPEC.categories)
     assert len(channels) + len(SPEC.categories) < 500
     assert len(SPEC.roles) < 250
+
+
+def test_channel_overwrites_are_the_channels_own():
+    from vezina.layout.spec import channel_overwrites
+
+    rules = channel_overwrites(SPEC, names.RULES)
+    memes = channel_overwrites(SPEC, names.FREAKY_MEMES)
+    assert rules is not None and memes is not None
+    assert "send_messages" in rules[EVERYONE][1]
+    assert memes[SPEC.role_names.minor][1] == {"view_channel"}
+    assert channel_overwrites(SPEC, "edm-at-car") is None

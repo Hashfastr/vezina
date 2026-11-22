@@ -1,11 +1,21 @@
 import re
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
-from tests.cogs.test_onboarding import CFG, R, fake_guild, fake_member, fake_role, role_names
+from tests.cogs.test_onboarding import (
+    CFG,
+    R,
+    fake_guild,
+    fake_member,
+    fake_role,
+    invoke,
+    profile_of,
+    role_names,
+)
 from vezina import names
 from vezina.cogs import gender_requests as gr
 from vezina.onboarding import requests, store
@@ -46,7 +56,7 @@ def bot(db):
     return SimpleNamespace(db=db, config=CFG, add_dynamic_items=MagicMock(), fetch_user=AsyncMock())
 
 
-def interaction(bot, user, message=None):
+def interaction(bot, user, message=None) -> Any:  # duck-typed discord.Interaction
     response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
     return SimpleNamespace(
         client=bot,
@@ -57,6 +67,18 @@ def interaction(bot, user, message=None):
         edit_original_response=AsyncMock(),
         followup=SimpleNamespace(send=AsyncMock()),
     )
+
+
+async def request_of(db, request_id) -> requests.GenderRequest:
+    req = await requests.get(db, request_id)
+    assert req is not None
+    return req
+
+
+async def pending_of(db, user_id) -> requests.GenderRequest:
+    req = await requests.pending_for(db, user_id)
+    assert req is not None
+    return req
 
 
 def reply_text(inter):
@@ -92,7 +114,7 @@ async def test_request_posts_to_mod_approvals(bot, guild, requester):
     fields = {f.name: f.value for f in kwargs["embed"].fields}
     assert fields["Current"] == "Male" and fields["Requested"] == "Female"
     assert fields["Reason"] == "wrong pick"
-    req = await requests.pending_for(bot.db, 42)
+    req = await pending_of(bot.db, 42)
     assert req.requested == "female" and req.message_id == 555 and req.reason == "wrong pick"
     ids = [item.custom_id for item in kwargs["view"].children]
     assert ids == [f"gender:approve:{req.id}", f"gender:deny:{req.id}"]
@@ -141,7 +163,7 @@ async def test_request_post_failure_marks_failed(bot, guild, requester):
 async def pending_id(bot, requester, gender="female"):
     await onboarded(bot.db)
     await make_request(bot, requester, gender)
-    return (await requests.pending_for(bot.db, 42)).id
+    return (await pending_of(bot.db, 42)).id
 
 
 def request_message(guild):
@@ -152,9 +174,9 @@ async def test_approve(bot, guild, requester, moderator):
     rid = await pending_id(bot, requester)
     inter = interaction(bot, moderator, request_message(guild))
     await gr.handle_decision(inter, rid, True)
-    assert (await store.get_profile(bot.db, 42)).gender == "female"
+    assert (await profile_of(bot.db, 42)).gender == "female"
     assert role_names(requester) == {R.female}
-    req = await requests.get(bot.db, rid)
+    req = await request_of(bot.db, rid)
     assert req.status == requests.APPROVED and req.handled_by == 9
     edit = inter.edit_original_response.await_args.kwargs
     assert {f.name: f.value for f in edit["embed"].fields}["Approved by"] == "<@9>"
@@ -167,9 +189,9 @@ async def test_deny(bot, guild, requester, moderator):
     rid = await pending_id(bot, requester)
     inter = interaction(bot, moderator, request_message(guild))
     await gr.handle_decision(inter, rid, False)
-    assert (await store.get_profile(bot.db, 42)).gender == "male"
+    assert (await profile_of(bot.db, 42)).gender == "male"
     requester.add_roles.assert_not_awaited()
-    assert (await requests.get(bot.db, rid)).status == requests.DENIED
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
     edit = inter.edit_original_response.await_args.kwargs
     assert "Denied by" in [f.name for f in edit["embed"].fields]
     assert "denied" in requester.send.await_args.args[0]
@@ -182,7 +204,7 @@ async def test_non_moderator_cannot_decide(bot, guild, requester):
     inter = interaction(bot, fan)
     await gr.handle_decision(inter, rid, True)
     assert "Only moderators" in reply_text(inter)
-    assert (await requests.get(bot.db, rid)).status == requests.PENDING
+    assert (await request_of(bot.db, rid)).status == requests.PENDING
 
 
 async def test_manage_guild_may_decide(bot, guild, requester):
@@ -191,7 +213,7 @@ async def test_manage_guild_may_decide(bot, guild, requester):
     admin.mention = "<@5>"
     admin.guild_permissions = discord.Permissions(manage_guild=True)
     await gr.handle_decision(interaction(bot, admin), rid, False)
-    assert (await requests.get(bot.db, rid)).status == requests.DENIED
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
 
 
 async def test_member_left_still_updates_profile(bot, guild, requester, moderator):
@@ -201,7 +223,7 @@ async def test_member_left_still_updates_profile(bot, guild, requester, moderato
     bot.fetch_user.return_value = dm_user
     inter = interaction(bot, moderator, request_message(guild))
     await gr.handle_decision(inter, rid, True)
-    assert (await store.get_profile(bot.db, 42)).gender == "female"
+    assert (await profile_of(bot.db, 42)).gender == "female"
     requester.add_roles.assert_not_awaited()
     bot.fetch_user.assert_awaited_once_with(42)
     inter.edit_original_response.assert_awaited_once()
@@ -214,7 +236,7 @@ async def test_double_handling(bot, guild, requester, moderator):
     await gr.handle_decision(second, rid, False)
     assert "already handled" in reply_text(second)
     second.edit_original_response.assert_not_awaited()
-    assert (await requests.get(bot.db, rid)).status == requests.APPROVED
+    assert (await request_of(bot.db, rid)).status == requests.APPROVED
     unknown = interaction(bot, moderator)
     await gr.handle_decision(unknown, 999, True)
     assert "already handled" in reply_text(unknown)
@@ -226,7 +248,9 @@ async def test_double_handling(bot, guild, requester, moderator):
 async def test_dynamic_button_round_trip():
     button = gr.DecisionButton(False, 17)
     match = re.fullmatch(gr.DecisionButton.__discord_ui_compiled_template__, button.custom_id)
-    restored = await gr.DecisionButton.from_custom_id(None, button.item, match)
+    assert match is not None
+    inter = MagicMock(spec=discord.Interaction)
+    restored = await gr.DecisionButton.from_custom_id(inter, button.item, match)
     assert (restored.approve, restored.request_id) == (False, 17)
 
 
@@ -240,7 +264,8 @@ async def test_command_passes_choice_value(bot, requester, monkeypatch):
     monkeypatch.setattr(gr, "handle_request", handler)
     inter = interaction(bot, requester)
     choice = discord.app_commands.Choice(name="Female", value="female")
-    await gr.GenderRequests(bot).gender_request.callback(gr.GenderRequests(bot), inter, choice)
+    cog = gr.GenderRequests(bot)
+    await invoke(cog.gender_request, cog, inter, choice)
     handler.assert_awaited_once_with(inter, "female", None)
 
 
@@ -250,7 +275,7 @@ async def test_moderator_cannot_decide_own_request(bot, guild, requester):
     inter = interaction(bot, requester, request_message(guild))
     await gr.handle_decision(inter, rid, True)
     assert "Another moderator" in reply_text(inter)
-    assert (await requests.get(bot.db, rid)).status == requests.PENDING
+    assert (await request_of(bot.db, rid)).status == requests.PENDING
 
 
 async def test_role_failure_still_closes_the_request_cleanly(bot, guild, requester, moderator):

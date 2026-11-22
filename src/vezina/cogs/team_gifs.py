@@ -12,7 +12,8 @@ Rules live in vezina.teamgifs.rules; persistence in vezina.teamgifs.store.
 from __future__ import annotations
 
 import logging
-from typing import Any
+import secrets
+from typing import TYPE_CHECKING, Any
 
 import discord
 import httpx
@@ -25,6 +26,9 @@ from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.services import gifs
 from vezina.teamgifs import rehost, rules, store
 from vezina.teammods.store import is_team_mod, team_for_channel
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -130,12 +134,19 @@ class TeamGifs(commands.Cog):
         name="teamgif", description="Team GIFs for live game posts", guild_only=True
     )
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.http: httpx.AsyncClient | None = None
 
     async def cog_load(self) -> None:
         self.http = httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=15.0)
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        """The HTTP client opened by cog_load."""
+        if self.http is None:
+            raise RuntimeError("TeamGifs cog is not loaded")
+        return self.http
 
     async def cog_unload(self) -> None:
         if self.http is not None:
@@ -173,6 +184,7 @@ class TeamGifs(commands.Cog):
             return await self.reply(interaction, "GIF approvals aren't set up yet.")
         proposal_id = await store.create_proposal(db, team.abbrev, event.value, url, user.id)
         proposal = await store.get_proposal(db, proposal_id)
+        assert proposal is not None  # just created
         current = await latest_gif(
             db, team.abbrev, event.value, self.bot.config.games.placeholder_gif
         )
@@ -237,7 +249,7 @@ class TeamGifs(commands.Cog):
         await self.handle_reaction(payload)
 
     async def handle_reaction(self, payload: Any) -> None:
-        if payload.guild_id is None or payload.user_id == self.bot.user.id:
+        if self.bot.user is None or payload.guild_id is None or payload.user_id == self.bot.user.id:
             return
         proposal = await store.proposal_for_message(self.bot.db, payload.message_id)
         guild = self.bot.get_guild(payload.guild_id)
@@ -246,16 +258,23 @@ class TeamGifs(commands.Cog):
         member = payload.member or guild.get_member(payload.user_id)
         if member is None or member.bot:
             return
-        channel = self.bot.get_channel(payload.channel_id)
+        # the approvals text channel; passed on to the Any-typed helpers below
+        channel: Any = self.bot.get_channel(payload.channel_id)
         status = rules.decision_for(str(payload.emoji))
         if status is None or not is_server_mod(member, self.bot.config):
             return await self.remove_reaction(channel, payload, member)
+        if proposal.status != rules.PENDING:
+            return  # already handled: don't download (or touch the stored copy) again
         copy = None
+        stem = f"{proposal.team}-{proposal.event}-{proposal.id}"
         if status == rules.APPROVED:
-            # store our own copy: the host can't swap the file after approval
+            # store our own copy: the host can't swap the file after approval. It is
+            # saved under a unique temporary name and only renamed into place once
+            # this reaction has won the resolve, so a concurrent reaction can't
+            # overwrite (or delete) the file team_gifs points to.
             try:
                 copy = await rehost.download(
-                    self.http, proposal.url, f"{proposal.team}-{proposal.event}-{proposal.id}"
+                    self.client, proposal.url, f"{stem}.part-{secrets.token_hex(4)}"
                 )
             except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
                 log.info("GIF proposal %s not downloadable: %s", proposal.id, exc)
@@ -269,8 +288,10 @@ class TeamGifs(commands.Cog):
                 return
         if not await store.resolve(self.bot.db, proposal.id, status):
             if copy is not None:
-                copy.unlink(missing_ok=True)
+                copy.unlink(missing_ok=True)  # our temporary file, never a stored one
             return  # already handled
+        if copy is not None:
+            copy = copy.replace(copy.with_name(f"{stem}{copy.suffix}"))
         team = BY_ABBREV[proposal.team]
         if copy is not None:
             await store.set_team_gif(self.bot.db, proposal.team, proposal.event, str(copy))
@@ -293,5 +314,5 @@ class TeamGifs(commands.Cog):
             log.info("could not remove reaction on GIF proposal message %s", payload.message_id)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(TeamGifs(bot))

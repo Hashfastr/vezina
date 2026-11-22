@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -36,6 +36,9 @@ from vezina.teammods.voting import (
     tally,
     vote_counts,
 )
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 REASON = "Vezina team moderator"
@@ -101,14 +104,53 @@ async def revoke_team_mod(db: Any, guild: Any, user: Any, team: Team) -> bool:
     return True
 
 
+async def clear_departed_overwrites(guild: Any, team: Team, user_id: int) -> None:
+    """set_mod_overwrites for someone no longer in the server: set_permissions
+    needs a Member/User, so each channel's overwrites are rewritten with the
+    departed user addressed as a discord.Object."""
+    gone = discord.Object(user_id, type=discord.User)
+    for target in team_channels(guild, team):
+        overwrite = target.overwrites_for(gone)
+        if overwrite.is_empty():
+            continue
+        overwrite.update(**dict.fromkeys(MOD_PERMS, None))
+        overwrites = {k: v for k, v in target.overwrites.items() if k.id != user_id}
+        if not overwrite.is_empty():
+            overwrites[gone] = overwrite
+        await target.edit(overwrites=overwrites, reason=REASON)
+
+
+async def revoke_departed_mods(bot: Any, guild: Any) -> int:
+    """Revoke team mods who left the server while the bot was offline
+    (on_member_remove never ran); otherwise a rejoin plus the team role would make
+    them a mod again without an election. Skipped until the member list is
+    complete, or mods who are present would be revoked."""
+    if not getattr(guild, "chunked", False):
+        return 0
+    revoked = 0
+    for abbrev, user_id in await store.all_team_mods(bot.db):
+        if guild.get_member(user_id) is not None:
+            continue
+        if not await store.remove_team_mod(bot.db, user_id, abbrev):
+            continue
+        revoked += 1
+        log.info("revoked %s as %s moderator: left the server", user_id, abbrev)
+        try:
+            await clear_departed_overwrites(guild, BY_ABBREV[abbrev], user_id)
+        except discord.HTTPException:
+            log.exception("clearing team-mod overwrites of %s for %s failed", user_id, abbrev)
+    return revoked
+
+
 async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
     """/setup step: re-apply team-mod overwrites for mods who still hold the team
-    role; revoke mods who switched teams while the bot wasn't watching."""
+    role; revoke mods who switched teams or left while the bot wasn't watching."""
+    departed = await revoke_departed_mods(bot, guild)
     restored = revoked = 0
     for abbrev, user_id in await store.all_team_mods(bot.db):
         member, team = guild.get_member(user_id), BY_ABBREV[abbrev]
         if member is None:
-            continue  # left: on_member_remove revokes; authorization needs the role anyway
+            continue  # member list incomplete (see revoke_departed_mods)
         if holds_team(member, team):
             await set_mod_overwrites(guild, team, member, grant=True)
             restored += 1
@@ -117,6 +159,8 @@ async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
     lines = [f"Team moderator permissions restored: {restored}"] if restored else []
     if revoked:
         lines.append(f"Team moderators revoked (left their team): {revoked}")
+    if departed:
+        lines.append(f"Team moderators revoked (left the server): {departed}")
     return "\n".join(lines) or None
 
 
@@ -167,17 +211,26 @@ async def eligible_voters(
     }
 
 
+async def _current_status(bot: Any, nom: store.Nomination) -> str:
+    current = await store.get_nomination(bot.db, nom.id)
+    return current.status if current else nom.status
+
+
 async def close_nomination(bot: Any, nom: store.Nomination) -> str:
-    """Count a due poll, apply the result, announce it; returns the new status."""
+    """Count a due poll, apply the result, announce it; returns the new status.
+    The status is claimed (open -> result) before anything is granted, so a veto
+    that lands while the votes are being counted wins and nothing is applied."""
     team = BY_ABBREV[nom.team]
     channel = bot.get_channel(nom.channel_id) if nom.channel_id else None
     if channel is None:
-        await store.set_status(bot.db, nom.id, "failed")
+        if not await store.set_status(bot.db, nom.id, "failed"):
+            return await _current_status(bot, nom)
         return "failed"
     try:
         message = await channel.fetch_message(nom.message_id)
     except discord.NotFound:
-        await store.set_status(bot.db, nom.id, "failed")
+        if not await store.set_status(bot.db, nom.id, "failed"):
+            return await _current_status(bot, nom)
         await channel.send(f"Nomination #{nom.id} failed: the poll message was deleted.")
         return "failed"
     guild = channel.guild
@@ -187,10 +240,11 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
     nominee = guild.get_member(nom.nominee_id)
     passed = outcome.passed and nominee is not None and holds_team(nominee, team)
     status = "passed" if passed else "failed"
-    if passed:
+    if not await store.set_status(bot.db, nom.id, status):  # vetoed meanwhile
+        return await _current_status(bot, nom)
+    if passed and nominee is not None:
         await store.add_team_mod(bot.db, nominee.id, team.abbrev)
         await set_mod_overwrites(guild, team, nominee, grant=True)
-    await store.set_status(bot.db, nom.id, status)
     verdict = f"<@{nom.nominee_id}> is now a {team.name} moderator!" if passed else "Not elected."
     await channel.send(
         f"Nomination #{nom.id} {status} ({YES} {outcome.yes} / {NO} {outcome.no}). {verdict}"
@@ -210,7 +264,7 @@ class TeamMods(commands.Cog):
         name="teammod", description="Fan-elected team moderators", guild_only=True
     )
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
@@ -251,8 +305,9 @@ class TeamMods(commands.Cog):
             cfg.max_open_per_nominator
         ):
             error = "Your earlier nomination is still open; wait for it to close."
-        if error:
-            return await self.reply(interaction, error)
+        # nomination_error refuses a missing team; /teammod is guild-only
+        if error or team is None or interaction.guild is None:
+            return await self.reply(interaction, error or "Use this in the server.")
         channel_name = names.team_channel(team, "general")
         channel = discord.utils.get(interaction.guild.text_channels, name=channel_name)
         if channel is None:
@@ -265,6 +320,7 @@ class TeamMods(commands.Cog):
         except sqlite3.IntegrityError:  # a concurrent nomination of the same member won
             return await self.reply(interaction, "They already have an open nomination.")
         nom = await store.get_nomination(db, nom_id)
+        assert nom is not None  # just created
         embed = poll_embed(team, nom_id, member, interaction.user, nom.closes_at)
         message = await channel.send(embed=embed)
         await store.set_poll_message(db, nom_id, channel.id, message.id)
@@ -278,10 +334,10 @@ class TeamMods(commands.Cog):
         if not await self.require_server_mod(interaction):
             return
         nom = await store.get_nomination(self.bot.db, nomination_id)
-        if nom is None or nom.status != store.OPEN:
+        if nom is None or not await store.set_status(self.bot.db, nom.id, "vetoed"):
             return await self.reply(interaction, f"No open nomination #{nomination_id}.")
-        await store.set_status(self.bot.db, nom.id, "vetoed")
-        channel = self.bot.get_channel(nom.channel_id) if nom.channel_id else None
+        # the team text channel the poll was posted in
+        channel: Any = self.bot.get_channel(nom.channel_id) if nom.channel_id else None
         if channel is not None:
             await channel.send(f"Nomination #{nom.id} was vetoed by the server moderators.")
         await self.reply(interaction, f"Nomination #{nom.id} vetoed.")
@@ -312,6 +368,13 @@ class TeamMods(commands.Cog):
             if user_id == after.id and not holds_team(after, team):
                 await revoke_team_mod(self.bot.db, after.guild, after, team)
                 log.info("revoked %s as %s moderator: no longer holds the team role", after, abbrev)
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Catch up on team mods who left while offline (also runs on reconnects)."""
+        guild = self.bot.get_guild(self.bot.config.bot.guild_id)
+        if guild is not None:
+            await revoke_departed_mods(self.bot, guild)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
@@ -352,5 +415,5 @@ class TeamMods(commands.Cog):
         await self.bot.wait_until_ready()
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(TeamMods(bot))

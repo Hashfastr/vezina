@@ -6,6 +6,7 @@ URL = "https://example.com/a.gif"
 async def test_create_and_get(db):
     pid = await store.create_proposal(db, "TOR", "goal", URL, 7)
     p = await store.get_proposal(db, pid)
+    assert p is not None
     assert (p.team, p.event, p.url, p.proposer_id, p.status) == ("TOR", "goal", URL, 7, "pending")
     assert p.approval_message_id is None
     assert await store.get_proposal(db, 999) is None
@@ -14,7 +15,8 @@ async def test_create_and_get(db):
 async def test_lookup_by_message(db):
     pid = await store.create_proposal(db, "TOR", "goal", URL, 7)
     await store.set_approval_message(db, pid, 555)
-    assert (await store.proposal_for_message(db, 555)).id == pid
+    found = await store.proposal_for_message(db, 555)
+    assert found is not None and found.id == pid
     assert await store.proposal_for_message(db, 556) is None
 
 
@@ -33,7 +35,8 @@ async def test_resolve_only_once(db):
     pid = await store.create_proposal(db, "TOR", "goal", URL, 1)
     assert await store.resolve(db, pid, rules.APPROVED) is True
     assert await store.resolve(db, pid, rules.DENIED) is False
-    assert (await store.get_proposal(db, pid)).status == rules.APPROVED
+    resolved = await store.get_proposal(db, pid)
+    assert resolved is not None and resolved.status == rules.APPROVED
 
 
 async def test_team_gif_upsert_list_delete(db):

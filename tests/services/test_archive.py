@@ -1,10 +1,13 @@
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
 from vezina import names
+from vezina.config import Config, RolesConfig
+from vezina.layout.spec import build_spec
 from vezina.services.archive import (
     ArchiveIt,
     DeleteVoice,
@@ -18,32 +21,45 @@ from vezina.services.archive import (
 )
 
 NOW = datetime(2026, 11, 22, tzinfo=UTC)
+CFG = Config()
+SPEC = build_spec(CFG)
 
 
 class Obj:
     """Hashable attribute bag (usable as an overwrite key)."""
 
-    def __init__(self, **kw):
+    def __init__(self, **kw: Any) -> None:
         self.__dict__.update(kw)
 
 
-def make_category(name):
+def make_category(name) -> Any:
     return Obj(name=name, channels=[])
 
 
-def make_channel(name, category=None, kind=discord.ChannelType.text, channel_id=1):
-    ch = Obj(name=name, id=channel_id, type=kind, category=category)
+def make_channel(name, category=None, kind=discord.ChannelType.text, channel_id=1) -> Any:
+    voice = kind in (discord.ChannelType.voice, discord.ChannelType.stage_voice)
+    ch = MagicMock(spec=discord.VoiceChannel if voice else discord.TextChannel)
+    ch.name, ch.id, ch.type, ch.category = name, channel_id, kind, category
+    ch.overwrites = {}
     ch.edit = AsyncMock()
     ch.delete = AsyncMock()
     return ch
 
 
-def make_guild(categories=(), roles=(), channels=()):
-    guild = Obj(categories=list(categories), roles=list(roles))
+def make_role(name, role_id=0) -> Any:
+    role = MagicMock(spec=discord.Role)
+    role.name, role.id = name, role_id
+    return role
+
+
+def make_guild(categories=(), roles=(), channels=()) -> Any:
+    guild: Any = Obj(categories=list(categories), roles=list(roles))
     guild.default_role = Obj(name="@everyone")
     guild.me = Obj(name="vezina")
+    guild.self_role = None
     by_id = {c.id: c for c in channels}
     guild.get_channel = by_id.get
+    guild.get_role = {r.id: r for r in roles if getattr(r, "id", 0)}.get
 
     async def create_category(name, overwrites, reason):
         cat = make_category(name)
@@ -110,7 +126,7 @@ async def test_archive_creates_category_and_records(db):
     guild = make_guild(categories=[games], roles=[mod])
     ch = make_channel("old-chat", category=games, channel_id=42)
 
-    decision = await archive_channel(guild, ch, db, moderator_role_name="Moderator", reason="r")
+    decision = await archive_channel(guild, ch, db, config=CFG, reason="r")
 
     assert decision == ArchiveIt()
     guild.create_category.assert_awaited_once()
@@ -131,7 +147,7 @@ async def test_archive_reuses_existing_category(db):
     archive = make_category(names.ARCHIVE)
     guild = make_guild(categories=[archive])
     ch = make_channel("x")
-    await archive_channel(guild, ch, db, moderator_role_name="Moderator", reason="r")
+    await archive_channel(guild, ch, db, config=CFG, reason="r")
     guild.create_category.assert_not_awaited()
     assert ch.edit.await_args.kwargs["category"] is archive
 
@@ -139,7 +155,7 @@ async def test_archive_reuses_existing_category(db):
 async def test_archive_deletes_voice(db):
     guild = make_guild()
     ch = make_channel("edm-at-car", kind=discord.ChannelType.voice)
-    decision = await archive_channel(guild, ch, db, moderator_role_name="M", reason="r")
+    decision = await archive_channel(guild, ch, db, config=CFG, reason="r")
     assert decision == DeleteVoice()
     ch.delete.assert_awaited_once()
     ch.edit.assert_not_awaited()
@@ -147,25 +163,78 @@ async def test_archive_deletes_voice(db):
 
 
 async def test_relocate_moves_without_archiving(db):
-    hockey, games = make_category("Hockey"), make_category("Games")
+    hockey, games = make_category(names.HOCKEY), make_category("Games")
     guild = make_guild(categories=[hockey, games])
-    ch = make_channel("trade-talk", category=games)
-    decision = await archive_channel(
-        guild, ch, db, moderator_role_name="M", home_category=lambda name: "Hockey", reason="r"
-    )
-    assert decision == Relocate("Hockey")
-    ch.edit.assert_awaited_once_with(category=hockey, sync_permissions=True, reason="r")
+    ch = make_channel(names.GENERAL, category=games)
+    ch.overwrites = {}
+    decision = await archive_channel(guild, ch, db, config=CFG, spec=SPEC, reason="r")
+    assert decision == Relocate(names.HOCKEY)
+    ch.edit.assert_awaited_once()
+    kwargs = ch.edit.await_args.kwargs
+    assert kwargs["category"] is hockey and "sync_permissions" not in kwargs
     guild.create_category.assert_not_awaited()
     assert await db.fetchall("SELECT * FROM archived_channels") == []
 
 
+async def test_relocate_applies_channel_spec_overwrites_not_category(db):
+    """#freaky-memes keeps its minor deny (the Hockey category has none); member
+    overwrites survive, stale role overwrites don't."""
+    mod, minor, unverified = make_role("Moderator"), make_role("Minor"), make_role("Unverified")
+    stale = make_role("Edmonton Oilers")
+    hockey, games = make_category(names.HOCKEY), make_category("Games")
+    guild = make_guild(categories=[hockey, games], roles=[mod, minor, unverified, stale])
+    ch = make_channel(names.FREAKY_MEMES, category=games)
+    member = Obj(name="team-mod")
+    ch.overwrites = {
+        member: discord.PermissionOverwrite(manage_messages=True),
+        stale: discord.PermissionOverwrite(view_channel=True),
+    }
+    cfg = Config(roles=RolesConfig(minor="Minor"))
+
+    await archive_channel(guild, ch, db, config=cfg, spec=build_spec(cfg), reason="r")
+
+    ow = ch.edit.await_args.kwargs["overwrites"]
+    assert set(ow) == {member, mod, minor, unverified}
+    assert ow[minor].view_channel is False
+    assert ow[mod].view_channel is True
+    assert ow[member].manage_messages is True
+
+
+async def test_relocate_read_only_channel_stays_read_only(db):
+    mod = make_role("Moderator")
+    info, games = make_category(names.INFORMATION), make_category("Games")
+    guild = make_guild(categories=[info, games], roles=[mod])
+    guild.self_role = make_role("Vezina")
+    ch = make_channel(names.RULES, category=games)
+    ch.overwrites = {}
+
+    await archive_channel(guild, ch, db, config=CFG, spec=SPEC, reason="r")
+
+    ow = ch.edit.await_args.kwargs["overwrites"]
+    assert ow[guild.default_role].send_messages is False
+    assert ow[mod].send_messages is True
+    assert ow[guild.self_role].send_messages is True  # the bot isn't locked out
+
+
 async def test_relocate_falls_back_to_archive_when_home_missing(db):
     guild = make_guild()
-    ch = make_channel("x")
-    decision = await archive_channel(
-        guild, ch, db, moderator_role_name="M", home_category="Gone", reason="r"
-    )
+    ch = make_channel(names.GENERAL)
+    decision = await archive_channel(guild, ch, db, config=CFG, spec=SPEC, reason="r")
     assert decision == ArchiveIt()
+
+
+async def test_archive_uses_moderator_role_by_id(db):
+    """moderator_id wins over a same-named lookalike, whatever the real role is called."""
+    staff, lookalike = make_role("Staff", 77), make_role("Moderator", 78)
+    guild = make_guild(roles=[lookalike, staff])
+    ch = make_channel("old-chat", category=make_category("Games"))
+    cfg = Config(roles=RolesConfig(moderator_id=77))
+
+    await archive_channel(guild, ch, db, config=cfg, reason="r")
+
+    ow = ch.edit.await_args.kwargs["overwrites"]
+    assert staff in ow and lookalike not in ow
+    assert guild.categories[-1].overwrites[staff].view_channel is True
 
 
 async def test_archive_makes_room_when_category_full(db):
@@ -176,7 +245,7 @@ async def test_archive_makes_room_when_category_full(db):
     await insert_row(db, 7, 60)  # the oldest is evicted
     for i in range(1, 50):
         await insert_row(db, 100 + i, 60 - i)
-    await archive_channel(guild, make_channel("new"), db, moderator_role_name="M", reason="r")
+    await archive_channel(guild, make_channel("new"), db, config=CFG, reason="r")
     old.delete.assert_awaited_once()
 
 

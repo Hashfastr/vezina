@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
@@ -25,6 +25,9 @@ from vezina.services.loops import survive
 from vezina.skrum import store as skrum_store
 from vezina.teammods import store
 from vezina.teammods.mutes import can_act, due_mutes, merge_overwrite, mute_flags, strip_overwrite
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 REASON = "Vezina team mute"
@@ -119,7 +122,7 @@ class TeamActions(commands.Cog):
         name="team", description="Team moderator actions in a team category", guild_only=True
     )
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
@@ -166,13 +169,15 @@ class TeamActions(commands.Cog):
         team = await self.authorize(interaction, member)
         if team is None:
             return
+        channel: Any = interaction.channel  # a team text channel: authorize() checked
         await interaction.response.defer(ephemeral=True)
         expires = datetime.now(UTC) + timedelta(minutes=minutes)
         await set_muted(interaction.guild, team, member, muted=True)
         by_server_mod = is_server_mod(interaction.user, self.bot.config)
-        await store.set_mute(self.bot.db, team.abbrev, member.id, expires, by_server_mod)
+        mute = await store.set_mute(self.bot.db, team.abbrev, member.id, expires, by_server_mod)
+        expires = datetime.fromisoformat(mute.expires_at)  # a re-mute never shortens one
         until = f"<t:{int(expires.timestamp())}:R>"
-        await interaction.channel.send(
+        await channel.send(
             f"{member.mention} has been muted in {team.name} channels until {until}.",
             allowed_mentions=NO_PINGS,
         )
@@ -218,6 +223,7 @@ class TeamActions(commands.Cog):
         team = await self.authorize(interaction, member)
         if team is None:
             return
+        channel: Any = interaction.channel  # a team text channel: authorize() checked
         await interaction.response.defer(ephemeral=True)
         config = self.bot.config
         privileged = is_server_mod(interaction.user, config)
@@ -230,12 +236,12 @@ class TeamActions(commands.Cog):
                 isinstance(m.author, discord.Member) and is_server_mod(m.author, config)
             )
 
-        deleted = await interaction.channel.purge(limit=count, check=check, reason=REASON)
+        deleted = await channel.purge(limit=count, check=check, reason=REASON)
         whose = f" by {member.mention}" if member else ""
         await log_action(
             interaction.guild,
             f"[{team.name}] {interaction.user.mention} purged {len(deleted)} messages{whose} "
-            f"in {interaction.channel.mention}.",
+            f"in {channel.mention}.",
         )
         await interaction.followup.send(f"Deleted {len(deleted)} messages.", ephemeral=True)
 
@@ -256,5 +262,5 @@ class TeamActions(commands.Cog):
         await self.bot.wait_until_ready()
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(TeamActions(bot))

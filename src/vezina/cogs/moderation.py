@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord.ext import commands, tasks
 
 from vezina import names
+from vezina.bot import bot_of
 from vezina.moderation.actions import IncidentThrottle, MessageIndex, Response, plan_response
 from vezina.moderation.detectors import (
     MessageInfo,
@@ -38,6 +39,9 @@ from vezina.moderation.wordlists import Wordlists
 from vezina.permissions import is_server_mod, moderator_role, outranks
 from vezina.services.loops import survive
 from vezina.services.text import REASON_MAX, clip
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 COG_NAME = "Moderation"
@@ -91,7 +95,7 @@ class ReportButton(
 
     @classmethod
     async def from_custom_id(
-        cls, interaction: discord.Interaction, item: discord.ui.Button, match: Any
+        cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: Any
     ) -> ReportButton:
         return cls(match["action"], int(match["report_id"]), int(match["user_id"]))
 
@@ -154,7 +158,7 @@ def action_refusal(action: str, clicker: Any, target: Any, config: Any) -> str |
 async def handle_report_action(
     interaction: discord.Interaction, action: str, report_id: int, user_id: int
 ) -> None:
-    bot, guild, clicker = interaction.client, interaction.guild, interaction.user
+    bot, guild, clicker = bot_of(interaction), interaction.guild, interaction.user
     config = bot.config
     if guild is None or not is_moderator(clicker, config):
         await interaction.response.send_message("Only moderators can do that.", ephemeral=True)
@@ -176,7 +180,7 @@ async def handle_report_action(
         await set_status(bot.db, report_id, "open")
         await interaction.response.send_message(error, ephemeral=True)
         return
-    if action == "unmute" and (cog := bot.get_cog(COG_NAME)):
+    if action == "unmute" and isinstance(cog := bot.get_cog(COG_NAME), Moderation):
         cog.throttle.clear(user_id)
     embeds = interaction.message.embeds if interaction.message else []
     if embeds:
@@ -188,7 +192,7 @@ async def handle_report_action(
 
 
 class Moderation(commands.Cog, name=COG_NAME):
-    def __init__(self, bot: commands.Bot, wordlists: Wordlists | None = None) -> None:
+    def __init__(self, bot: Vezina, wordlists: Wordlists | None = None) -> None:
         self.bot = bot
         self.detectors = build_detectors(bot.config.moderation, wordlists or Wordlists.load())
         self.history = UserHistory()
@@ -260,7 +264,7 @@ class Moderation(commands.Cog, name=COG_NAME):
     ) -> None:
         """Timeout first (stops the spree), then delete, then report."""
         problems = []
-        if response.should_timeout:
+        if response.should_timeout and isinstance(message.author, discord.Member):
             try:
                 await message.author.timeout(
                     timedelta(minutes=response.timeout_minutes),
@@ -276,10 +280,12 @@ class Moderation(commands.Cog, name=COG_NAME):
             await self.post_report(message, verdicts, response, problems)
 
     async def delete_messages(self, message: discord.Message, ids: tuple[int, ...]) -> None:
+        if message.guild is None:
+            return
         for message_id in ids:
             channel_id = self.index.channel_of(message_id) or message.channel.id
             channel = message.guild.get_channel_or_thread(channel_id)
-            if channel is None:
+            if not isinstance(channel, discord.abc.Messageable):
                 continue
             try:
                 await channel.get_partial_message(message_id).delete()
@@ -296,6 +302,8 @@ class Moderation(commands.Cog, name=COG_NAME):
         problems: list[str],
     ) -> None:
         guild, author = message.guild, message.author
+        if guild is None or response.severity is None:
+            return  # only guild messages are moderated; a report always has a severity
         channel = discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
         if channel is None:
             log.warning(
@@ -344,5 +352,5 @@ class Moderation(commands.Cog, name=COG_NAME):
         self.throttle.prune(now)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Moderation(bot))

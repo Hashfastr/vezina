@@ -10,22 +10,37 @@ The decision is a pure function (`decide`); `archive_channel` applies it.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+import sqlite3
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 import discord
 
 from vezina import names
 from vezina.db import Database, utcnow
+from vezina.layout.materialize import PermissionOverwrites, guild_roles, materialize
+from vezina.layout.spec import ServerSpec, channel_overwrites, home_category
+from vezina.permissions import moderator_role
 
 log = logging.getLogger(__name__)
 
 CATEGORY_LIMIT = 50  # Discord allows at most 50 channels per category
 
 Kind = Literal["text", "voice"]
-HomeLookup = str | None | Callable[[str], str | None]
+
+# Every guild channel except a category can be moved into one (discord.abc.GuildChannel
+# itself declares no edit()). MediaChannel is a ForumChannel.
+MovableChannel = (
+    discord.TextChannel | discord.VoiceChannel | discord.StageChannel | discord.ForumChannel
+)
+MOVABLE_CHANNELS = (
+    discord.TextChannel,
+    discord.VoiceChannel,
+    discord.StageChannel,
+    discord.ForumChannel,
+)
 
 
 @dataclass(frozen=True)
@@ -69,15 +84,11 @@ def channel_kind(channel: discord.abc.GuildChannel) -> Kind:
     return "voice" if channel.type in voice_types else "text"
 
 
-def _resolve_home(home_category: HomeLookup, channel_name: str) -> str | None:
-    return home_category(channel_name) if callable(home_category) else home_category
-
-
 def archive_overwrites(
     guild: discord.Guild, moderator: discord.Role | None
-) -> dict[discord.abc.Snowflake, discord.PermissionOverwrite]:
+) -> PermissionOverwrites:
     """Only moderators (and the bot itself, so it can prune later) may view."""
-    overwrites: dict[discord.abc.Snowflake, discord.PermissionOverwrite] = {
+    overwrites: PermissionOverwrites = {
         guild.default_role: discord.PermissionOverwrite(view_channel=False),
         guild.me: discord.PermissionOverwrite(view_channel=True, manage_channels=True),
     }
@@ -104,35 +115,40 @@ async def archive_channel(
     channel: discord.abc.GuildChannel,
     db: Database,
     *,
-    moderator_role_name: str,
-    home_category: HomeLookup = None,
+    config: Any,
+    spec: ServerSpec | None = None,
     reason: str,
 ) -> Decision:
     """Remove `channel` the safe way (see module docstring). Returns the decision applied.
 
-    `home_category` is the channel's home category name, or a lookup
-    `name -> category name | None`.
+    With `spec`, a spec channel outside its home category goes home and gets
+    the spec's role overwrites for it (not the category's: #rules, #welcome,
+    #freaky-memes... differ from theirs). Member overwrites are kept.
     """
     current = channel.category.name if channel.category else None
-    home = _resolve_home(home_category, channel.name)
+    home = home_category(spec, channel.name) if spec is not None else None
     decision = decide(channel.name, channel_kind(channel), home, current)
 
     if isinstance(decision, DeleteVoice):
         await channel.delete(reason=reason)
         return decision
+    if not isinstance(channel, MOVABLE_CHANNELS):
+        raise TypeError(f"can't archive {channel.type} channel {channel.name}")
     if isinstance(decision, Relocate):
         target = discord.utils.get(guild.categories, name=decision.category)
-        if target is not None:
-            await channel.edit(category=target, sync_permissions=True, reason=reason)
+        if target is not None and spec is not None:  # a home comes only from the spec
+            await channel.edit(
+                category=target,
+                overwrites=_spec_overwrites(guild, channel, spec, config),
+                reason=reason,
+            )
             return decision
         log.warning("home category %r missing; archiving %s", decision.category, channel.name)
         decision = ArchiveIt()
 
-    moderator = discord.utils.get(guild.roles, name=moderator_role_name)
+    moderator = moderator_role(guild, config)
     if moderator is None:
-        log.warning(
-            "moderator role %r missing; archive visible to admins only", moderator_role_name
-        )
+        log.warning("moderator role missing; archive visible to admins only")
     category = await ensure_archive_category(guild, moderator)
     if len(category.channels) >= CATEGORY_LIMIT:
         await prune_archive(guild, db, retain_days=None, cap=CATEGORY_LIMIT - 1)
@@ -148,8 +164,22 @@ async def archive_channel(
     return decision
 
 
+def _spec_overwrites(
+    guild: discord.Guild, channel: discord.abc.GuildChannel, spec: ServerSpec, config: Any
+) -> PermissionOverwrites:
+    """The spec's role overwrites for `channel`, plus its current member overwrites
+    (team-mod grants, mutes), as /setup's SyncOverwrites does."""
+    mapping = channel_overwrites(spec, channel.name) or {}
+    members = {t: o for t, o in channel.overwrites.items() if not isinstance(t, discord.Role)}
+    roles = materialize(mapping, guild_roles(guild, config), guild.self_role)
+    return {**members, **roles}
+
+
 def select_for_pruning(
-    rows: Sequence[Mapping], retain_days: int | None, cap: int, now: datetime
+    rows: Sequence[sqlite3.Row | Mapping[str, Any]],
+    retain_days: int | None,
+    cap: int,
+    now: datetime,
 ) -> list[int]:
     """Channel ids to delete: older than `retain_days`, or beyond the newest `cap`.
 

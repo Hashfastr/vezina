@@ -1,3 +1,5 @@
+from typing import Any
+
 from vezina.bot import Vezina, cog_modules, make_intents
 from vezina.config import Config
 
@@ -28,7 +30,8 @@ def test_guild_problem():
 
     assert guild_problem(0, []) is None
     assert guild_problem(5, [5, 6]) is None
-    assert "not a member" in guild_problem(5, [6])
+    problem = guild_problem(5, [6])
+    assert problem is not None and "not a member" in problem
 
 
 def test_invite_is_least_privilege():
@@ -71,7 +74,7 @@ async def test_leaves_other_guilds_only_once_home_is_confirmed(monkeypatch):
     from unittest.mock import AsyncMock
 
     bot = _bot()
-    other = SimpleNamespace(id=6, name="x", leave=AsyncMock())
+    other: Any = SimpleNamespace(id=6, name="x", leave=AsyncMock())  # duck-typed Guild
     monkeypatch.setattr(type(bot), "get_guild", lambda self, gid: None)
     await bot.on_guild_join(other)
     other.leave.assert_not_awaited()  # guild_id may be wrong: don't walk out

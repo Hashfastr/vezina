@@ -32,6 +32,7 @@ def test_format_pct():
 def test_render_division_content(nhl_fixture):
     rs = group_by_division(rows(nhl_fixture))["Atlantic"]
     embed = render_division("Atlantic", rs, lambda a: f"<:nhl_{a.lower()}:1>")
+    assert embed.description is not None and embed.footer.text is not None
     lines = embed.description.splitlines()
     assert len(lines) == 8
     first = rs[0]
@@ -48,6 +49,7 @@ def test_render_division_emoji_fallback_and_colour(nhl_fixture):
     rs = group_by_division(rows(nhl_fixture))
     east = render_division("Atlantic", rs["Atlantic"], lambda a: a)
     west = render_division("Pacific", rs["Pacific"], lambda a: a)
+    assert east.description is not None
     assert f"1. {rs['Atlantic'][0].abbrev} **" in east.description
     assert east.colour != west.colour
 
@@ -57,7 +59,7 @@ def test_render_standings_four_embeds_within_limits(nhl_fixture):
     long_emoji = "<:nhl_xxx:123456789012345678>"
     embeds = render_standings(rows(nhl_fixture), lambda a: long_emoji, updated=when)
     assert [e.title for e in embeds] == [f"{d} Division" for d in DIVISIONS]
-    assert all(len(e.description) <= DESCRIPTION_LIMIT for e in embeds)
+    assert all(len(e.description or "") <= DESCRIPTION_LIMIT for e in embeds)
     assert sum(len(e) for e in embeds) <= 6000
     assert embeds[0].timestamp == when
 
@@ -65,4 +67,5 @@ def test_render_standings_four_embeds_within_limits(nhl_fixture):
 def test_missing_streak_shows_dash():
     row = StandingRow("TOR", "Atlantic", "Eastern", 0, 0, 0, 0, 0, 0.0, 1, "0-0-0", "")
     embed = render_division("Atlantic", [row], lambda a: a)
+    assert embed.description is not None
     assert embed.description.endswith("· -")

@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import discord
+
 from vezina.games import render
 from vezina.nhl.models import parse_standings
 
@@ -10,20 +12,27 @@ def standings(nhl_fixture):
     return {s.abbrev: s for s in parse_standings(nhl_fixture("standings"))}
 
 
-def fields(embed):
-    return {f.name: f.value for f in embed.fields}
+def fields(embed: discord.Embed) -> dict[str | None, str]:
+    return {f.name: f.value or "" for f in embed.fields}
 
 
 def test_pregame_embed_full(nhl_fixture):
     table = standings(nhl_fixture)
     embed = render.pregame_embed("CAR", "NYR", START, table, nhl_fixture("landing_pre"))
     assert embed.title == "Carolina Hurricanes @ New York Rangers"
+    assert embed.description is not None
     assert str(int(START.timestamp())) in embed.description
     f = fields(embed)
     assert table["CAR"].record in f["CAR"] and f"{table['NYR'].points} pts" in f["NYR"]
     assert "L10" in f["CAR"] and "Streak" in f["CAR"]
     leaders = f["Skater leaders (last 5 games)"]
-    assert "Points: S. Aho (9) | A. Lafrenière (6)" in leaders
+    assert leaders.startswith("```\n") and leaders.endswith("\n```")
+    rows = leaders.strip("`\n").split("\n")
+    assert rows[0].split() == ["CAR", "NYR"]
+    assert rows[1].startswith("Points") and "S. Aho (9)" in rows[1]
+    assert rows[1].endswith("A. Lafrenière (6)")
+    # columns line up: every away cell starts at the same offset as the header
+    assert rows[1].index("S. Aho") == rows[0].index("CAR")
     assert "J. Korpisalo · 3-0-0 · 1.67 GAA · .940 SV%" in f["NYR goalies"]
     assert "P. Kochetkov" in f["CAR goalies"]
 
@@ -78,3 +87,28 @@ def test_pregame_embed_where_to_watch(nhl_fixture):
     watch = fields(embed)["📺 Where to watch"]
     assert watch.splitlines()[0].startswith("🇺🇸 NHLN")
     assert watch.endswith(render.STREAMING_NOTE)
+
+
+def test_skater_table_alignment_and_sanitising():
+    leader = lambda cat, a, b: {  # noqa: E731
+        "category": cat,
+        "awayLeader": {"name": {"default": a}, "value": 9},
+        "homeLeader": {"name": {"default": b}, "value": 4},
+    }
+    matchup = {
+        "skaterComparison": {
+            "leaders": [
+                leader("points", "L. Draisaitl", "J. Neighbours"),
+                leader("assists", "A`B", "X" * 40),
+            ]
+        }
+    }
+    table = render.skater_table(matchup, "EDM", "STL")
+    assert table == (
+        "```\n"
+        "         EDM               STL\n"
+        "Points   L. Draisaitl (9)  J. Neighbours (4)\n"
+        "Assists  A'B (9)           " + "X" * 19 + "…\n"
+        "```"
+    )
+    assert render.skater_table({}, "EDM", "STL") is None

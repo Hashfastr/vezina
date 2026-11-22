@@ -65,12 +65,11 @@ async def pending_for(db: Database, team: str, event: str, exclude_id: int = 0) 
 async def resolve(db: Database, proposal_id: int, status: str) -> bool:
     """Move a pending proposal to `status`; False if it was not pending, so each
     proposal is handled exactly once."""
-    cur = await db.conn.execute(
+    changed = await db.execute_count(
         "UPDATE gif_proposals SET status = ? WHERE id = ? AND status = ?",
         (status, proposal_id, PENDING),
     )
-    await db.conn.commit()
-    return cur.rowcount == 1
+    return changed == 1
 
 
 async def set_team_gif(db: Database, team: str, event: str, url: str) -> None:
@@ -89,6 +88,7 @@ async def team_gifs(db: Database, team: str) -> dict[str, str]:
 
 async def delete_team_gif(db: Database, team: str, event: str) -> bool:
     """Remove the team's GIF for `event`; True if one existed."""
-    cur = await db.conn.execute("DELETE FROM team_gifs WHERE team = ? AND event = ?", (team, event))
-    await db.conn.commit()
-    return cur.rowcount == 1
+    changed = await db.execute_count(
+        "DELETE FROM team_gifs WHERE team = ? AND event = ?", (team, event)
+    )
+    return changed == 1

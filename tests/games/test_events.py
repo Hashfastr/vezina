@@ -82,8 +82,10 @@ def test_powerplay_rules(pbp):
     # 2+2 against 2 at the same time: one power play, reported on the first penalty only.
     a, b, c = penalty(1), penalty(2), penalty(3, team_id=pbp.away.id)
     game = with_plays(a, b, c)
-    assert classify(a, game).team == pbp.away.abbrev
-    assert classify(a, game).penalty == "High sticking"
+    pp = classify(a, game)
+    assert isinstance(pp, PowerPlay)
+    assert pp.team == pbp.away.abbrev
+    assert pp.penalty == "High sticking"
     assert classify(b, game) is None
     assert classify(c, game) is None
 
@@ -162,6 +164,7 @@ def test_tracked_fingerprints_and_signatures(pbp):
     from vezina.games.events import Goal, PowerPlay, tracked
 
     events = tracked(pbp, pbp.plays[-1].sort_order)
+    assert tracked(pbp) == events  # no cursor: the whole feed
     goals = [e for e in events if isinstance(e, Goal)]
     pps = [e for e in events if isinstance(e, PowerPlay)]
     assert len(goals) == 11 and pps

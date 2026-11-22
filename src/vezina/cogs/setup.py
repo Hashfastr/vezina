@@ -9,13 +9,14 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.layout.materialize import PermissionOverwrites, guild_roles, materialize
 from vezina.layout.reconcile import (
     Action,
     CreateCategory,
@@ -26,26 +27,15 @@ from vezina.layout.reconcile import (
     SyncOverwrites,
     reconcile,
 )
-from vezina.layout.spec import EVERYONE, Overwrites, build_spec
+from vezina.layout.spec import Overwrites, build_spec
+from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel
 from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /setup"
-# Allowed for the bot's own role where the spec denies @everyone something.
-BOT_CHANNEL_PERMS = (
-    "view_channel",
-    "send_messages",
-    "read_message_history",
-    "embed_links",
-    "attach_files",
-    "add_reactions",
-    "manage_messages",
-    "manage_webhooks",
-    "manage_channels",
-    "manage_permissions",
-    "connect",
-)
-
 # Extra async steps run after the layout is applied. Each receives (bot, guild)
 # and returns a short summary line or None. Cogs contribute steps by declaring a
 # class attribute `setup_steps = ((order, step), ...)`; see collect_steps.
@@ -81,7 +71,7 @@ def live_channels(guild: discord.Guild) -> list[discord.abc.GuildChannel]:
     ]
 
 
-def snapshot_guild(guild: discord.Guild) -> GuildSnapshot:
+def snapshot_guild(guild: discord.Guild, config: Any) -> GuildSnapshot:
     categories: dict[str, dict] = {c.name: {} for c in guild.categories}
     locations: dict[str, str | None] = {}
     for ch in live_channels(guild):
@@ -90,42 +80,29 @@ def snapshot_guild(guild: discord.Guild) -> GuildSnapshot:
         locations[ch.name] = parent
         if parent is not None:
             categories[parent][ch.name] = kind
-    return GuildSnapshot({r.name for r in guild.roles}, categories, locations)
-
-
-def to_permission_overwrites(
-    mapping: Overwrites, roles: dict[str, discord.Role]
-) -> dict[discord.Role, discord.PermissionOverwrite]:
-    """Abstract {role_name: (allow, deny)} -> discord overwrites. Unknown roles are skipped."""
-    result = {}
-    for name, (allow, deny) in mapping.items():
-        role = roles.get(name)
-        if role is None:
-            log.warning("overwrite references unknown role %r", name)
-            continue
-        flags = {f: True for f in allow} | {f: False for f in deny}
-        result[role] = discord.PermissionOverwrite(**flags)
-    return result
+    roles = set(guild_roles(guild, config))
+    if config.roles.moderator_id and config.roles.moderator not in roles:
+        # The configured role is gone: a fresh "Moderator" would get staff access
+        # nobody configured, so don't create one. Fix moderator_id instead.
+        log.warning("moderator_id %s not in the guild; not creating it", config.roles.moderator_id)
+        roles.add(config.roles.moderator)
+    return GuildSnapshot(roles, categories, locations)
 
 
 class Applier:
     """Applies reconcile actions to a guild, tracking what it creates by name."""
 
-    def __init__(self, guild: discord.Guild) -> None:
+    def __init__(self, guild: discord.Guild, config: Any) -> None:
         self.guild = guild
-        self.roles: dict[str, discord.Role] = {r.name: r for r in guild.roles}
-        self.roles[EVERYONE] = guild.default_role
+        self.roles = guild_roles(guild, config)
         self.categories = {c.name: c for c in guild.categories}
-        self.channels = {c.name: c for c in live_channels(guild)}
+        # every non-category channel is movable; the filter only narrows the type
+        self.channels: dict[str, MovableChannel] = {
+            c.name: c for c in live_channels(guild) if isinstance(c, MOVABLE_CHANNELS)
+        }
 
-    def _ow(self, mapping: Overwrites) -> dict[discord.Role, discord.PermissionOverwrite]:
-        result = to_permission_overwrites(mapping, self.roles)
-        bot_role = self.guild.self_role
-        if bot_role is not None and mapping.get(EVERYONE, ((), ()))[1]:
-            # @everyone is denied something here (hidden or read-only): without
-            # Administrator the bot would be locked out too, so allow its own role.
-            result[bot_role] = discord.PermissionOverwrite(**dict.fromkeys(BOT_CHANNEL_PERMS, True))
-        return result
+    def _ow(self, mapping: Overwrites) -> PermissionOverwrites:
+        return materialize(mapping, self.roles, self.guild.self_role)
 
     async def apply(self, action: Action) -> bool:
         """Apply one action. Returns False when nothing needed changing."""
@@ -171,9 +148,9 @@ class Applier:
         return True
 
 
-async def apply_actions(guild: discord.Guild, actions: list[Action]) -> Counter[str]:
+async def apply_actions(guild: discord.Guild, actions: list[Action], config: Any) -> Counter[str]:
     """Apply actions in order; count the ones that changed something by type name."""
-    applier = Applier(guild)
+    applier = Applier(guild, config)
     counts: Counter[str] = Counter()
     for action in actions:
         if await applier.apply(action):
@@ -188,8 +165,8 @@ def summarize(counts: Counter[str], extra: list[str]) -> str:
 
 async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | None = None) -> str:
     steps = collect_steps(bot) if steps is None else steps
-    actions = reconcile(build_spec(bot.config), snapshot_guild(guild))
-    counts = await apply_actions(guild, actions)
+    actions = reconcile(build_spec(bot.config), snapshot_guild(guild, bot.config))
+    counts = await apply_actions(guild, actions, bot.config)
     extra = []
     for step in steps:  # one failing step must not skip the rest (e.g. mute restores)
         try:
@@ -203,7 +180,7 @@ async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | Non
 
 
 class Setup(commands.Cog):
-    def __init__(self, bot: commands.Bot, steps: list[SetupStep] | None = None) -> None:
+    def __init__(self, bot: Vezina, steps: list[SetupStep] | None = None) -> None:
         self.bot = bot
         self.steps = steps  # None: collect from loaded cogs at run time
 
@@ -222,5 +199,5 @@ class Setup(commands.Cog):
         await interaction.followup.send(summary, ephemeral=True)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Setup(bot))

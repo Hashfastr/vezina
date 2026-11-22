@@ -1,7 +1,10 @@
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+import httpx
 import pytest
 from discord import app_commands
 
@@ -16,6 +19,12 @@ URL = "https://media.tenor.com/abc/goal.gif"
 BOT_ID = 1000
 GOAL = app_commands.Choice(name="Goal", value="goal")
 WIN = app_commands.Choice(name="Win", value="win")
+
+
+async def proposal(db, proposal_id) -> store.Proposal:
+    p = await store.get_proposal(db, proposal_id)
+    assert p is not None
+    return p
 
 
 def member(uid, *roles, bot=False, manage_guild=False):
@@ -46,6 +55,7 @@ class FakeChannel:
         self.sent = []
 
     async def send(self, content=None, embed=None, allowed_mentions=None):
+        assert allowed_mentions is not None
         assert allowed_mentions.to_dict() == discord.AllowedMentions.none().to_dict()
         msg = FakeMessage(5000 + len(self.messages), embed)
         self.messages[msg.id] = msg
@@ -99,10 +109,12 @@ def env(db):
         get_guild=lambda gid: guild if gid == 77 else None,
         get_channel=channels.get,
     )
+    cog = cog_mod.TeamGifs(cast(Any, bot))
+    cog.http = MagicMock(spec=httpx.AsyncClient)  # unused: rehost.download is faked
     return SimpleNamespace(
         db=db,
         bot=bot,
-        cog=cog_mod.TeamGifs(bot),
+        cog=cog,
         guild=guild,
         approvals=approvals,
         general=general,
@@ -163,6 +175,7 @@ async def test_set_posts_proposal(env, team_mod):
     assert "Toronto Maple Leafs" in embed.title and "Goal" in embed.title
     assert [c.args[0] for c in msg.add_reaction.await_args_list] == ["✅", "❌"]
     p = await store.proposal_for_message(env.db, 5000)
+    assert p is not None
     assert (p.team, p.event, p.url, p.proposer_id, p.status) == ("TOR", "goal", URL, 10, "pending")
 
 
@@ -213,14 +226,14 @@ async def test_set_send_failure_marks_failed(env, team_mod):
     env.approvals.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "x"))
     inter = await propose(env)
     assert "went wrong" in reply_text(inter)
-    assert (await store.get_proposal(env.db, 1)).status == rules.FAILED
+    assert (await proposal(env.db, 1)).status == rules.FAILED
 
 
 async def test_new_proposal_supersedes_pending(env, team_mod):
     await propose(env)
     await propose(env, event=WIN)  # other event, untouched
     await propose(env, url="https://example.com/new.gif")
-    first, win, newest = [await store.get_proposal(env.db, i) for i in (1, 2, 3)]
+    first, win, newest = [await proposal(env.db, i) for i in (1, 2, 3)]
     assert (first.status, win.status, newest.status) == ("superseded", "pending", "pending")
     stamped = env.approvals.messages[5000].embeds[0]
     assert {f.name: f.value for f in stamped.fields}["Superseded by"] == "Proposal #3"
@@ -230,7 +243,7 @@ async def test_supersede_tolerates_deleted_message(env, team_mod):
     await propose(env)
     del env.approvals.messages[5000]
     await propose(env)
-    assert (await store.get_proposal(env.db, 1)).status == rules.SUPERSEDED
+    assert (await proposal(env.db, 1)).status == rules.SUPERSEDED
 
 
 # --- Reactions ---------------------------------------------------------------
@@ -239,7 +252,7 @@ async def test_supersede_tolerates_deleted_message(env, team_mod):
 async def test_mod_approves(env, team_mod):
     await propose(env)
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
-    assert (await store.get_proposal(env.db, 1)).status == rules.APPROVED
+    assert (await proposal(env.db, 1)).status == rules.APPROVED
     (stored,) = (await store.team_gifs(env.db, "TOR")).values()
     assert stored.endswith("TOR-goal-1.gif")  # our copy, not the link
     fields = {f.name: f.value for f in env.approvals.messages[5000].embeds[0].fields}
@@ -250,7 +263,7 @@ async def test_mod_approves(env, team_mod):
 async def test_manage_guild_denies(env, team_mod):
     await propose(env)
     await env.cog.handle_reaction(payload(env, 13, 5000, "❌"))
-    assert (await store.get_proposal(env.db, 1)).status == rules.DENIED
+    assert (await proposal(env.db, 1)).status == rules.DENIED
     assert await store.team_gifs(env.db, "TOR") == {}
     assert "denied" in env.general.sent[-1]
 
@@ -260,14 +273,14 @@ async def test_non_mod_reaction_removed(env, team_mod):
     await env.cog.handle_reaction(payload(env, 10, 5000, "✅"))  # team mod is not a server mod
     msg = env.approvals.messages[5000]
     msg.remove_reaction.assert_awaited_once_with("✅", env.members[10])
-    assert (await store.get_proposal(env.db, 1)).status == rules.PENDING
+    assert (await proposal(env.db, 1)).status == rules.PENDING
 
 
 async def test_other_emoji_from_mod_removed(env, team_mod):
     await propose(env)
     await env.cog.handle_reaction(payload(env, 12, 5000, "👍"))
     env.approvals.messages[5000].remove_reaction.assert_awaited_once()
-    assert (await store.get_proposal(env.db, 1)).status == rules.PENDING
+    assert (await proposal(env.db, 1)).status == rules.PENDING
 
 
 async def test_bot_reactions_ignored(env, team_mod):
@@ -275,7 +288,7 @@ async def test_bot_reactions_ignored(env, team_mod):
     await env.cog.handle_reaction(payload(env, BOT_ID, 5000, "✅"))
     await env.cog.handle_reaction(payload(env, 14, 5000, "✅"))
     env.approvals.messages[5000].remove_reaction.assert_not_awaited()
-    assert (await store.get_proposal(env.db, 1)).status == rules.PENDING
+    assert (await proposal(env.db, 1)).status == rules.PENDING
 
 
 async def test_unrelated_message_ignored(env, team_mod):
@@ -287,8 +300,37 @@ async def test_double_handling_ignored(env, team_mod):
     await propose(env)
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
     await env.cog.handle_reaction(payload(env, 13, 5000, "❌"))
-    assert (await store.get_proposal(env.db, 1)).status == rules.APPROVED
+    assert (await proposal(env.db, 1)).status == rules.APPROVED
     assert list(await store.team_gifs(env.db, "TOR")) == ["goal"]
+    assert len(env.general.sent) == 1
+
+
+async def test_second_approval_keeps_the_stored_copy(env, team_mod, fake_download):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    await env.cog.handle_reaction(payload(env, 13, 5000, "✅"))
+    assert len(fake_download.calls) == 1  # resolved proposals aren't downloaded again
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert stored.endswith("TOR-goal-1.gif")
+    assert Path(stored).read_bytes() == b"GIF89a"
+    assert [p.name for p in fake_download.dir.iterdir()] == ["TOR-goal-1.gif"]
+    assert len(env.general.sent) == 1
+
+
+async def test_racing_approval_only_removes_its_own_download(
+    env, team_mod, fake_download, monkeypatch
+):
+    """Two ✅ handled concurrently both see the proposal pending; the loser of the
+    resolve must delete only its temporary download, not the stored copy."""
+    await propose(env)
+    stale = await store.proposal_for_message(env.db, 5000)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    monkeypatch.setattr(cog_mod.store, "proposal_for_message", AsyncMock(return_value=stale))
+    await env.cog.handle_reaction(payload(env, 13, 5000, "✅"))
+    assert len(fake_download.calls) == 2
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert Path(stored).read_bytes() == b"GIF89a"
+    assert [p.name for p in fake_download.dir.iterdir()] == ["TOR-goal-1.gif"]
     assert len(env.general.sent) == 1
 
 
@@ -358,7 +400,7 @@ async def test_approval_needs_a_downloadable_media_file(env, team_mod, monkeypat
     monkeypatch.setattr(cog_mod.rehost, "download", not_media)
     await propose(env)
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
-    assert (await store.get_proposal(env.db, 1)).status == rules.PENDING  # still decidable
+    assert (await proposal(env.db, 1)).status == rules.PENDING  # still decidable
     assert await store.team_gifs(env.db, "TOR") == {}
     assert "can't be approved" in env.approvals.sent[-1]
 

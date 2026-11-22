@@ -42,7 +42,7 @@ class Fetched:
 async def resolve_host(host: str, port: int) -> list[str]:
     """Every address `host` resolves to (tests replace this: no network)."""
     infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return [info[4][0] for info in infos]
+    return [str(info[4][0]) for info in infos]
 
 
 async def check_public(url: str) -> None:

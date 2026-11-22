@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import pkgutil
-from typing import Any
+from typing import Any, cast
 
 import discord
 from discord.ext import commands
@@ -81,9 +81,9 @@ def event_guild_id(args: tuple[Any, ...]) -> int | None:
         gid = getattr(arg, "guild_id", None)
         if isinstance(gid, int):
             return gid
-        guild = getattr(arg, "guild", None)
-        if isinstance(getattr(guild, "id", None), int):
-            return guild.id
+        gid = getattr(getattr(arg, "guild", None), "id", None)
+        if isinstance(gid, int):
+            return gid
     return None
 
 
@@ -153,3 +153,8 @@ class Vezina(commands.Bot):
             await self.nhl.close()
         if hasattr(self, "db"):
             await self.db.close()
+
+
+def bot_of(interaction: discord.Interaction) -> Vezina:
+    """The running Vezina bot behind an interaction (typed; discord.py says Client)."""
+    return cast(Vezina, interaction.client)

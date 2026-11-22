@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -8,6 +9,7 @@ from vezina import names
 from vezina.cogs import onboarding as ob
 from vezina.config import Config
 from vezina.onboarding import store
+from vezina.onboarding.flow import Profile
 
 CFG = Config()
 R = CFG.roles
@@ -61,9 +63,20 @@ def member():
     return fake_member(fake_guild())
 
 
-def fake_interaction(bot, member):
+def fake_interaction(bot, member) -> Any:  # duck-typed discord.Interaction
     response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock())
     return SimpleNamespace(client=bot, user=member, guild=member.guild, response=response)
+
+
+async def profile_of(db, user_id) -> Profile:
+    profile = await store.get_profile(db, user_id)
+    assert profile is not None
+    return profile
+
+
+async def invoke(command: Any, cog, *args) -> None:
+    """Run an app command's callback (the stubs bind Group subcommands without `self`)."""
+    await command.callback(cog, *args)
 
 
 def sent_text(interaction):
@@ -106,7 +119,7 @@ async def test_full_flow_minor_female(bot, member):
     assert done["view"] is None
     assert "<#team-select>" in done["content"] and R.minor not in done["content"]
     assert role_names(member) == {R.minor, R.female}
-    profile = await store.get_profile(bot.db, member.id)
+    profile = await profile_of(bot.db, member.id)
     assert profile.is_minor is True and profile.gender == "female" and profile.onboarded_at
 
 
@@ -117,7 +130,7 @@ async def test_locked_gender_skips_step(bot, member):
     content = edited(interaction)["content"]
     assert "/gender-request" in content and edited(interaction)["view"] is None
     assert role_names(member) == {R.male}
-    assert (await store.get_profile(bot.db, member.id)).onboarded_at
+    assert (await profile_of(bot.db, member.id)).onboarded_at
 
 
 async def test_stale_clicks_do_not_change_answers(bot, member):
@@ -125,7 +138,7 @@ async def test_stale_clicks_do_not_change_answers(bot, member):
     await ob.handle_age(fake_interaction(bot, member), True)
     await ob.handle_gender(fake_interaction(bot, member), "male")
     await ob.handle_gender(fake_interaction(bot, member), "female")
-    profile = await store.get_profile(bot.db, member.id)
+    profile = await profile_of(bot.db, member.id)
     assert profile.is_minor is False and profile.gender == "male"
     assert R.minor not in role_names(member)
 
@@ -158,7 +171,7 @@ async def test_onboarding_step_posts_then_refreshes(bot):
     welcome.send = AsyncMock(return_value=SimpleNamespace(id=777))
     assert await ob.onboarding_step(bot, guild) == "Onboarding message posted."
     assert await bot.db.kv_get(ob.MESSAGE_KEY) == "777"
-    assert isinstance(welcome.send.await_args.kwargs["view"], ob.StartView)
+    assert isinstance(welcome.send.await_args_list[-1].kwargs["view"], ob.StartView)
 
     message = MagicMock(edit=AsyncMock())
     welcome.fetch_message = AsyncMock(return_value=message)
@@ -180,7 +193,8 @@ async def test_onboarding_step_reposts_when_message_deleted(bot):
 async def test_onboarding_step_without_welcome_channel(bot):
     guild = fake_guild()
     guild.text_channels = []
-    assert "not found" in await ob.onboarding_step(bot, guild)
+    result = await ob.onboarding_step(bot, guild)
+    assert result is not None and "not found" in result
 
 
 def test_step_registered_once():
@@ -191,7 +205,7 @@ async def test_women_in_hockey_requires_female(bot, member):
     cog = ob.Onboarding(bot)
     await store.set_gender(bot.db, member.id, "male")
     interaction = fake_interaction(bot, member)
-    await cog.wih_join.callback(cog, interaction)
+    await invoke(cog.wih_join, cog, interaction)
     assert "Sorry" in sent_text(interaction)
     member.add_roles.assert_not_awaited()
 
@@ -200,18 +214,18 @@ async def test_women_in_hockey_join_and_leave(bot, member):
     cog = ob.Onboarding(bot)
     await store.set_gender(bot.db, member.id, "female")
     await store.complete_onboarding(bot.db, member.id)
-    await cog.wih_join.callback(cog, fake_interaction(bot, member))
+    await invoke(cog.wih_join, cog, fake_interaction(bot, member))
     assert role_names(member) == {R.women_in_hockey}
-    await cog.wih_leave.callback(cog, fake_interaction(bot, member))
+    await invoke(cog.wih_leave, cog, fake_interaction(bot, member))
     assert role_names(member) == set()
 
 
 async def test_newsfeed_toggle(bot, member):
     cog = ob.Onboarding(bot)
     await store.complete_onboarding(bot.db, member.id)
-    await cog.news_join.callback(cog, fake_interaction(bot, member))
+    await invoke(cog.news_join, cog, fake_interaction(bot, member))
     assert role_names(member) == {R.news}
-    await cog.news_leave.callback(cog, fake_interaction(bot, member))
+    await invoke(cog.news_leave, cog, fake_interaction(bot, member))
     assert role_names(member) == set()
 
 
@@ -220,7 +234,7 @@ async def test_toggle_missing_role_replies(bot, member):
     member.guild.roles = []
     interaction = fake_interaction(bot, member)
     cog = ob.Onboarding(bot)
-    await cog.news_join.callback(cog, interaction)
+    await invoke(cog.news_join, cog, interaction)
     assert "isn't set up" in sent_text(interaction)
 
 
@@ -270,6 +284,34 @@ async def test_self_service_roles_need_finished_onboarding(bot, member):
     await store.set_gender(bot.db, member.id, "female")  # answered, never finished
     for command in (cog.news_join, cog.wih_join):
         inter = fake_interaction(bot, member)
-        await command.callback(cog, inter)
+        await invoke(command, cog, inter)
         assert sent_text(inter) == ob.NOT_ONBOARDED
     assert role_names(member) == set()
+
+
+async def test_catch_up_restores_roles_of_members_who_rejoined_offline(bot):
+    guild = fake_guild()
+    minor = fake_member(guild, 1)  # rejoined while offline: no roles at all
+    minor.guild_permissions = staff_perms()
+    guild.members = [minor]
+    await store.set_minor(bot.db, 1, True)
+    await store.set_gender(bot.db, 1, "female")
+    await store.complete_onboarding(bot.db, 1)
+    bot.get_guild = lambda gid: guild
+    await ob.Onboarding(bot).on_ready()
+    assert role_names(minor) == {R.minor, R.female}
+    assert await ob.gate_step(bot, guild) is None  # nothing left to do
+
+
+async def test_gate_strips_access_roles_from_members_in_onboarding(bot):
+    guild = fake_guild()
+    tor = fake_role("Toronto Maple Leafs")
+    guild.roles.append(tor)
+    news = next(r for r in guild.roles if r.name == R.news)
+    unverified = next(r for r in guild.roles if r.name == R.unverified)
+    pending = fake_member(guild, 1)
+    pending.roles.extend([unverified, tor, news])
+    pending.guild_permissions = staff_perms()
+    guild.members = [pending]
+    await ob.gate_step(bot, guild)
+    assert role_names(pending) == {R.unverified}

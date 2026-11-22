@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -37,7 +38,7 @@ def make_cog(db):
     async def make(channels=()):
         by_id = {c.id: c for c in channels}
         bot = SimpleNamespace(config=Config(), db=db, get_channel=by_id.get, guilds=[])
-        cog = cog_mod.Feeds(bot)
+        cog = cog_mod.Feeds(cast(Any, bot))
         cog.http = httpx.AsyncClient()
         guild = SimpleNamespace(text_channels=list(channels))
         return cog, guild
@@ -198,7 +199,7 @@ async def test_loop_isolates_per_feed_errors(make_cog, db):
     cog, _ = await make_cog(channels)
     for i in (1, 2, 3):
         await add_feed(db, f"https://f{i}/rss", i)
-    resp = SimpleNamespace(status=500, reason="err")
+    resp: Any = SimpleNamespace(status=500, reason="err")
     poll = AsyncMock(side_effect=[httpx.ConnectError("down"), [entry(1)], [entry(2)]])
     channels[2].send.side_effect = discord.HTTPException(resp, "boom")
     with patch.object(cog_mod, "poll_feed", poll):

@@ -15,8 +15,10 @@ MEMBER = SimpleNamespace(mention="<@42>", id=42)
 MOD = SimpleNamespace(mention="<@7>")
 
 
-def field(embed, name):
-    return next(f.value for f in embed.fields if f.name == name)
+def field(embed, name) -> str:
+    value = next(f.value for f in embed.fields if f.name == name)
+    assert value is not None
+    return value
 
 
 def test_excerpt_truncates_and_spoilers():
@@ -40,6 +42,7 @@ def test_report_embed_high():
     ]
     response = plan_response(verdicts, timeout_minutes=60)
     embed = report_embed(MEMBER, verdicts, response, "https://jump", "y" * 300, report_id=9)
+    assert embed.description is not None
     assert "<@42>" in embed.description and "https://jump" in embed.description
     detected = field(embed, "Detected")
     assert "||severe slur: 'badword'||" in detected  # word reasons spoilered
@@ -71,8 +74,26 @@ def test_handled_embed_adds_then_replaces_field():
 async def test_report_rows(db):
     rid = await create_report(db, 42, Severity.HIGH, "slur", 1000)
     row = await get_report(db, rid)
+    assert row is not None
     assert row["severity"] == "high" and row["status"] == "open" and row["message_id"] == 1000
     assert await set_status(db, rid, "banned")
-    assert (await get_report(db, rid))["status"] == "banned"
+    row = await get_report(db, rid)
+    assert row is not None and row["status"] == "banned"
     assert not await set_status(db, 999, "banned")
     assert await get_report(db, 999) is None
+
+
+def test_excerpt_trailing_backslash_cannot_break_out_of_spoiler():
+    assert excerpt("slur\\") == "||slur\\\\||"  # escaped backslash, then a real closing ||
+    out = excerpt("a\\|| visible ||b")
+    assert out == "||a\\\\\\|\\| visible \\|\\|b||"
+    # once escapes are consumed, the only unescaped || are the outer pair
+    body = out[2:-2]
+    i, unescaped = 0, []
+    while i < len(body):
+        if body[i] == "\\":
+            i += 2
+            continue
+        unescaped.append(body[i])
+        i += 1
+    assert "|" not in unescaped

@@ -84,6 +84,7 @@ def test_history_caps_per_user():
 
 def test_severe_word_detector(lists, history):
     v = SevereWordDetector(lists.severe).check(msg("f4gg0t"), history)
+    assert v is not None
     assert v.severity is Severity.HIGH and v.detector == "severe_word"
     assert SevereWordDetector(lists.severe).check(msg("nice goal"), history) is None
 
@@ -91,7 +92,8 @@ def test_severe_word_detector(lists, history):
 def test_soft_variant_is_low_only(lists, history):
     m = msg("nigga please")
     assert SevereWordDetector(lists.severe).check(m, history) is None
-    assert ReportWordDetector(lists.report).check(m, history).severity is Severity.LOW
+    v = ReportWordDetector(lists.report).check(m, history)
+    assert v is not None and v.severity is Severity.LOW
 
 
 def test_report_word_detector(lists, history):
@@ -159,11 +161,13 @@ def test_burst_ignores_different_messages_and_old_ones(history):
 )
 def test_executable_attachment(history, name):
     v = ExecutableAttachmentDetector().check(msg(files=["ok.png", name]), history)
+    assert v is not None
     assert v.severity is Severity.HIGH and name in v.reason
 
 
 def test_double_extension_marked_disguised(history):
     v = ExecutableAttachmentDetector().check(msg(files=["photo.png.exe"]), history)
+    assert v is not None
     assert "disguised" in v.reason
 
 
@@ -198,6 +202,7 @@ def test_domain_matches_exact_and_subdomain():
 )
 def test_phishing_detector_hits(lists, history, text):
     v = PhishingDomainDetector(lists.phishing_domains).check(msg(text), history)
+    assert v is not None
     assert v.severity is Severity.HIGH
 
 
@@ -249,6 +254,7 @@ def test_new_account_link(history):
     detector = NewAccountLinkDetector(new_account_days=7)
     young = T0 - timedelta(days=2)
     v = detector.check(msg("https://x.com", account=young), history)
+    assert v is not None
     assert v.severity is Severity.LOW
     assert detector.check(msg("no link", account=young), history) is None
     assert detector.check(msg("https://x.com"), history) is None
@@ -271,7 +277,7 @@ def test_build_detectors_uses_config(lists):
         "new_account_link",
     }
     burst = next(d for d in detectors if d.name == "cross_channel_burst")
-    assert burst.channels == 2
+    assert isinstance(burst, CrossChannelBurstDetector) and burst.channels == 2
 
 
 def test_evaluate_records_history_and_sorts_high_first(lists, history):

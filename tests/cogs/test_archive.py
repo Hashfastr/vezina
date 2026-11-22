@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, patch
 
 from vezina.cogs import archive as cog_mod
@@ -14,7 +15,7 @@ def test_describe():
 
 def make_cog():
     bot = SimpleNamespace(config=Config(), db=object(), guilds=[SimpleNamespace(name="g")])
-    return cog_mod.Archive(bot), bot
+    return cog_mod.Archive(cast(Any, bot)), bot
 
 
 async def test_archive_command_calls_service():
@@ -27,9 +28,11 @@ async def test_archive_command_calls_service():
     )
     channel = SimpleNamespace(name="old")
     with patch.object(cog_mod, "archive_channel", AsyncMock(return_value=ArchiveIt())) as svc:
-        await cog.archive.callback(cog, interaction, channel, "stale")
+        await cast(Any, cog.archive.callback)(cog, interaction, channel, "stale")
     svc.assert_awaited_once()
-    assert svc.await_args.kwargs["moderator_role_name"] == "Moderator"
+    assert svc.await_args is not None
+    assert svc.await_args.kwargs["config"] is cog.bot.config
+    assert svc.await_args.kwargs["spec"].role_names is cog.bot.config.roles
     interaction.followup.send.assert_awaited_once()
 
 

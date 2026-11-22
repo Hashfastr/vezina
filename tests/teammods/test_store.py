@@ -28,11 +28,15 @@ async def test_nomination_lifecycle(db):
     assert await store.has_open_nomination(db, 2)
     await store.set_poll_message(db, nid, 10, 20)
     nom = await store.get_nomination(db, nid)
+    assert nom is not None
     assert (nom.team, nom.nominee_id, nom.channel_id, nom.message_id) == ("TOR", 2, 10, 20)
     assert nom.closes_at == (NOW + timedelta(hours=48)).isoformat()
     assert await store.due_nominations(db, NOW + timedelta(hours=47)) == []
     assert [n.id for n in await store.due_nominations(db, NOW + timedelta(hours=48))] == [nid]
-    await store.set_status(db, nid, "passed")
+    assert await store.set_status(db, nid, "passed")
+    assert not await store.set_status(db, nid, "vetoed")  # claim-once: already closed
+    nom = await store.get_nomination(db, nid)
+    assert nom is not None and nom.status == "passed"
     assert not await store.has_open_nomination(db, 2)
     assert await store.due_nominations(db, NOW + timedelta(days=9)) == []
     assert await store.get_nomination(db, 999) is None
@@ -48,7 +52,8 @@ def chan(category):
 
 
 async def test_team_for_channel():
-    assert (await store.team_for_channel(chan("Toronto Maple Leafs"))).abbrev == "TOR"
+    team = await store.team_for_channel(chan("Toronto Maple Leafs"))
+    assert team is not None and team.abbrev == "TOR"
     assert await store.team_for_channel(chan("Hockey")) is None
     assert await store.team_for_channel(chan(None)) is None
 
@@ -64,6 +69,16 @@ async def test_mute_rows(db):
     assert await store.remove_mute(db, "TOR", 1)
     assert not await store.remove_mute(db, "TOR", 1)
     assert [m.user_id for m in await store.all_mutes(db)] == [2]
+
+
+async def test_remute_never_shortens(db):
+    week = NOW + timedelta(days=7)
+    stored = await store.set_mute(db, "TOR", 1, week, by_server_mod=True)
+    assert stored == store.TeamMute("TOR", 1, week.isoformat(), True)
+    stored = await store.set_mute(db, "TOR", 1, NOW + timedelta(minutes=1))
+    assert stored == store.TeamMute("TOR", 1, week.isoformat(), True)
+    later = week + timedelta(seconds=1)
+    assert (await store.set_mute(db, "TOR", 1, later)).expires_at == later.isoformat()
 
 
 async def test_one_open_nomination_per_nominee_enforced_by_db(db):

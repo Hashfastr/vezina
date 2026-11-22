@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -69,7 +70,7 @@ async def env(db):
     )
     await store.add_team_mod(db, 1, "TOR")
     await store.add_team_mod(db, 6, "TOR")
-    bot = SimpleNamespace(
+    bot: Any = SimpleNamespace(
         db=db,
         config=Config(),
         guilds=[guild],
@@ -111,6 +112,13 @@ def targets(env):
     return [env.category, *env.category.channels]
 
 
+async def backdate(env, user_id, team="TOR"):
+    """Make an existing mute due (set_mute can't shorten one)."""
+    past = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    sql = "UPDATE team_mutes SET expires_at = ? WHERE team = ? AND user_id = ?"
+    await env.db.execute(sql, (past, team, user_id))
+
+
 async def mute(env, invoker, target, minutes=10, channel=None):
     inter = interaction(env, invoker, channel)
     await env.cog.mute.callback(env.cog, inter, env.members[target], minutes, "spam")
@@ -134,6 +142,7 @@ async def test_mute_merges_overwrites_logs_and_records(env):
         assert target.overwrites[2].add_reactions is False
     assert env.general.overwrites[2].view_channel is True
     row = await store.get_mute(env.db, "TOR", 2)
+    assert row is not None
     expires = datetime.fromisoformat(row.expires_at)
     assert timedelta(minutes=9) < expires - datetime.now(UTC) <= timedelta(minutes=10)
     notice, mentions = env.general.sent[0]
@@ -214,8 +223,8 @@ async def test_purge_refused_outside_team_category_and_for_non_mod(env):
 
 async def test_expire_loop_lifts_due_mutes_only(env):
     await mute(env, 1, 2)
+    await backdate(env, 2)
     now = datetime.now(UTC)
-    await store.set_mute(env.db, "TOR", 2, now - timedelta(seconds=1))
     await store.set_mute(env.db, "TOR", 99, now - timedelta(seconds=1))  # member left
     await store.set_mute(env.db, "EDM", 3, now + timedelta(hours=1))
     await env.cog.expire_mutes.coro(env.cog)
@@ -243,7 +252,7 @@ async def test_expire_loop_without_guild_is_noop(env):
 async def test_expire_tolerates_missing_channel(env):
     await mute(env, 1, 2)
     env.general.set_permissions = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), ""))
-    await store.set_mute(env.db, "TOR", 2, datetime.now(UTC) - timedelta(seconds=1))
+    await backdate(env, 2)
     await env.cog.expire_mutes.coro(env.cog)
     assert await store.get_mute(env.db, "TOR", 2) is None
     assert 2 not in env.category.overwrites
@@ -302,7 +311,7 @@ async def test_expiry_strips_overwrites_of_member_who_left(env):
     await mute(env, 1, 2)
     del env.members[2]  # left the server; their overwrites stay on the channels
     env.bot.fetch_user = AsyncMock(return_value=SimpleNamespace(id=2))
-    await store.set_mute(env.db, "TOR", 2, datetime.now(UTC) - timedelta(seconds=1))
+    await backdate(env, 2)
     await env.cog.expire_mutes.coro(env.cog)
     assert all(2 not in t.overwrites for t in targets(env))
     assert await store.get_mute(env.db, "TOR", 2) is None
@@ -316,9 +325,16 @@ async def test_expiry_for_deleted_account_drops_row(env):
 
 
 async def test_team_mod_cannot_lift_server_mod_mute(env):
-    await mute(env, 3, 2)  # server mod
-    await mute(env, 1, 2)  # team mod extends it: still the server mod's
-    assert (await store.get_mute(env.db, "TOR", 2)).by_server_mod
+    await mute(env, 3, 2, minutes=10080)  # server mod, 7 days
+    first = await store.get_mute(env.db, "TOR", 2)
+    assert first is not None
+    week = first.expires_at
+    inter = await mute(env, 1, 2, minutes=1)  # team mod re-mutes: can't shorten it
+    current = await store.get_mute(env.db, "TOR", 2)
+    assert current is not None and current.by_server_mod
+    assert current.expires_at == week
+    expected = f"<t:{int(datetime.fromisoformat(week).timestamp())}:R>"
+    assert expected in done(inter)
     inter = interaction(env, 1)
     await env.cog.unmute.callback(env.cog, inter, env.members[2])
     assert "server moderator" in denied(inter)

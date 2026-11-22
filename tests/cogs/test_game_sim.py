@@ -1,11 +1,13 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from vezina.bot import Vezina
 from vezina.cogs import game_sim as cog_mod
 from vezina.config import Config
 from vezina.games import store
@@ -43,7 +45,13 @@ async def env(db, nhl_fixture, monkeypatch):
     send = AsyncMock()
     monkeypatch.setattr(cog_mod, "send_webhook", send)
     return SimpleNamespace(
-        cog=cog_mod.GameSim(bot), channel=channel, guild=guild, nhl=nhl, send=send, pbp=pbp, db=db
+        cog=cog_mod.GameSim(cast(Vezina, bot)),
+        channel=channel,
+        guild=guild,
+        nhl=nhl,
+        send=send,
+        pbp=pbp,
+        db=db,
     )
 
 

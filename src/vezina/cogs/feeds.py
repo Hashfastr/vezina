@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import discord
@@ -29,6 +29,9 @@ from vezina.nhl import teams
 from vezina.nhl.teams import Team
 from vezina.services.loops import survive
 from vezina.services.text import join_lines
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 
@@ -123,7 +126,7 @@ class Feeds(commands.Cog):
         default_permissions=discord.Permissions(manage_guild=True),
     )
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.http: httpx.AsyncClient | None = None
 
@@ -131,6 +134,13 @@ class Feeds(commands.Cog):
         self.http = httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT)
         self.poll_loop.change_interval(minutes=self.bot.config.feeds.poll_minutes)
         self.poll_loop.start()
+
+    @property
+    def client(self) -> httpx.AsyncClient:
+        """The HTTP client opened by cog_load."""
+        if self.http is None:
+            raise RuntimeError("Feeds cog is not loaded")
+        return self.http
 
     async def cog_unload(self) -> None:
         self.poll_loop.cancel()
@@ -140,9 +150,10 @@ class Feeds(commands.Cog):
     @tasks.loop(minutes=10)
     @survive
     async def poll_loop(self) -> None:
+        http = self.client
         for feed in await list_feeds(self.bot.db):
             try:
-                await post_feed(self.bot, self.http, feed)
+                await post_feed(self.bot, http, feed)
             except (httpx.HTTPError, discord.HTTPException) as exc:
                 log.warning("feed %s (%s) failed: %s", feed.id, feed.url, exc)
             except Exception:  # one broken feed must not stop the others
@@ -158,8 +169,11 @@ class Feeds(commands.Cog):
     async def add(
         self, interaction: discord.Interaction, url: str, team: str | None = None
     ) -> None:
+        guild = interaction.guild
+        if guild is None:  # guild_only
+            return
         await interaction.response.defer(ephemeral=True)
-        text = await self.add_feed(interaction.guild, url, team)
+        text = await self.add_feed(guild, url, team)
         await interaction.followup.send(text, ephemeral=True)
 
     async def add_feed(self, guild: discord.Guild, url: str, abbrev: str | None) -> str:
@@ -174,7 +188,7 @@ class Feeds(commands.Cog):
         channel = discord.utils.get(guild.text_channels, name=name)
         if channel is None:
             return f"No #{name} channel found."
-        if error := await check_feed(self.http, url):
+        if error := await check_feed(self.client, url):
             return error
         try:
             feed_id = await add_feed(self.bot.db, url, channel.id, team.abbrev if team else None)
@@ -210,5 +224,5 @@ class Feeds(commands.Cog):
         return join_lines([feed_line(f) for f in feeds])
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Feeds(bot))

@@ -180,6 +180,8 @@ class PlayByPlay:
         )
 
     def team_abbrev(self, team_id: int | None) -> str | None:
+        if team_id is None:
+            return None
         return {self.away.id: self.away.abbrev, self.home.id: self.home.abbrev}.get(team_id)
 
 

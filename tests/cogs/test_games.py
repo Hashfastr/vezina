@@ -1,17 +1,26 @@
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
+from vezina.bot import Vezina
 from vezina.cogs import games as cog_mod
 from vezina.config import Config
 from vezina.games import store
+from vezina.games.store import GameRow
 from vezina.nhl.models import ScheduledGame
 
 START = datetime(2026, 11, 22, 0, 0, tzinfo=UTC)
+
+
+async def get_row(db, game_id: int) -> GameRow:
+    row = await store.get(db, game_id)
+    assert row is not None
+    return row
 
 
 def at(minutes: float) -> datetime:
@@ -59,7 +68,7 @@ def env(db, monkeypatch):
     monkeypatch.setattr(cog_mod, "send_webhook", mocks.send)
     monkeypatch.setattr(cog_mod, "delete_webhook", mocks.delete)
     monkeypatch.setattr(cog_mod, "archive_channel", mocks.archive)
-    return cog_mod.Games(bot), mocks
+    return cog_mod.Games(cast(Vezina, bot)), mocks
 
 
 def scheduled(state="FUT", schedule_state="OK", game_id=1):
@@ -71,12 +80,12 @@ async def test_full_lifecycle_is_idempotent(env, db):
     m.nhl.schedule.return_value = scheduled("FUT")
 
     await cog.schedule_tick(at(-31))
-    assert (await store.get(db, 1)).state == "scheduled"
+    assert (await get_row(db, 1)).state == "scheduled"
     m.guild.create_text_channel.assert_not_awaited()
 
     await cog.schedule_tick(at(-30))
     await cog.schedule_tick(at(-20))
-    row = await store.get(db, 1)
+    row = await get_row(db, 1)
     assert row.state == "open"
     m.guild.create_text_channel.assert_awaited_once()
     m.guild.create_voice_channel.assert_awaited_once()
@@ -91,7 +100,7 @@ async def test_full_lifecycle_is_idempotent(env, db):
 
     m.nhl.schedule.return_value = scheduled("LIVE")
     await cog.schedule_tick(at(1))
-    assert (await store.get(db, 1)).state == "live"
+    assert (await get_row(db, 1)).state == "live"
 
     handler = AsyncMock()
     cog.live_handlers.append(handler)
@@ -100,7 +109,7 @@ async def test_full_lifecycle_is_idempotent(env, db):
     m.nhl.play_by_play.return_value = SimpleNamespace(state="OFF")
     await cog.live_tick(at(150))
     assert handler.await_count == 2
-    row = await store.get(db, 1)
+    row = await get_row(db, 1)
     assert row.state == "final" and row.final_at == at(150)
 
     m.nhl.schedule.return_value = scheduled("OFF")
@@ -112,7 +121,7 @@ async def test_full_lifecycle_is_idempotent(env, db):
     archived = [c.args[1].id for c in m.archive.await_args_list]
     assert archived == [row.text_channel_id, row.voice_channel_id]
     m.delete.assert_awaited_once()
-    row = await store.get(db, 1)
+    row = await get_row(db, 1)
     assert row.state == "archived" and row.webhook_url is None
     assert handler.await_count == 2
     m.guild.create_text_channel.assert_awaited_once()
@@ -122,7 +131,7 @@ async def test_first_seen_live_opens_and_marks_live(env, db):
     cog, m = env
     m.nhl.schedule.return_value = scheduled("LIVE")
     await cog.schedule_tick(at(45))
-    assert (await store.get(db, 1)).state == "live"
+    assert (await get_row(db, 1)).state == "live"
     m.guild.create_text_channel.assert_awaited_once()
 
 
@@ -130,7 +139,7 @@ async def test_first_seen_final_is_archived_without_channels(env, db):
     cog, m = env
     m.nhl.schedule.return_value = scheduled("OFF")
     await cog.schedule_tick(at(300))
-    assert (await store.get(db, 1)).state == "archived"
+    assert (await get_row(db, 1)).state == "archived"
     m.guild.create_text_channel.assert_not_awaited()
     m.archive.assert_not_awaited()
 
@@ -147,10 +156,10 @@ async def test_missing_games_category_is_logged_and_retried(env, db):
     m.guild.categories = []
     m.nhl.schedule.return_value = scheduled("FUT")
     await cog.schedule_tick(at(-10))  # must not raise
-    assert (await store.get(db, 1)).state == "scheduled"
+    assert (await get_row(db, 1)).state == "scheduled"
     m.guild.categories = [m.guild.games]
     await cog.schedule_tick(at(-9))
-    assert (await store.get(db, 1)).state == "open"
+    assert (await get_row(db, 1)).state == "open"
 
 
 async def test_partial_open_resumes_without_duplicates(env, db):
@@ -158,9 +167,9 @@ async def test_partial_open_resumes_without_duplicates(env, db):
     m.nhl.schedule.return_value = scheduled("FUT")
     m.send.side_effect = [RuntimeError("discord down"), None]
     await cog.schedule_tick(at(-30))
-    assert (await store.get(db, 1)).state == "scheduled"
+    assert (await get_row(db, 1)).state == "scheduled"
     await cog.schedule_tick(at(-29))
-    assert (await store.get(db, 1)).state == "open"
+    assert (await get_row(db, 1)).state == "open"
     m.guild.create_text_channel.assert_awaited_once()
     m.guild.create_voice_channel.assert_awaited_once()
     assert m.send.await_count == 2
@@ -182,7 +191,7 @@ async def test_live_handler_errors_do_not_stop_finalising(env, db):
     cog.live_handlers.append(AsyncMock(side_effect=RuntimeError("boom")))
     m.nhl.play_by_play.return_value = SimpleNamespace(state="FINAL")
     await cog.live_tick(at(150))
-    assert (await store.get(db, 1)).state == "final"
+    assert (await get_row(db, 1)).state == "final"
 
 
 async def test_force_open_new_game_uses_landing(env, db, nhl_fixture):
@@ -190,7 +199,7 @@ async def test_force_open_new_game_uses_landing(env, db, nhl_fixture):
     m.nhl.landing.return_value = nhl_fixture("landing_pre")
     msg = await cog.force_open(2026020373)
     assert "car-at-nyr" in msg
-    assert (await store.get(db, 2026020373)).state == "open"
+    assert (await get_row(db, 2026020373)).state == "open"
     assert "already" in await cog.force_open(2026020373)
 
 
@@ -208,7 +217,7 @@ async def test_force_open_reopens_archived_game(env, db):
         "VALUES (1, 'start:1', 5, 'start:1')"
     )
     await cog.force_open(1)
-    row = await store.get(db, 1)
+    row = await get_row(db, 1)
     assert row.state == "open" and row.text_channel_id is not None
     assert row.last_sort_order == -1
     raw = await db.fetchone("SELECT * FROM games WHERE game_id = 1")
@@ -241,14 +250,14 @@ async def test_final_games_keep_getting_slow_updates_until_archived(env, db):
     cog.live_handlers.append(handler)
     m.nhl.play_by_play.return_value = SimpleNamespace(state="OFF")
     await cog.live_tick(at(150))
-    assert (await store.get(db, 1)).state == "final"
+    assert (await get_row(db, 1)).state == "final"
     assert handler.await_count == 1
 
     await cog.live_tick(at(150.5))  # within FINAL_POLL: skipped
     assert handler.await_count == 1
     await cog.live_tick(at(151.5))
     assert handler.await_count == 2
-    assert (await store.get(db, 1)).state == "final"
+    assert (await get_row(db, 1)).state == "final"
 
 
 async def test_archiving_drops_live_posts(env, db):
@@ -263,5 +272,5 @@ async def test_archiving_drops_live_posts(env, db):
     m.nhl.schedule.return_value = scheduled("OFF")
     await cog.schedule_tick(at(150))
     await cog.schedule_tick(at(300))
-    assert (await store.get(db, 1)).state == "archived"
+    assert (await get_row(db, 1)).state == "archived"
     assert await db.fetchall("SELECT * FROM live_posts") == []

@@ -30,6 +30,11 @@ cp config.example.toml config.toml   # optional; every key has a default
 uv run python -m vezina
 ```
 
+`uv sync` also installs the dev tools (pytest, ruff, pyright). Type-check with
+`uv run pyright`; editors can use `.venv/bin/pyright-langserver --stdio`. The
+pyright wrapper downloads its own Node.js, which needs `libatomic`
+(`dnf install libatomic` / `apt install libatomic1`).
+
 Production: copy the repo to `/opt/vezina`, create a `vezina` user, then install
 `deploy/vezina.service` (instructions in the file):
 
@@ -68,7 +73,12 @@ their profile, gender requests and moderation reports deleted after
 
 1. Run `/setup` as an administrator. It creates the layout, uploads team emojis,
    posts the onboarding, team-select and standings messages. Re-run any time.
-2. Give staff the `Moderator` role (name configurable in `[roles]`).
+2. Give staff the `Moderator` role (name configurable in `[roles] moderator`).
+   Then set `[roles] moderator_id` to that role's ID (Developer Mode, right-click
+   the role, Copy Role ID) and restart: role names aren't unique, and with an ID
+   the bot, `/setup` and `/archive` use that role whatever it is named. To use an
+   existing staff role, set `moderator_id` before the first `/setup`, which then
+   grants it moderator access and doesn't create a `Moderator` role.
 3. Add feeds with `/feed add url:<rss> team:<ABBR>`.
 
 ## Moderation data

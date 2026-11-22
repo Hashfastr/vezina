@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
@@ -20,7 +21,9 @@ def fake_channel(channel_id=10, name="standings", existing=True):
         partial_msg.edit = AsyncMock()
     else:
         resp = SimpleNamespace(status=404, reason="Not Found")
-        partial_msg.edit = AsyncMock(side_effect=discord.NotFound(resp, "Unknown Message"))
+        partial_msg.edit = AsyncMock(
+            side_effect=discord.NotFound(cast(Any, resp), "Unknown Message")
+        )
     ch.get_partial_message = MagicMock(return_value=partial_msg)
     return ch
 
@@ -103,7 +106,7 @@ async def test_refresh_command(make_bot):
         response=SimpleNamespace(defer=AsyncMock()),
         followup=SimpleNamespace(send=AsyncMock()),
     )
-    await cog.refresh.callback(cog, interaction)
+    await cast(Any, cog.refresh.callback)(cog, interaction)
     assert "refreshed" in interaction.followup.send.await_args.args[0]
 
 
@@ -111,4 +114,5 @@ async def test_setup_step_registered_and_handles_errors(make_bot):
     assert (30, cog_mod.standings_step) in cog_mod.Standings.setup_steps
     bot, guild = make_bot([fake_channel()])
     bot.nhl.standings.side_effect = httpx.HTTPError("down")
-    assert "skipped" in await cog_mod.standings_step(bot, guild)
+    result = await cog_mod.standings_step(bot, guild)
+    assert result is not None and "skipped" in result

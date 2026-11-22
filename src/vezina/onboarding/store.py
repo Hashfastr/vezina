@@ -5,7 +5,7 @@ Every writer upserts, so callers never need to create the row first.
 
 from __future__ import annotations
 
-from vezina.db import Database, utcnow
+from vezina.db import Database, Row, utcnow
 from vezina.onboarding.flow import Profile, may_set_gender
 
 
@@ -16,15 +16,19 @@ async def ensure_profile(db: Database, user_id: int) -> None:
     )
 
 
-async def get_profile(db: Database, user_id: int) -> Profile | None:
-    row = await db.fetchone(
-        "SELECT user_id, team, is_minor, gender, onboarded_at FROM user_profile WHERE user_id = ?",
-        (user_id,),
-    )
-    if row is None:
-        return None
+PROFILE_COLUMNS = "user_id, team, is_minor, gender, onboarded_at"
+
+
+def _profile(row: Row) -> Profile:
     is_minor = None if row["is_minor"] is None else bool(row["is_minor"])
     return Profile(row["user_id"], row["team"], is_minor, row["gender"], row["onboarded_at"])
+
+
+async def get_profile(db: Database, user_id: int) -> Profile | None:
+    row = await db.fetchone(
+        f"SELECT {PROFILE_COLUMNS} FROM user_profile WHERE user_id = ?", (user_id,)
+    )
+    return _profile(row) if row is not None else None
 
 
 async def claim_minor(db: Database, user_id: int, is_minor: bool) -> bool:
@@ -63,3 +67,11 @@ async def complete_onboarding(db: Database, user_id: int) -> None:
         "UPDATE user_profile SET onboarded_at = COALESCE(onboarded_at, ?) WHERE user_id = ?",
         (utcnow(), user_id),
     )
+
+
+async def onboarded_profiles(db: Database) -> dict[int, Profile]:
+    """Every member who finished onboarding, by user id."""
+    rows = await db.fetchall(
+        f"SELECT {PROFILE_COLUMNS} FROM user_profile WHERE onboarded_at IS NOT NULL"
+    )
+    return {r["user_id"]: _profile(r) for r in rows}

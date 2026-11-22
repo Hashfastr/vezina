@@ -11,6 +11,7 @@ def test_repost_content():
     assert logic.repost_content("", ["https://cdn/a.png"]) == "https://cdn/a.png"
     assert logic.repost_content("   ") is None
     long = logic.repost_content("x" * 3000)
+    assert long is not None
     assert len(long) == logic.MAX_CONTENT and long.endswith("…")
 
 
@@ -35,9 +36,9 @@ def test_pick_messages_filters_sorts_and_skips_empty():
 def test_target_problem():
     ok = {"is_self": False, "is_bot": False, "is_moderator": False}
     assert logic.target_problem(**ok) is None
-    assert "yourself" in logic.target_problem(**{**ok, "is_self": True})
-    assert "Bots" in logic.target_problem(**{**ok, "is_bot": True})
-    assert "Moderators" in logic.target_problem(**{**ok, "is_moderator": True})
+    assert "yourself" in (logic.target_problem(**{**ok, "is_self": True}) or "")
+    assert "Bots" in (logic.target_problem(**{**ok, "is_bot": True}) or "")
+    assert "Moderators" in (logic.target_problem(**{**ok, "is_moderator": True}) or "")
 
 
 def test_notices():

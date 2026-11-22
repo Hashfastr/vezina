@@ -1,7 +1,8 @@
 import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
@@ -83,7 +84,7 @@ async def env(db, monkeypatch):
         get_channel={10: general, 20: skrum}.get,
         get_member={1: mod, 2: a, 3: b, 4: c}.get,
     )
-    bot = SimpleNamespace(db=db, config=Config(), guilds=[guild], get_guild=lambda _: guild)
+    bot: Any = SimpleNamespace(db=db, config=Config(), guilds=[guild], get_guild=lambda _: guild)
     send = AsyncMock()
     monkeypatch.setattr(cog_mod, "send_webhook", send)
     return SimpleNamespace(
@@ -148,7 +149,7 @@ async def test_bump_moves_mutes_and_pings(env):
 async def test_reuses_webhook_and_recreates_when_gone(env):
     stored = json.dumps({"url": "https://hook/old", "channel_id": 20})
     await env.db.kv_set(store.WEBHOOK_KEY, stored)
-    gone = discord.NotFound(SimpleNamespace(status=404, reason="x"), "gone")
+    gone = discord.NotFound(MagicMock(status=404, reason="x"), "gone")
     env.send.side_effect = [gone, None]
     await run(env, interaction(env), env.a)
     urls = [c.args[1] for c in env.send.await_args_list]
@@ -280,7 +281,7 @@ async def test_team_channels_may_use_skrum(env):
 
 
 async def test_a_rejected_repost_does_not_stop_the_rest_or_the_mutes(env):
-    rejected = discord.HTTPException(SimpleNamespace(status=400, reason="x"), "bad")
+    rejected = discord.HTTPException(MagicMock(status=400, reason="x"), "bad")
     env.send.side_effect = [rejected, None]
     inter = interaction(env)
     await run(env, inter, env.a, env.b)

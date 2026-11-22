@@ -8,7 +8,7 @@ log_level = "INFO"
 
 [roles]                   # role names /setup creates and features look up
 moderator = "Moderator"
-moderator_id = 0          # set to the Moderator role's ID: names aren't unique, IDs are
+moderator_id = 0          # the moderator role's ID (0 = match by name); /setup then uses it, never a new "Moderator"
 unverified = "Unverified"
 minor = "Junior"          # deliberately innocuous; hidden, not hoisted
 male = "Male"

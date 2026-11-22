@@ -13,17 +13,21 @@ import logging
 import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.bot import bot_of
 from vezina.cogs.onboarding import GENDER_LABELS, apply_roles
 from vezina.onboarding import requests, store
 from vezina.onboarding.flow import gender_roles
 from vezina.permissions import is_server_mod
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 
@@ -83,7 +87,7 @@ class DecisionButton(
 
     @classmethod
     async def from_custom_id(
-        cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match[str]
+        cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
     ) -> DecisionButton:
         return cls(match["action"] == "approve", int(match["id"]))
 
@@ -110,15 +114,18 @@ async def reply(interaction: discord.Interaction, text: str) -> None:
 async def handle_request(
     interaction: discord.Interaction, requested: str, reason: str | None
 ) -> None:
-    bot, user = interaction.client, interaction.user
+    bot, user, guild = bot_of(interaction), interaction.user, interaction.guild
+    if guild is None:  # guild-only command
+        return
     profile = await store.get_profile(bot.db, user.id)
     has_pending = await requests.pending_for(bot.db, user.id) is not None
     if error := requests.validate_request(profile, requested, has_pending):
         return await reply(interaction, error)
+    assert profile is not None and profile.gender is not None  # validate_request checked
     last = await requests.last_request_at(bot.db, user.id)
     if last is not None and datetime.now(UTC) - last < REQUEST_COOLDOWN:
         return await reply(interaction, "You asked recently; please wait an hour between requests.")
-    channel = discord.utils.get(interaction.guild.text_channels, name=names.MOD_APPROVALS)
+    channel = discord.utils.get(guild.text_channels, name=names.MOD_APPROVALS)
     if channel is None:
         return await reply(interaction, "Requests aren't set up yet. Please ask a moderator.")
     try:
@@ -140,11 +147,13 @@ async def handle_request(
 
 
 def caller_is_moderator(interaction: discord.Interaction) -> bool:
-    return is_server_mod(interaction.user, interaction.client.config)
+    return is_server_mod(interaction.user, bot_of(interaction).config)
 
 
 async def handle_decision(interaction: discord.Interaction, request_id: int, approve: bool) -> None:
-    bot = interaction.client
+    bot, guild = bot_of(interaction), interaction.guild
+    if guild is None:  # buttons only exist in #mod-approvals
+        return
     if not caller_is_moderator(interaction):
         return await reply(interaction, "Only moderators can handle requests.")
     request = await requests.get(bot.db, request_id)
@@ -157,7 +166,7 @@ async def handle_decision(interaction: discord.Interaction, request_id: int, app
         return await reply(interaction, "This request was already handled.")
     # acknowledge now: the role edits and DM below can outlast the 3 s deadline
     await interaction.response.defer()
-    member = interaction.guild.get_member(request.user_id)
+    member = guild.get_member(request.user_id)
     note = None
     if approve:
         await store.set_gender(bot.db, request.user_id, request.requested, force=True)
@@ -191,7 +200,7 @@ async def notify(bot: Any, member: Any, request: requests.GenderRequest, approve
 
 
 class GenderRequests(commands.Cog):
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
@@ -210,5 +219,5 @@ class GenderRequests(commands.Cog):
         await handle_request(interaction, gender.value, reason)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(GenderRequests(bot))

@@ -91,10 +91,9 @@ async def set_status(
 ) -> bool:
     """Move a pending request to `status`. Returns False if it was not pending,
     so two moderators clicking at once cannot both handle it."""
-    cur = await db.conn.execute(
+    changed = await db.execute_count(
         "UPDATE gender_requests SET status = ?, handled_by = ?, handled_at = ? "
         "WHERE id = ? AND status = ?",
         (status, handled_by, utcnow(), request_id, PENDING),
     )
-    await db.conn.commit()
-    return cur.rowcount == 1
+    return changed == 1

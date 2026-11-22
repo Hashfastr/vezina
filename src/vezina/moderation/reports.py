@@ -49,7 +49,7 @@ def excerpt(content: str, limit: int = EXCERPT_CHARS) -> str:
     """At most `limit` characters of `content`, inside a spoiler that can't be closed early."""
     if not content.strip():
         return "(no text)"
-    return "||" + _clip(content, limit).replace("|", "\\|") + "||"
+    return "||" + _clip(content, limit).replace("\\", "\\\\").replace("|", "\\|") + "||"
 
 
 def _reason_line(verdict: Verdict) -> str:

@@ -22,7 +22,8 @@ def test_status_text_counts_down_rounding_up():
     assert intermission.status_text(2, ends, ends - timedelta(seconds=61)) == (
         "⏱️ 2nd intermission · 2 min left"
     )
-    assert intermission.status_text(2, ends, ends - timedelta(seconds=1)).endswith("1 min left")
+    last_minute = intermission.status_text(2, ends, ends - timedelta(seconds=1))
+    assert last_minute is not None and last_minute.endswith("1 min left")
     assert intermission.status_text(1, ends, ends) is None
 
 

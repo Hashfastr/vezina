@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -57,9 +58,16 @@ def fake_guild(channels, roles=(), members=()):
 
 
 _ids = iter(range(1000, 100_000))
+NOTHING: Any = None  # from_custom_id ignores its interaction and item
 
 
-def fake_message(author, guild, channel, content="hello", files=()):
+async def report_field(db, report_id, field):
+    report = await get_report(db, report_id)
+    assert report is not None
+    return report[field]
+
+
+def fake_message(author, guild, channel, content="hello", files=()) -> Any:
     return SimpleNamespace(
         id=next(_ids),
         author=author,
@@ -79,7 +87,7 @@ def env(db):
     general = fake_text_channel(10)
     author = fake_member()
     guild = fake_guild([reports, general], roles=[moderator_role], members=[author])
-    bot = SimpleNamespace(config=Config(), db=db, add_dynamic_items=MagicMock())
+    bot: Any = SimpleNamespace(config=Config(), db=db, add_dynamic_items=MagicMock())
     cog = mod.Moderation(bot, WORDS)
     bot.get_cog = lambda name: cog if name == mod.COG_NAME else None
     return SimpleNamespace(
@@ -127,7 +135,7 @@ async def test_high_times_out_deletes_and_pings(env):
     assert ids[0].startswith("mod:unmute:") and ids[0].endswith(":42")
     assert kwargs["view"].timeout is None
     report_id = int(ids[0].split(":")[2])
-    assert (await get_report(env.bot.db, report_id))["severity"] == "high"
+    assert await report_field(env.bot.db, report_id, "severity") == "high"
 
 
 async def test_high_repeat_deletes_but_does_not_report_again(env):
@@ -230,12 +238,12 @@ async def test_button_custom_id_round_trip():
     button = mod.ReportButton("ban", 5, 42)
     assert button.item.custom_id == "mod:ban:5:42"
     match = mod.ReportButton.__discord_ui_compiled_template__.fullmatch("mod:unmute:12:99")
-    parsed = await mod.ReportButton.from_custom_id(None, None, match)
+    parsed = await mod.ReportButton.from_custom_id(NOTHING, NOTHING, match)
     assert (parsed.action, parsed.report_id, parsed.user_id) == ("unmute", 12, 99)
     assert mod.ReportButton.__discord_ui_compiled_template__.fullmatch("mod:nuke:1:2") is None
 
 
-def fake_interaction(env, clicker, embeds=None):
+def fake_interaction(env, clicker, embeds=None) -> Any:
     return SimpleNamespace(
         client=env.bot,
         guild=env.guild,
@@ -251,7 +259,7 @@ async def test_button_rejects_non_moderator(env):
     await mod.handle_report_action(interaction, "unmute", rid, 42)
     interaction.response.send_message.assert_awaited_once()
     env.author.timeout.assert_not_awaited()
-    assert (await get_report(env.bot.db, rid))["status"] == "open"
+    assert await report_field(env.bot.db, rid, "status") == "open"
 
 
 async def test_button_unmute_updates_status_and_embed(env):
@@ -261,7 +269,7 @@ async def test_button_unmute_updates_status_and_embed(env):
     interaction = fake_interaction(env, clicker)
     await mod.handle_report_action(interaction, "unmute", rid, 42)
     env.author.timeout.assert_awaited_with(None, reason=f"Report handled by {clicker}")
-    assert (await get_report(env.bot.db, rid))["status"] == "unmuted"
+    assert await report_field(env.bot.db, rid, "status") == "unmuted"
     embed = interaction.response.edit_message.await_args.kwargs["embed"]
     assert embed.fields[-1].value == "Unmuted by <@7>"
     # Unmuting clears the incident, so a new offence is actioned again.
@@ -274,7 +282,7 @@ async def test_button_keep_muted_extends_the_timeout(env):
     interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
     await mod.handle_report_action(interaction, "keep", rid, 42)
     assert env.author.timeout.await_args.args[0] == timedelta(hours=24)
-    assert (await get_report(env.bot.db, rid))["status"] == "kept_muted"
+    assert await report_field(env.bot.db, rid, "status") == "kept_muted"
 
 
 async def test_button_ban_requires_ban_permission(env):
@@ -289,7 +297,7 @@ async def test_button_ban_requires_ban_permission(env):
     await mod.handle_report_action(interaction, "ban", rid, 42)
     env.guild.ban.assert_awaited_once()
     assert env.guild.ban.await_args.args[0].id == 42
-    assert (await get_report(env.bot.db, rid))["status"] == "banned"
+    assert await report_field(env.bot.db, rid, "status") == "banned"
 
 
 async def test_button_mute_missing_member(env):
@@ -297,7 +305,7 @@ async def test_button_mute_missing_member(env):
     interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
     await mod.handle_report_action(interaction, "mute", rid, 99)
     assert "no longer" in interaction.response.send_message.await_args.args[0]
-    assert (await get_report(env.bot.db, rid))["status"] == "open"
+    assert await report_field(env.bot.db, rid, "status") == "open"
 
 
 async def test_button_discord_error_reported(env):
@@ -306,7 +314,7 @@ async def test_button_discord_error_reported(env):
     interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
     await mod.handle_report_action(interaction, "mute", rid, 42)
     assert "refused" in interaction.response.send_message.await_args.args[0]
-    assert (await get_report(env.bot.db, rid))["status"] == "open"
+    assert await report_field(env.bot.db, rid, "status") == "open"
 
 
 def staff(uid, role, top=10, **perms):
@@ -360,7 +368,7 @@ async def test_report_handled_once_even_with_two_clicks(env):
     await mod.handle_report_action(second, "ban", rid, 42)
     assert "already handled" in second.response.send_message.await_args.args[0]
     env.guild.ban.assert_not_awaited()
-    assert (await get_report(env.bot.db, rid))["status"] == "unmuted"
+    assert await report_field(env.bot.db, rid, "status") == "unmuted"
     assert first.response.edit_message.await_args.kwargs["view"] is None  # buttons gone
 
 

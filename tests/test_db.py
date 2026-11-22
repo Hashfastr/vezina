@@ -1,4 +1,7 @@
+import asyncio
 from datetime import datetime
+
+import pytest
 
 from vezina.db import Database, _migrations, utcnow
 
@@ -91,3 +94,76 @@ async def test_schema_version_unique(db):
 
     with pytest.raises(sqlite3.IntegrityError):
         await db.execute("INSERT INTO schema_version VALUES (1)")
+
+
+async def test_transaction_commits(db):
+    async with db.transaction():
+        await db.kv_set("a", "1")
+        await db.kv_set("b", "2")
+        assert await db.kv_get("a") == "1"  # same task: no wait, no deadlock
+    assert await db.kv_get("b") == "2"
+    assert not db.conn.in_transaction
+
+
+async def test_transaction_rolls_back_on_failure(db):
+    await db.kv_set("a", "0")
+    with pytest.raises(RuntimeError):
+        async with db.transaction():
+            await db.kv_set("a", "1")
+            async with db.transaction():  # nested: joins the outer one
+                await db.kv_set("b", "2")
+            raise RuntimeError
+    assert await db.kv_get("a") == "0"
+    assert await db.kv_get("b") is None
+    async with db.transaction():  # usable again after a rollback
+        await db.kv_set("c", "3")
+    assert await db.kv_get("c") == "3"
+
+
+async def test_other_tasks_wait_for_the_transaction(db):
+    """Another task's execute must not commit (or read) a half-done transaction."""
+    inside = asyncio.Event()
+    release = asyncio.Event()
+
+    async def tx():
+        async with db.transaction():
+            await db.kv_set("a", "1")
+            inside.set()
+            await release.wait()
+            raise RuntimeError
+
+    task = asyncio.create_task(tx())
+    await inside.wait()
+    other = asyncio.create_task(db.kv_set("b", "2"))
+    reader = asyncio.create_task(db.kv_get("a"))
+    await asyncio.sleep(0.05)
+    assert not other.done() and not reader.done()
+    release.set()
+    with pytest.raises(RuntimeError):
+        await task
+    await other
+    assert await reader is None  # never saw the rolled-back write
+    assert await db.kv_get("a") is None
+    assert await db.kv_get("b") == "2"
+
+
+async def test_transaction_rolls_back_on_cancel(db):
+    inside = asyncio.Event()
+
+    async def tx():
+        async with db.transaction():
+            await db.kv_set("a", "1")
+            inside.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(tx())
+    await inside.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await db.kv_get("a") is None
+
+
+async def test_executemany(db):
+    await db.executemany("INSERT INTO kv (key, value) VALUES (?, ?)", [("a", "1"), ("b", "2")])
+    assert [r["key"] for r in await db.fetchall("SELECT key FROM kv ORDER BY key")] == ["a", "b"]

@@ -94,11 +94,19 @@ async def reset_for_reopen(db: Database, game_id: int) -> None:
     (cursor, summary, intermission, live_posts), as if it were just scheduled.
     Otherwise the new channel gets no events (cursor already past them), no
     summary (already marked posted) and edits aimed at the old webhook."""
-    await db.conn.execute(
-        "UPDATE games SET state = ?, text_channel_id = NULL, voice_channel_id = NULL, "
-        "webhook_url = NULL, final_at = NULL, last_sort_order = -1, summary_posted = 0, "
-        "intermission_period = NULL, intermission_ends = NULL WHERE game_id = ?",
-        (State.SCHEDULED.value, game_id),
-    )
-    await db.conn.execute("DELETE FROM live_posts WHERE game_id = ?", (game_id,))
-    await db.conn.commit()
+    async with db.transaction():
+        await db.execute(
+            "UPDATE games SET state = ?, text_channel_id = NULL, voice_channel_id = NULL, "
+            "webhook_url = NULL, final_at = NULL, last_sort_order = -1, summary_posted = 0, "
+            "intermission_period = NULL, intermission_ends = NULL WHERE game_id = ?",
+            (State.SCHEDULED.value, game_id),
+        )
+        await db.execute("DELETE FROM live_posts WHERE game_id = ?", (game_id,))
+
+
+async def mark_archived(db: Database, game_id: int) -> None:
+    """Archive a game and drop its live_posts (their webhook is gone, so they can't
+    be edited any more), in one transaction: never archived with stale posts."""
+    async with db.transaction():
+        await update(db, game_id, state=State.ARCHIVED, webhook_url=None)
+        await db.execute("DELETE FROM live_posts WHERE game_id = ?", (game_id,))

@@ -9,14 +9,18 @@ from vezina.layout.reconcile import (
     SyncOverwrites,
     reconcile,
 )
-from vezina.layout.spec import build_spec
+from vezina.layout.spec import ChannelKind, build_spec
 
 SPEC = build_spec(Config())
 
 
 def full_snapshot() -> GuildSnapshot:
-    categories = {c.name: {ch.name: ch.kind for ch in c.channels} for c in SPEC.categories}
-    locations = {ch: cat for cat, chans in categories.items() for ch in chans}
+    categories: dict[str, dict[str, ChannelKind]] = {
+        c.name: {ch.name: ch.kind for ch in c.channels} for c in SPEC.categories
+    }
+    locations: dict[str, str | None] = {
+        ch: cat for cat, chans in categories.items() for ch in chans
+    }
     return GuildSnapshot({r.name for r in SPEC.roles}, categories, locations)
 
 

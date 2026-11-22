@@ -12,15 +12,15 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 log = logging.getLogger(__name__)
 
 
-def survive(fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[None]]:
+def survive[**P](fn: Callable[P, Awaitable[Any]]) -> Callable[P, Coroutine[Any, Any, None]]:
     @functools.wraps(fn)
-    async def wrapper(*args: Any, **kwargs: Any) -> None:
+    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> None:
         try:
             await fn(*args, **kwargs)
         except asyncio.CancelledError:

@@ -18,7 +18,7 @@ LOGO_DIR = Path(__file__).resolve().parents[2] / "data" / "logos"
 
 @dataclass
 class FakeEmoji:
-    name: str
+    name: str | None
     id: int = 1
     animated: bool = False
 

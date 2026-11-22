@@ -11,13 +11,14 @@ The minor role is never named in any message, public or ephemeral.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.bot import bot_of
 from vezina.onboarding import store
 from vezina.onboarding.flow import (
     Profile,
@@ -26,11 +27,15 @@ from vezina.onboarding.flow import (
     accepts,
     age_roles,
     completion_roles,
+    gated_roles,
     gender_roles,
     may_join_women_in_hockey,
     next_step,
 )
 from vezina.permissions import is_server_mod
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 REASON = "Vezina onboarding"
@@ -44,8 +49,9 @@ GENDER_LOCK_NOTE = (
 # --- Discord helpers ---------------------------------------------------------
 
 
-async def apply_roles(member: discord.Member, change: RoleChange) -> None:
-    """Add/remove roles by name, skipping no-ops and roles the guild lacks."""
+async def apply_roles(member: discord.Member, change: RoleChange) -> bool:
+    """Add/remove roles by name, skipping no-ops and roles the guild lacks.
+    Returns whether any role changed."""
     by_name = {r.name: r for r in member.guild.roles}
     for name in (*change.add, *change.remove):
         if name not in by_name:
@@ -56,6 +62,7 @@ async def apply_roles(member: discord.Member, change: RoleChange) -> None:
         await member.add_roles(*add, reason=REASON)
     if remove:
         await member.remove_roles(*remove, reason=REASON)
+    return bool(add or remove)
 
 
 def channel_ref(guild: discord.Guild, name: str) -> str:
@@ -99,14 +106,26 @@ async def current_screen(bot: Any, member: discord.Member) -> tuple[str, discord
     return done_text(member.guild, profile, just_finished=step is Step.COMPLETE), None
 
 
+def interaction_member(interaction: discord.Interaction) -> discord.Member | None:
+    """The clicking member; None outside the guild (the flow is guild-only)."""
+    user = interaction.user
+    return user if isinstance(user, discord.Member) else None
+
+
 async def handle_start(interaction: discord.Interaction) -> None:
-    content, view = await current_screen(interaction.client, interaction.user)
-    kwargs = {"view": view} if view else {}
-    await interaction.response.send_message(content, ephemeral=True, **kwargs)
+    if (member := interaction_member(interaction)) is None:
+        return
+    content, view = await current_screen(bot_of(interaction), member)
+    if view is None:
+        await interaction.response.send_message(content, ephemeral=True)
+    else:
+        await interaction.response.send_message(content, ephemeral=True, view=view)
 
 
 async def handle_age(interaction: discord.Interaction, is_minor: bool) -> None:
-    bot, member = interaction.client, interaction.user
+    bot, member = bot_of(interaction), interaction_member(interaction)
+    if member is None:
+        return
     if accepts(await store.get_profile(bot.db, member.id), Step.AGE) and (
         await store.claim_minor(bot.db, member.id, is_minor)
     ):
@@ -116,7 +135,9 @@ async def handle_age(interaction: discord.Interaction, is_minor: bool) -> None:
 
 
 async def handle_gender(interaction: discord.Interaction, gender: str) -> None:
-    bot, member = interaction.client, interaction.user
+    bot, member = bot_of(interaction), interaction_member(interaction)
+    if member is None:
+        return
     if accepts(await store.get_profile(bot.db, member.id), Step.GENDER) and (
         await store.set_gender(bot.db, member.id, gender)
     ):
@@ -212,35 +233,64 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
     """Give Unverified to every member who never finished onboarding and lacks it:
     joins while the bot was offline (on_member_join never ran) and members from
     before the bot. Without it they skip the age question, so the minor role (and
-    every channel it hides) is never applied. Staff and bots are left alone."""
+    every channel it hides) is never applied. Team, Women in Hockey and News roles
+    they hold are taken away too: each grants view access past Unverified's deny.
+    Staff and bots are left alone. Returns how many members were newly gated."""
     unverified = discord.utils.get(guild.roles, name=bot.config.roles.unverified)
     if unverified is None:
         log.warning("role %r missing; run /setup", bot.config.roles.unverified)
         return 0
-    rows = await bot.db.fetchall("SELECT user_id FROM user_profile WHERE onboarded_at IS NOT NULL")
-    onboarded = {r["user_id"] for r in rows}
+    onboarded = await store.onboarded_profiles(bot.db)
+    forbidden = set(gated_roles(bot.config.roles).remove)
     gated = 0
     for member in guild.members:
-        if member.bot or member.id in onboarded or unverified in member.roles:
-            continue
-        if is_staff(member, bot.config):
+        if member.bot or member.id in onboarded or is_staff(member, bot.config):
             continue
         try:
-            await store.ensure_profile(bot.db, member.id)
-            await member.add_roles(unverified, reason=REASON)
+            if unverified not in member.roles:
+                await store.ensure_profile(bot.db, member.id)
+                await member.add_roles(unverified, reason=REASON)
+                gated += 1
+            if held := [r for r in member.roles if r.name in forbidden]:
+                await member.remove_roles(*held, reason=REASON)
         except discord.HTTPException:
             log.exception("could not gate %s behind onboarding", member)
-            continue
-        gated += 1
     if gated:
         log.info("gated %d member(s) who had not finished onboarding", gated)
     return gated
 
 
+async def restore_onboarded(bot: Any, guild: discord.Guild) -> int:
+    """Re-apply the completion roles (minor role, gender, team; no Unverified) of
+    every member who finished onboarding. Catches up on rejoins while the bot was
+    offline: on_member_join never ran, so a returning minor would otherwise lack
+    the minor role. Returns how many members needed a change."""
+    profiles = await store.onboarded_profiles(bot.db)
+    restored = 0
+    for member in guild.members:
+        if member.bot or (profile := profiles.get(member.id)) is None:
+            continue
+        try:
+            restored += await apply_roles(member, completion_roles(profile, bot.config.roles))
+        except discord.HTTPException:
+            log.exception("could not restore the onboarding roles of %s", member)
+    if restored:
+        log.info("restored onboarding roles of %d member(s)", restored)
+    return restored
+
+
+async def catch_up(bot: Any, guild: discord.Guild) -> tuple[int, int]:
+    """Joins and rejoins missed while offline: (restored, gated)."""
+    return await restore_onboarded(bot, guild), await gate_unonboarded(bot, guild)
+
+
 async def gate_step(bot: Any, guild: discord.Guild) -> str | None:
-    """/setup step: see gate_unonboarded."""
-    gated = await gate_unonboarded(bot, guild)
-    return f"Members sent to onboarding: {gated}" if gated else None
+    """/setup step: see restore_onboarded and gate_unonboarded."""
+    restored, gated = await catch_up(bot, guild)
+    lines = [f"Members sent to onboarding: {gated}"] if gated else []
+    if restored:
+        lines.append(f"Onboarding roles restored: {restored}")
+    return "\n".join(lines) or None
 
 
 # --- Cog ---------------------------------------------------------------------
@@ -256,18 +306,20 @@ async def toggle_role(
     or (joining) the member hasn't finished onboarding: a role that grants view
     access would otherwise override Unverified's deny and skip the age gate."""
     if join:
-        profile = await store.get_profile(interaction.client.db, interaction.user.id)
+        profile = await store.get_profile(bot_of(interaction).db, interaction.user.id)
         if profile is None or profile.onboarded_at is None:
             await interaction.response.send_message(NOT_ONBOARDED, ephemeral=True)
             return None
-    role = discord.utils.get(interaction.guild.roles, name=role_name)
+    if (member := interaction_member(interaction)) is None:  # guild-only commands
+        return None
+    role = discord.utils.get(member.guild.roles, name=role_name)
     if role is None:
         await interaction.response.send_message(
             "That role isn't set up yet. Please ask a moderator.", ephemeral=True
         )
         return None
     change = RoleChange(add=(role_name,)) if join else RoleChange(remove=(role_name,))
-    await apply_roles(interaction.user, change)
+    await apply_roles(member, change)
     return role
 
 
@@ -281,7 +333,7 @@ class Onboarding(commands.Cog):
         name="newsfeed", description="Join or leave the news feed", guild_only=True
     )
 
-    def __init__(self, bot: commands.Bot) -> None:
+    def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
     async def cog_load(self) -> None:
@@ -290,10 +342,11 @@ class Onboarding(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        """Catch up on joins missed while offline (on_ready also follows reconnects)."""
+        """Catch up on joins and rejoins missed while offline (on_ready also
+        follows reconnects)."""
         guild = self.bot.get_guild(self.bot.config.bot.guild_id)
         if guild is not None:
-            await gate_unonboarded(self.bot, guild)
+            await catch_up(self.bot, guild)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
@@ -331,5 +384,5 @@ class Onboarding(commands.Cog):
             await interaction.response.send_message("You left the news feed.", ephemeral=True)
 
 
-async def setup(bot: commands.Bot) -> None:
+async def setup(bot: Vezina) -> None:
     await bot.add_cog(Onboarding(bot))

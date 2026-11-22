@@ -10,10 +10,12 @@ WEBHOOK_KEY = "skrum_webhook_url"
 
 
 async def set_mute(db: Database, channel_id: int, user_id: int, expires_at: datetime) -> None:
-    """Insert or extend a channel mute."""
+    """Insert or extend a channel mute; a re-mute never shortens it (later expiry wins)."""
     await db.execute(
         "INSERT INTO channel_mutes (channel_id, user_id, expires_at) VALUES (?, ?, ?) "
-        "ON CONFLICT (channel_id, user_id) DO UPDATE SET expires_at = excluded.expires_at",
+        "ON CONFLICT (channel_id, user_id) DO UPDATE SET expires_at = CASE "
+        "WHEN julianday(excluded.expires_at) > julianday(channel_mutes.expires_at) "
+        "THEN excluded.expires_at ELSE channel_mutes.expires_at END",
         (channel_id, user_id, expires_at.isoformat()),
     )
 
