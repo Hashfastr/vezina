@@ -24,6 +24,7 @@ from vezina.feeds.render import entry_embed
 from vezina.feeds.store import Feed, add_feed, list_feeds, poll_feed, remove_feed
 from vezina.nhl import teams
 from vezina.nhl.teams import Team
+from vezina.services.loops import survive
 
 log = logging.getLogger(__name__)
 
@@ -119,12 +120,15 @@ class Feeds(commands.Cog):
             await self.http.aclose()
 
     @tasks.loop(minutes=10)
+    @survive
     async def poll_loop(self) -> None:
         for feed in await list_feeds(self.bot.db):
             try:
                 await post_feed(self.bot, self.http, feed)
             except (httpx.HTTPError, discord.HTTPException) as exc:
                 log.warning("feed %s (%s) failed: %s", feed.id, feed.url, exc)
+            except Exception:  # one broken feed must not stop the others
+                log.exception("feed %s (%s) failed", feed.id, feed.url)
 
     @poll_loop.before_loop
     async def _wait_ready(self) -> None:

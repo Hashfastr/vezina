@@ -11,6 +11,7 @@ from discord.ext import commands, tasks
 
 from vezina.layout.spec import build_spec, home_category
 from vezina.services.archive import ArchiveIt, Relocate, archive_channel, prune_archive
+from vezina.services.loops import survive
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ class Archive(commands.Cog):
         await interaction.followup.send(describe(decision, channel.name), ephemeral=True)
 
     @tasks.loop(hours=6)
+    @survive
     async def prune(self) -> None:
         for guild in self.bot.guilds:
             pruned = await prune_archive(

@@ -70,6 +70,7 @@ from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
 from vezina.services.gifs import media
+from vezina.services.loops import survive
 from vezina.services.webhooks import edit_webhook_message, send_webhook
 
 log = logging.getLogger(__name__)
@@ -145,6 +146,7 @@ class Live(commands.Cog):
         return emojis.siren(main_guild(self.bot))
 
     @tasks.loop(minutes=1)
+    @survive
     async def summary_loop(self) -> None:
         for game_id in await summary_pending(self.bot.db):
             try:
@@ -153,6 +155,7 @@ class Live(commands.Cog):
                 log.exception("post-game summary for %s failed", game_id)
 
     @tasks.loop(minutes=1)
+    @survive
     async def intermission_loop(self) -> None:
         await self.tick_intermissions()
         await self.tick_topics()

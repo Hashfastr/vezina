@@ -9,7 +9,6 @@ The decision is a pure function (`decide`); `archive_channel` applies it.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -185,7 +184,12 @@ async def prune_archive(
     for channel_id in doomed:
         channel = guild.get_channel(channel_id)
         if channel is not None and getattr(channel.category, "name", None) == names.ARCHIVE:
-            with contextlib.suppress(discord.NotFound):
+            try:
                 await channel.delete(reason="Vezina: archive retention")
+            except discord.NotFound:
+                pass
+            except discord.HTTPException:  # keep the row; retried next prune
+                log.exception("deleting archived channel %s failed", channel_id)
+                continue
         await db.execute("DELETE FROM archived_channels WHERE channel_id = ?", (channel_id,))
     return doomed

@@ -33,6 +33,7 @@ from vezina.moderation.reports import (
     set_status,
 )
 from vezina.moderation.wordlists import Wordlists
+from vezina.services.loops import survive
 
 log = logging.getLogger(__name__)
 COG_NAME = "Moderation"
@@ -255,6 +256,7 @@ class Moderation(commands.Cog, name=COG_NAME):
             log.warning("could not post report #%s: %s", report_id, exc)
 
     @tasks.loop(minutes=5)
+    @survive
     async def prune(self) -> None:
         now = discord.utils.utcnow()
         self.history.prune(now)

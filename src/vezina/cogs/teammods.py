@@ -21,6 +21,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 from vezina.roles.selector import get_user_team
+from vezina.services.loops import survive
 from vezina.teammods import store
 from vezina.teammods.voting import NO, YES, nomination_error, tally
 
@@ -285,11 +286,12 @@ class TeamMods(commands.Cog):
         await self.reply(interaction, "\n".join(lines) or "No team moderators.")
 
     @tasks.loop(minutes=5)
+    @survive
     async def close_polls(self) -> None:
         for nom in await store.due_nominations(self.bot.db):
             try:
                 await close_nomination(self.bot, nom)
-            except discord.HTTPException:
+            except Exception:
                 log.exception("closing nomination #%d failed; will retry", nom.id)
 
     @close_polls.before_loop

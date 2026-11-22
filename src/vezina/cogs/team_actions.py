@@ -21,6 +21,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.cogs.teammods import holds_team, is_server_mod, team_channels
 from vezina.nhl.teams import BY_ABBREV, Team
+from vezina.services.loops import survive
 from vezina.teammods import store
 from vezina.teammods.mutes import can_act, due_mutes, merge_overwrite, mute_flags, strip_overwrite
 
@@ -203,6 +204,7 @@ class TeamActions(commands.Cog):
         await interaction.followup.send(f"Deleted {len(deleted)} messages.", ephemeral=True)
 
     @tasks.loop(minutes=1)
+    @survive
     async def expire_mutes(self) -> None:
         guild = main_guild(self.bot)
         if guild is None:
@@ -210,7 +212,7 @@ class TeamActions(commands.Cog):
         for mute in due_mutes(await store.all_mutes(self.bot.db), datetime.now(UTC)):
             try:
                 await lift_mute(self.bot, guild, mute)
-            except discord.HTTPException:
+            except Exception:
                 log.exception("lifting team mute %s failed; will retry", mute)
 
     @expire_mutes.before_loop

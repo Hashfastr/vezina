@@ -19,6 +19,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.games.standings import render_standings
 from vezina.services.emojis import team_emoji
+from vezina.services.loops import survive
 
 log = logging.getLogger(__name__)
 KV_KEY = "standings:message"
@@ -83,12 +84,15 @@ class Standings(commands.Cog):
         self.refresh_loop.cancel()
 
     @tasks.loop(minutes=10)
+    @survive
     async def refresh_loop(self) -> None:
         for guild in self.bot.guilds:
             try:
                 await refresh_standings(self.bot, guild)
             except (httpx.HTTPError, discord.HTTPException) as exc:
                 log.warning("standings refresh failed in %s: %s", guild.name, exc)
+            except Exception:
+                log.exception("standings refresh failed in %s", guild.name)
 
     @refresh_loop.before_loop
     async def _wait_ready(self) -> None:

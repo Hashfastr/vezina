@@ -24,6 +24,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.cogs.team_actions import NO_PINGS, log_action, main_guild
 from vezina.cogs.teammods import is_server_mod
+from vezina.services.loops import survive
 from vezina.services.webhooks import DEFAULT_USERNAME, send_webhook
 from vezina.skrum import logic, store
 from vezina.teammods.mutes import merge_overwrite, mute_flags, strip_overwrite
@@ -180,6 +181,7 @@ class Skrum(commands.Cog):
             )
 
     @tasks.loop(minutes=1)
+    @survive
     async def expire_mutes(self) -> None:
         guild = main_guild(self.bot)
         if guild is None:
@@ -187,7 +189,7 @@ class Skrum(commands.Cog):
         for channel_id, user_id in logic.due(await store.all_mutes(self.bot.db), datetime.now(UTC)):
             try:
                 await lift(self.bot, guild, channel_id, user_id)
-            except discord.HTTPException:
+            except Exception:
                 log.exception("lifting skrum mute %s/%s failed; will retry", channel_id, user_id)
 
     @expire_mutes.before_loop

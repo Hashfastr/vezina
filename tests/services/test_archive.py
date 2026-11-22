@@ -211,3 +211,23 @@ async def test_prune_spares_restored_channel_and_handles_missing(db):
     await insert_row(db, 2, 30)  # channel already gone
     assert sorted(await prune_archive(guild, db, retain_days=14, now=NOW)) == [1, 2]
     assert await db.fetchall("SELECT * FROM archived_channels") == []
+
+
+async def test_prune_keeps_row_when_delete_is_forbidden(db):
+    from unittest.mock import MagicMock
+
+    import discord
+
+    archive = make_category(names.ARCHIVE)
+    stuck, other = (
+        make_channel("stuck", archive, channel_id=1),
+        make_channel("other", archive, channel_id=2),
+    )
+    stuck.delete.side_effect = discord.Forbidden(MagicMock(status=403), "no")
+    guild = make_guild(channels=[stuck, other])
+    await insert_row(db, 1, 30)
+    await insert_row(db, 2, 30)
+    await prune_archive(guild, db, retain_days=14, now=NOW)
+    other.delete.assert_awaited_once()  # the failure didn't stop the rest
+    remaining = await db.fetchall("SELECT channel_id FROM archived_channels")
+    assert [r["channel_id"] for r in remaining] == [1]
