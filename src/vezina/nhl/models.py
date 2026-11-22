@@ -1,0 +1,143 @@
+"""Typed views over NHL API JSON. Parsers only keep fields the bot uses."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+# gameState values from the API, in lifecycle order.
+PRE_GAME_STATES = frozenset({"FUT", "PRE"})
+LIVE_STATES = frozenset({"LIVE", "CRIT"})
+FINAL_STATES = frozenset({"FINAL", "OFF"})
+
+
+def _dt(s: str) -> datetime:
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+@dataclass(frozen=True)
+class ScheduledGame:
+    id: int
+    away: str
+    home: str
+    start_utc: datetime
+    state: str
+
+    @classmethod
+    def from_api(cls, g: dict[str, Any]) -> ScheduledGame:
+        return cls(
+            id=g["id"],
+            away=g["awayTeam"]["abbrev"],
+            home=g["homeTeam"]["abbrev"],
+            start_utc=_dt(g["startTimeUTC"]),
+            state=g["gameState"],
+        )
+
+
+def parse_schedule(data: dict[str, Any]) -> list[ScheduledGame]:
+    """Flatten a /schedule response into games (all days in the week)."""
+    return [ScheduledGame.from_api(g) for day in data["gameWeek"] for g in day["games"]]
+
+
+@dataclass(frozen=True)
+class StandingRow:
+    abbrev: str
+    division: str
+    conference: str
+    games_played: int
+    wins: int
+    losses: int
+    ot_losses: int
+    points: int
+    point_pct: float
+    division_rank: int
+    l10: str  # "W-L-OTL"
+    streak: str  # e.g. "W5"
+
+    @classmethod
+    def from_api(cls, s: dict[str, Any]) -> StandingRow:
+        return cls(
+            abbrev=s["teamAbbrev"]["default"],
+            division=s["divisionName"],
+            conference=s["conferenceName"],
+            games_played=s["gamesPlayed"],
+            wins=s["wins"],
+            losses=s["losses"],
+            ot_losses=s["otLosses"],
+            points=s["points"],
+            point_pct=s["pointPctg"],
+            division_rank=s["divisionSequence"],
+            l10=f"{s['l10Wins']}-{s['l10Losses']}-{s['l10OtLosses']}",
+            streak=f"{s.get('streakCode', '')}{s.get('streakCount', '')}",
+        )
+
+    @property
+    def record(self) -> str:
+        return f"{self.wins}-{self.losses}-{self.ot_losses}"
+
+
+def parse_standings(data: dict[str, Any]) -> list[StandingRow]:
+    return [StandingRow.from_api(s) for s in data["standings"]]
+
+
+@dataclass(frozen=True)
+class Play:
+    sort_order: int
+    type: str  # typeDescKey: goal, penalty, period-end, game-end, ...
+    period: int
+    time_in_period: str
+    team_id: int | None
+    details: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_api(cls, p: dict[str, Any]) -> Play:
+        details = p.get("details", {})
+        return cls(
+            sort_order=p["sortOrder"],
+            type=p["typeDescKey"],
+            period=p["periodDescriptor"]["number"],
+            time_in_period=p.get("timeInPeriod", ""),
+            team_id=details.get("eventOwnerTeamId"),
+            details=details,
+        )
+
+
+@dataclass(frozen=True)
+class GameTeam:
+    id: int
+    abbrev: str
+    score: int
+    sog: int
+
+    @classmethod
+    def from_api(cls, t: dict[str, Any]) -> GameTeam:
+        return cls(t["id"], t["abbrev"], t.get("score", 0), t.get("sog", 0))
+
+
+@dataclass(frozen=True)
+class PlayByPlay:
+    game_id: int
+    state: str
+    away: GameTeam
+    home: GameTeam
+    plays: tuple[Play, ...]
+    players: dict[int, str]  # playerId -> "First Last"
+
+    @classmethod
+    def from_api(cls, d: dict[str, Any]) -> PlayByPlay:
+        players = {
+            r["playerId"]: f"{r['firstName']['default']} {r['lastName']['default']}"
+            for r in d.get("rosterSpots", [])
+        }
+        return cls(
+            game_id=d["id"],
+            state=d["gameState"],
+            away=GameTeam.from_api(d["awayTeam"]),
+            home=GameTeam.from_api(d["homeTeam"]),
+            plays=tuple(sorted((Play.from_api(p) for p in d["plays"]), key=lambda p: p.sort_order)),
+            players=players,
+        )
+
+    def team_abbrev(self, team_id: int | None) -> str | None:
+        return {self.away.id: self.away.abbrev, self.home.id: self.home.abbrev}.get(team_id)

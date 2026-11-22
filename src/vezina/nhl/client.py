@@ -1,0 +1,68 @@
+"""Async client for the public NHL web API (https://api-web.nhle.com/v1)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import date
+from typing import Any
+
+import httpx
+
+from vezina.nhl.models import (
+    PlayByPlay,
+    ScheduledGame,
+    StandingRow,
+    parse_schedule,
+    parse_standings,
+)
+
+log = logging.getLogger(__name__)
+
+BASE_URL = "https://api-web.nhle.com/v1"
+
+
+class NHLClient:
+    def __init__(
+        self,
+        http: httpx.AsyncClient | None = None,
+        retries: int = 2,
+        backoff: float = 1.0,
+    ) -> None:
+        self.http = http or httpx.AsyncClient(
+            base_url=BASE_URL, timeout=10.0, follow_redirects=True
+        )
+        self.retries = retries
+        self.backoff = backoff
+
+    async def close(self) -> None:
+        await self.http.aclose()
+
+    async def get_json(self, path: str) -> dict[str, Any]:
+        """GET a path, retrying transport errors and 5xx with linear backoff."""
+        for attempt in range(self.retries + 1):
+            try:
+                resp = await self.http.get(path)
+                if resp.status_code < 500:
+                    resp.raise_for_status()
+                    return resp.json()
+                log.warning("NHL API %s -> %s", path, resp.status_code)
+            except httpx.TransportError as exc:
+                log.warning("NHL API %s failed: %s", path, exc)
+            if attempt < self.retries:
+                await asyncio.sleep(self.backoff * (attempt + 1))
+        raise httpx.HTTPError(f"NHL API {path} failed after {self.retries + 1} attempts")
+
+    async def schedule(self, day: date | None = None) -> list[ScheduledGame]:
+        path = f"/schedule/{day.isoformat()}" if day else "/schedule/now"
+        return parse_schedule(await self.get_json(path))
+
+    async def standings(self) -> list[StandingRow]:
+        return parse_standings(await self.get_json("/standings/now"))
+
+    async def landing(self, game_id: int) -> dict[str, Any]:
+        """Raw gamecenter landing (pre-game matchup, leaders, goalie comparison)."""
+        return await self.get_json(f"/gamecenter/{game_id}/landing")
+
+    async def play_by_play(self, game_id: int) -> PlayByPlay:
+        return PlayByPlay.from_api(await self.get_json(f"/gamecenter/{game_id}/play-by-play"))
