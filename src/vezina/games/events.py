@@ -11,6 +11,8 @@ Rules (kept deliberately simple):
   only the first penalty of the team with more minutes is reported. This only
   sees penalties already in the feed, so a coincidental partner published on a
   later poll can still let one power play through.
+- Goals are often published before their assists. A posted goal is tracked
+  by eventId; when its `signature` changes, the existing message is edited.
 - Catch-up: when more than `MAX_EVENTS_PER_TICK` events are pending at once
   (bot restarted mid-game, or first poll of a finished game), `plan` keeps only
   goals and the game end and adds one `CatchingUp` summary in front.
@@ -65,7 +67,13 @@ class Goal:
     period_type: str
     time: str
     strength: str  # PP, SH or EV
+    event_id: int | None = None
     key = GOAL
+
+    @property
+    def signature(self) -> str:
+        """The parts the NHL fills in or corrects after first publishing a goal."""
+        return "|".join([self.scorer, str(self.scorer_total or ""), self.strength, *self.assists])
 
 
 @dataclass(frozen=True)
@@ -179,6 +187,7 @@ def _goal(play: Play, pbp: PlayByPlay) -> Goal | None:
         period_type=play.period_type,
         time=play.time_in_period,
         strength=strength(play, pbp),
+        event_id=play.event_id,
     )
 
 
@@ -243,6 +252,15 @@ def classify(play: Play, pbp: PlayByPlay) -> GameEvent | None:
         case "game-end":
             return _game_end(play, pbp)
     return None
+
+
+def goals(pbp: PlayByPlay, through: int) -> list[Goal]:
+    """Goals at or before sort order `through`, i.e. the ones already handled."""
+    return [
+        g
+        for p in pbp.plays
+        if p.type == "goal" and p.sort_order <= through and (g := _goal(p, pbp)) is not None
+    ]
 
 
 def plan(pbp: PlayByPlay, last_sort_order: int) -> Plan:

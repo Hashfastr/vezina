@@ -6,6 +6,10 @@ posts the events since `games.last_sort_order` through the game's webhook, with
 the team's approved GIF (team_gifs) or the configured placeholder; period-end
 posts carry no GIF (see events.GIF_EVENT_KEYS).
 
+Goal messages are remembered by eventId (games.goal_posts). When the NHL later
+adds assists or corrects the scorer, the existing message is edited, never
+reposted, including when the updated play comes back under a new sortOrder.
+
 `last_sort_order` is saved after every successful post, so a crash or failed
 post re-posts at most one event and never skips one. Runs under the Games lock:
 never call back into the Games cog from here.
@@ -25,14 +29,15 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina.db import Database
-from vezina.games import store
-from vezina.games.events import GIF_EVENT_KEYS, Plan, latest_gif, plan
+from vezina.games import goal_posts, store
+from vezina.games.events import GIF_EVENT_KEYS, Goal, Plan, goals, latest_gif, plan
+from vezina.games.goal_posts import GoalPost
 from vezina.games.lifecycle import State
 from vezina.games.live_render import catch_up_embed, event_embed, status_embed
 from vezina.games.postgame import postgame_embed, should_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
-from vezina.services.webhooks import send_webhook
+from vezina.services.webhooks import edit_webhook_message, send_webhook
 
 log = logging.getLogger(__name__)
 
@@ -153,24 +158,61 @@ class Live(commands.Cog):
         todo = plan(pbp, row.last_sort_order)
         if todo.through > row.last_sort_order:
             await self.post(row, todo)
+        await self.refresh_goals(row, pbp)
 
     async def post(self, row: GameRow, todo: Plan) -> None:
         """Post the plan in order; stop (without advancing) at the first failure."""
         db, url = self.bot.db, row.webhook_url
         placeholder = self.bot.config.games.placeholder_gif
+        posted = await goal_posts.load(db, row.game_id)
         try:
             if todo.catch_up is not None:
                 await send_webhook(self.bot, url, embed=catch_up_embed(todo.catch_up))
             for event in todo.events:
-                gif = None
-                if event.key in GIF_EVENT_KEYS:
-                    gif = await latest_gif(db, event.team, event.key, placeholder)
-                await send_webhook(self.bot, url, embed=event_embed(event, gif))
+                if isinstance(event, Goal) and event.event_id in posted:
+                    await self.edit_goal(row, event, posted[event.event_id])
+                else:
+                    gif = None
+                    if event.key in GIF_EVENT_KEYS:
+                        gif = await latest_gif(db, event.team, event.key, placeholder)
+                    track = isinstance(event, Goal) and event.event_id is not None
+                    msg = await send_webhook(
+                        self.bot, url, embed=event_embed(event, gif), wait=track
+                    )
+                    if track and msg is not None:
+                        post = GoalPost(msg.id, event.signature, gif)
+                        await goal_posts.save(db, row.game_id, event.event_id, post)
                 await save_sort_order(db, row.game_id, event.sort_order)
         except Exception:
             log.exception("posting live events for game %s failed", row.game_id)
             return
         await save_sort_order(db, row.game_id, todo.through)
+
+    async def refresh_goals(self, row: GameRow, pbp: PlayByPlay) -> None:
+        """Edit posted goal messages whose details changed in the feed."""
+        current = await store.get(self.bot.db, row.game_id)
+        through = current.last_sort_order if current else row.last_sort_order
+        posted = await goal_posts.load(self.bot.db, row.game_id)
+        for goal in goals(pbp, through):
+            post = posted.get(goal.event_id)
+            if post is None or post.signature == goal.signature:
+                continue
+            try:
+                await self.edit_goal(row, goal, post)
+            except Exception:
+                log.exception("editing goal %s of game %s failed", goal.event_id, row.game_id)
+
+    async def edit_goal(self, row: GameRow, goal: Goal, post: GoalPost) -> None:
+        """Edit the goal's message if it changed. A deleted message is forgotten."""
+        if post.signature == goal.signature:
+            return
+        try:
+            embed = event_embed(goal, post.gif_url)
+            await edit_webhook_message(self.bot, row.webhook_url, post.message_id, embed=embed)
+        except discord.NotFound:
+            log.warning("goal message %s of game %s is gone", post.message_id, row.game_id)
+        updated = GoalPost(post.message_id, goal.signature, post.gif_url)
+        await goal_posts.save(self.bot.db, row.game_id, goal.event_id, updated)
 
 
 async def setup(bot: commands.Bot) -> None:

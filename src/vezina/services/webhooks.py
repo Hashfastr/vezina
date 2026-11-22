@@ -28,8 +28,9 @@ async def send_webhook(
     content: str | None = None,
     username: str = DEFAULT_USERNAME,
     avatar_url: str | None = None,
-) -> None:
-    """Post a message through the webhook at `url`."""
+    wait: bool = False,
+) -> discord.WebhookMessage | None:
+    """Post a message through the webhook at `url`; with `wait`, return the message."""
     kwargs: dict[str, Any] = {"username": username}
     if embed is not None:
         kwargs["embed"] = embed
@@ -37,7 +38,16 @@ async def send_webhook(
         kwargs["content"] = content
     if avatar_url is not None:
         kwargs["avatar_url"] = avatar_url
-    await _webhook(session_or_client, url).send(**kwargs)
+    if wait:
+        kwargs["wait"] = True
+    return await _webhook(session_or_client, url).send(**kwargs)
+
+
+async def edit_webhook_message(
+    session_or_client: Any, url: str, message_id: int, *, embed: discord.Embed
+) -> None:
+    """Replace the embed of a message the webhook at `url` posted."""
+    await _webhook(session_or_client, url).edit_message(message_id, embed=embed)
 
 
 async def delete_webhook(session_or_client: Any, url: str, *, reason: str) -> None:

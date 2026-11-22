@@ -97,6 +97,7 @@ class Play:
     details: dict[str, Any] = field(default_factory=dict)
     period_type: str = "REG"  # REG, OT or SO
     situation_code: str = ""  # away goalie, away skaters, home skaters, home goalie
+    event_id: int | None = None  # stable across feed updates (sortOrder may not be)
 
     @classmethod
     def from_api(cls, p: dict[str, Any]) -> Play:
@@ -110,6 +111,7 @@ class Play:
             details=details,
             period_type=p["periodDescriptor"].get("periodType", "REG"),
             situation_code=p.get("situationCode", ""),
+            event_id=p.get("eventId"),
         )
 
 

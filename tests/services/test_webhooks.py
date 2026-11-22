@@ -32,3 +32,19 @@ async def test_delete_webhook_ignores_not_found():
     with patch.object(discord.Webhook, "from_url", return_value=hook):
         await webhooks.delete_webhook(object(), URL, reason="r")
     hook.delete.assert_awaited_once_with(reason="r")
+
+
+async def test_send_webhook_wait_returns_message():
+    msg = MagicMock(id=7)
+    hook = MagicMock(send=AsyncMock(return_value=msg))
+    with patch.object(discord.Webhook, "from_url", return_value=hook):
+        assert await webhooks.send_webhook(object(), URL, content="x", wait=True) is msg
+    hook.send.assert_awaited_once_with(username="Vezina", content="x", wait=True)
+
+
+async def test_edit_webhook_message():
+    hook = MagicMock(edit_message=AsyncMock())
+    embed = discord.Embed(title="t")
+    with patch.object(discord.Webhook, "from_url", return_value=hook):
+        await webhooks.edit_webhook_message(object(), URL, 7, embed=embed)
+    hook.edit_message.assert_awaited_once_with(7, embed=embed)

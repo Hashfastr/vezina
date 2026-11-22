@@ -146,3 +146,15 @@ async def test_latest_gif(db):
     await db.execute("INSERT INTO team_gifs VALUES ('CAR', 'goal', 'https://gif/car')")
     assert await latest_gif(db, "CAR", "goal", "ph") == "https://gif/car"
     assert await latest_gif(db, "CAR", "win", "ph") == "ph"
+
+
+def test_goals_and_signature(pbp):
+    from vezina.games.events import goals
+
+    all_goals = goals(pbp, pbp.plays[-1].sort_order)
+    assert len(all_goals) == 11
+    assert all(g.event_id is not None for g in all_goals)
+    assert goals(pbp, all_goals[0].sort_order) == all_goals[:1]
+    g = all_goals[0]
+    assert g.signature == "|".join([g.scorer, str(g.scorer_total or ""), g.strength, *g.assists])
+    assert g.signature != replace(g, assists=()).signature

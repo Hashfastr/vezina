@@ -22,11 +22,15 @@ async def env(db, monkeypatch):
     games = SimpleNamespace(live_handlers=[])
     cogs = {"Games": games}
     bot = SimpleNamespace(config=Config(), db=db, get_cog=cogs.get)
-    send = AsyncMock()
+    send = AsyncMock(return_value=SimpleNamespace(id=5000))
+    edit = AsyncMock()
     monkeypatch.setattr(live_mod, "send_webhook", send)
+    monkeypatch.setattr(live_mod, "edit_webhook_message", edit)
     await store.upsert(db, ScheduledGame(1, "EDM", "CAR", START, "LIVE"))
     await store.update(db, 1, webhook_url="https://hook/1")
-    return SimpleNamespace(cog=live_mod.Live(bot), games=games, cogs=cogs, send=send, db=db)
+    return SimpleNamespace(
+        cog=live_mod.Live(bot), games=games, cogs=cogs, send=send, edit=edit, db=db
+    )
 
 
 async def last(db):
@@ -92,6 +96,68 @@ async def test_catch_up_posts_summary_and_goals(env, pbp):
     assert len(titles) == 1 + 11 + 1
     assert titles[-1] == "🏆 CAR WIN!"
     assert await last(env.db) == pbp.plays[-1].sort_order
+
+
+def _with_goal(pbp, sort_order, **details):
+    """pbp where the goal at `sort_order` has extra/changed details (and maybe a new order)."""
+    import dataclasses
+
+    new_order = details.pop("new_sort_order", sort_order)
+    plays = []
+    for p in pbp.plays:
+        if p.sort_order == sort_order:
+            p = dataclasses.replace(p, sort_order=new_order, details={**p.details, **details})
+        plays.append(p)
+    plays.sort(key=lambda p: p.sort_order)
+    return dataclasses.replace(pbp, plays=tuple(plays))
+
+
+def _unassisted(pbp, sort_order):
+    return _with_goal(pbp, sort_order, assist1PlayerId=None, assist2PlayerId=None)
+
+
+async def test_goal_tracked_and_edited_when_assists_arrive(env, pbp):
+    early = _unassisted(pbp, 804)
+    await env.cog.handle(await resume_from(env.db, 800), early)
+    (goal_call,) = [c for c in env.send.await_args_list if "GOAL" in c.kwargs["embed"].title]
+    assert goal_call.kwargs["wait"] is True
+    assert goal_call.kwargs["embed"].fields[0].value == "Unassisted"
+
+    env.send.reset_mock()
+    await env.cog.handle(await store.get(env.db, 1), pbp)
+    env.send.assert_not_awaited()  # never reposted
+    env.edit.assert_awaited_once()
+    args, kwargs = env.edit.await_args
+    assert args[1:] == ("https://hook/1", 5000)
+    assert kwargs["embed"].fields[0].value != "Unassisted"
+    assert kwargs["embed"].image.url == Config().games.placeholder_gif  # keeps its GIF
+
+    env.edit.reset_mock()
+    await env.cog.handle(await store.get(env.db, 1), pbp)
+    env.edit.assert_not_awaited()  # unchanged: no further edits
+
+
+async def test_republished_goal_with_new_sort_order_is_edited_not_reposted(env, pbp):
+    await env.cog.handle(await resume_from(env.db, 800), _unassisted(pbp, 804))
+    env.send.reset_mock()
+    moved = _with_goal(pbp, 804, new_sort_order=838)
+    await live_mod.save_sort_order(env.db, 1, 836)
+    await env.cog.handle(await store.get(env.db, 1), moved)
+    titles = [c.kwargs["embed"].title for c in env.send.await_args_list]
+    assert not any("GOAL" in t for t in titles)
+    env.edit.assert_awaited_once()
+
+
+async def test_deleted_goal_message_is_forgotten(env, pbp):
+    import discord
+
+    await env.cog.handle(await resume_from(env.db, 800), _unassisted(pbp, 804))
+    gone = discord.NotFound(SimpleNamespace(status=404, reason="x"), "gone")
+    env.edit.side_effect = gone
+    await env.cog.handle(await store.get(env.db, 1), pbp)
+    env.edit.reset_mock()
+    await env.cog.handle(await store.get(env.db, 1), pbp)
+    env.edit.assert_not_awaited()
 
 
 async def test_no_webhook_does_nothing(env, pbp):
