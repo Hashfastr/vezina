@@ -1,10 +1,10 @@
 from datetime import datetime
 
-from vezina.db import Database, utcnow
+from vezina.db import Database, _migrations, utcnow
 
 
 async def test_migrate_is_idempotent(db):
-    assert await db.migrate() == 1
+    assert await db.migrate() == _migrations()[-1][0]
     tables = {r["name"] for r in await db.fetchall("SELECT name FROM sqlite_master")}
     assert {"games", "user_profile", "feeds", "team_gifs", "kv"} <= tables
 
