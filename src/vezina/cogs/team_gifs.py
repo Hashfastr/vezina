@@ -98,7 +98,34 @@ async def notify_team(guild: Any, team: Team, text: str) -> None:
         log.info("could not notify %s about a GIF decision", team.abbrev)
 
 
+async def rehost_step(bot: Any, guild: Any) -> str | None:
+    """/setup step: store local copies of GIFs approved while links were kept
+    as-is (before copies were made on approval). A link that can't be fetched
+    stays a link and is retried on the next /setup."""
+    cog = bot.get_cog("TeamGifs")
+    if cog is None or cog.http is None:
+        return None
+    rows = await bot.db.fetchall("SELECT team, event, url FROM team_gifs")
+    copied = failed = 0
+    for row in rows:
+        if not gifs.is_url(row["url"]):
+            continue
+        try:
+            path = await rehost.download(cog.http, row["url"], f"{row['team']}-{row['event']}")
+        except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
+            log.warning("team GIF %s/%s not copied: %s", row["team"], row["event"], exc)
+            failed += 1
+            continue
+        await store.set_team_gif(bot.db, row["team"], row["event"], str(path))
+        copied += 1
+    if not (copied or failed):
+        return None
+    return f"Team GIFs copied locally: {copied}" + (f" ({failed} failed)" if failed else "")
+
+
 class TeamGifs(commands.Cog):
+    setup_steps = ((60, rehost_step),)  # run by /setup, see cogs.setup.collect_steps
+
     group = app_commands.Group(
         name="teamgif", description="Team GIFs for live game posts", guild_only=True
     )

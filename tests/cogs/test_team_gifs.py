@@ -361,3 +361,14 @@ async def test_approval_needs_a_downloadable_media_file(env, team_mod, monkeypat
     assert (await store.get_proposal(env.db, 1)).status == rules.PENDING  # still decidable
     assert await store.team_gifs(env.db, "TOR") == {}
     assert "can't be approved" in env.approvals.sent[-1]
+
+
+async def test_setup_copies_previously_approved_links(env, fake_download):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    await store.set_team_gif(env.db, "EDM", "win", str(fake_download.dir / "already.gif"))
+    env.cog.http = object()
+    env.bot.get_cog = lambda name: env.cog
+    assert await cog_mod.rehost_step(env.bot, None) == "Team GIFs copied locally: 1"
+    assert fake_download.calls == [URL]  # local files left alone
+    assert (await store.team_gifs(env.db, "TOR"))["goal"].endswith("TOR-goal.gif")
+    assert await cog_mod.rehost_step(env.bot, None) is None  # nothing left to copy
