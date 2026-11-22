@@ -1,0 +1,267 @@
+"""Live game events: turn NHL play-by-play into the few plays worth posting.
+
+Everything here is pure except `latest_gif`, which reads the `team_gifs` table.
+
+Rules (kept deliberately simple):
+- Only goals, power-play-producing penalties, period ends and the game end are
+  events; every other play type is ignored. Shootout attempts are ignored.
+- A penalty produces a power play when its typeCode is in `POWERPLAY_TYPES`
+  and its duration is > 0. Penalties called at the same period/time are
+  summed per team: equal minutes are coincidental (no power play); otherwise
+  only the first penalty of the team with more minutes is reported. This only
+  sees penalties already in the feed, so a coincidental partner published on a
+  later poll can still let one power play through.
+- Catch-up: when more than `MAX_EVENTS_PER_TICK` events are pending at once
+  (bot restarted mid-game, or first poll of a finished game), `plan` keeps only
+  goals and the game end and adds one `CatchingUp` summary in front.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from vezina.db import Database
+from vezina.nhl.models import Play, PlayByPlay
+
+# Canonical event keys, shared with team_gifs.event (the GIF bead validates against EVENT_KEYS).
+GOAL = "goal"
+POWERPLAY = "powerplay"
+PERIOD_END = "period_end"
+WIN = "win"
+EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, PERIOD_END, WIN)
+
+POWERPLAY_TYPES = frozenset({"MIN", "BEN", "MAJ", "MAT"})  # minor, bench minor, major, match
+MAX_EVENTS_PER_TICK = 6
+
+
+@dataclass(frozen=True)
+class Score:
+    away: str
+    home: str
+    away_goals: int
+    home_goals: int
+
+    def __str__(self) -> str:
+        return f"{self.away} {self.away_goals} - {self.home_goals} {self.home}"
+
+    @property
+    def leader(self) -> str | None:
+        if self.away_goals == self.home_goals:
+            return None
+        return self.away if self.away_goals > self.home_goals else self.home
+
+
+@dataclass(frozen=True)
+class Goal:
+    sort_order: int
+    team: str
+    scorer: str
+    scorer_total: int | None  # season goal count including this one
+    assists: tuple[str, ...]
+    score: Score
+    period: int
+    period_type: str
+    time: str
+    strength: str  # PP, SH or EV
+    key = GOAL
+
+
+@dataclass(frozen=True)
+class PowerPlay:
+    sort_order: int
+    team: str  # team gaining the power play
+    penalized_team: str
+    penalty: str  # e.g. "Hooking"
+    minutes: int
+    player: str | None
+    period: int
+    period_type: str
+    time: str
+    key = POWERPLAY
+
+
+@dataclass(frozen=True)
+class PeriodEnd:
+    sort_order: int
+    period: int
+    period_type: str
+    score: Score
+    key = PERIOD_END
+
+    @property
+    def team(self) -> str | None:
+        return self.score.leader
+
+
+@dataclass(frozen=True)
+class GameEnd:
+    sort_order: int
+    winner: str | None
+    score: Score
+    decided_in: str  # REG, OT or SO
+    key = WIN
+
+    @property
+    def team(self) -> str | None:
+        return self.winner
+
+
+@dataclass(frozen=True)
+class CatchingUp:
+    """Summary posted instead of a flood of old events."""
+
+    skipped: int
+    score: Score
+
+
+GameEvent = Goal | PowerPlay | PeriodEnd | GameEnd
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What the live handler should post this tick."""
+
+    catch_up: CatchingUp | None
+    events: tuple[GameEvent, ...]
+    through: int  # last_sort_order to persist once everything is posted
+
+
+def new_plays(pbp: PlayByPlay, last_sort_order: int) -> list[Play]:
+    """Plays after `last_sort_order`, in sort order."""
+    return [p for p in pbp.plays if p.sort_order > last_sort_order]
+
+
+def score_at(pbp: PlayByPlay, sort_order: int) -> Score:
+    """Score after the last non-shootout goal at or before `sort_order`."""
+    away = home = 0
+    for p in pbp.plays:
+        if p.sort_order > sort_order:
+            break
+        if p.type == "goal" and p.period_type != "SO":
+            away, home = p.details.get("awayScore", away), p.details.get("homeScore", home)
+    return Score(pbp.away.abbrev, pbp.home.abbrev, away, home)
+
+
+def strength(play: Play, pbp: PlayByPlay) -> str:
+    """PP/SH/EV for the play's team from situationCode (skaters are digits 2 and 3)."""
+    code = play.situation_code
+    if len(code) != 4 or not code.isdigit():
+        return "EV"
+    away, home = int(code[1]), int(code[2])
+    ours, theirs = (away, home) if play.team_id == pbp.away.id else (home, away)
+    if ours > theirs:
+        return "PP"
+    return "SH" if ours < theirs else "EV"
+
+
+def _name(pbp: PlayByPlay, player_id: int | None) -> str | None:
+    return pbp.players.get(player_id) if player_id else None
+
+
+def _goal(play: Play, pbp: PlayByPlay) -> Goal | None:
+    team = pbp.team_abbrev(play.team_id)
+    if team is None or play.period_type == "SO":
+        return None
+    d = play.details
+    assists = tuple(
+        n for n in (_name(pbp, d.get("assist1PlayerId")), _name(pbp, d.get("assist2PlayerId"))) if n
+    )
+    return Goal(
+        sort_order=play.sort_order,
+        team=team,
+        scorer=_name(pbp, d.get("scoringPlayerId")) or "Unknown",
+        scorer_total=d.get("scoringPlayerTotal"),
+        assists=assists,
+        score=Score(pbp.away.abbrev, pbp.home.abbrev, d.get("awayScore", 0), d.get("homeScore", 0)),
+        period=play.period,
+        period_type=play.period_type,
+        time=play.time_in_period,
+        strength=strength(play, pbp),
+    )
+
+
+def _gives_powerplay(play: Play) -> bool:
+    return (
+        play.type == "penalty"
+        and play.details.get("typeCode") in POWERPLAY_TYPES
+        and (play.details.get("duration") or 0) > 0
+    )
+
+
+def _powerplay(play: Play, pbp: PlayByPlay) -> PowerPlay | None:
+    if not _gives_powerplay(play):
+        return None
+    penalized = pbp.team_abbrev(play.team_id)
+    if penalized is None:
+        return None
+    same_time = [
+        p
+        for p in pbp.plays
+        if _gives_powerplay(p)
+        and p.period == play.period
+        and p.time_in_period == play.time_in_period
+    ]
+    minutes: dict[int | None, int] = {}
+    for p in same_time:
+        minutes[p.team_id] = minutes.get(p.team_id, 0) + p.details["duration"]
+    other = pbp.away.id if play.team_id == pbp.home.id else pbp.home.id
+    first_of_team = next(p for p in same_time if p.team_id == play.team_id)
+    if minutes[play.team_id] <= minutes.get(other, 0) or first_of_team != play:
+        return None
+    d = play.details
+    return PowerPlay(
+        sort_order=play.sort_order,
+        team=pbp.team_abbrev(other) or "?",
+        penalized_team=penalized,
+        penalty=str(d.get("descKey", "penalty")).replace("-", " ").capitalize(),
+        minutes=d["duration"],
+        player=_name(pbp, d.get("committedByPlayerId") or d.get("servedByPlayerId")),
+        period=play.period,
+        period_type=play.period_type,
+        time=play.time_in_period,
+    )
+
+
+def _game_end(play: Play, pbp: PlayByPlay) -> GameEnd:
+    score = Score(pbp.away.abbrev, pbp.home.abbrev, pbp.away.score, pbp.home.score)
+    return GameEnd(play.sort_order, score.leader, score, play.period_type)
+
+
+def classify(play: Play, pbp: PlayByPlay) -> GameEvent | None:
+    """The event a play represents, or None for plays that are not posted."""
+    match play.type:
+        case "goal":
+            return _goal(play, pbp)
+        case "penalty":
+            return _powerplay(play, pbp)
+        case "period-end" if play.period_type != "SO":
+            return PeriodEnd(
+                play.sort_order, play.period, play.period_type, score_at(pbp, play.sort_order)
+            )
+        case "game-end":
+            return _game_end(play, pbp)
+    return None
+
+
+def plan(pbp: PlayByPlay, last_sort_order: int) -> Plan:
+    """Events to post since `last_sort_order`, applying the catch-up rule."""
+    plays = new_plays(pbp, last_sort_order)
+    if not plays:
+        return Plan(None, (), last_sort_order)
+    events = [e for p in plays if (e := classify(p, pbp)) is not None]
+    through = plays[-1].sort_order
+    if len(events) <= MAX_EVENTS_PER_TICK:
+        return Plan(None, tuple(events), through)
+    kept = tuple(e for e in events if isinstance(e, Goal | GameEnd))
+    summary = CatchingUp(len(events) - len(kept), score_at(pbp, through))
+    return Plan(summary, kept, through)
+
+
+async def latest_gif(db: Database, team: str | None, event_key: str, placeholder: str) -> str:
+    """The team's approved GIF for `event_key`, else `placeholder`."""
+    if team is None:
+        return placeholder
+    row = await db.fetchone(
+        "SELECT url FROM team_gifs WHERE team = ? AND event = ?", (team, event_key)
+    )
+    return row["url"] if row else placeholder
