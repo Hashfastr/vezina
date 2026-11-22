@@ -285,7 +285,8 @@ class Live(commands.Cog):
     async def handle(self, row: GameRow, pbp: PlayByPlay) -> None:
         if not row.webhook_url:
             return
-        todo = plan(pbp, row.last_sort_order)
+        posted = await live_posts.load(self.bot.db, row.game_id)
+        todo = plan(pbp, row.last_sort_order, posted.keys())
         if todo.through > row.last_sort_order:
             await self.post(row, todo)
         await self.refresh_posts(row, pbp)

@@ -184,3 +184,15 @@ def test_generic_penalty_is_not_detailed(pbp):
     assert pp.detailed
     assert not replace(pp, penalty="Minor").detailed
     assert not replace(pp, penalty="Bench minor").detailed
+
+
+def test_plan_ignores_republished_plays_for_catch_up(pbp):
+    """A bulk republish mid-game: everything already posted comes back with new
+    sort orders. Only genuinely new events count towards the catch-up limit."""
+    from vezina.games.events import classify
+
+    events = [e for p in pbp.plays if (e := classify(p, pbp)) is not None]
+    posted = {e.fingerprint for e in events if hasattr(e, "fingerprint")}
+    p = plan(pbp, -1, posted)
+    assert p.catch_up is None
+    assert len(p.events) == len(events)  # all kept, so the poster can edit/skip them

@@ -27,6 +27,7 @@ Rules (kept deliberately simple):
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -350,17 +351,29 @@ def offsetting(pbp: PlayByPlay, fingerprint: str) -> bool:
     )
 
 
-def plan(pbp: PlayByPlay, last_sort_order: int) -> Plan:
-    """Events to post since `last_sort_order`, applying the catch-up rule."""
+def plan(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str] = ()) -> Plan:
+    """Events to post since `last_sort_order`, applying the catch-up rule.
+
+    `posted` holds fingerprints already announced: republished plays come back
+    with new sort orders, but they aren't new, so they don't count towards the
+    catch-up limit (a bulk republish mid-game must not trigger "Catching up").
+    They stay in the plan so the poster can edit or skip them.
+    """
     plays = new_plays(pbp, last_sort_order)
     if not plays:
         return Plan(None, (), last_sort_order)
     events = [e for p in plays if (e := classify(p, pbp)) is not None]
     through = plays[-1].sort_order
-    if len(events) <= MAX_EVENTS_PER_TICK:
+
+    def repeat(e: GameEvent) -> bool:
+        return getattr(e, "fingerprint", None) in posted
+
+    fresh = [e for e in events if not repeat(e)]
+    if len(fresh) <= MAX_EVENTS_PER_TICK:
         return Plan(None, tuple(events), through)
-    kept = tuple(e for e in events if isinstance(e, Goal | GameEnd))
-    summary = CatchingUp(len(events) - len(kept), score_at(pbp, through))
+    kept = tuple(e for e in events if isinstance(e, Goal | GameEnd) or repeat(e))
+    skipped = sum(1 for e in fresh if not isinstance(e, Goal | GameEnd))
+    summary = CatchingUp(skipped, score_at(pbp, through))
     return Plan(summary, kept, through)
 
 
