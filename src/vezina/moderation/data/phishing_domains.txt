@@ -1,0 +1,45 @@
+# Phishing domains: a link to any of these (or any subdomain of them) is HIGH
+# severity, since it usually means the posting account is compromised.
+#
+# Starter list of well-known Discord / Steam lookalike and "free Nitro" domains.
+# Moderators: extend this file as new domains show up. One domain per line,
+# without scheme or path. Lines starting with # are comments.
+
+# Discord / Nitro lookalikes
+discord-nitro.com
+discord-nitro.gift
+discord-nitro.ru
+discordnitro.gift
+discord-gift.com
+discord-gifts.com
+discordgift.site
+discord-give.com
+discord-app.net
+discordapp.gift
+discord-airdrop.com
+discord-promo.com
+dlscord.com
+dlscord.gift
+discorcl.com
+disocrd.com
+discordd.gift
+dicsord.com
+discrod.com
+dliscord.com
+discord.giift
+nitro-discord.com
+free-nitro.ru
+
+# Steam lookalikes
+steamcommunlty.com
+steamcommunitty.com
+steamcommuntiy.com
+stearncommunity.com
+steamcomminuty.com
+steamcommunity.ru
+steancommunity.com
+steamcommunity-trade.com
+steamcornmunity.com
+steampowered.ru
+store-steampowered.com
+steam-gift.ru

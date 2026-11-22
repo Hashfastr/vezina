@@ -1,0 +1,56 @@
+# Report word list: any match is LOW severity (quiet report in mod-reports, no ping).
+#
+# Starter list of slurs, insults, threat phrases and fighting language.
+# Moderators: extend this file freely; changes apply when the bot restarts.
+#
+# One term per line. Lines starting with # are comments; blank lines are ignored.
+# Plain terms are normalized (leetspeak, accents, spacing, repeated letters) and
+# matched on word boundaries with an optional plural suffix. A single letter in a
+# term matches any repetition; a doubled letter requires at least two.
+# Lines starting with "re:" are Python regexes applied to the normalized text.
+
+# soft variants of the n-word (the hard-R is in the severe list)
+nigga
+niggah
+nigguh
+nignog
+
+# other slurs
+retard
+retarded
+tranny
+dyke
+chink
+gook
+spic
+kike
+wetback
+beaner
+towelhead
+raghead
+paki
+
+# insults
+cunt
+whore
+slut
+motherfucker
+
+# self-harm and threat phrases
+kys
+kill yourself
+kill urself
+kill ur self
+kill your self
+neck yourself
+hope you die
+i will kill you
+im going to kill you
+i know where you live
+
+# fighting language
+fight me
+square up
+catch these hands
+beat your ass
+meet me outside
