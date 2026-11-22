@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <title>Hockey News</title>
+    <link>https://example.com/</link>
+    <item>
+      <title>Older story</title>
+      <link>https://example.com/older</link>
+      <guid>guid-older</guid>
+      <pubDate>Mon, 02 Nov 2026 12:00:00 GMT</pubDate>
+      <description>&lt;p&gt;Plain &lt;b&gt;bold&lt;/b&gt;
+        text &amp;amp; more&lt;/p&gt;</description>
+      <enclosure url="https://example.com/older.jpg" type="image/jpeg" length="1000"/>
+    </item>
+    <item>
+      <title>Newest story</title>
+      <link>https://example.com/newest</link>
+      <guid>guid-newest</guid>
+      <pubDate>Wed, 04 Nov 2026 12:00:00 GMT</pubDate>
+      <description>Short summary</description>
+      <media:content url="https://example.com/newest.jpg" medium="image"/>
+    </item>
+    <item>
+      <title>No guid story</title>
+      <link>https://example.com/no-guid</link>
+      <pubDate>Tue, 03 Nov 2026 12:00:00 GMT</pubDate>
+      <description>Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident sunt in culpa qui officia deserunt mollit anim id est laborum.</description>
+      <media:thumbnail url="https://example.com/thumb.jpg"/>
+    </item>
+    <item>
+      <title>Only a title</title>
+    </item>
+  </channel>
+</rss>
