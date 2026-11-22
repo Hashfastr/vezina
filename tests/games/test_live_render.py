@@ -1,0 +1,58 @@
+import discord
+
+from vezina.games.events import CatchingUp, GameEnd, Goal, PeriodEnd, PowerPlay, Score
+from vezina.games.live_render import catch_up_embed, event_embed, period_label
+from vezina.nhl.teams import BY_ABBREV
+
+SCORE = Score("EDM", "CAR", 1, 2)
+
+
+def test_period_label():
+    assert [period_label(p, "REG") for p in (1, 2, 3)] == ["1st", "2nd", "3rd"]
+    assert period_label(4, "OT") == "OT"
+    assert period_label(6, "OT") == "3OT"
+    assert period_label(5, "SO") == "SO"
+
+
+def test_goal_embed():
+    goal = Goal(1, "CAR", "Sebastian Aho", 13, ("A", "B"), SCORE, 2, "REG", "19:34", "PP")
+    e = event_embed(goal, "https://gif")
+    assert e.title == "🚨 CAR PP GOAL!"
+    assert "Sebastian Aho" in e.description
+    assert "(13)" in e.description
+    assert e.colour == discord.Colour(BY_ABBREV["CAR"].color)
+    assert e.image.url == "https://gif"
+    assert {f.name: f.value for f in e.fields} == {"Assists": "A, B", "Score": "EDM 1 - 2 CAR"}
+    assert "19:34 2nd" in e.footer.text
+
+
+def test_unassisted_even_goal():
+    goal = Goal(1, "EDM", "X", None, (), SCORE, 1, "REG", "01:00", "EV")
+    e = event_embed(goal)
+    assert e.title == "🚨 EDM GOAL!"
+    assert e.fields[0].value == "Unassisted"
+    assert e.image.url is None
+
+
+def test_powerplay_embed():
+    pp = PowerPlay(1, "EDM", "CAR", "Hooking", 2, "Andrei Svechnikov", 1, "REG", "06:04")
+    e = event_embed(pp, "g")
+    assert e.title == "⚡ EDM POWER PLAY"
+    assert "Andrei Svechnikov (CAR)" in e.description
+    assert "hooking" in e.description
+    assert e.colour == discord.Colour(BY_ABBREV["EDM"].color)
+
+
+def test_period_and_game_end_embeds():
+    assert event_embed(PeriodEnd(1, 4, "OT", SCORE)).title == "⏱️ End of OT"
+    tied = event_embed(PeriodEnd(1, 1, "REG", Score("EDM", "CAR", 0, 0)))
+    assert tied.colour == discord.Colour.default()
+    win = event_embed(GameEnd(1, "CAR", SCORE, "SO"), "g")
+    assert win.title == "🏆 CAR WIN!"
+    assert win.description == "Final (SO): EDM 1 - 2 CAR"
+
+
+def test_catch_up_embed():
+    e = catch_up_embed(CatchingUp(5, SCORE))
+    assert "Skipped 5" in e.description
+    assert "EDM 1 - 2 CAR" in e.description

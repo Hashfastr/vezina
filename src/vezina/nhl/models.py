@@ -95,6 +95,8 @@ class Play:
     time_in_period: str
     team_id: int | None
     details: dict[str, Any] = field(default_factory=dict)
+    period_type: str = "REG"  # REG, OT or SO
+    situation_code: str = ""  # away goalie, away skaters, home skaters, home goalie
 
     @classmethod
     def from_api(cls, p: dict[str, Any]) -> Play:
@@ -106,6 +108,8 @@ class Play:
             time_in_period=p.get("timeInPeriod", ""),
             team_id=details.get("eventOwnerTeamId"),
             details=details,
+            period_type=p["periodDescriptor"].get("periodType", "REG"),
+            situation_code=p.get("situationCode", ""),
         )
 
 
