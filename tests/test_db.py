@@ -48,3 +48,13 @@ async def test_open_file(tmp_path):
 
 def test_utcnow_is_aware():
     assert datetime.fromisoformat(utcnow()).tzinfo is not None
+
+
+async def test_out_of_order_migration_applied(db, monkeypatch):
+    import vezina.db as dbmod
+
+    real = dbmod._migrations()
+    late = (0, "CREATE TABLE late_one (x INTEGER);")
+    monkeypatch.setattr(dbmod, "_migrations", lambda: sorted([*real, late]))
+    await db.migrate()
+    assert await db.fetchone("SELECT name FROM sqlite_master WHERE name = 'late_one'")

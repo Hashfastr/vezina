@@ -47,17 +47,20 @@ class Database:
         await self.conn.close()
 
     async def migrate(self) -> int:
-        """Apply pending migrations; returns the resulting schema version."""
+        """Apply every migration not yet recorded; returns the highest version.
+
+        Tracks each applied version (not just the max) so migrations merged out
+        of numeric order are still applied.
+        """
         await self.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER)")
-        row = await self.fetchone("SELECT MAX(version) AS v FROM schema_version")
-        current = (row["v"] if row else None) or 0
+        applied = {r["version"] for r in await self.fetchall("SELECT version FROM schema_version")}
         for version, sql in _migrations():
-            if version > current:
+            if version not in applied:
                 await self.conn.executescript(sql)
                 await self.conn.execute("INSERT INTO schema_version VALUES (?)", (version,))
-                current = version
+                applied.add(version)
         await self.conn.commit()
-        return current
+        return max(applied, default=0)
 
     async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:
         """Run a write statement and commit. Returns lastrowid."""
