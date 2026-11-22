@@ -34,10 +34,16 @@ def period_label(period: int, period_type: str) -> str:
     return {1: "1st", 2: "2nd", 3: "3rd"}.get(period, f"P{period}")
 
 
-def _goal(e: Goal) -> discord.Embed:
-    title = f"🚨 {e.team} GOAL!" if e.strength == "EV" else f"🚨 {e.team} {e.strength} GOAL!"
+def headline(text: str, siren: str) -> str:
+    """'### <siren> NYR PP GOAL! <siren>'. In the description, not the title,
+    because Discord renders custom emojis there but not in embed titles."""
+    return f"### {siren} {text} {siren}"
+
+
+def _goal(e: Goal, siren: str) -> discord.Embed:
+    text = f"{e.team} GOAL!" if e.strength == "EV" else f"{e.team} {e.strength} GOAL!"
     total = f" ({e.scorer_total})" if e.scorer_total else ""
-    embed = discord.Embed(title=title, description=f"**{e.scorer}**{total}")
+    embed = discord.Embed(description=f"{headline(text, siren)}\n**{e.scorer}**{total}")
     embed.add_field(name="Assists", value=", ".join(e.assists) or "Unassisted")
     embed.add_field(name="Score", value=str(e.score))
     embed.set_footer(
@@ -50,7 +56,7 @@ def _powerplay(e: PowerPlay) -> discord.Embed:
     who = f"{e.player} ({e.penalized_team})" if e.player else e.penalized_team
     what = f"for {e.penalty.lower()}" if e.detailed else f"{e.penalty.lower()} (details to come)"
     embed = discord.Embed(
-        title=f"⚡ {e.team} POWER PLAY", description=f"{who}: {e.minutes} min {what}"
+        title=f"{e.team} POWER PLAY", description=f"{who}: {e.minutes} min {what}"
     )
     embed.set_footer(text=f"{e.time} {period_label(e.period, e.period_type)}")
     return embed
@@ -66,21 +72,24 @@ def _period_start(e: PeriodStart) -> discord.Embed:
 
 def _period_end(e: PeriodEnd) -> discord.Embed:
     return discord.Embed(
-        title=f"⏱️ End of {period_label(e.period, e.period_type)}", description=str(e.score)
+        title=f"End of {period_label(e.period, e.period_type)}", description=str(e.score)
     )
 
 
-def _game_end(e: GameEnd) -> discord.Embed:
+def _game_end(e: GameEnd, siren: str) -> discord.Embed:
     suffix = "" if e.decided_in == "REG" else f" ({e.decided_in})"
-    title = f"🏆 {e.winner} WIN!" if e.winner else "Final"
-    return discord.Embed(title=title, description=f"Final{suffix}: {e.score}")
+    final = f"Final{suffix}: {e.score}"
+    if not e.winner:
+        return discord.Embed(title="Final", description=final)
+    return discord.Embed(description=f"{headline(f'{e.winner} WIN!', siren)}\n{final}")
 
 
-def event_embed(event: GameEvent, gif_url: str | None = None) -> discord.Embed:
-    """Embed for one event, coloured for its team, with the GIF as the image."""
+def event_embed(event: GameEvent, gif_url: str | None = None, siren: str = "🚨") -> discord.Embed:
+    """Embed for one event, coloured for its team, with the GIF as the image.
+    `siren` flanks goal and win headlines (the guild's animated emoji)."""
     match event:
         case Goal():
-            embed = _goal(event)
+            embed = _goal(event, siren)
         case PowerPlay():
             embed = _powerplay(event)
         case PeriodStart():
@@ -88,7 +97,7 @@ def event_embed(event: GameEvent, gif_url: str | None = None) -> discord.Embed:
         case PeriodEnd():
             embed = _period_end(event)
         case GameEnd():
-            embed = _game_end(event)
+            embed = _game_end(event, siren)
     embed.colour = team_colour(event.team)
     if gif_url:
         embed.set_image(url=gif_url)

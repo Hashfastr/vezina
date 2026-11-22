@@ -66,3 +66,28 @@ def team_from_emoji(emoji: Any) -> Team | None:
     """Team for a reaction emoji named `nhl_xxx` (Emoji, PartialEmoji or str), else None."""
     name = emoji if isinstance(emoji, str) else getattr(emoji, "name", None)
     return _BY_EMOJI_NAME.get(name) if name else None
+
+
+# Animated siren around goal / win headlines (bundled from emoji.gg "sirene").
+SIREN_NAME = "siren"
+SIREN_PATH = Path(__file__).parent.parent / "games" / "data" / "siren.gif"
+SIREN_FALLBACK = "🚨"
+
+
+def siren(guild: Any) -> str:
+    """Inline form of the siren emoji (`<a:siren:123>`), or 🚨 if not uploaded."""
+    for emoji in getattr(guild, "emojis", ()):
+        if emoji.name == SIREN_NAME:
+            return str(emoji)
+    return SIREN_FALLBACK
+
+
+async def ensure_siren(guild: Any, path: Path = SIREN_PATH) -> bool:
+    """Upload the animated siren emoji if missing; True when it was created.
+    Skipped (False) when the guild has no free animated slot."""
+    if any(e.name == SIREN_NAME for e in guild.emojis):
+        return False
+    if sum(1 for e in guild.emojis if e.animated) >= guild.emoji_limit:
+        return False
+    await guild.create_custom_emoji(name=SIREN_NAME, image=path.read_bytes(), reason="Vezina")
+    return True

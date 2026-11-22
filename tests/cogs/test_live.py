@@ -21,7 +21,7 @@ def pbp(nhl_fixture):
 async def env(db, monkeypatch):
     games = SimpleNamespace(live_handlers=[])
     cogs = {"Games": games}
-    bot = SimpleNamespace(config=Config(), db=db, get_cog=cogs.get)
+    bot = SimpleNamespace(config=Config(), db=db, get_cog=cogs.get, guilds=[])
     send = AsyncMock(return_value=SimpleNamespace(id=5000))
     edit = AsyncMock()
     monkeypatch.setattr(live_mod, "send_webhook", send)
@@ -65,13 +65,13 @@ async def test_handler_posts_and_persists(env, pbp):
     assert env.send.await_count == 6
     assert env.send.await_args_list[0].args[1] == "https://hook/1"
     embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
-    assert embeds[3].title == "🚨 CAR PP GOAL!"
+    assert embeds[3].description.startswith("### 🚨 CAR PP GOAL! 🚨")
     assert embeds[3].image.url == "attachment://goal.gif"  # built-in default, uploaded
     assert env.send.await_args_list[3].kwargs["file"].filename == "goal.gif"
     assert env.send.await_args_list[4].kwargs["file"] is None
-    assert embeds[4].title.startswith("⏱️ End of")  # period end: no GIF
+    assert embeds[4].title.startswith("End of")  # period end: no GIF
     assert embeds[4].image.url is None
-    assert embeds[-1].title == "🏆 CAR WIN!"
+    assert embeds[-1].description.startswith("### 🚨 CAR WIN! 🚨")
     assert embeds[-1].image.url == "https://gif/car-win"
     assert await last(env.db) == pbp.plays[-1].sort_order
 
@@ -93,10 +93,10 @@ async def test_failed_post_stops_advancing(env, pbp):
 
 async def test_catch_up_posts_summary_and_goals(env, pbp):
     await env.cog.handle(await store.get(env.db, 1), pbp)
-    titles = [c.kwargs["embed"].title for c in env.send.await_args_list]
-    assert titles[0] == "⏩ Catching up"
-    assert len(titles) == 1 + 11 + 1
-    assert titles[-1] == "🏆 CAR WIN!"
+    embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
+    assert embeds[0].title == "⏩ Catching up"
+    assert len(embeds) == 1 + 11 + 1
+    assert "CAR WIN!" in embeds[-1].description
     assert await last(env.db) == pbp.plays[-1].sort_order
 
 
@@ -121,7 +121,9 @@ def _unassisted(pbp, sort_order):
 async def test_goal_tracked_and_edited_when_assists_arrive(env, pbp):
     early = _unassisted(pbp, 804)
     await env.cog.handle(await resume_from(env.db, 800), early)
-    (goal_call,) = [c for c in env.send.await_args_list if "GOAL" in c.kwargs["embed"].title]
+    (goal_call,) = [
+        c for c in env.send.await_args_list if "GOAL" in (c.kwargs["embed"].description or "")
+    ]
     assert goal_call.kwargs["wait"] is True
     assert goal_call.kwargs["embed"].fields[0].value == "Unassisted"
 
@@ -146,8 +148,8 @@ async def test_republished_goal_with_new_sort_order_is_edited_not_reposted(env, 
     moved = _with_goal(pbp, 804, new_sort_order=838)
     await live_mod.save_sort_order(env.db, 1, 836)
     await env.cog.handle(await store.get(env.db, 1), moved)
-    titles = [c.kwargs["embed"].title for c in env.send.await_args_list]
-    assert not any("GOAL" in t for t in titles)
+    texts = [c.kwargs["embed"].description or "" for c in env.send.await_args_list]
+    assert not any("GOAL" in t for t in texts)
     env.edit.assert_awaited_once()
 
 
@@ -241,7 +243,7 @@ def _summary_cog(db, nhl_fixture, stars=True):
         boxscore=AsyncMock(return_value=nhl_fixture("boxscore_final")),
     )
     games = SimpleNamespace(lock=asyncio.Lock())
-    bot = SimpleNamespace(db=db, nhl=nhl, config=Config(), get_cog=lambda name: games)
+    bot = SimpleNamespace(db=db, nhl=nhl, config=Config(), get_cog=lambda name: games, guilds=[])
     return live_mod.Live(bot)
 
 
@@ -318,7 +320,7 @@ async def _intermission_cog(db, voice):
 
     await store.upsert(db, ScheduledGame(5, "EDM", "CAR", START, "LIVE"))
     await store.update(db, 5, voice_channel_id=77)
-    bot = SimpleNamespace(db=db, config=Config(), get_channel={77: voice}.get)
+    bot = SimpleNamespace(db=db, config=Config(), get_channel={77: voice}.get, guilds=[])
     return live_mod.Live(bot), intermission
 
 
@@ -520,3 +522,22 @@ async def test_period_start_posts_without_gif_and_ends_countdown(env, pbp):
     assert embed.title == "🏒 Start of 2nd" and embed.image.url is None
     assert env.send.await_args.kwargs["file"] is None
     assert await intermission.active(env.db) == []
+
+
+async def test_uses_guild_siren_and_uploads_it(env, pbp, monkeypatch):
+    emoji = type("E", (), {"name": "siren", "animated": True, "__str__": lambda s: "<a:siren:9>"})()
+    env.cog.bot.guilds = [SimpleNamespace(emojis=[emoji])]
+    await env.cog.handle(await resume_from(env.db, 800), pbp)
+    goal = next(
+        c.kwargs["embed"]
+        for c in env.send.await_args_list
+        if "GOAL" in (c.kwargs["embed"].description or "")
+    )
+    assert goal.description.startswith("### <a:siren:9> ")
+
+    created = AsyncMock()
+    guild = SimpleNamespace(emojis=[], emoji_limit=50, create_custom_emoji=created)
+    assert await live_mod.siren_step(env.cog.bot, guild) == "Siren emoji created."
+    assert created.await_args.kwargs["name"] == "siren"
+    assert created.await_args.kwargs["image"][:6] == b"GIF89a"
+    assert live_mod.Live.setup_steps == ((5, live_mod.siren_step),)

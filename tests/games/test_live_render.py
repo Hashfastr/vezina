@@ -17,8 +17,9 @@ def test_period_label():
 
 def test_goal_embed():
     goal = Goal(1, "CAR", "Sebastian Aho", 13, ("A", "B"), SCORE, 2, "REG", "19:34", "PP")
-    e = event_embed(goal, "https://gif")
-    assert e.title == "🚨 CAR PP GOAL!"
+    e = event_embed(goal, "https://gif", "<a:siren:9>")
+    assert e.title is None  # custom emojis only render in the description
+    assert e.description.splitlines()[0] == "### <a:siren:9> CAR PP GOAL! <a:siren:9>"
     assert "Sebastian Aho" in e.description
     assert "(13)" in e.description
     assert e.colour == discord.Colour(BY_ABBREV["CAR"].color)
@@ -30,7 +31,7 @@ def test_goal_embed():
 def test_unassisted_even_goal():
     goal = Goal(1, "EDM", "X", None, (), SCORE, 1, "REG", "01:00", "EV")
     e = event_embed(goal)
-    assert e.title == "🚨 EDM GOAL!"
+    assert e.description.startswith("### 🚨 EDM GOAL! 🚨\n**X**")
     assert e.fields[0].value == "Unassisted"
     assert e.image.url is None
 
@@ -38,19 +39,21 @@ def test_unassisted_even_goal():
 def test_powerplay_embed():
     pp = PowerPlay(1, "EDM", "CAR", "Hooking", 2, "Andrei Svechnikov", 1, "REG", "06:04")
     e = event_embed(pp, "g")
-    assert e.title == "⚡ EDM POWER PLAY"
+    assert e.title == "EDM POWER PLAY"
     assert "Andrei Svechnikov (CAR)" in e.description
     assert "hooking" in e.description
     assert e.colour == discord.Colour(BY_ABBREV["EDM"].color)
 
 
 def test_period_and_game_end_embeds():
-    assert event_embed(PeriodEnd(1, 4, "OT", SCORE)).title == "⏱️ End of OT"
+    assert event_embed(PeriodEnd(1, 4, "OT", SCORE)).title == "End of OT"
     tied = event_embed(PeriodEnd(1, 1, "REG", Score("EDM", "CAR", 0, 0)))
     assert tied.colour == discord.Colour.default()
-    win = event_embed(GameEnd(1, "CAR", SCORE, "SO"), "g")
-    assert win.title == "🏆 CAR WIN!"
-    assert win.description == "Final (SO): EDM 1 - 2 CAR"
+    win = event_embed(GameEnd(1, "CAR", SCORE, "SO"), "g", "<a:siren:9>")
+    assert win.title is None
+    assert win.description == "### <a:siren:9> CAR WIN! <a:siren:9>\nFinal (SO): EDM 1 - 2 CAR"
+    tie = event_embed(GameEnd(1, None, Score("EDM", "CAR", 2, 2), "REG"))
+    assert tie.title == "Final" and "🏆" not in tie.description
 
 
 def test_catch_up_embed():

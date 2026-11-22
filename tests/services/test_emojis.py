@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from vezina.nhl.teams import TEAMS, team
+from vezina.services import emojis
 from vezina.services.emojis import (
     EmojiSlotsError,
     ensure_team_emojis,
@@ -84,3 +85,33 @@ def test_logo_png_exists_and_fits(t):
     data = path.read_bytes()
     assert data.startswith(b"\x89PNG")
     assert len(data) < 256 * 1024
+
+
+def test_siren_lookup_and_fallback():
+    from types import SimpleNamespace
+
+    class E:
+        name, animated = "siren", True
+
+        def __str__(self):
+            return "<a:siren:9>"
+
+    assert emojis.siren(SimpleNamespace(emojis=[E()])) == "<a:siren:9>"
+    assert emojis.siren(SimpleNamespace(emojis=[])) == "🚨"
+    assert emojis.siren(None) == "🚨"
+
+
+async def test_ensure_siren_skips_existing_and_full():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    anim = SimpleNamespace(name="x", animated=True)
+    full = SimpleNamespace(emojis=[anim] * 50, emoji_limit=50, create_custom_emoji=AsyncMock())
+    assert await emojis.ensure_siren(full) is False
+    have = SimpleNamespace(
+        emojis=[SimpleNamespace(name="siren", animated=True)],
+        emoji_limit=50,
+        create_custom_emoji=AsyncMock(),
+    )
+    assert await emojis.ensure_siren(have) is False
+    have.create_custom_emoji.assert_not_awaited()

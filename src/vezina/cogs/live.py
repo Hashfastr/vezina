@@ -41,6 +41,7 @@ import httpx
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from vezina.cogs.team_actions import main_guild
 from vezina.db import Database
 from vezina.games import intermission, live_posts, store, topic, vc_status
 from vezina.games.events import (
@@ -66,6 +67,7 @@ from vezina.games.live_render import (
 from vezina.games.postgame import postgame_embed, should_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
+from vezina.services import emojis
 from vezina.services.gifs import media
 from vezina.services.webhooks import edit_webhook_message, send_webhook
 
@@ -99,7 +101,19 @@ async def mark_summary_posted(db: Database, game_id: int) -> None:
     await db.execute("UPDATE games SET summary_posted = 1 WHERE game_id = ?", (game_id,))
 
 
+async def siren_step(bot: Any, guild: Any) -> str | None:
+    """Upload the animated siren emoji (also run on start); failures only log."""
+    try:
+        created = await emojis.ensure_siren(guild)
+    except discord.HTTPException:
+        log.exception("uploading the siren emoji failed")
+        return "Siren emoji upload failed (see logs)."
+    return "Siren emoji created." if created else None
+
+
 class Live(commands.Cog):
+    setup_steps = ((5, siren_step),)  # run by /setup, see cogs.setup.collect_steps
+
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         # game_id -> (status text, when set); in memory, a restart just re-sets it
@@ -122,6 +136,12 @@ class Live(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         self.register()
+        guild = main_guild(self.bot)
+        if guild is not None:
+            await siren_step(self.bot, guild)
+
+    def siren(self) -> str:
+        return emojis.siren(main_guild(self.bot))
 
     @tasks.loop(minutes=1)
     async def summary_loop(self) -> None:
@@ -303,7 +323,11 @@ class Live(commands.Cog):
                         gif = await latest_gif(db, event.team, event.key, placeholder)
                     image, file = media(gif)
                     msg = await send_webhook(
-                        self.bot, url, embed=event_embed(event, image), file=file, wait=track
+                        self.bot,
+                        url,
+                        embed=event_embed(event, image, self.siren()),
+                        file=file,
+                        wait=track,
                     )
                     if track and msg is not None:
                         post = LivePost(msg.id, event.signature, gif)
@@ -350,7 +374,7 @@ class Live(commands.Cog):
         if post.signature == event.signature:
             return
         image, file = media(post.gif_url)
-        await self.replace(row, post, event_embed(event, image), file)
+        await self.replace(row, post, event_embed(event, image, self.siren()), file)
         updated = LivePost(post.message_id, event.signature, post.gif_url)
         await live_posts.save(self.bot.db, row.game_id, event.fingerprint, updated)
 
