@@ -27,6 +27,7 @@ class FakeTarget:
     """A category or channel storing member overwrites; channels can send and purge."""
 
     def __init__(self, name, channels=(), category=None):
+        self.id = id(self)
         self.name = name
         self.mention = f"#{name}"
         self.channels = list(channels)
@@ -312,3 +313,28 @@ async def test_expiry_for_deleted_account_drops_row(env):
     await store.set_mute(env.db, "TOR", 99, datetime.now(UTC) - timedelta(seconds=1))
     await env.cog.expire_mutes.coro(env.cog)
     assert await store.get_mute(env.db, "TOR", 99) is None
+
+
+async def test_team_mod_cannot_lift_server_mod_mute(env):
+    await mute(env, 3, 2)  # server mod
+    await mute(env, 1, 2)  # team mod extends it: still the server mod's
+    assert (await store.get_mute(env.db, "TOR", 2)).by_server_mod
+    inter = interaction(env, 1)
+    await env.cog.unmute.callback(env.cog, inter, env.members[2])
+    assert "server moderator" in denied(inter)
+    assert await store.get_mute(env.db, "TOR", 2) is not None
+
+    inter = interaction(env, 3)
+    await env.cog.unmute.callback(env.cog, inter, env.members[2])
+    assert "Unmuted" in done(inter)
+
+
+async def test_lifting_team_mute_keeps_skrum_mute(env):
+    from vezina.skrum import store as skrum_store
+
+    await mute(env, 1, 2)
+    later = datetime.now(UTC) + timedelta(hours=1)
+    await skrum_store.set_mute(env.db, env.general.id, 2, later)  # /skrum in the team channel
+    await env.cog.unmute.callback(env.cog, interaction(env, 1), env.members[2])
+    assert env.general.overwrites[2].send_messages is False  # still skrum-muted there
+    assert 2 not in env.category.overwrites

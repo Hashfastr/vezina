@@ -27,6 +27,7 @@ from vezina.cogs.teammods import is_server_mod
 from vezina.services.loops import survive
 from vezina.services.webhooks import DEFAULT_USERNAME, send_webhook
 from vezina.skrum import logic, store
+from vezina.teammods import store as teammods_store
 from vezina.teammods.mutes import merge_overwrite, mute_flags, strip_overwrite
 
 log = logging.getLogger(__name__)
@@ -55,11 +56,21 @@ async def skrum_webhook(bot: Any, channel: Any) -> str:
     return url
 
 
+async def team_mute_covers(bot: Any, channel: Any, user_id: int) -> bool:
+    """True if a running team mute also covers `channel` (same overwrite flags:
+    lifting the /skrum mute there would lift the team mute too)."""
+    team = await teammods_store.team_for_channel(channel)
+    if team is None:
+        return False
+    mute = await teammods_store.get_mute(bot.db, team.abbrev, user_id)
+    return mute is not None and datetime.fromisoformat(mute.expires_at) > datetime.now(UTC)
+
+
 async def lift(bot: Any, guild: Any, channel_id: int, user_id: int) -> None:
     """Strip the mute (even if the member left, see overwrite_target), drop the row."""
     channel = guild.get_channel(channel_id)
     target = await overwrite_target(bot, guild, user_id) if channel is not None else None
-    if target is not None:
+    if target is not None and not await team_mute_covers(bot, channel, user_id):
         await set_channel_muted(channel, target, muted=False)
     await store.remove_mute(bot.db, channel_id, user_id)
 

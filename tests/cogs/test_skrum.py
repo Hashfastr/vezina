@@ -224,3 +224,19 @@ async def test_expiry_strips_overwrite_of_member_who_left(env):
     await env.cog.expire_mutes.coro(env.cog)
     assert 77 not in env.general.overwrites  # no mute waiting for their rejoin
     assert await skrum_store.all_mutes(env.db) == []
+
+
+async def test_skrum_expiry_keeps_running_team_mute(env):
+    from datetime import UTC, datetime
+
+    from vezina.skrum import store as skrum_store
+    from vezina.teammods import store as tm_store
+
+    env.general.category = SimpleNamespace(name="Toronto Maple Leafs")
+    env.general.overwrites[2] = discord.PermissionOverwrite(send_messages=False)
+    now = datetime.now(UTC)
+    await skrum_store.set_mute(env.db, 10, 2, now - timedelta(seconds=1))
+    await tm_store.set_mute(env.db, "TOR", 2, now + timedelta(hours=1))
+    await env.cog.expire_mutes.coro(env.cog)
+    assert env.general.overwrites[2].send_messages is False  # team mute still applies
+    assert await skrum_store.all_mutes(env.db) == []

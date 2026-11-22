@@ -27,3 +27,11 @@ async def remove_mute(db: Database, channel_id: int, user_id: int) -> None:
     await db.execute(
         "DELETE FROM channel_mutes WHERE channel_id = ? AND user_id = ?", (channel_id, user_id)
     )
+
+
+async def active_channels(db: Database, user_id: int, now: datetime) -> set[int]:
+    """Channels where `user_id` has an unexpired channel mute."""
+    rows = await db.fetchall(
+        "SELECT channel_id, expires_at FROM channel_mutes WHERE user_id = ?", (user_id,)
+    )
+    return {r["channel_id"] for r in rows if datetime.fromisoformat(r["expires_at"]) > now}

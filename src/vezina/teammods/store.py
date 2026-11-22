@@ -133,14 +133,23 @@ class TeamMute:
     team: str
     user_id: int
     expires_at: str
+    by_server_mod: bool = False
 
 
-async def set_mute(db: Database, team_abbrev: str, user_id: int, expires_at: datetime) -> None:
-    """Insert or extend a team mute."""
+def _mute(row: Any) -> TeamMute:
+    return TeamMute(row["team"], row["user_id"], row["expires_at"], bool(row["by_server_mod"]))
+
+
+async def set_mute(
+    db: Database, team_abbrev: str, user_id: int, expires_at: datetime, by_server_mod=False
+) -> None:
+    """Insert or extend a team mute. Once a server moderator imposed it, it stays
+    theirs (a team moderator extending it doesn't make it liftable by team mods)."""
     await db.execute(
-        "INSERT INTO team_mutes (team, user_id, expires_at) VALUES (?, ?, ?) "
-        "ON CONFLICT (team, user_id) DO UPDATE SET expires_at = excluded.expires_at",
-        (team_abbrev, user_id, expires_at.isoformat()),
+        "INSERT INTO team_mutes (team, user_id, expires_at, by_server_mod) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (team, user_id) DO UPDATE SET expires_at = excluded.expires_at, "
+        "by_server_mod = MAX(team_mutes.by_server_mod, excluded.by_server_mod)",
+        (team_abbrev, user_id, expires_at.isoformat(), int(by_server_mod)),
     )
 
 
@@ -148,12 +157,12 @@ async def get_mute(db: Database, team_abbrev: str, user_id: int) -> TeamMute | N
     row = await db.fetchone(
         "SELECT * FROM team_mutes WHERE team = ? AND user_id = ?", (team_abbrev, user_id)
     )
-    return TeamMute(row["team"], row["user_id"], row["expires_at"]) if row else None
+    return _mute(row) if row else None
 
 
 async def all_mutes(db: Database) -> list[TeamMute]:
     rows = await db.fetchall("SELECT * FROM team_mutes ORDER BY team, user_id")
-    return [TeamMute(r["team"], r["user_id"], r["expires_at"]) for r in rows]
+    return [_mute(r) for r in rows]
 
 
 async def remove_mute(db: Database, team_abbrev: str, user_id: int) -> bool:

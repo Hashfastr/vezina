@@ -22,6 +22,7 @@ from vezina import names
 from vezina.cogs.teammods import holds_team, is_server_mod, team_channels
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.services.loops import survive
+from vezina.skrum import store as skrum_store
 from vezina.teammods import store
 from vezina.teammods.mutes import can_act, due_mutes, merge_overwrite, mute_flags, strip_overwrite
 
@@ -35,9 +36,14 @@ def flags_for(target: Any) -> tuple[str, ...]:
     return mute_flags(voice=isinstance(target, VOICE_TYPES))
 
 
-async def set_muted(guild: Any, team: Team, member: Any, muted: bool) -> None:
-    """Add (True) or remove (False) the mute denies for `member` across the team category."""
+async def set_muted(
+    guild: Any, team: Team, member: Any, muted: bool, keep: frozenset[int] = frozenset()
+) -> None:
+    """Add (True) or remove (False) the mute denies for `member` across the team
+    category; channels in `keep` are left as they are (another mute covers them)."""
     for target in team_channels(guild, team):
+        if target.id in keep:
+            continue
         current = target.overwrites_for(member)
         flags = flags_for(target)
         overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
@@ -75,12 +81,19 @@ async def overwrite_target(bot: Any, guild: Any, user_id: int) -> Any:
         return None
 
 
+async def unmute_everywhere_but_skrum(bot: Any, guild: Any, team: Team, target: Any) -> None:
+    """Strip a team mute, except in channels where a /skrum mute is still running
+    (both use the same overwrite flags; lifting one must not lift the other)."""
+    skrum_held = await skrum_store.active_channels(bot.db, target.id, datetime.now(UTC))
+    await set_muted(guild, team, target, muted=False, keep=frozenset(skrum_held))
+
+
 async def lift_mute(bot: Any, guild: Any, mute: store.TeamMute) -> None:
     """Remove an expired mute: strip the overwrites (even if the member left), drop the row."""
     team = BY_ABBREV.get(mute.team)
     target = await overwrite_target(bot, guild, mute.user_id)
     if target is not None and team is not None:
-        await set_muted(guild, team, target, muted=False)
+        await unmute_everywhere_but_skrum(bot, guild, team, target)
     await store.remove_mute(bot.db, mute.team, mute.user_id)
     if team is not None:
         await log_action(guild, f"[{team.name}] Mute of <@{mute.user_id}> expired.")
@@ -156,7 +169,8 @@ class TeamActions(commands.Cog):
         await interaction.response.defer(ephemeral=True)
         expires = datetime.now(UTC) + timedelta(minutes=minutes)
         await set_muted(interaction.guild, team, member, muted=True)
-        await store.set_mute(self.bot.db, team.abbrev, member.id, expires)
+        by_server_mod = is_server_mod(interaction.user, self.bot.config)
+        await store.set_mute(self.bot.db, team.abbrev, member.id, expires, by_server_mod)
         until = f"<t:{int(expires.timestamp())}:R>"
         await interaction.channel.send(
             f"{member.mention} has been muted in {team.name} channels until {until}.",
@@ -175,8 +189,17 @@ class TeamActions(commands.Cog):
         team = await self.authorize(interaction, member)  # e.g. a team mod can't unmute self
         if team is None:
             return
+        current = await store.get_mute(self.bot.db, team.abbrev, member.id)
+        if (
+            current
+            and current.by_server_mod
+            and not is_server_mod(interaction.user, self.bot.config)
+        ):
+            return await self.reply(
+                interaction, "A server moderator muted them; ask a server moderator to unmute."
+            )
         await interaction.response.defer(ephemeral=True)
-        await set_muted(interaction.guild, team, member, muted=False)
+        await unmute_everywhere_but_skrum(self.bot, interaction.guild, team, member)
         existed = await store.remove_mute(self.bot.db, team.abbrev, member.id)
         await log_action(
             interaction.guild, f"[{team.name}] {interaction.user.mention} unmuted {member.mention}."
