@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Team Blog</title>
+  <id>urn:feed</id>
+  <updated>2026-11-05T10:00:00Z</updated>
+  <entry>
+    <title>First post</title>
+    <id>urn:entry:1</id>
+    <link href="https://example.org/1"/>
+    <updated>2026-11-01T10:00:00Z</updated>
+    <summary type="html">&lt;div&gt;Hello&lt;br/&gt;world&lt;/div&gt;</summary>
+  </entry>
+  <entry>
+    <title>Second post</title>
+    <id>urn:entry:2</id>
+    <link href="https://example.org/2"/>
+    <published>2026-11-05T10:00:00Z</published>
+    <updated>2026-11-05T10:00:00Z</updated>
+    <summary>Second summary</summary>
+  </entry>
+</feed>

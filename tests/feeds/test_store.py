@@ -1,0 +1,136 @@
+import sqlite3
+
+import httpx
+import pytest
+import respx
+
+from tests.conftest import FIXTURES
+from vezina.feeds.fetch import FeedEntry
+from vezina.feeds.store import (
+    add_feed,
+    list_feeds,
+    poll_feed,
+    remove_feed,
+    select_new,
+    update_cache,
+)
+
+URL = "https://example.com/feed.xml"
+RSS = (FIXTURES / "feeds" / "rss.xml").read_bytes()
+
+
+def entry(n: int) -> FeedEntry:
+    return FeedEntry(f"id{n}", f"t{n}", f"https://x/{n}", None, "", None)
+
+
+def newest_first(*ns: int) -> list[FeedEntry]:
+    return [entry(n) for n in sorted(ns, reverse=True)]
+
+
+async def test_add_and_list(db):
+    a = await add_feed(db, URL, 1, team="TOR")
+    b = await add_feed(db, "https://other/feed", 2)
+    feeds = await list_feeds(db)
+    assert [f.id for f in feeds] == [a, b]
+    assert feeds[0].team == "TOR" and feeds[0].channel_id == 1
+    assert feeds[1].team is None and feeds[1].etag is None
+    assert [f.id for f in await list_feeds(db, channel_id=2)] == [b]
+    assert await list_feeds(db, channel_id=99) == []
+
+
+async def test_add_duplicate_raises(db):
+    await add_feed(db, URL, 1)
+    with pytest.raises(sqlite3.IntegrityError):
+        await add_feed(db, URL, 1)
+    await add_feed(db, URL, 2)  # same URL, other channel is fine
+
+
+async def test_remove_feed_cascades_seen(db):
+    fid = await add_feed(db, URL, 1)
+    await select_new(db, fid, newest_first(1))
+    assert await remove_feed(db, fid) is True
+    assert await remove_feed(db, fid) is False
+    assert await list_feeds(db) == []
+    assert await db.fetchall("SELECT * FROM feed_seen") == []
+
+
+async def test_update_cache(db):
+    fid = await add_feed(db, URL, 1)
+    await update_cache(db, fid, '"e"', "lm")
+    (feed,) = await list_feeds(db)
+    assert (feed.etag, feed.last_modified) == ('"e"', "lm")
+
+
+async def test_select_new_first_run_returns_only_newest(db):
+    fid = await add_feed(db, URL, 1)
+    assert await select_new(db, fid, newest_first(1, 2, 3)) == [entry(3)]
+    assert await select_new(db, fid, newest_first(1, 2, 3)) == []
+
+
+async def test_select_new_first_run_limit(db):
+    fid = await add_feed(db, URL, 1)
+    got = await select_new(db, fid, newest_first(1, 2, 3), first_run_limit=2)
+    assert got == [entry(2), entry(3)]
+
+
+async def test_select_new_returns_unseen_oldest_first(db):
+    fid = await add_feed(db, URL, 1)
+    await select_new(db, fid, newest_first(1))
+    assert await select_new(db, fid, newest_first(1, 2, 3)) == [entry(2), entry(3)]
+    assert await select_new(db, fid, newest_first(2, 3, 4)) == [entry(4)]
+
+
+async def test_select_new_collapses_duplicate_ids(db):
+    fid = await add_feed(db, URL, 1)
+    await select_new(db, fid, newest_first(1))
+    assert await select_new(db, fid, [entry(2), entry(2)]) == [entry(2)]
+
+
+async def test_select_new_empty_first_run_stays_first_run(db):
+    fid = await add_feed(db, URL, 1)
+    assert await select_new(db, fid, []) == []
+    assert await select_new(db, fid, newest_first(1, 2)) == [entry(2)]
+
+
+async def test_select_new_is_per_feed(db):
+    a = await add_feed(db, URL, 1)
+    b = await add_feed(db, URL, 2)
+    await select_new(db, a, newest_first(1, 2))
+    assert await select_new(db, b, newest_first(1, 2)) == [entry(2)]
+
+
+@respx.mock
+async def test_poll_feed_end_to_end(db):
+    route = respx.get(URL)
+    route.side_effect = [
+        httpx.Response(200, content=RSS, headers={"ETag": '"v1"'}),
+        httpx.Response(304),
+    ]
+    await add_feed(db, URL, 1)
+    async with httpx.AsyncClient() as http:
+        (feed,) = await list_feeds(db)
+        first = await poll_feed(db, http, feed)
+        assert [e.id for e in first] == ["guid-newest"]
+
+        (feed,) = await list_feeds(db)
+        assert feed.etag == '"v1"'
+        assert await poll_feed(db, http, feed) == []
+    assert route.calls.last.request.headers["If-None-Match"] == '"v1"'
+    seen = await db.fetchall("SELECT entry_id FROM feed_seen")
+    assert len(seen) == 4
+
+
+@respx.mock
+async def test_poll_feed_posts_new_entries_after_first_run(db):
+    fid = await add_feed(db, URL, 1)
+    await select_new(db, fid, [entry(0)])  # feed already initialised
+    respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
+    async with httpx.AsyncClient() as http:
+        (feed,) = await list_feeds(db)
+        got = await poll_feed(db, http, feed)
+    assert [e.title for e in got] == [
+        "Only a title",
+        "Older story",
+        "No guid story",
+        "Newest story",
+    ]
