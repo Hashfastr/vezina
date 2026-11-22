@@ -194,25 +194,24 @@ def build_spec(config: Config) -> ServerSpec:
         CategorySpec(
             names.HOCKEY,
             (
-                *_text("general", "serious", "memes"),
-                ChannelSpec("freaky-memes", access=Access(deny=(r.minor,))),
+                *_text(names.GENERAL, names.SERIOUS, names.MEMES),
+                ChannelSpec(names.FREAKY_MEMES, access=Access(deny=(r.minor,))),
                 ChannelSpec(names.SKRUM),
             ),
         ),
-        CategorySpec(names.COMMUNITY, _text("food", "other-sports", "gaming", "hobbies")),
+        CategorySpec(
+            names.COMMUNITY, _text(names.FOOD, names.OTHER_SPORTS, names.GAMING, names.HOBBIES)
+        ),
         CategorySpec(
             names.SPECIAL_ZONES,
             (
-                *_text("us-politics", "ca-politics"),
-                ChannelSpec("women-in-hockey", access=Access(view=(r.women_in_hockey,))),
+                *_text(names.US_POLITICS, names.CA_POLITICS),
+                ChannelSpec(names.WOMEN_IN_HOCKEY, access=Access(view=(r.women_in_hockey,))),
             ),
         ),
         CategorySpec(
             names.VOICE,
-            tuple(
-                ChannelSpec(n, kind="voice")
-                for n in ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")
-            ),
+            tuple(ChannelSpec(n, kind="voice") for n in names.VOICE_CHANNELS),
         ),
         CategorySpec(
             names.NEWS,

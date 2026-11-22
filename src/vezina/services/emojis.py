@@ -12,7 +12,8 @@ from typing import Any
 
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 
-DEFAULT_LOGO_DIR = Path("data/logos")
+# data/logos at the repository root, wherever the bot is started from
+DEFAULT_LOGO_DIR = Path(__file__).resolve().parents[3] / "data" / "logos"
 _BY_EMOJI_NAME: dict[str, Team] = {t.emoji_name: t for t in TEAMS}
 
 

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from vezina.config import RolesConfig
+from vezina.nhl import teams
 
 GENDERS = ("male", "female", "unspecified")
 
@@ -92,6 +93,8 @@ def completion_roles(profile: Profile, roles: RolesConfig) -> RoleChange:
     change = RoleChange(remove=(roles.unverified,)) + age_roles(bool(profile.is_minor), roles)
     if profile.gender is not None:
         change += gender_roles(profile.gender, roles)
+    if (team := teams.BY_ABBREV.get(profile.team or "")) is not None:
+        change += RoleChange(add=(team.name,))  # their team pick survives a rejoin too
     return change
 
 

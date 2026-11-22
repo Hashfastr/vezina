@@ -113,6 +113,8 @@ class Vezina(commands.Bot):
             guild = discord.Object(id=self.config.bot.guild_id)
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
+        else:
+            log.warning("no guild_id configured: slash commands are not registered anywhere")
 
     def dispatch(self, event_name: str, /, *args: Any, **kwargs: Any) -> None:
         """Drop events from any guild but the configured one. The database and kv

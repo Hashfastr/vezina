@@ -78,3 +78,11 @@ def test_women_in_hockey_eligibility():
     assert not may_join_women_in_hockey(Profile(1, gender="unspecified"))
     assert not may_join_women_in_hockey(Profile(1))
     assert not may_join_women_in_hockey(None)
+
+
+def test_completion_restores_the_team_role_after_a_rejoin():
+    from vezina.config import RolesConfig
+    from vezina.onboarding.flow import Profile, completion_roles
+
+    change = completion_roles(Profile(1, "TOR", False, "male", "2026-01-01"), RolesConfig())
+    assert "Toronto Maple Leafs" in change.add

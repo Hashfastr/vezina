@@ -32,6 +32,19 @@ MOD_APPROVALS = "mod-approvals"
 SKRUM = "skrum"
 GAME_SIM = "game-sim"
 
+GENERAL = "general"
+SERIOUS = "serious"
+MEMES = "memes"
+FREAKY_MEMES = "freaky-memes"
+FOOD = "food"
+OTHER_SPORTS = "other-sports"
+GAMING = "gaming"
+HOBBIES = "hobbies"
+US_POLITICS = "us-politics"
+CA_POLITICS = "ca-politics"
+WOMEN_IN_HOCKEY = "women-in-hockey"
+VOICE_CHANNELS = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")
+
 TEAM_CHANNEL_SUFFIXES = ("general", "memes", "feed")
 
 

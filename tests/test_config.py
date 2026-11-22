@@ -48,3 +48,16 @@ def test_env_file_used_and_environment_wins(tmp_path, monkeypatch):
     cfg = load_config(tmp_path / "none.toml", env_file=p)
     assert cfg.token == "fromfile"
     assert cfg.bot.guild_id == 9
+
+
+def test_example_config_lists_every_setting_with_its_default():
+    """config.example.toml documents every key, showing the real default."""
+    import tomllib
+    from dataclasses import asdict
+    from pathlib import Path
+
+    from vezina.config import Config
+
+    example = tomllib.loads((Path(__file__).parents[1] / "config.example.toml").read_text())
+    defaults = {k: v for k, v in asdict(Config()).items() if k != "token"}
+    assert example == defaults

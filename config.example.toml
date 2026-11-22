@@ -1,23 +1,40 @@
 # Copy to config.toml. Every key is optional; defaults shown.
+# (tests/test_config.py checks this file lists every setting in vezina/config.py)
+
 [bot]
-guild_id = 0          # or env VEZINA_GUILD_ID
-db_path = "vezina.sqlite3"
+guild_id = 0              # or env VEZINA_GUILD_ID; the one server the bot serves
+db_path = "vezina.sqlite3"  # production: "/opt/vezina/var/vezina.sqlite3" (see README)
 log_level = "INFO"
 
-[roles]
+[roles]                   # role names /setup creates and features look up
 moderator = "Moderator"
-moderator_id = 0      # set to the Moderator role's ID: names aren't unique, IDs are
+moderator_id = 0          # set to the Moderator role's ID: names aren't unique, IDs are
+unverified = "Unverified"
+minor = "Junior"          # deliberately innocuous; hidden, not hoisted
+male = "Male"
+female = "Female"
+unspecified = "Unspecified"
+women_in_hockey = "Women in Hockey"
+news = "News Feed"
 
 [games]
-open_before_minutes = 30
-archive_after_minutes = 30
+open_before_minutes = 30  # game channels open this long before puck drop
+archive_after_minutes = 30  # ... and are archived this long after the final
 live_poll_seconds = 5.0
+schedule_poll_seconds = 60.0
+placeholder_gif = "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fmedia.tenor.com%2FRJbxIevMtuIAAAAC%2Fhockey-hockey-slide.gif"  # events without a GIF
+
+[standings]
+refresh_minutes = 10
 
 [moderation]
-timeout_minutes = 60
-keep_muted_hours = 24  # "Keep muted" on a report extends the timeout to this
-burst_channels = 4
-burst_window_seconds = 30
+timeout_minutes = 60      # automatic timeout on a HIGH verdict
+keep_muted_hours = 24     # "Keep muted" on a report extends the timeout to this
+burst_channels = 4        # same message in this many channels ...
+burst_window_seconds = 30  # ... within this window: hacked-account burst
+spam_messages = 8         # this many messages ...
+spam_window_seconds = 10  # ... within this window: spam
+new_account_days = 7      # accounts younger than this can't post links
 
 [teammods]
 poll_hours = 48
@@ -26,6 +43,12 @@ min_account_days = 7      # nominators, nominees and voters: Discord account age
 min_member_days = 3       # ... and time in this server
 minors_can_moderate = false
 max_open_per_nominator = 1
+
+[feeds]
+poll_minutes = 10
+
+[archive]
+retain_days = 14          # archived channels are deleted after this (50 per category max)
 
 [privacy]
 retain_departed_days = 90  # a departed member's profile, gender requests and reports are deleted after this

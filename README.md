@@ -12,12 +12,12 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Archive | Removed channels go home or to a mods-only Archive, pruned after `archive.retain_days`. | `/archive` |
 | Teams | 32 logo emojis; react on the two `#team-select` messages to pick one team, unlocking its category. | — |
 | Onboarding | New members see only `#welcome` until they answer age (hidden minor role) and gender (locked). | `/gender-request`, `/women-in-hockey`, `/newsfeed` |
-| Standings | One message in `#standings`, an embed per division, refreshed every 10 min. | `/standings refresh` |
-| Games | `away-at-home` text + voice channels 30 min before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (goals default to the bundled `src/vezina/games/data/goal.gif`), archived 30 min after the final. | `/game open` (debug) |
+| Standings | One message in `#standings`, an embed per division, refreshed every `[standings] refresh_minutes` (10). | `/standings refresh` |
+| Games | `away-at-home` text + voice channels `[games] open_before_minutes` (30) before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (goals default to the bundled `src/vezina/games/data/goal.gif`), archived `[games] archive_after_minutes` (30) after the final. | `/game open` (debug) |
 | Game sim | Replays a finished game (default: the latest) into the mods-only `#game-sim`: pre-game, every live post with GIFs, summary. No real channels touched; `/gamesim clear` wipes the channel. | `/gamesim start/stop/clear` |
 | Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, executables, phishing, spam. Quiet reports for milder issues. Report buttons: unmute / keep / ban. | — |
 | Skrum | Moves up to 5 members' last 5 min of messages from a channel into `#skrum` (webhook as each member, no pings), mutes them in the source channel for N min, pings them in `#skrum`. Server mods. | `/skrum` |
-| Team mods | Fans nominate; 48 h poll counts only that team's fans. Team mods can mute/purge in their category and propose GIFs, which server mods approve with ✅/❌ in `#mod-approvals`. | `/teammod`, `/team`, `/teamgif` |
+| Team mods | Fans nominate; a `[teammods] poll_hours` (48) poll counts only established fans of that team (see `[teammods]`). Team mods can mute/purge in their category and propose GIFs, which server mods approve with ✅/❌ in `#mod-approvals`. | `/teammod`, `/team`, `/teamgif` |
 | Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`. | `/feed add/remove/list` |
 
 ## Running
@@ -96,7 +96,7 @@ recorded NHL API responses in `tests/fixtures/nhl/`. Work is tracked with `bd`
 - [ ] React with a team emoji: role granted, team category visible; switching teams swaps it.
 - [ ] Post a known phishing domain from the alt: timed out, message deleted, `@Moderator` ping in `#mod-reports`; "Unmute" works.
 - [ ] Post a mild report-list word: report without ping.
-- [ ] `/game open <id>` for today's game: text + voice channel, pre-game webhook post; live events appear during the game; archived 30 min after final.
+- [ ] `/game open <id>` for today's game: text + voice channel, pre-game webhook post; live events appear during the game; archived `archive_after_minutes` after final.
 - [ ] `/skrum member1:@alt` in `#general`: alt's recent messages appear in `#skrum` under its name/avatar, alt is pinged there and can't post in `#general` until the mute ends.
 - [ ] `/teammod nominate`, poll closes after `teammods.poll_hours`; new team mod can `/team mute` in that category only.
 - [ ] `/teamgif set goal <url>` → ✅ in `#mod-approvals` → next goal uses that GIF.
