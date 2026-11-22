@@ -1,0 +1,128 @@
+"""Team-moderator persistence (team_mods, nominations) and lookup helpers.
+
+Other features (scoped mutes, GIF proposals) use is_team_mod, team_mods_for
+and team_for_channel to check team-moderator rights.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from vezina import names
+from vezina.db import Database
+from vezina.nhl.teams import TEAMS, Team
+
+OPEN = "open"
+CLOSED_STATUSES = ("passed", "failed", "vetoed")
+
+
+@dataclass(frozen=True)
+class Nomination:
+    id: int
+    team: str
+    nominee_id: int
+    nominator_id: int
+    channel_id: int | None
+    message_id: int | None
+    closes_at: str
+    status: str
+
+
+def _nomination(row: Any) -> Nomination:
+    return Nomination(**{k: row[k] for k in Nomination.__dataclass_fields__})
+
+
+async def is_team_mod(db: Database, user_id: int, team_abbrev: str) -> bool:
+    row = await db.fetchone(
+        "SELECT 1 FROM team_mods WHERE team = ? AND user_id = ?", (team_abbrev, user_id)
+    )
+    return row is not None
+
+
+async def team_mods_for(db: Database, team_abbrev: str) -> list[int]:
+    rows = await db.fetchall(
+        "SELECT user_id FROM team_mods WHERE team = ? ORDER BY user_id", (team_abbrev,)
+    )
+    return [r["user_id"] for r in rows]
+
+
+async def all_team_mods(db: Database) -> list[tuple[str, int]]:
+    """Every (team_abbrev, user_id) pair, ordered by team."""
+    rows = await db.fetchall("SELECT team, user_id FROM team_mods ORDER BY team, user_id")
+    return [(r["team"], r["user_id"]) for r in rows]
+
+
+async def add_team_mod(db: Database, user_id: int, team_abbrev: str) -> None:
+    await db.execute(
+        "INSERT OR IGNORE INTO team_mods (team, user_id) VALUES (?, ?)", (team_abbrev, user_id)
+    )
+
+
+async def remove_team_mod(db: Database, user_id: int, team_abbrev: str) -> bool:
+    """Delete the row; True if one existed."""
+    existed = await is_team_mod(db, user_id, team_abbrev)
+    await db.execute("DELETE FROM team_mods WHERE team = ? AND user_id = ?", (team_abbrev, user_id))
+    return existed
+
+
+async def has_open_nomination(db: Database, user_id: int) -> bool:
+    row = await db.fetchone(
+        "SELECT 1 FROM nominations WHERE nominee_id = ? AND status = ?", (user_id, OPEN)
+    )
+    return row is not None
+
+
+async def create_nomination(
+    db: Database,
+    team_abbrev: str,
+    nominee_id: int,
+    nominator_id: int,
+    poll_hours: int,
+    now: datetime | None = None,
+) -> int:
+    """Insert an open nomination closing `poll_hours` from now; returns its id."""
+    closes = (now or datetime.now(UTC)) + timedelta(hours=poll_hours)
+    return await db.execute(
+        "INSERT INTO nominations (team, nominee_id, nominator_id, closes_at, status) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (team_abbrev, nominee_id, nominator_id, closes.isoformat(), OPEN),
+    )
+
+
+async def set_poll_message(db: Database, nomination_id: int, channel_id: int, message_id: int):
+    await db.execute(
+        "UPDATE nominations SET channel_id = ?, message_id = ? WHERE id = ?",
+        (channel_id, message_id, nomination_id),
+    )
+
+
+async def get_nomination(db: Database, nomination_id: int) -> Nomination | None:
+    row = await db.fetchone("SELECT * FROM nominations WHERE id = ?", (nomination_id,))
+    return _nomination(row) if row else None
+
+
+async def due_nominations(db: Database, now: datetime | None = None) -> list[Nomination]:
+    """Open nominations whose poll has closed."""
+    rows = await db.fetchall(
+        "SELECT * FROM nominations WHERE status = ? AND closes_at <= ? ORDER BY id",
+        (OPEN, (now or datetime.now(UTC)).isoformat()),
+    )
+    return [_nomination(r) for r in rows]
+
+
+async def set_status(db: Database, nomination_id: int, status: str) -> None:
+    if status not in CLOSED_STATUSES:
+        raise ValueError(f"unknown nomination status: {status}")
+    await db.execute("UPDATE nominations SET status = ? WHERE id = ?", (status, nomination_id))
+
+
+def team_for_category_name(name: str | None) -> Team | None:
+    return next((t for t in TEAMS if names.team_category(t) == name), None)
+
+
+async def team_for_channel(channel: Any) -> Team | None:
+    """The team whose category contains `channel` (or a thread in it), else None."""
+    category = getattr(channel, "category", None)
+    return team_for_category_name(getattr(category, "name", None))
