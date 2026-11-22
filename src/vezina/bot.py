@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import pkgutil
+from typing import Any
 
 import discord
 from discord.ext import commands
@@ -74,6 +75,18 @@ def make_intents() -> discord.Intents:
     return intents
 
 
+def event_guild_id(args: tuple[Any, ...]) -> int | None:
+    """The guild an event belongs to (payload.guild_id, obj.guild.id), or None."""
+    for arg in args:
+        gid = getattr(arg, "guild_id", None)
+        if isinstance(gid, int):
+            return gid
+        guild = getattr(arg, "guild", None)
+        if isinstance(getattr(guild, "id", None), int):
+            return guild.id
+    return None
+
+
 class Vezina(commands.Bot):
     """The bot. Holds config and shared services (db, nhl) for cogs."""
 
@@ -95,10 +108,36 @@ class Vezina(commands.Bot):
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
 
+    def dispatch(self, event_name: str, /, *args: Any, **kwargs: Any) -> None:
+        """Drop events from any guild but the configured one. The database and kv
+        store are shared, so a listener running in another server (reactions,
+        messages, member updates) could otherwise change this server's data."""
+        gid = self.config.bot.guild_id
+        if gid and event_name != "guild_join":
+            other = event_guild_id(args)
+            if other is not None and other != gid:
+                return
+        super().dispatch(event_name, *args, **kwargs)
+
     async def on_ready(self) -> None:
         log.info("logged in as %s in %d guild(s)", self.user, len(self.guilds))
-        if problem := guild_problem(self.config.bot.guild_id, [g.id for g in self.guilds]):
+        gid = self.config.bot.guild_id
+        if problem := guild_problem(gid, [g.id for g in self.guilds]):
             log.error("%s Invite: %s", problem, invite_url(self.application_id))
+        for guild in self.guilds:
+            if gid and guild.id != gid:
+                log.warning(
+                    "ignoring guild %s (%s): not the configured guild", guild.name, guild.id
+                )
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        """Leave servers the bot was added to besides the configured one, but only
+        once the configured guild is confirmed (a wrong guild_id must not make the
+        bot walk out of the real server)."""
+        gid = self.config.bot.guild_id
+        if gid and guild.id != gid and self.get_guild(gid) is not None:
+            log.warning("added to %s (%s); leaving: not the configured guild", guild.name, guild.id)
+            await guild.leave()
 
     async def close(self) -> None:
         await super().close()

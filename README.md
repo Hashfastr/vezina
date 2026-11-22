@@ -45,6 +45,8 @@ The bot token and the database are secrets: keep both mode `600`, never in git.
 ### Discord application settings
 
 - Privileged intents: **Server Members** and **Message Content**.
+- Turn **Public Bot** off. The bot serves one guild (`guild_id`): it ignores
+  events from any other server and leaves servers it is added to later.
 - Invite with the `bot` and `applications.commands` scopes and only the
   permissions the bot uses (`vezina.bot.BOT_PERMISSIONS`; the bot logs a ready-made
   invite link when it isn't in the configured guild): Manage Roles, Manage
