@@ -19,6 +19,10 @@ Each live tick also keeps a rough period / time left in the game voice
 channel's status (games.vc_status), at most once a minute.
 After the 1st and 2nd periods, `intermission_loop` counts 15 minutes down in
 the game voice channel's status, once a minute (games.intermission).
+Text channels have no status, so the same loop also mirrors both into the game
+text channel topic, roughly (games.topic: every 5 min, ~5-minute steps, the
+most Discord's topic rate limit allows). Topic edits happen outside the Games
+lock so a rate-limit wait never stalls live posts.
 
 After a game is final, `summary_loop` posts one post-game summary (three stars
 + goalies) once the NHL publishes the stars; see games.postgame.should_post.
@@ -35,7 +39,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina.db import Database
-from vezina.games import goal_posts, intermission, store, vc_status
+from vezina.games import goal_posts, intermission, store, topic, vc_status
 from vezina.games.events import GIF_EVENT_KEYS, Goal, Plan, goals, latest_gif, plan
 from vezina.games.goal_posts import GoalPost
 from vezina.games.lifecycle import State
@@ -80,6 +84,8 @@ class Live(commands.Cog):
         self.bot = bot
         # game_id -> (status text, when set); in memory, a restart just re-sets it
         self.vc_statuses: dict[int, tuple[str | None, datetime]] = {}
+        self.clock_texts: dict[int, str | None] = {}  # game_id -> rough clock, from live ticks
+        self.topics: dict[int, tuple[str, datetime]] = {}  # game_id -> (topic, when set)
 
     async def cog_load(self) -> None:
         self.register()
@@ -108,6 +114,7 @@ class Live(commands.Cog):
     @tasks.loop(minutes=1)
     async def intermission_loop(self) -> None:
         await self.tick_intermissions()
+        await self.tick_topics()
 
     @summary_loop.before_loop
     @intermission_loop.before_loop
@@ -119,6 +126,36 @@ class Live(commands.Cog):
         now = now or discord.utils.utcnow()
         for countdown in await intermission.active(self.bot.db):
             await self.tick_one(countdown, now)
+
+    async def tick_topics(self, now: datetime | None = None) -> None:
+        """Mirror the game status into each live game's text channel topic."""
+        now = now or discord.utils.utcnow()
+        countdowns = {c.game_id: c for c in await intermission.active(self.bot.db)}
+        for game_id, clock in list(self.clock_texts.items()):
+            row = await store.get(self.bot.db, game_id)
+            if row is None or row.state == State.ARCHIVED or row.text_channel_id is None:
+                self.clock_texts.pop(game_id, None)
+                self.topics.pop(game_id, None)
+                continue
+            countdown = countdowns.get(game_id)
+            status = (
+                topic.intermission_text(countdown.period, countdown.ends, now)
+                if countdown
+                else None
+            ) or clock
+            text = topic.topic(row.away, row.home, status)
+            last_text, last_at = self.topics.get(game_id, (None, None))
+            if not topic.should_update(text, last_text, last_at, now):
+                continue
+            channel = self.bot.get_channel(row.text_channel_id)
+            if channel is None:
+                continue
+            try:
+                await channel.edit(topic=text, reason="Game clock")
+            except Exception:
+                log.exception("game topic for %s failed", game_id)
+                continue
+            self.topics[game_id] = (text, now)
 
     async def tick_one(self, countdown: intermission.Countdown, now: datetime) -> None:
         """show_intermission, logging failures (the next minute retries)."""
@@ -203,6 +240,7 @@ class Live(commands.Cog):
             await self.post(row, todo)
         await self.refresh_goals(row, pbp)
         await self.update_clock_status(row, pbp)
+        self.clock_texts[row.game_id] = topic.clock_text(pbp)  # applied by tick_topics
 
     async def update_clock_status(
         self, row: GameRow, pbp: PlayByPlay, now: datetime | None = None

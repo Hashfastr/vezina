@@ -402,3 +402,44 @@ async def test_clock_status_throttled_and_yields_to_intermission(db, pbp):
     await intermission.clear(db, 5)
     await cog.update_clock_status(row, dataclasses.replace(pbp, state="OFF"), now=START)
     assert voice.statuses[-1] == "🏁 Final"
+
+
+class FakeText:
+    def __init__(self):
+        self.topics = []
+
+    async def edit(self, topic, reason):
+        self.topics.append(topic)
+
+
+async def test_topic_mirrors_clock_and_intermission_every_5_min(db):
+    from datetime import timedelta
+
+    from vezina.games import intermission
+
+    text, voice = FakeText(), FakeVoice()
+    cog, _ = await _intermission_cog(db, voice)
+    await store.update(db, 5, text_channel_id=88)
+    cog.bot.get_channel = {77: voice, 88: text}.get
+
+    cog.clock_texts[5] = "🏒 1st · ~15 min left"
+    await cog.tick_topics(now=START)
+    cog.clock_texts[5] = "🏒 1st · ~10 min left"
+    await cog.tick_topics(now=START + timedelta(minutes=2))  # too soon
+    await cog.tick_topics(now=START + timedelta(minutes=5))
+    await intermission.start(db, 5, 1, START + timedelta(minutes=25))
+    await cog.tick_topics(now=START + timedelta(minutes=10))
+    assert text.topics == [
+        "EDM at CAR · 🏒 1st · ~15 min left",
+        "EDM at CAR · 🏒 1st · ~10 min left",
+        "EDM at CAR · ⏱️ 1st intermission · ~15 min left",
+    ]
+
+    await store.update(db, 5, state="archived")
+    await cog.tick_topics(now=START + timedelta(minutes=30))
+    assert len(text.topics) == 3 and 5 not in cog.clock_texts
+
+
+async def test_live_tick_records_clock_for_topic(env, pbp):
+    await env.cog.handle(await store.get(env.db, 1), pbp)
+    assert env.cog.clock_texts[1] == "🏁 Final"
