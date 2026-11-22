@@ -1,4 +1,5 @@
-"""Which goal / power-play messages were posted, and with what content
+"""Which goal / power-play messages (and once-only period start/end and game-end
+posts) were posted, and with what content
 (`live_posts` table), keyed by the event's content fingerprint
 (see games.events: Goal.fingerprint, PowerPlay.fingerprint)."""
 

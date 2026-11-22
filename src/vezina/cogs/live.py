@@ -47,6 +47,7 @@ from vezina.games import intermission, live_posts, store, topic, vc_status
 from vezina.games.events import (
     GIF_EVENT_KEYS,
     Goal,
+    Once,
     PeriodStart,
     Plan,
     PowerPlay,
@@ -315,6 +316,10 @@ class Live(commands.Cog):
                 await send_webhook(self.bot, url, embed=catch_up_embed(todo.catch_up))
             for event in todo.events:
                 track = isinstance(event, Goal | PowerPlay)
+                once = isinstance(event, Once)
+                if once and event.fingerprint in posted:  # republished: already announced
+                    await save_sort_order(db, row.game_id, event.sort_order)
+                    continue
                 if track and event.fingerprint in posted:  # republished play: edit, don't repost
                     await self.edit_post(row, event, posted[event.fingerprint])
                 else:
@@ -327,10 +332,11 @@ class Live(commands.Cog):
                         url,
                         embed=event_embed(event, image, self.siren()),
                         file=file,
-                        wait=track,
+                        wait=track or once,
                     )
-                    if track and msg is not None:
-                        post = LivePost(msg.id, event.signature, gif)
+                    if (track or once) and msg is not None:
+                        signature = event.signature if track else event.fingerprint
+                        post = LivePost(msg.id, signature, gif)
                         posted[event.fingerprint] = post
                         await live_posts.save(db, row.game_id, event.fingerprint, post)
                 await save_sort_order(db, row.game_id, event.sort_order)

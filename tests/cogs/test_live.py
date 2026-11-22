@@ -541,3 +541,40 @@ async def test_uses_guild_siren_and_uploads_it(env, pbp, monkeypatch):
     assert created.await_args.kwargs["name"] == "siren"
     assert created.await_args.kwargs["image"][:6] == b"GIF89a"
     assert live_mod.Live.setup_steps == ((5, live_mod.siren_step),)
+
+
+async def test_republished_period_start_and_end_post_once(env, pbp):
+    """BUF@TBL 2026020374: the NHL republished "period-start" under a new sortOrder
+    and the bot posted "Start of 1st" again. Starts, ends and the game end post once."""
+    import dataclasses
+
+    from vezina.games import intermission
+    from vezina.nhl.models import Play
+
+    def feed(*plays):
+        return dataclasses.replace(pbp, state="LIVE", plays=tuple(plays))
+
+    start = Play(8, "period-start", 1, "00:00", None, {}, event_id=52)
+    await env.cog.handle(await resume_from(env.db, 0), feed(start))
+    assert [c.kwargs["embed"].title for c in env.send.await_args_list] == ["🏒 Start of 1st"]
+    assert env.send.await_args.kwargs["wait"] is True
+
+    env.send.reset_mock()
+    again = dataclasses.replace(start, sort_order=30, event_id=99)
+    await env.cog.handle(await store.get(env.db, 1), feed(start, again))
+    env.send.assert_not_awaited()
+    assert await last(env.db) == 30
+
+    end = Play(40, "period-end", 1, "20:00", None, {}, event_id=120)
+    await env.cog.handle(await store.get(env.db, 1), feed(start, end))
+    assert env.send.await_count == 1
+    await intermission.clear(env.db, 1)
+    env.send.reset_mock()
+    end_again = dataclasses.replace(end, sort_order=45, event_id=121)
+    await env.cog.handle(await store.get(env.db, 1), feed(start, end, end_again))
+    env.send.assert_not_awaited()
+    assert await intermission.active(env.db) == []  # countdown not restarted
+
+    start2 = Play(50, "period-start", 2, "00:00", None, {}, event_id=130)
+    await env.cog.handle(await store.get(env.db, 1), feed(start, end, start2))
+    assert env.send.await_args.kwargs["embed"].title == "🏒 Start of 2nd"

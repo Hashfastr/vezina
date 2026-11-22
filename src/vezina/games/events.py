@@ -18,6 +18,8 @@ Rules (kept deliberately simple):
   score; power play: period + penalized team + time); a republished play edits
   the existing message when its `signature` changed, and a power play later
   cancelled by a coincidental penalty is marked as offsetting (`offsetting`).
+  Period starts, period ends and the game end are posted once: their
+  fingerprint (`start:<period>`, `end:<period>`, `game-end`) skips a republish.
 - Catch-up: when more than `MAX_EVENTS_PER_TICK` events are pending at once
   (bot restarted mid-game, or first poll of a finished game), `plan` keeps only
   goals and the game end and adds one `CatchingUp` summary in front.
@@ -139,6 +141,10 @@ class PeriodStart:
     def team(self) -> str | None:
         return self.score.leader
 
+    @property
+    def fingerprint(self) -> str:
+        return f"start:{self.period}"
+
 
 @dataclass(frozen=True)
 class PeriodEnd:
@@ -152,6 +158,10 @@ class PeriodEnd:
     def team(self) -> str | None:
         return self.score.leader
 
+    @property
+    def fingerprint(self) -> str:
+        return f"end:{self.period}"
+
 
 @dataclass(frozen=True)
 class GameEnd:
@@ -164,6 +174,10 @@ class GameEnd:
     @property
     def team(self) -> str | None:
         return self.winner
+
+    @property
+    def fingerprint(self) -> str:
+        return "game-end"
 
 
 @dataclass(frozen=True)
@@ -309,6 +323,7 @@ def classify(play: Play, pbp: PlayByPlay) -> GameEvent | None:
 
 
 Tracked = Goal | PowerPlay  # events whose messages are edited when the feed changes
+Once = PeriodStart | PeriodEnd | GameEnd  # posted once; a republish is skipped
 
 
 def tracked(pbp: PlayByPlay, through: int) -> list[Tracked]:
