@@ -1,0 +1,145 @@
+from vezina import names
+from vezina.config import Config, RolesConfig
+from vezina.layout.spec import EVERYONE, Access, ServerSpec, build_spec, home_category, overwrites
+from vezina.nhl.teams import TEAMS, team
+
+ROLES = RolesConfig()
+SPEC = build_spec(Config())
+
+
+def can(spec: ServerSpec, channel: str, member_roles: set[str], flag: str = "view_channel"):
+    """Evaluate Discord's overwrite order: @everyone, then role denies, then role allows."""
+    cat = spec.category(home_category(spec, channel))
+    ch = next(c for c in cat.channels if c.name == channel)
+    ow = overwrites(cat.channel_access(ch), spec.role_names)
+    allowed = True
+    e_allow, e_deny = ow.get(EVERYONE, (frozenset(), frozenset()))
+    allowed = (allowed and flag not in e_deny) or flag in e_allow
+    roles = [ow[r] for r in member_roles if r in ow]
+    if any(flag in deny for _, deny in roles):
+        allowed = False
+    if any(flag in allow for allow, _ in roles):
+        allowed = True
+    return allowed
+
+
+def all_channels(spec: ServerSpec) -> list[str]:
+    return [ch.name for cat in spec.categories for ch in cat.channels]
+
+
+def test_roles_present():
+    role_names = {r.name for r in SPEC.roles}
+    for name in (ROLES.moderator, ROLES.unverified, ROLES.minor, ROLES.news, ROLES.women_in_hockey):
+        assert name in role_names
+    assert {t.name for t in TEAMS} <= role_names
+    minor = next(r for r in SPEC.roles if r.name == ROLES.minor)
+    assert not minor.hoist and not minor.mentionable
+    assert next(r for r in SPEC.roles if r.name == "Boston Bruins").color == 0xFFB81C
+
+
+def test_every_team_has_category_with_three_channels():
+    for t in TEAMS:
+        cat = SPEC.category(names.team_category(t))
+        assert [c.name for c in cat.channels] == [
+            names.team_channel(t, s) for s in names.TEAM_CHANNEL_SUFFIXES
+        ]
+
+
+def test_team_channels_private_and_feed_read_only():
+    tor, bos = team("TOR"), team("BOS")
+    general = names.team_channel(tor, "general")
+    feed = names.team_channel(tor, "feed")
+    assert can(SPEC, general, {tor.name})
+    assert not can(SPEC, general, {bos.name})
+    assert can(SPEC, general, {ROLES.moderator})
+    assert can(SPEC, feed, {tor.name})
+    assert not can(SPEC, feed, {tor.name}, "send_messages")
+    assert can(SPEC, feed, {ROLES.moderator}, "send_messages")
+
+
+def test_freaky_memes_denies_minor():
+    assert can(SPEC, "freaky-memes", set())
+    assert not can(SPEC, "freaky-memes", {ROLES.minor})
+    assert can(SPEC, "memes", {ROLES.minor})
+
+
+def test_unverified_only_sees_welcome():
+    visible = [ch for ch in all_channels(SPEC) if can(SPEC, ch, {ROLES.unverified})]
+    assert visible == [names.WELCOME]
+    assert not can(SPEC, names.WELCOME, {ROLES.unverified}, "send_messages")
+
+
+def test_unverified_denied_on_categories_except_information():
+    for cat in SPEC.categories:
+        _, deny = overwrites(cat.access, ROLES)[ROLES.unverified]
+        assert ("view_channel" in deny) == (cat.name != names.INFORMATION)
+
+
+def test_staff_and_archive_mods_only():
+    for ch in (names.MOD_REPORTS, names.MOD_APPROVALS):
+        assert can(SPEC, ch, {ROLES.moderator})
+        assert not can(SPEC, ch, set())
+        assert not can(SPEC, ch, {team("TOR").name, ROLES.news})
+    archive = SPEC.category(names.ARCHIVE)
+    assert archive.channels == ()
+    assert EVERYONE in overwrites(archive.access, ROLES)
+
+
+def test_special_and_news_restrictions():
+    assert not can(SPEC, "women-in-hockey", set())
+    assert can(SPEC, "women-in-hockey", {ROLES.women_in_hockey})
+    assert can(SPEC, "us-politics", set())
+    assert not can(SPEC, names.NEWS_FEED, set())
+    assert can(SPEC, names.NEWS_FEED, {ROLES.news})
+    assert not can(SPEC, names.NEWS_FEED, {ROLES.news}, "send_messages")
+
+
+def test_team_select_read_only_with_reactions():
+    assert not can(SPEC, names.TEAM_SELECT, set(), "send_messages")
+    assert can(SPEC, names.TEAM_SELECT, set(), "add_reactions")
+    assert not can(SPEC, names.RULES, set(), "add_reactions")
+
+
+def test_voice_channels():
+    kinds = {c.name: c.kind for c in SPEC.category(names.VOICE).channels}
+    assert kinds == dict.fromkeys(("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2"), "voice")
+
+
+def test_overwrites_translation():
+    ow = overwrites(Access(view=("A",), read_only=True), ROLES)
+    assert "view_channel" in ow[EVERYONE][1]
+    assert "send_messages" in ow[EVERYONE][1]
+    assert "add_reactions" in ow[EVERYONE][1]
+    assert ow["A"] == (frozenset({"view_channel"}), frozenset())
+    assert {"view_channel", "send_messages"} <= ow[ROLES.moderator][0]
+    assert ow[ROLES.unverified] == (frozenset(), frozenset({"view_channel"}))
+
+
+def test_overwrites_public_default():
+    ow = overwrites(Access(), ROLES)
+    assert EVERYONE not in ow
+    assert ow[ROLES.moderator] == (frozenset({"view_channel"}), frozenset())
+
+
+def test_flag_names_are_discord_permissions():
+    import discord
+
+    valid = set(discord.Permissions.VALID_FLAGS)
+    for cat in SPEC.categories:
+        for access in [cat.access, *(cat.channel_access(c) for c in cat.channels)]:
+            for allow, deny in overwrites(access, ROLES).values():
+                assert allow | deny <= valid
+
+
+def test_home_category():
+    assert home_category(SPEC, names.WELCOME) == names.INFORMATION
+    assert home_category(SPEC, names.team_channel(team("EDM"), "memes")) == "Edmonton Oilers"
+    assert home_category(SPEC, "edm-at-car") is None
+
+
+def test_unique_channel_names_and_discord_limits():
+    channels = all_channels(SPEC)
+    assert len(channels) == len(set(channels))
+    assert all(len(c.channels) <= 50 for c in SPEC.categories)
+    assert len(channels) + len(SPEC.categories) < 500
+    assert len(SPEC.roles) < 250

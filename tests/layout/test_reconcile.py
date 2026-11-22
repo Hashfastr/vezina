@@ -1,0 +1,85 @@
+from vezina import names
+from vezina.config import Config
+from vezina.layout.reconcile import (
+    CreateCategory,
+    CreateChannel,
+    CreateRole,
+    GuildSnapshot,
+    MoveChannel,
+    SyncOverwrites,
+    reconcile,
+)
+from vezina.layout.spec import build_spec
+
+SPEC = build_spec(Config())
+
+
+def full_snapshot() -> GuildSnapshot:
+    categories = {c.name: {ch.name: ch.kind for ch in c.channels} for c in SPEC.categories}
+    locations = {ch: cat for cat, chans in categories.items() for ch in chans}
+    return GuildSnapshot({r.name for r in SPEC.roles}, categories, locations)
+
+
+def kinds(actions) -> list[str]:
+    return [type(a).__name__ for a in actions]
+
+
+def test_empty_snapshot_creates_everything_in_order():
+    actions = reconcile(SPEC, GuildSnapshot())
+    n_roles, n_cats = len(SPEC.roles), len(SPEC.categories)
+    n_chans = sum(len(c.channels) for c in SPEC.categories)
+    assert kinds(actions) == (
+        ["CreateRole"] * n_roles + ["CreateCategory"] * n_cats + ["CreateChannel"] * n_chans
+    )
+    first_channel = actions[n_roles + n_cats]
+    assert isinstance(first_channel, CreateChannel)
+    assert first_channel.name == names.WELCOME
+    assert first_channel.category == names.INFORMATION
+
+
+def test_full_snapshot_only_syncs_overwrites():
+    actions = reconcile(SPEC, full_snapshot())
+    assert actions
+    assert all(isinstance(a, SyncOverwrites) for a in actions)
+
+
+def test_misplaced_channel_is_moved():
+    snap = full_snapshot()
+    snap.locations["rules"] = names.ARCHIVE
+    actions = reconcile(SPEC, snap)
+    assert MoveChannel("rules", names.INFORMATION) in actions
+    assert [a for a in actions if not isinstance(a, SyncOverwrites)] == [
+        MoveChannel("rules", names.INFORMATION)
+    ]
+
+
+def test_uncategorised_channel_is_moved():
+    snap = full_snapshot()
+    snap.locations["food"] = None
+    assert MoveChannel("food", names.COMMUNITY) in reconcile(SPEC, snap)
+
+
+def test_missing_pieces_created_and_extras_ignored():
+    snap = full_snapshot()
+    snap.roles.discard("Boston Bruins")
+    snap.roles.add("Some Custom Role")
+    del snap.categories[names.STAFF]
+    for ch in (names.MOD_REPORTS, names.MOD_APPROVALS):
+        del snap.locations[ch]
+    snap.locations["edm-at-car"] = names.GAMES
+    actions = reconcile(SPEC, snap)
+    created = [a for a in actions if not isinstance(a, SyncOverwrites)]
+    assert [type(a) for a in created] == [CreateRole, CreateCategory, CreateChannel, CreateChannel]
+    assert created[0].name == "Boston Bruins"
+    assert created[1].name == names.STAFF
+    assert {a.name for a in created[2:]} == {names.MOD_REPORTS, names.MOD_APPROVALS}
+    assert all(a.name != "edm-at-car" for a in actions)
+
+
+def test_never_deletes():
+    snap = full_snapshot()
+    snap.categories["Old"] = {"old-chat": "text"}
+    snap.locations["old-chat"] = "Old"
+    for action in reconcile(SPEC, snap) + reconcile(SPEC, GuildSnapshot()):
+        assert "Delete" not in type(action).__name__
+        assert action.name not in {"Old", "old-chat"}
