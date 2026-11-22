@@ -1,0 +1,152 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+
+from vezina.cogs import setup as setup_cog
+from vezina.config import Config
+from vezina.layout.reconcile import (
+    CreateCategory,
+    CreateChannel,
+    CreateRole,
+    MoveChannel,
+    SyncOverwrites,
+)
+from vezina.layout.spec import EVERYONE, build_spec
+
+
+def fake_role(name):
+    role = MagicMock(spec=discord.Role)
+    role.name = name
+    return role
+
+
+def fake_category(name):
+    cat = MagicMock(spec=discord.CategoryChannel)
+    cat.name = name
+    cat.overwrites = {}
+    cat.edit = AsyncMock()
+    return cat
+
+
+def fake_channel(name, category, cls=discord.TextChannel):
+    ch = MagicMock(spec=cls)
+    ch.name = name
+    ch.category = category
+    ch.overwrites = {}
+    ch.edit = AsyncMock()
+    return ch
+
+
+def fake_guild(roles=(), categories=(), channels=()):
+    guild = MagicMock(spec=discord.Guild)
+    guild.default_role = fake_role(EVERYONE)
+    guild.roles = [guild.default_role, *roles]
+    guild.categories = list(categories)
+    guild.channels = [*categories, *channels]
+    guild.create_role = AsyncMock(side_effect=lambda name, **kw: fake_role(name))
+    guild.create_category = AsyncMock(side_effect=lambda name, **kw: fake_category(name))
+    guild.create_text_channel = AsyncMock(
+        side_effect=lambda name, category, **kw: fake_channel(name, category)
+    )
+    guild.create_voice_channel = AsyncMock(
+        side_effect=lambda name, category, **kw: fake_channel(name, category, discord.VoiceChannel)
+    )
+    return guild
+
+
+def test_snapshot_guild():
+    games, voice = fake_category("Games"), fake_category("Voice")
+    guild = fake_guild(
+        roles=[fake_role("Moderator")],
+        categories=[games, voice],
+        channels=[
+            fake_channel("standings", games),
+            fake_channel("vc-chat-1", voice, discord.VoiceChannel),
+            fake_channel("loose", None),
+        ],
+    )
+    snap = setup_cog.snapshot_guild(guild)
+    assert snap.roles == {EVERYONE, "Moderator"}
+    assert snap.categories == {"Games": {"standings": "text"}, "Voice": {"vc-chat-1": "voice"}}
+    assert snap.locations == {"standings": "Games", "vc-chat-1": "Voice", "loose": None}
+
+
+def test_to_permission_overwrites_maps_roles_and_skips_unknown():
+    everyone, mod = fake_role(EVERYONE), fake_role("Moderator")
+    mapping = {
+        EVERYONE: (frozenset(), frozenset({"view_channel"})),
+        "Moderator": (frozenset({"view_channel", "send_messages"}), frozenset()),
+        "Ghost": (frozenset({"view_channel"}), frozenset()),
+    }
+    result = setup_cog.to_permission_overwrites(mapping, {EVERYONE: everyone, "Moderator": mod})
+    assert result == {
+        everyone: discord.PermissionOverwrite(view_channel=False),
+        mod: discord.PermissionOverwrite(view_channel=True, send_messages=True),
+    }
+
+
+async def test_apply_creates_in_order_and_tracks_new_objects():
+    guild = fake_guild()
+    ow = {"News Feed": (frozenset({"view_channel"}), frozenset())}
+    actions = [
+        CreateRole("News Feed", color=0x123456),
+        CreateCategory("News", ow),
+        CreateChannel("news-feed", "text", "News", "topic", ow),
+        CreateChannel("vc", "voice", "News", "", {}),
+    ]
+    counts = await setup_cog.apply_actions(guild, actions)
+    assert counts == {"CreateRole": 1, "CreateCategory": 1, "CreateChannel": 2}
+    guild.create_role.assert_awaited_once()
+    assert guild.create_role.await_args.kwargs["colour"] == discord.Colour(0x123456)
+    assert guild.create_category.await_args.args == ("News",)
+    text_kwargs = guild.create_text_channel.await_args.kwargs
+    assert text_kwargs["category"].name == "News"
+    assert text_kwargs["topic"] == "topic"
+    (role,) = text_kwargs["overwrites"]
+    assert role.name == "News Feed"
+    guild.create_voice_channel.assert_awaited_once()
+
+
+async def test_apply_move_and_sync_skips_unchanged():
+    info, archive = fake_category("Information"), fake_category("Archive")
+    rules = fake_channel("rules", archive)
+    guild = fake_guild(categories=[info, archive], channels=[rules])
+    deny_all = {EVERYONE: (frozenset(), frozenset({"view_channel"}))}
+    archive.overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False)}
+    counts = await setup_cog.apply_actions(
+        guild,
+        [
+            MoveChannel("rules", "Information"),
+            SyncOverwrites("Archive", True, deny_all),
+            SyncOverwrites("rules", False, deny_all),
+        ],
+    )
+    rules.edit.assert_any_await(category=info, reason=setup_cog.REASON)
+    archive.edit.assert_not_awaited()
+    assert counts == {"MoveChannel": 1, "SyncOverwrites": 1}
+
+
+def test_summarize():
+    assert "already up to date" in setup_cog.summarize({}, [])
+    text = setup_cog.summarize({"CreateRole": 3}, ["Emoji: 32"])
+    assert "CreateRole: 3" in text and "Emoji: 32" in text
+
+
+async def test_run_setup_on_empty_guild_runs_extra_steps():
+    guild = fake_guild()
+    bot = SimpleNamespace(config=Config())
+    step = AsyncMock(return_value="extra done")
+    summary = await setup_cog.run_setup(bot, guild, [step])
+    spec = build_spec(Config())
+    assert guild.create_role.await_count == len(spec.roles)
+    assert guild.create_category.await_count == len(spec.categories)
+    step.assert_awaited_once_with(bot, guild)
+    assert "extra done" in summary
+
+
+async def test_cog_registers_and_defaults_to_global_steps():
+    bot = MagicMock()
+    cog = setup_cog.Setup(bot)
+    assert cog.steps is setup_cog.SETUP_STEPS
+    assert cog.setup_command.name == "setup"

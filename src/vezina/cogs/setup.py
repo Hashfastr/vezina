@@ -1,0 +1,160 @@
+"""/setup: build or repair the server layout from the declarative spec.
+
+Thin Discord layer over vezina.layout: snapshot the guild, reconcile, apply the
+actions, then run any extra setup steps registered in SETUP_STEPS.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from vezina.layout.reconcile import (
+    Action,
+    CreateCategory,
+    CreateChannel,
+    CreateRole,
+    GuildSnapshot,
+    MoveChannel,
+    SyncOverwrites,
+    reconcile,
+)
+from vezina.layout.spec import EVERYONE, Overwrites, build_spec
+
+log = logging.getLogger(__name__)
+REASON = "Vezina /setup"
+
+# Hook point: extra async steps run after the layout is applied (e.g. team-emoji
+# upload). Each receives (bot, guild) and returns a short summary line or None.
+SetupStep = Callable[[Any, discord.Guild], Awaitable[str | None]]
+SETUP_STEPS: list[SetupStep] = []
+
+
+def snapshot_guild(guild: discord.Guild) -> GuildSnapshot:
+    categories: dict[str, dict] = {c.name: {} for c in guild.categories}
+    locations: dict[str, str | None] = {}
+    for ch in guild.channels:
+        if isinstance(ch, discord.CategoryChannel):
+            continue
+        kind = "voice" if isinstance(ch, discord.VoiceChannel) else "text"
+        parent = ch.category.name if ch.category else None
+        locations[ch.name] = parent
+        if parent is not None:
+            categories[parent][ch.name] = kind
+    return GuildSnapshot({r.name for r in guild.roles}, categories, locations)
+
+
+def to_permission_overwrites(
+    mapping: Overwrites, roles: dict[str, discord.Role]
+) -> dict[discord.Role, discord.PermissionOverwrite]:
+    """Abstract {role_name: (allow, deny)} -> discord overwrites. Unknown roles are skipped."""
+    result = {}
+    for name, (allow, deny) in mapping.items():
+        role = roles.get(name)
+        if role is None:
+            log.warning("overwrite references unknown role %r", name)
+            continue
+        flags = {f: True for f in allow} | {f: False for f in deny}
+        result[role] = discord.PermissionOverwrite(**flags)
+    return result
+
+
+class Applier:
+    """Applies reconcile actions to a guild, tracking what it creates by name."""
+
+    def __init__(self, guild: discord.Guild) -> None:
+        self.guild = guild
+        self.roles: dict[str, discord.Role] = {r.name: r for r in guild.roles}
+        self.roles[EVERYONE] = guild.default_role
+        self.categories = {c.name: c for c in guild.categories}
+        self.channels = {
+            c.name: c for c in guild.channels if not isinstance(c, discord.CategoryChannel)
+        }
+
+    def _ow(self, mapping: Overwrites) -> dict[discord.Role, discord.PermissionOverwrite]:
+        return to_permission_overwrites(mapping, self.roles)
+
+    async def apply(self, action: Action) -> bool:
+        """Apply one action. Returns False when nothing needed changing."""
+        g = self.guild
+        match action:
+            case CreateRole(name, color, hoist, mentionable):
+                self.roles[name] = await g.create_role(
+                    name=name,
+                    colour=discord.Colour(color),
+                    hoist=hoist,
+                    mentionable=mentionable,
+                    reason=REASON,
+                )
+            case CreateCategory(name, ow):
+                self.categories[name] = await g.create_category(
+                    name, overwrites=self._ow(ow), reason=REASON
+                )
+            case CreateChannel(name, kind, category, topic, ow):
+                parent = self.categories[category]
+                if kind == "voice":
+                    ch = await g.create_voice_channel(
+                        name, category=parent, overwrites=self._ow(ow), reason=REASON
+                    )
+                else:
+                    ch = await g.create_text_channel(
+                        name, category=parent, topic=topic, overwrites=self._ow(ow), reason=REASON
+                    )
+                self.channels[name] = ch
+            case MoveChannel(name, category):
+                await self.channels[name].edit(category=self.categories[category], reason=REASON)
+            case SyncOverwrites(name, is_category, ow):
+                target = (self.categories if is_category else self.channels)[name]
+                wanted = self._ow(ow)
+                if target.overwrites == wanted:
+                    return False
+                await target.edit(overwrites=wanted, reason=REASON)
+        return True
+
+
+async def apply_actions(guild: discord.Guild, actions: list[Action]) -> Counter[str]:
+    """Apply actions in order; count the ones that changed something by type name."""
+    applier = Applier(guild)
+    counts: Counter[str] = Counter()
+    for action in actions:
+        if await applier.apply(action):
+            counts[type(action).__name__] += 1
+    return counts
+
+
+def summarize(counts: Counter[str], extra: list[str]) -> str:
+    lines = [f"{name}: {n}" for name, n in sorted(counts.items())] or ["Layout already up to date."]
+    return "\n".join(["**Setup complete**", *lines, *extra])
+
+
+async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep]) -> str:
+    actions = reconcile(build_spec(bot.config), snapshot_guild(guild))
+    counts = await apply_actions(guild, actions)
+    extra = [line for step in steps if (line := await step(bot, guild))]
+    return summarize(counts, extra)
+
+
+class Setup(commands.Cog):
+    def __init__(self, bot: commands.Bot, steps: list[SetupStep] | None = None) -> None:
+        self.bot = bot
+        self.steps = SETUP_STEPS if steps is None else steps
+
+    @app_commands.command(name="setup", description="Create or repair the server layout")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
+    async def setup_command(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        assert interaction.guild is not None
+        summary = await run_setup(self.bot, interaction.guild, self.steps)
+        await interaction.followup.send(summary, ephemeral=True)
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Setup(bot))
