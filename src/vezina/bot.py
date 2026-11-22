@@ -21,11 +21,36 @@ def cog_modules() -> list[str]:
     return sorted(f"{cogs.__name__}.{m.name}" for m in pkgutil.iter_modules(cogs.__path__))
 
 
+# What the bot actually uses (README "Discord application settings"); no
+# Administrator, so a leaked token can't wipe the server.
+BOT_PERMISSIONS = discord.Permissions(
+    view_channel=True,
+    send_messages=True,
+    send_messages_in_threads=True,
+    embed_links=True,
+    attach_files=True,
+    read_message_history=True,
+    add_reactions=True,
+    use_external_emojis=True,
+    manage_roles=True,
+    manage_channels=True,
+    manage_expressions=True,
+    manage_webhooks=True,
+    manage_messages=True,
+    manage_threads=True,
+    moderate_members=True,
+    ban_members=True,
+    connect=True,
+    set_voice_channel_status=True,
+)
+
+
 def invite_url(application_id: int | None) -> str:
-    """OAuth2 link adding the bot user (scope `bot`) plus slash commands, as Administrator."""
+    """OAuth2 link adding the bot user (scope `bot`) plus slash commands, with
+    the least-privilege BOT_PERMISSIONS."""
     return (
         f"https://discord.com/oauth2/authorize?client_id={application_id}"
-        "&scope=bot+applications.commands&permissions=8"
+        f"&scope=bot+applications.commands&permissions={BOT_PERMISSIONS.value}"
     )
 
 

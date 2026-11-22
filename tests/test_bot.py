@@ -29,3 +29,13 @@ def test_guild_problem():
     assert guild_problem(0, []) is None
     assert guild_problem(5, [5, 6]) is None
     assert "not a member" in guild_problem(5, [6])
+
+
+def test_invite_is_least_privilege():
+    import discord
+
+    from vezina.bot import BOT_PERMISSIONS, invite_url
+
+    assert not BOT_PERMISSIONS.administrator
+    assert f"permissions={BOT_PERMISSIONS.value}" in invite_url(1)
+    assert discord.Permissions(manage_roles=True, manage_webhooks=True) <= BOT_PERMISSIONS

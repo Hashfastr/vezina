@@ -30,16 +30,29 @@ cp config.example.toml config.toml   # optional; every key has a default
 uv run python -m vezina
 ```
 
-Production: copy the repo to `/opt/vezina`, `uv sync --no-dev`, create a `vezina`
-user, then install `deploy/vezina.service` (instructions in the file).
+Production: copy the repo to `/opt/vezina`, create a `vezina` user, then install
+`deploy/vezina.service` (instructions in the file):
+
+```bash
+sudo chown -R vezina:vezina /opt/vezina
+sudo -u vezina ~/.local/bin/uv sync --frozen --no-dev   # as vezina: .venv must be runnable by it
+sudo chown root:root /opt/vezina/.env && sudo chmod 600 /opt/vezina/.env   # systemd reads it as root
+sudo chmod 600 /opt/vezina/vezina.sqlite3   # webhook URLs (post-as-bot secrets), ages, genders
+```
+
+The bot token and the database are secrets: keep both mode `600`, never in git.
 
 ### Discord application settings
 
 - Privileged intents: **Server Members** and **Message Content**.
-- Invite with the `bot` and `applications.commands` scopes. Simplest is the
-  **Administrator** permission; otherwise grant Manage Roles, Manage Channels,
-  Manage Expressions, Manage Webhooks, Manage Messages, Moderate Members,
-  Ban Members, Add Reactions, and ensure the bot role sits above all team roles.
+- Invite with the `bot` and `applications.commands` scopes and only the
+  permissions the bot uses (`vezina.bot.BOT_PERMISSIONS`; the bot logs a ready-made
+  invite link when it isn't in the configured guild): Manage Roles, Manage
+  Channels, Manage Expressions, Manage Webhooks, Manage Messages, Manage Threads,
+  Moderate Members, Ban Members, plus view/send/embed/attach/react/history,
+  Connect and Set Voice Channel Status. Move the bot role above all team roles.
+  `/setup` gives the bot role access to the channels it hides from `@everyone`.
+  **Don't grant Administrator**: a leaked token would then control the server.
 - Unboosted servers have 50 static emoji slots; 32 are used for team logos.
 
 ### First run

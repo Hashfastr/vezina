@@ -41,6 +41,7 @@ def fake_channel(name, category, cls=discord.TextChannel):
 def fake_guild(roles=(), categories=(), channels=()):
     guild = MagicMock(spec=discord.Guild)
     guild.default_role = fake_role(EVERYONE)
+    guild.self_role = None
     guild.roles = [guild.default_role, *roles]
     guild.categories = list(categories)
     guild.channels = [*categories, *channels]
@@ -216,3 +217,17 @@ async def test_failing_step_does_not_skip_later_steps():
     later.assert_awaited_once()
     assert "broken failed: FileNotFoundError" in summary and "mutes restored" in summary
 
+
+async def test_bot_role_allowed_where_everyone_is_denied():
+    hockey, info = fake_category("Hockey"), fake_category("Information")
+    guild = fake_guild(categories=[hockey, info])
+    guild.self_role = fake_role("Vezina")
+    deny_all = {EVERYONE: (frozenset(), frozenset({"view_channel"}))}
+    open_ = {EVERYONE: (frozenset({"view_channel"}), frozenset())}
+    await setup_cog.apply_actions(
+        guild,
+        [SyncOverwrites("Hockey", True, deny_all), SyncOverwrites("Information", True, open_)],
+    )
+    sent = hockey.edit.await_args.kwargs["overwrites"]
+    assert sent[guild.self_role].view_channel and sent[guild.self_role].manage_permissions
+    assert guild.self_role not in info.edit.await_args.kwargs["overwrites"]

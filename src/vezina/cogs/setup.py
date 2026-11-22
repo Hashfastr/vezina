@@ -31,6 +31,20 @@ from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /setup"
+# Allowed for the bot's own role where the spec denies @everyone something.
+BOT_CHANNEL_PERMS = (
+    "view_channel",
+    "send_messages",
+    "read_message_history",
+    "embed_links",
+    "attach_files",
+    "add_reactions",
+    "manage_messages",
+    "manage_webhooks",
+    "manage_channels",
+    "manage_permissions",
+    "connect",
+)
 
 # Extra async steps run after the layout is applied. Each receives (bot, guild)
 # and returns a short summary line or None. Cogs contribute steps by declaring a
@@ -105,7 +119,13 @@ class Applier:
         self.channels = {c.name: c for c in live_channels(guild)}
 
     def _ow(self, mapping: Overwrites) -> dict[discord.Role, discord.PermissionOverwrite]:
-        return to_permission_overwrites(mapping, self.roles)
+        result = to_permission_overwrites(mapping, self.roles)
+        bot_role = self.guild.self_role
+        if bot_role is not None and mapping.get(EVERYONE, ((), ()))[1]:
+            # @everyone is denied something here (hidden or read-only): without
+            # Administrator the bot would be locked out too, so allow its own role.
+            result[bot_role] = discord.PermissionOverwrite(**dict.fromkeys(BOT_CHANNEL_PERMS, True))
+        return result
 
     async def apply(self, action: Action) -> bool:
         """Apply one action. Returns False when nothing needed changing."""
