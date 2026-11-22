@@ -46,6 +46,22 @@ async def set_channel_muted(channel: Any, member: Any, muted: bool) -> None:
     await channel.set_permissions(member, overwrite=overwrite, reason=REASON)
 
 
+def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bool:
+    """True if someone who can read #skrum can't read `source`: hidden from
+    @everyone (staff, news, women in hockey, archive) or from minors
+    (freaky-memes). Reposting it would show it to a wider audience. Team
+    channels are exempt: only their team sees them, but nothing in them is
+    restricted content."""
+    if teammods_store.team_for_category_name(getattr(source.category, "name", None)):
+        return False
+    audiences = [guild.default_role, discord.utils.get(guild.roles, name=config.roles.minor)]
+    return any(
+        target.permissions_for(role).view_channel and not source.permissions_for(role).view_channel
+        for role in audiences
+        if role is not None
+    )
+
+
 async def skrum_webhook(bot: Any, channel: Any) -> str:
     """The stored #skrum webhook URL, creating the webhook if needed."""
     url = await bot.db.kv_get(store.WEBHOOK_KEY)
@@ -132,6 +148,10 @@ class Skrum(commands.Cog):
             return await self.reply(interaction, "Use /skrum in a channel, not a thread.")
         if source.id == target.id:
             return await self.reply(interaction, "They're already in #skrum.")
+        if narrower_than_skrum(interaction.guild, source, target, config):
+            return await self.reply(
+                interaction, "This channel is more restricted than #skrum; its messages can't move."
+            )
         members = list(
             {m.id: m for m in (member1, member2, member3, member4, member5) if m}.values()
         )

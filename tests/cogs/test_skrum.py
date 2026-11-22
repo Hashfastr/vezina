@@ -29,6 +29,11 @@ class FakeChannel:
         self.id, self.name, self.mention = cid, name, f"#{name}"
         self.overwrites, self.sent, self._history = {}, [], list(history)
         self.create_webhook = AsyncMock(return_value=SimpleNamespace(url=f"https://hook/{cid}"))
+        self.category = None
+        self.hidden_from: set[str] = set()  # role names that can't view the channel
+
+    def permissions_for(self, role):
+        return SimpleNamespace(view_channel=role.name not in self.hidden_from)
 
     def overwrites_for(self, obj):
         return self.overwrites.get(obj.id, discord.PermissionOverwrite())
@@ -71,6 +76,8 @@ async def env(db, monkeypatch):
     skrum = FakeChannel(20, "skrum")
     reports = FakeChannel(30, "mod-reports")
     guild = SimpleNamespace(
+        default_role=SimpleNamespace(name="@everyone"),
+        roles=[SimpleNamespace(name="Junior")],
         text_channels=[general, skrum, reports],
         get_channel={10: general, 20: skrum}.get,
         get_member={1: mod, 2: a, 3: b, 4: c}.get,
@@ -240,3 +247,20 @@ async def test_skrum_expiry_keeps_running_team_mute(env):
     await env.cog.expire_mutes.coro(env.cog)
     assert env.general.overwrites[2].send_messages is False  # team mute still applies
     assert await skrum_store.all_mutes(env.db) == []
+
+
+@pytest.mark.parametrize("hidden_from", [{"@everyone"}, {"Junior"}])
+async def test_refuses_channels_more_restricted_than_skrum(env, hidden_from):
+    env.general.hidden_from = hidden_from  # e.g. staff channel / freaky-memes
+    inter = interaction(env)
+    await run(env, inter, env.a)
+    assert "more restricted" in inter.response.send_message.await_args.args[0]
+    env.send.assert_not_awaited()
+
+
+async def test_team_channels_may_use_skrum(env):
+    env.general.hidden_from = {"@everyone"}
+    env.general.category = SimpleNamespace(name="Toronto Maple Leafs")
+    inter = interaction(env)
+    await run(env, inter, env.a)
+    env.send.assert_awaited()
