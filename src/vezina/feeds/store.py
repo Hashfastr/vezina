@@ -44,10 +44,7 @@ async def add_feed(db: Database, url: str, channel_id: int, team: str | None = N
 
 async def remove_feed(db: Database, feed_id: int) -> bool:
     """Delete a feed (its seen rows cascade). Returns False if it did not exist."""
-    if await db.fetchone("SELECT 1 FROM feeds WHERE id = ?", (feed_id,)) is None:
-        return False
-    await db.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
-    return True
+    return await db.execute_count("DELETE FROM feeds WHERE id = ?", (feed_id,)) > 0
 
 
 async def list_feeds(db: Database, channel_id: int | None = None) -> list[Feed]:

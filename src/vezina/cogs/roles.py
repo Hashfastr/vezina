@@ -7,6 +7,7 @@ that are not in the cache. Decisions come from vezina.roles.selector.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -98,6 +99,9 @@ class Roles(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        # one reaction at a time per member: two quick picks both read "no team"
+        # before either wrote, and the member kept two team roles
+        self.locks: dict[int, asyncio.Lock] = {}
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -108,6 +112,10 @@ class Roles(commands.Cog):
         await self.handle_reaction(payload, added=False)
 
     async def handle_reaction(self, payload: Any, added: bool) -> None:
+        async with self.locks.setdefault(payload.user_id, asyncio.Lock()):
+            await self._handle_reaction(payload, added)
+
+    async def _handle_reaction(self, payload: Any, added: bool) -> None:
         if payload.guild_id is None:
             return
         msg = (await selector_refs(self.bot.db)).get(payload.message_id)

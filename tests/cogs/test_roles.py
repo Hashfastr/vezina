@@ -205,3 +205,25 @@ async def test_unknown_or_wrong_message_emoji_removed(env):
     await env.cog.on_raw_reaction_add(payload(EAST_ID, edm))
     env.east.remove_reaction.assert_awaited_with(edm, env.member)
     env.member.add_roles.assert_not_awaited()
+
+
+async def test_reactions_from_one_member_are_handled_one_at_a_time():
+    import asyncio
+    from types import SimpleNamespace
+
+    from vezina.cogs import roles as roles_mod
+
+    cog = roles_mod.Roles(SimpleNamespace())
+    running, peak = 0, 0
+
+    async def slow(payload, added):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+
+    cog._handle_reaction = slow
+    payload = SimpleNamespace(user_id=1)
+    await asyncio.gather(cog.handle_reaction(payload, True), cog.handle_reaction(payload, True))
+    assert peak == 1

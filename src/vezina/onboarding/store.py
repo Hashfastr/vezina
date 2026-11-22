@@ -27,6 +27,14 @@ async def get_profile(db: Database, user_id: int) -> Profile | None:
     return Profile(row["user_id"], row["team"], is_minor, row["gender"], row["onboarded_at"])
 
 
+async def claim_minor(db: Database, user_id: int, is_minor: bool) -> bool:
+    """Store the age answer only if none is stored yet; False if another click
+    (e.g. both age buttons in quick succession) already answered."""
+    await ensure_profile(db, user_id)
+    sql = "UPDATE user_profile SET is_minor = ? WHERE user_id = ? AND is_minor IS NULL"
+    return await db.execute_count(sql, (int(is_minor), user_id)) > 0
+
+
 async def set_minor(db: Database, user_id: int, is_minor: bool) -> None:
     await ensure_profile(db, user_id)
     await db.execute(
@@ -40,8 +48,12 @@ async def set_gender(db: Database, user_id: int, gender: str, *, force: bool = F
     if not may_set_gender(await get_profile(db, user_id), gender, force=force):
         return False
     await ensure_profile(db, user_id)
-    await db.execute("UPDATE user_profile SET gender = ? WHERE user_id = ?", (gender, user_id))
-    return True
+    if force:
+        await db.execute("UPDATE user_profile SET gender = ? WHERE user_id = ?", (gender, user_id))
+        return True
+    # first answer only: a racing second click finds the gender already set
+    sql = "UPDATE user_profile SET gender = ? WHERE user_id = ? AND gender IS NULL"
+    return await db.execute_count(sql, (gender, user_id)) > 0
 
 
 async def complete_onboarding(db: Database, user_id: int) -> None:

@@ -62,10 +62,9 @@ async def add_team_mod(db: Database, user_id: int, team_abbrev: str) -> None:
 
 
 async def remove_team_mod(db: Database, user_id: int, team_abbrev: str) -> bool:
-    """Delete the row; True if one existed."""
-    existed = await is_team_mod(db, user_id, team_abbrev)
-    await db.execute("DELETE FROM team_mods WHERE team = ? AND user_id = ?", (team_abbrev, user_id))
-    return existed
+    """Delete the row; True if one existed (only one of two concurrent calls wins)."""
+    sql = "DELETE FROM team_mods WHERE team = ? AND user_id = ?"
+    return await db.execute_count(sql, (team_abbrev, user_id)) > 0
 
 
 async def has_open_nomination(db: Database, user_id: int) -> bool:
@@ -83,7 +82,8 @@ async def create_nomination(
     poll_hours: int,
     now: datetime | None = None,
 ) -> int:
-    """Insert an open nomination closing `poll_hours` from now; returns its id."""
+    """Insert an open nomination closing `poll_hours` from now; returns its id.
+    Raises sqlite3.IntegrityError if the nominee already has one open."""
     now = now or datetime.now(UTC)
     closes = now + timedelta(hours=poll_hours)
     return await db.execute(
@@ -190,8 +190,5 @@ async def all_mutes(db: Database) -> list[TeamMute]:
 
 async def remove_mute(db: Database, team_abbrev: str, user_id: int) -> bool:
     """Delete the mute row; True if one existed."""
-    existed = await get_mute(db, team_abbrev, user_id) is not None
-    await db.execute(
-        "DELETE FROM team_mutes WHERE team = ? AND user_id = ?", (team_abbrev, user_id)
-    )
-    return existed
+    sql = "DELETE FROM team_mutes WHERE team = ? AND user_id = ?"
+    return await db.execute_count(sql, (team_abbrev, user_id)) > 0

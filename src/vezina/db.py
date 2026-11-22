@@ -77,6 +77,13 @@ class Database:
         await self.conn.commit()
         return cur.lastrowid or 0
 
+    async def execute_count(self, sql: str, params: Iterable[Any] = ()) -> int:
+        """Run a write statement and commit. Returns the number of rows changed, so
+        a conditional UPDATE/DELETE can tell whether it won (claim-once writes)."""
+        cur = await self.conn.execute(sql, tuple(params))
+        await self.conn.commit()
+        return cur.rowcount
+
     async def fetchone(self, sql: str, params: Iterable[Any] = ()) -> Row | None:
         async with self.conn.execute(sql, tuple(params)) as cur:
             return await cur.fetchone()

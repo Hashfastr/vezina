@@ -350,3 +350,15 @@ async def test_forwarded_message_content_is_scanned(env):
     msg.message_snapshots = [SimpleNamespace(content="badword", attachments=[])]
     await env.cog.on_message(msg)
     env.author.timeout.assert_awaited_once()
+
+
+async def test_report_handled_once_even_with_two_clicks(env):
+    rid = await create_report(env.bot.db, 42, Severity.HIGH, "x", 1)
+    first = fake_interaction(env, staff(7, env.role, moderate_members=True))
+    second = fake_interaction(env, staff(8, env.role, ban_members=True))
+    await mod.handle_report_action(first, "unmute", rid, 42)
+    await mod.handle_report_action(second, "ban", rid, 42)
+    assert "already handled" in second.response.send_message.await_args.args[0]
+    env.guild.ban.assert_not_awaited()
+    assert (await get_report(env.bot.db, rid))["status"] == "unmuted"
+    assert first.response.edit_message.await_args.kwargs["view"] is None  # buttons gone

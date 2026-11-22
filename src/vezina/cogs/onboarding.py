@@ -107,8 +107,9 @@ async def handle_start(interaction: discord.Interaction) -> None:
 
 async def handle_age(interaction: discord.Interaction, is_minor: bool) -> None:
     bot, member = interaction.client, interaction.user
-    if accepts(await store.get_profile(bot.db, member.id), Step.AGE):
-        await store.set_minor(bot.db, member.id, is_minor)
+    if accepts(await store.get_profile(bot.db, member.id), Step.AGE) and (
+        await store.claim_minor(bot.db, member.id, is_minor)
+    ):
         await apply_roles(member, age_roles(is_minor, bot.config.roles))
     content, view = await current_screen(bot, member)
     await interaction.response.edit_message(content=content, view=view)

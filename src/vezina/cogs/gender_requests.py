@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sqlite3
 from typing import Any
 
 import discord
@@ -114,7 +115,10 @@ async def handle_request(
     channel = discord.utils.get(interaction.guild.text_channels, name=names.MOD_APPROVALS)
     if channel is None:
         return await reply(interaction, "Requests aren't set up yet. Please ask a moderator.")
-    request_id = await requests.create(bot.db, user.id, requested, reason)
+    try:
+        request_id = await requests.create(bot.db, user.id, requested, reason)
+    except sqlite3.IntegrityError:  # a concurrent request won
+        return await reply(interaction, "You already have a pending request.")
     try:
         message = await channel.send(
             embed=request_embed(user, profile.gender, requested, reason),

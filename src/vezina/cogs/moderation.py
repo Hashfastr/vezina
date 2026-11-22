@@ -28,6 +28,7 @@ from vezina.moderation.detectors import (
 )
 from vezina.moderation.reports import (
     STATUS_BY_ACTION,
+    claim,
     create_report,
     handled_embed,
     report_embed,
@@ -150,6 +151,12 @@ async def handle_report_action(
     if error := action_refusal(action, clicker, guild.get_member(user_id), config):
         await interaction.response.send_message(error, ephemeral=True)
         return
+    status = STATUS_BY_ACTION[action]
+    # Claim the report before acting: of two moderators clicking at once (say
+    # Unmute and Ban), only one acts. A failed action releases it again.
+    if not await claim(bot.db, report_id, status):
+        await interaction.response.send_message("This report was already handled.", ephemeral=True)
+        return
     try:
         error = await _apply_action(
             action, guild, user_id, clicker, config.moderation.timeout_minutes
@@ -157,15 +164,16 @@ async def handle_report_action(
     except discord.HTTPException as exc:
         error = f"Discord refused: {exc.text or exc}"
     if error:
+        await set_status(bot.db, report_id, "open")
         await interaction.response.send_message(error, ephemeral=True)
         return
-    status = STATUS_BY_ACTION[action]
-    await set_status(bot.db, report_id, status)
     if action == "unmute" and (cog := bot.get_cog(COG_NAME)):
         cog.throttle.clear(user_id)
     embeds = interaction.message.embeds if interaction.message else []
     if embeds:
-        await interaction.response.edit_message(embed=handled_embed(embeds[0], status, clicker))
+        await interaction.response.edit_message(
+            embed=handled_embed(embeds[0], status, clicker), view=None
+        )
     else:
         await interaction.response.send_message(f"Report {status}.", ephemeral=True)
 

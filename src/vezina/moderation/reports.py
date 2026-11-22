@@ -119,6 +119,13 @@ async def create_report(
     )
 
 
+async def claim(db: Database, report_id: int, status: str) -> bool:
+    """Move an open report to `status`; False if it was already handled (another
+    moderator's click won) or doesn't exist."""
+    sql = "UPDATE mod_reports SET status = ? WHERE id = ? AND status = 'open'"
+    return await db.execute_count(sql, (status, report_id)) > 0
+
+
 async def set_status(db: Database, report_id: int, status: str) -> bool:
     """Update a report's status; False if no such report."""
     await db.execute("UPDATE mod_reports SET status = ? WHERE id = ?", (status, report_id))

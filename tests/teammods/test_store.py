@@ -64,3 +64,16 @@ async def test_mute_rows(db):
     assert await store.remove_mute(db, "TOR", 1)
     assert not await store.remove_mute(db, "TOR", 1)
     assert [m.user_id for m in await store.all_mutes(db)] == [2]
+
+
+async def test_one_open_nomination_per_nominee_enforced_by_db(db):
+    import sqlite3
+
+    import pytest
+
+    from vezina.teammods import store
+
+    await store.create_nomination(db, "TOR", 2, 1, 48)
+    with pytest.raises(sqlite3.IntegrityError):
+        await store.create_nomination(db, "TOR", 2, 3, 48)
+    assert await store.remove_team_mod(db, 9, "TOR") is False

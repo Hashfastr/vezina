@@ -30,3 +30,14 @@ async def test_complete_onboarding_keeps_first_timestamp(db):
     assert first
     await store.complete_onboarding(db, 1)
     assert (await store.get_profile(db, 1)).onboarded_at == first
+
+
+async def test_first_age_and_gender_answer_wins(db):
+    from vezina.onboarding import store
+
+    assert await store.claim_minor(db, 1, True)
+    assert not await store.claim_minor(db, 1, False)  # the racing second click
+    assert (await store.get_profile(db, 1)).is_minor is True
+    assert await store.set_gender(db, 1, "female")
+    assert not await store.set_gender(db, 1, "male")
+    assert await store.set_gender(db, 1, "male", force=True)

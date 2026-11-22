@@ -12,6 +12,7 @@ Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
@@ -256,9 +257,12 @@ class TeamMods(commands.Cog):
         if channel is None:
             return await self.reply(interaction, f"#{channel_name} not found; ask a moderator.")
         poll_hours = self.bot.config.teammods.poll_hours
-        nom_id = await store.create_nomination(
-            db, team.abbrev, member.id, interaction.user.id, poll_hours
-        )
+        try:
+            nom_id = await store.create_nomination(
+                db, team.abbrev, member.id, interaction.user.id, poll_hours
+            )
+        except sqlite3.IntegrityError:  # a concurrent nomination of the same member won
+            return await self.reply(interaction, "They already have an open nomination.")
         nom = await store.get_nomination(db, nom_id)
         embed = poll_embed(team, nom_id, member, interaction.user, nom.closes_at)
         message = await channel.send(embed=embed)
