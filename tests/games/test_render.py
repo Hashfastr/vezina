@@ -1,0 +1,51 @@
+from datetime import UTC, datetime
+
+from vezina.games import render
+from vezina.nhl.models import parse_standings
+
+START = datetime(2026, 11, 22, 0, 0, tzinfo=UTC)
+
+
+def standings(nhl_fixture):
+    return {s.abbrev: s for s in parse_standings(nhl_fixture("standings"))}
+
+
+def fields(embed):
+    return {f.name: f.value for f in embed.fields}
+
+
+def test_pregame_embed_full(nhl_fixture):
+    table = standings(nhl_fixture)
+    embed = render.pregame_embed("CAR", "NYR", START, table, nhl_fixture("landing_pre"))
+    assert embed.title == "Carolina Hurricanes @ New York Rangers"
+    assert str(int(START.timestamp())) in embed.description
+    f = fields(embed)
+    assert table["CAR"].record in f["CAR"] and f"{table['NYR'].points} pts" in f["NYR"]
+    assert "L10" in f["CAR"] and "Streak" in f["CAR"]
+    leaders = f["Skater leaders (last 5 games)"]
+    assert "Points: S. Aho (9) | A. Lafrenière (6)" in leaders
+    assert "J. Korpisalo · 3-0-0 · 1.67 GAA · .940 SV%" in f["NYR goalies"]
+    assert "P. Kochetkov" in f["CAR goalies"]
+
+
+def test_pregame_embed_without_matchup_or_standings(nhl_fixture):
+    landing = nhl_fixture("landing_pre")
+    del landing["matchup"]
+    embed = render.pregame_embed("CAR", "NYR", START, {}, landing)
+    assert list(fields(embed)) == ["CAR", "NYR"]
+    assert fields(embed)["CAR"] == "No standings yet"
+    assert len(render.pregame_embed("CAR", "NYR", START, {}, None).fields) == 2
+
+
+def test_partial_matchup_is_tolerated():
+    matchup = {
+        "skaterComparison": {"leaders": [{"category": "goals", "awayLeader": {}}, {}]},
+        "goalieComparison": {"homeTeam": {"leaders": [{"name": {"default": "X"}}]}},
+    }
+    embed = render.pregame_embed("XXX", "YYY", START, {}, {"matchup": matchup})
+    assert embed.title == "XXX @ YYY"
+    assert fields(embed) == {
+        "XXX": "No standings yet",
+        "YYY": "No standings yet",
+        "YYY goalies": "X",
+    }

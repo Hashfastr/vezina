@@ -1,4 +1,13 @@
-from vezina.nhl.models import PlayByPlay, parse_schedule, parse_standings
+from vezina.nhl.models import PlayByPlay, ScheduledGame, parse_schedule, parse_standings
+
+
+def test_schedule_state(nhl_fixture):
+    games = parse_schedule(nhl_fixture("schedule"))
+    assert games[0].schedule_state == "OK" and not games[0].postponed
+    raw = nhl_fixture("schedule")["gameWeek"][0]["games"][0]
+    assert ScheduledGame.from_api({**raw, "gameScheduleState": "PPD"}).postponed
+    del raw["gameScheduleState"]
+    assert ScheduledGame.from_api(raw).schedule_state == "OK"
 
 
 def test_parse_schedule(nhl_fixture):

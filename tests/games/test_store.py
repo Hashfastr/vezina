@@ -1,0 +1,59 @@
+from datetime import UTC, datetime
+
+import pytest
+
+from vezina.games import store
+from vezina.games.lifecycle import State
+from vezina.nhl.models import ScheduledGame
+
+START = datetime(2026, 11, 22, 0, 0, tzinfo=UTC)
+
+
+def game(game_id=1, start=START, away="EDM", home="CAR"):
+    return ScheduledGame(game_id, away, home, start, "FUT")
+
+
+async def test_upsert_and_get(db):
+    await store.upsert(db, game())
+    row = await store.get(db, 1)
+    assert (row.away, row.home, row.start_utc, row.state) == ("EDM", "CAR", START, "scheduled")
+    assert row.last_sort_order == -1 and row.final_at is None
+    assert await store.get(db, 2) is None
+
+
+async def test_upsert_refreshes_start_but_keeps_state(db):
+    await store.upsert(db, game())
+    await store.update(db, 1, state=State.OPEN, text_channel_id=10)
+    later = datetime(2026, 11, 23, tzinfo=UTC)
+    await store.upsert(db, game(start=later))
+    row = await store.get(db, 1)
+    assert row.start_utc == later and row.state == "open" and row.text_channel_id == 10
+
+
+async def test_update_fields(db):
+    await store.upsert(db, game())
+    final = datetime(2026, 11, 22, 2, 30, tzinfo=UTC)
+    await store.update(
+        db, 1, state=State.FINAL, final_at=final, voice_channel_id=11, webhook_url="https://w"
+    )
+    row = await store.get(db, 1)
+    assert (row.state, row.final_at, row.voice_channel_id, row.webhook_url) == (
+        "final",
+        final,
+        11,
+        "https://w",
+    )
+    await store.update(db, 1)  # no-op
+
+
+async def test_update_rejects_unknown_columns(db):
+    with pytest.raises(ValueError):
+        await store.update(db, 1, last_sort_order=5)
+
+
+async def test_list_active_excludes_archived_and_sorts(db):
+    await store.upsert(db, game(1, datetime(2026, 11, 23, tzinfo=UTC)))
+    await store.upsert(db, game(2, START))
+    await store.upsert(db, game(3, START))
+    await store.update(db, 3, state=State.ARCHIVED)
+    assert [r.game_id for r in await store.list_active(db)] == [2, 1]

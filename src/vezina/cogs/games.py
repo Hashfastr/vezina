@@ -1,0 +1,290 @@
+"""Game channels: open a text + voice channel before puck drop, archive after.
+
+Two loops share one lock so state changes never interleave:
+- `schedule_loop` (every `games.schedule_poll_seconds`): fetch the week's
+  schedule, upsert it and advance every active game with `next_action`.
+- `live_loop` (every `games.live_poll_seconds`): fetch play-by-play for games
+  that have started and hand it to `live_handlers`, then advance the game
+  (this is how FINAL is detected promptly).
+
+Hook for live game events: append an `async def handler(row, pbp)` to
+`cog.live_handlers` (`bot.get_cog("Games")`). It is called each live tick for
+every game with open channels whose play-by-play is live or final, before the
+game is marked final. Handlers run under the lock: they must not call back into
+this cog. Post with vezina.services.webhooks.send_webhook(bot, row.webhook_url, ...).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from vezina import names
+from vezina.games import store
+from vezina.games.lifecycle import (
+    Action,
+    Archive,
+    MarkFinal,
+    MarkLive,
+    OpenChannels,
+    State,
+    next_action,
+)
+from vezina.games.render import pregame_embed
+from vezina.games.store import GameRow
+from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay, ScheduledGame
+from vezina.services.archive import archive_channel
+from vezina.services.webhooks import DEFAULT_USERNAME, delete_webhook, send_webhook
+
+log = logging.getLogger(__name__)
+REASON = "Vezina: game channels"
+MAX_STEPS = 4  # scheduled -> open -> live -> final -> archived in one pass at most
+
+LiveHandler = Callable[[GameRow, PlayByPlay], Awaitable[None]]
+
+
+class Games(commands.Cog):
+    game = app_commands.Group(
+        name="game",
+        description="Game channel tools (moderators)",
+        default_permissions=discord.Permissions(manage_channels=True),
+        guild_only=True,
+    )
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.lock = asyncio.Lock()
+        self.live_handlers: list[LiveHandler] = []
+
+    async def cog_load(self) -> None:
+        cfg = self.bot.config.games
+        self.schedule_loop.change_interval(seconds=cfg.schedule_poll_seconds)
+        self.live_loop.change_interval(seconds=cfg.live_poll_seconds)
+        self.schedule_loop.start()
+        self.live_loop.start()
+
+    async def cog_unload(self) -> None:
+        self.schedule_loop.cancel()
+        self.live_loop.cancel()
+
+    # ---- loops -------------------------------------------------------------
+
+    @tasks.loop(seconds=60)
+    async def schedule_loop(self) -> None:
+        try:
+            await self.schedule_tick()
+        except Exception:
+            log.exception("game schedule tick failed")
+
+    @tasks.loop(seconds=5)
+    async def live_loop(self) -> None:
+        try:
+            await self.live_tick()
+        except Exception:
+            log.exception("game live tick failed")
+
+    @schedule_loop.before_loop
+    @live_loop.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def schedule_tick(self, now: datetime | None = None) -> None:
+        now = now or datetime.now(UTC)
+        by_id: dict[int, ScheduledGame] = {}
+        for game in await self.bot.nhl.schedule():
+            by_id[game.id] = game
+            if not game.postponed:
+                await store.upsert(self.bot.db, game)
+        async with self.lock:
+            for row in await store.list_active(self.bot.db):
+                game = by_id.get(row.game_id)
+                api_state = game.state if game else None
+                postponed = game.postponed if game else False
+                await self._advance_safely(row, api_state, now, postponed=postponed)
+
+    async def live_tick(self, now: datetime | None = None) -> None:
+        now = now or datetime.now(UTC)
+        async with self.lock:
+            for row in await store.list_active(self.bot.db):
+                started = row.state == State.OPEN and now >= row.start_utc
+                if row.state != State.LIVE and not started:
+                    continue
+                try:
+                    pbp = await self.bot.nhl.play_by_play(row.game_id)
+                except Exception:
+                    log.exception("play-by-play fetch failed for game %s", row.game_id)
+                    continue
+                if pbp.state in LIVE_STATES | FINAL_STATES:
+                    await self._run_live_handlers(row, pbp)
+                await self._advance_safely(row, pbp.state, now)
+
+    async def _run_live_handlers(self, row: GameRow, pbp: PlayByPlay) -> None:
+        for handler in self.live_handlers:
+            try:
+                await handler(row, pbp)
+            except Exception:
+                log.exception("live handler %r failed for game %s", handler, row.game_id)
+
+    # ---- lifecycle -----------------------------------------------------------
+
+    def guild(self) -> discord.Guild | None:
+        gid = self.bot.config.bot.guild_id
+        if gid:
+            return self.bot.get_guild(gid)
+        return self.bot.guilds[0] if self.bot.guilds else None
+
+    async def _advance_safely(
+        self, row: GameRow, api_state: str | None, now: datetime, *, postponed: bool = False
+    ) -> None:
+        try:
+            await self.advance(row, api_state, now, postponed=postponed)
+        except Exception:
+            log.exception("advancing game %s failed", row.game_id)
+
+    async def advance(
+        self, row: GameRow, api_state: str | None, now: datetime, *, postponed: bool = False
+    ) -> GameRow:
+        """Apply `next_action` repeatedly until nothing is due. Caller holds the lock."""
+        cfg = self.bot.config.games
+        for _ in range(MAX_STEPS):
+            action = next_action(
+                row.state, api_state, row.start_utc, row.final_at, now, cfg, postponed=postponed
+            )
+            if action is None:
+                break
+            await self.apply(row, action, now)
+            row = await store.get(self.bot.db, row.game_id)
+        return row
+
+    async def apply(self, row: GameRow, action: Action, now: datetime) -> None:
+        db = self.bot.db
+        log.info("game %s (%s@%s): %s", row.game_id, row.away, row.home, type(action).__name__)
+        match action:
+            case OpenChannels():
+                await self.open_channels(row)
+                await store.update(db, row.game_id, state=State.OPEN)
+            case MarkLive():
+                await store.update(db, row.game_id, state=State.LIVE)
+            case MarkFinal():
+                await store.update(db, row.game_id, state=State.FINAL, final_at=now)
+            case Archive():
+                await self.archive_game(row)
+                await store.update(db, row.game_id, state=State.ARCHIVED, webhook_url=None)
+
+    async def open_channels(self, row: GameRow) -> None:
+        """Create (or reuse) the game's channels and webhook, then post pre-game stats.
+
+        Ids are stored as soon as each object exists, so a failure part-way is
+        resumed on the next tick instead of creating duplicates.
+        """
+        guild = self.guild()
+        if guild is None:
+            raise RuntimeError("bot is not in the configured guild")
+        category = discord.utils.get(guild.categories, name=names.GAMES)
+        if category is None:
+            raise RuntimeError(f"category {names.GAMES!r} missing; run /setup")
+        name = names.game_channel(row.away, row.home)
+        db = self.bot.db
+
+        text = _existing(guild, row.text_channel_id) or await guild.create_text_channel(
+            name,
+            category=category,
+            overwrites=category.overwrites,
+            topic=f"{row.away} at {row.home}",
+            reason=REASON,
+        )
+        voice = _existing(guild, row.voice_channel_id) or await guild.create_voice_channel(
+            name, category=category, overwrites=category.overwrites, reason=REASON
+        )
+        await store.update(db, row.game_id, text_channel_id=text.id, voice_channel_id=voice.id)
+
+        url = row.webhook_url
+        if url is None:
+            webhook = await text.create_webhook(name=DEFAULT_USERNAME, reason=REASON)
+            url = webhook.url
+            await store.update(db, row.game_id, webhook_url=url)
+        await send_webhook(self.bot, url, embed=await self.pregame(row))
+
+    async def pregame(self, row: GameRow) -> discord.Embed:
+        """Pre-game stats embed; missing standings or landing data are left out."""
+        try:
+            standings = {s.abbrev: s for s in await self.bot.nhl.standings()}
+        except Exception:
+            log.warning("standings unavailable for game %s", row.game_id, exc_info=True)
+            standings = {}
+        try:
+            landing = await self.bot.nhl.landing(row.game_id)
+        except Exception:
+            log.warning("landing unavailable for game %s", row.game_id, exc_info=True)
+            landing = None
+        return pregame_embed(row.away, row.home, row.start_utc, standings, landing)
+
+    async def archive_game(self, row: GameRow) -> None:
+        """Remove the webhook, archive the text channel and delete the voice channel."""
+        if row.webhook_url:
+            await delete_webhook(self.bot, row.webhook_url, reason=REASON)
+        guild = self.guild()
+        if guild is None:
+            return
+        for channel_id in (row.text_channel_id, row.voice_channel_id):
+            channel = _existing(guild, channel_id)
+            if channel is not None:
+                await archive_channel(
+                    guild,
+                    channel,
+                    self.bot.db,
+                    moderator_role_name=self.bot.config.roles.moderator,
+                    reason=f"{REASON} (game {row.game_id} over)",
+                )
+
+    # ---- commands ------------------------------------------------------------
+
+    async def force_open(self, game_id: int, now: datetime | None = None) -> str:
+        """Open channels for a game right now, whatever its start time (debug aid)."""
+        now = now or datetime.now(UTC)
+        db = self.bot.db
+        async with self.lock:
+            row = await store.get(db, game_id)
+            if row is None:
+                await store.upsert(db, ScheduledGame.from_api(await self.bot.nhl.landing(game_id)))
+            elif row.state == State.ARCHIVED:
+                await store.update(
+                    db,
+                    game_id,
+                    state=State.SCHEDULED,
+                    text_channel_id=None,
+                    voice_channel_id=None,
+                    webhook_url=None,
+                    final_at=None,
+                )
+            elif row.state != State.SCHEDULED:
+                return f"Game {game_id} is already {row.state}."
+            row = await store.get(db, game_id)
+            await self.apply(row, OpenChannels(), now)
+        return f"Opened #{names.game_channel(row.away, row.home)} for game {game_id}."
+
+    @game.command(name="open", description="Force-create the channels for a game now")
+    @app_commands.describe(game_id="NHL game id, e.g. 2026020373")
+    @app_commands.checks.has_permissions(manage_channels=True)
+    async def game_open(self, interaction: discord.Interaction, game_id: int) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            message = await self.force_open(game_id)
+        except Exception as exc:
+            log.exception("/game open %s failed", game_id)
+            message = f"Could not open game {game_id}: {exc}"
+        await interaction.followup.send(message, ephemeral=True)
+
+
+def _existing(guild: discord.Guild, channel_id: int | None) -> discord.abc.GuildChannel | None:
+    return guild.get_channel(channel_id) if channel_id else None
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Games(bot))
