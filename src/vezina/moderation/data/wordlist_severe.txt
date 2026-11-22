@@ -1,0 +1,27 @@
+# Severe word list: any match is HIGH severity (timeout, delete, ping moderators).
+#
+# Owner policy: ONLY the f-slur and the hard-R n-word belong here. The soft
+# "-a" variant of the n-word is deliberately NOT here (it is in the report list).
+#
+# One term per line. Lines starting with # are comments; blank lines are ignored.
+# Plain terms are normalized (leetspeak, accents, spacing, repeated letters) and
+# matched on word boundaries with an optional plural suffix. A single letter in a
+# term matches any repetition; a doubled letter requires at least two.
+# Lines starting with "re:" are Python regexes applied to the normalized text.
+
+# f-slur
+fag
+fagot
+faggot
+fagget
+faggit
+faggat
+fagit
+
+# hard-R n-word (doubled g required so the country "Niger" never matches)
+nigger
+niggur
+niggar
+niggor
+# catch-all: any vowel(s) between the double g and the R
+re:\bn+i+g{2,}[aeiouy]+h*r+(?:e?s|z)?\b
