@@ -141,21 +141,32 @@ async def handle_decision(interaction: discord.Interaction, request_id: int, app
     bot = interaction.client
     if not caller_is_moderator(interaction):
         return await reply(interaction, "Only moderators can handle requests.")
-    _, status, _ = DECISIONS[approve]
     request = await requests.get(bot.db, request_id)
+    if request is not None and request.user_id == interaction.user.id:
+        return await reply(interaction, "Another moderator has to handle your own request.")
+    _, status, _ = DECISIONS[approve]
     if request is None or not await requests.set_status(
         bot.db, request_id, status, interaction.user.id
     ):
         return await reply(interaction, "This request was already handled.")
+    # acknowledge now: the role edits and DM below can outlast the 3 s deadline
+    await interaction.response.defer()
     member = interaction.guild.get_member(request.user_id)
+    note = None
     if approve:
         await store.set_gender(bot.db, request.user_id, request.requested, force=True)
         if member is not None:  # a member who left gets the roles back on rejoin
-            await apply_roles(member, gender_roles(request.requested, bot.config.roles))
-    await interaction.response.edit_message(
+            try:
+                await apply_roles(member, gender_roles(request.requested, bot.config.roles))
+            except discord.HTTPException:
+                log.exception("gender roles for %s failed", request.user_id)
+                note = "Profile updated, but the roles couldn't be changed (check bot role order)."
+    await interaction.edit_original_response(
         embed=handled_embed(interaction.message, approve, interaction.user),
         view=disabled_view(),
     )
+    if note:
+        await interaction.followup.send(note, ephemeral=True)
     await notify(bot, member, request, approve)
 
 

@@ -47,9 +47,15 @@ def bot(db):
 
 
 def interaction(bot, user, message=None):
-    response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock())
+    response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
     return SimpleNamespace(
-        client=bot, user=user, guild=user.guild, response=response, message=message
+        client=bot,
+        user=user,
+        guild=user.guild,
+        response=response,
+        message=message,
+        edit_original_response=AsyncMock(),
+        followup=SimpleNamespace(send=AsyncMock()),
     )
 
 
@@ -150,7 +156,7 @@ async def test_approve(bot, guild, requester, moderator):
     assert role_names(requester) == {R.female}
     req = await requests.get(bot.db, rid)
     assert req.status == requests.APPROVED and req.handled_by == 9
-    edit = inter.response.edit_message.await_args.kwargs
+    edit = inter.edit_original_response.await_args.kwargs
     assert {f.name: f.value for f in edit["embed"].fields}["Approved by"] == "<@9>"
     assert edit["embed"].fields[0].name == "Member"
     assert all(item.disabled for item in edit["view"].children)
@@ -164,7 +170,7 @@ async def test_deny(bot, guild, requester, moderator):
     assert (await store.get_profile(bot.db, 42)).gender == "male"
     requester.add_roles.assert_not_awaited()
     assert (await requests.get(bot.db, rid)).status == requests.DENIED
-    edit = inter.response.edit_message.await_args.kwargs
+    edit = inter.edit_original_response.await_args.kwargs
     assert "Denied by" in [f.name for f in edit["embed"].fields]
     assert "denied" in requester.send.await_args.args[0]
 
@@ -198,7 +204,7 @@ async def test_member_left_still_updates_profile(bot, guild, requester, moderato
     assert (await store.get_profile(bot.db, 42)).gender == "female"
     requester.add_roles.assert_not_awaited()
     bot.fetch_user.assert_awaited_once_with(42)
-    inter.response.edit_message.assert_awaited_once()
+    inter.edit_original_response.assert_awaited_once()
 
 
 async def test_double_handling(bot, guild, requester, moderator):
@@ -207,7 +213,7 @@ async def test_double_handling(bot, guild, requester, moderator):
     second = interaction(bot, moderator, request_message(guild))
     await gr.handle_decision(second, rid, False)
     assert "already handled" in reply_text(second)
-    second.response.edit_message.assert_not_awaited()
+    second.edit_original_response.assert_not_awaited()
     assert (await requests.get(bot.db, rid)).status == requests.APPROVED
     unknown = interaction(bot, moderator)
     await gr.handle_decision(unknown, 999, True)
@@ -236,3 +242,23 @@ async def test_command_passes_choice_value(bot, requester, monkeypatch):
     choice = discord.app_commands.Choice(name="Female", value="female")
     await gr.GenderRequests(bot).gender_request.callback(gr.GenderRequests(bot), inter, choice)
     handler.assert_awaited_once_with(inter, "female", None)
+
+
+async def test_moderator_cannot_decide_own_request(bot, guild, requester):
+    requester.guild_permissions = discord.Permissions(manage_guild=True)
+    rid = await pending_id(bot, requester)
+    inter = interaction(bot, requester, request_message(guild))
+    await gr.handle_decision(inter, rid, True)
+    assert "Another moderator" in reply_text(inter)
+    assert (await requests.get(bot.db, rid)).status == requests.PENDING
+
+
+async def test_role_failure_still_closes_the_request_cleanly(bot, guild, requester, moderator):
+    rid = await pending_id(bot, requester)
+    requester.add_roles.side_effect = discord.Forbidden(MagicMock(status=403), "hierarchy")
+    inter = interaction(bot, moderator, request_message(guild))
+    await gr.handle_decision(inter, rid, True)
+    inter.response.defer.assert_awaited_once()
+    inter.edit_original_response.assert_awaited_once()  # buttons disabled anyway
+    assert "roles couldn't be changed" in inter.followup.send.await_args.args[0]
+    assert "approved" in requester.send.await_args.args[0]
