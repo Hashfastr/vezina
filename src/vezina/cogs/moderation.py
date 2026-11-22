@@ -103,19 +103,27 @@ def report_view(severity: Severity, report_id: int, user_id: int) -> discord.ui.
     return view
 
 
+TIMED_ACTIONS = ("unmute", "mute", "keep")  # actions that set or clear a timeout
+
+
 async def _apply_action(
-    action: str, guild: discord.Guild, user_id: int, clicker: Any, timeout_minutes: int
+    action: str, guild: discord.Guild, user_id: int, clicker: Any, config: Any
 ) -> str | None:
     """Do what the button says. Returns an error message for the clicker, or None."""
     reason = f"Report handled by {clicker}"
     if action == "ban":
         await guild.ban(discord.Object(id=user_id), reason=reason)
         return None
-    if action in ("unmute", "mute"):
+    if action in TIMED_ACTIONS:
         member = guild.get_member(user_id)
         if member is None:
             return "That user is no longer in the server."
-        until = None if action == "unmute" else timedelta(minutes=timeout_minutes)
+        until = {
+            "unmute": None,
+            "mute": timedelta(minutes=config.moderation.timeout_minutes),
+            # the automatic timeout is short; keeping them muted means longer
+            "keep": timedelta(hours=config.moderation.keep_muted_hours),
+        }[action]
         await member.timeout(until, reason=reason)
     return None
 
@@ -128,9 +136,9 @@ def action_refusal(action: str, clicker: Any, target: Any, config: Any) -> str |
     perms = clicker.guild_permissions
     if action == "ban" and not perms.ban_members:
         return "You need the Ban Members permission."
-    if action in ("mute", "unmute") and not perms.moderate_members:
+    if action in TIMED_ACTIONS and not perms.moderate_members:
         return "You need the Timeout Members permission."
-    acts = action in ("mute", "unmute", "ban")
+    acts = action in (*TIMED_ACTIONS, "ban")
     if (
         acts
         and target is not None
@@ -158,9 +166,7 @@ async def handle_report_action(
         await interaction.response.send_message("This report was already handled.", ephemeral=True)
         return
     try:
-        error = await _apply_action(
-            action, guild, user_id, clicker, config.moderation.timeout_minutes
-        )
+        error = await _apply_action(action, guild, user_id, clicker, config)
     except discord.HTTPException as exc:
         error = f"Discord refused: {exc.text or exc}"
     if error:

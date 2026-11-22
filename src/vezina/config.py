@@ -55,6 +55,7 @@ class StandingsConfig:
 @dataclass(frozen=True)
 class ModerationConfig:
     timeout_minutes: int = 60
+    keep_muted_hours: int = 24  # "Keep muted" on a report: Discord allows up to 28 days
     burst_channels: int = 4
     burst_window_seconds: int = 30
     spam_messages: int = 8

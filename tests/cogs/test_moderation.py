@@ -269,11 +269,11 @@ async def test_button_unmute_updates_status_and_embed(env):
     assert env.author.timeout.await_count == 3
 
 
-async def test_button_keep_muted_only_acknowledges(env):
+async def test_button_keep_muted_extends_the_timeout(env):
     rid = await create_report(env.bot.db, 42, Severity.HIGH, "x", 1)
-    interaction = fake_interaction(env, fake_member(7, roles=[env.role]))
+    interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
     await mod.handle_report_action(interaction, "keep", rid, 42)
-    env.author.timeout.assert_not_awaited()
+    assert env.author.timeout.await_args.args[0] == timedelta(hours=24)
     assert (await get_report(env.bot.db, rid))["status"] == "kept_muted"
 
 

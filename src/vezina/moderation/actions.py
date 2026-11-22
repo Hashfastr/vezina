@@ -1,7 +1,8 @@
 """Turn detector verdicts into a moderation response. Pure: no Discord imports.
 
-Policy: HIGH verdicts mute the author (Discord timeout) until a moderator
-handles the report, delete the offending messages and ping moderators.
+Policy: HIGH verdicts mute the author (a Discord timeout of `timeout_minutes`),
+delete the offending messages and ping moderators, who then Unmute, Keep muted
+(extends the timeout to `keep_muted_hours`) or Ban from the report.
 LOW verdicts only produce a quiet report: no timeout, no deletion, no ping.
 
 Detectors refire on every message of a burst, so `IncidentThrottle` collapses

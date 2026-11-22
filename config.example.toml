@@ -15,6 +15,7 @@ live_poll_seconds = 5.0
 
 [moderation]
 timeout_minutes = 60
+keep_muted_hours = 24  # "Keep muted" on a report extends the timeout to this
 burst_channels = 4
 burst_window_seconds = 30
 
