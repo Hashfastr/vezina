@@ -297,3 +297,47 @@ async def test_team_autocomplete():
     choices = await cog_mod.team_autocomplete(None, "leaf")
     assert [c.value for c in choices] == ["TOR"]
     assert len(await cog_mod.team_autocomplete(None, "")) == 25
+
+
+async def test_switching_team_revokes_team_mod(env):
+    team = cog_mod.parse_team("TOR")
+    mod = env.members[2]
+    await store.add_team_mod(env.db, 2, "TOR")
+    await cog_mod.set_mod_overwrites(env.guild, team, mod, grant=True)
+    before = SimpleNamespace(id=2, roles=[SimpleNamespace(name=TOR, id=1)])
+    after = SimpleNamespace(
+        id=2, roles=[SimpleNamespace(name="Edmonton Oilers", id=2)], guild=env.guild
+    )
+    await env.cog.on_member_update(before, after)
+    assert not await store.is_team_mod(env.db, 2, "TOR")
+    assert env.category.overwrites == {}
+
+
+async def test_unrelated_role_change_keeps_team_mod(env):
+    await store.add_team_mod(env.db, 2, "TOR")
+    roles = [SimpleNamespace(name=TOR, id=1)]
+    after = SimpleNamespace(id=2, roles=[*roles, SimpleNamespace(name="x", id=9)], guild=env.guild)
+    await env.cog.on_member_update(SimpleNamespace(id=2, roles=roles), after)
+    assert await store.is_team_mod(env.db, 2, "TOR")
+
+
+async def test_leaving_revokes_team_mod(env):
+    await store.add_team_mod(env.db, 2, "TOR")
+    await env.cog.on_member_remove(SimpleNamespace(id=2, guild=env.guild))
+    assert not await store.is_team_mod(env.db, 2, "TOR")
+
+
+async def test_remove_departed_mod_by_user(env):
+    await store.add_team_mod(env.db, 77, "TOR")
+    inter = interaction(env, env.members[5])
+    await env.cog.remove.callback(env.cog, inter, SimpleNamespace(id=77), "TOR")
+    assert "Removed" in reply_text(inter)
+    assert not await store.is_team_mod(env.db, 77, "TOR")
+
+
+async def test_restore_step_revokes_mods_off_their_team(env):
+    await store.add_team_mod(env.db, 3, "TOR")  # member 3 holds Edmonton, not Toronto
+    assert "revoked (left their team): 1" in await cog_mod.restore_overwrites_step(
+        env.bot, env.guild
+    )
+    assert not await store.is_team_mod(env.db, 3, "TOR")

@@ -254,3 +254,38 @@ async def test_restore_mutes_step(env):
         await cog_mod.restore_mutes_step(env.bot, SimpleNamespace(get_member=lambda _: None))
         is None
     )
+
+
+async def test_team_mod_who_switched_teams_is_refused(env):
+    env.members[1].roles = [SimpleNamespace(name="Edmonton Oilers")]  # still in team_mods
+    inter = await mute(env, 1, 2)
+    assert "Only" in denied(inter)
+    assert await store.all_mutes(env.db) == []
+
+
+async def test_team_mod_cannot_unmute_self_or_server_mod_target(env):
+    await mute(env, 3, 1)  # server mod mutes team mod 1
+    inter = interaction(env, 1)
+    await env.cog.unmute.callback(env.cog, inter, env.members[1])
+    assert "yourself" in denied(inter)
+    assert await store.get_mute(env.db, "TOR", 1) is not None
+
+
+async def test_team_mod_purge_spares_server_mod_messages(env):
+    def author(uid, *roles):
+        m = MagicMock(spec=discord.Member)
+        m.id = uid
+        m.roles = [SimpleNamespace(name=r) for r in roles]
+        m.guild_permissions = SimpleNamespace(manage_guild=False)
+        return m
+
+    inter = interaction(env, 1)
+    await env.cog.purge.callback(env.cog, inter, 50, None)
+    check = env.general.purge.await_args.kwargs["check"]
+    assert check(SimpleNamespace(author=author(2, TOR)))
+    assert not check(SimpleNamespace(author=author(3, "Moderator")))
+
+    env.general.purge.reset_mock()
+    await env.cog.purge.callback(env.cog, interaction(env, 3), 50, None)
+    check = env.general.purge.await_args.kwargs["check"]
+    assert check(SimpleNamespace(author=author(3, "Moderator")))  # server mods may

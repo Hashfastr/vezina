@@ -4,6 +4,7 @@ A nomination posts a ✅/❌ poll in the team's general channel. A 5-minute loop
 closes due polls, counting only voters who currently hold the team role (not
 bots, not the nominee). Passing grants manage_messages/manage_threads overwrites
 on the team category and its channels. Server moderators can veto, remove, list.
+A team moderator who drops the team role or leaves the server is revoked.
 Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
 """
 
@@ -78,15 +79,35 @@ async def set_mod_overwrites(guild: Any, team: Team, member: Any, grant: bool) -
         )
 
 
+async def revoke_team_mod(db: Any, guild: Any, user: Any, team: Team) -> bool:
+    """Drop `user` as `team`'s moderator and clear their category overwrites.
+    `user` may be a Member or (for someone who left) a User. False if not a mod."""
+    if not await store.remove_team_mod(db, user.id, team.abbrev):
+        return False
+    try:
+        await set_mod_overwrites(guild, team, user, grant=False)
+    except discord.HTTPException:
+        log.exception("clearing team-mod overwrites of %s for %s failed", user.id, team.abbrev)
+    return True
+
+
 async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
-    """/setup step: re-apply team-mod overwrites that a layout sync may have reset."""
-    restored = 0
+    """/setup step: re-apply team-mod overwrites for mods who still hold the team
+    role; revoke mods who switched teams while the bot wasn't watching."""
+    restored = revoked = 0
     for abbrev, user_id in await store.all_team_mods(bot.db):
-        member = guild.get_member(user_id)
-        if member is not None:
-            await set_mod_overwrites(guild, BY_ABBREV[abbrev], member, grant=True)
+        member, team = guild.get_member(user_id), BY_ABBREV[abbrev]
+        if member is None:
+            continue  # left: on_member_remove revokes; authorization needs the role anyway
+        if holds_team(member, team):
+            await set_mod_overwrites(guild, team, member, grant=True)
             restored += 1
-    return f"Team moderator permissions restored: {restored}" if restored else None
+        elif await revoke_team_mod(bot.db, guild, member, team):
+            revoked += 1
+    lines = [f"Team moderator permissions restored: {restored}"] if restored else []
+    if revoked:
+        lines.append(f"Team moderators revoked (left their team): {revoked}")
+    return "\n".join(lines) or None
 
 
 async def eligible_voters(message: Any, emoji: str, guild: Any, team: Team, nominee_id: int):
@@ -215,17 +236,36 @@ class TeamMods(commands.Cog):
     @app_commands.describe(member="The team moderator", team="Their team")
     @app_commands.autocomplete(team=team_autocomplete)
     async def remove(
-        self, interaction: discord.Interaction, member: discord.Member, team: str
+        self, interaction: discord.Interaction, member: discord.User, team: str
     ) -> None:
+        # discord.User (not Member) so a mod who left the server can still be removed
         if not await self.require_server_mod(interaction):
             return
         picked = parse_team(team)
         if picked is None:
             return await self.reply(interaction, f"Unknown team {team!r}.")
-        if not await store.remove_team_mod(self.bot.db, member.id, picked.abbrev):
+        if not await revoke_team_mod(self.bot.db, interaction.guild, member, picked):
             return await self.reply(interaction, f"{member} is not a {picked.name} moderator.")
-        await set_mod_overwrites(interaction.guild, picked, member, grant=False)
         await self.reply(interaction, f"Removed {member} as a {picked.name} moderator.")
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        """A team moderator who drops the team role (switches teams) stops being one."""
+        if {r.id for r in before.roles} == {r.id for r in after.roles}:
+            return
+        for abbrev, user_id in await store.all_team_mods(self.bot.db):
+            team = BY_ABBREV[abbrev]
+            if user_id == after.id and not holds_team(after, team):
+                await revoke_team_mod(self.bot.db, after.guild, after, team)
+                log.info("revoked %s as %s moderator: no longer holds the team role", after, abbrev)
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        """A team moderator who leaves the server loses the role and its overwrites."""
+        for abbrev, user_id in await store.all_team_mods(self.bot.db):
+            if user_id == member.id:
+                await revoke_team_mod(self.bot.db, member.guild, member, BY_ABBREV[abbrev])
+                log.info("revoked %s as %s moderator: left the server", member, abbrev)
 
     @group.command(name="list", description="List team moderators (server moderators)")
     @app_commands.describe(team="Only this team")

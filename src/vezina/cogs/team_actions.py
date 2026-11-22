@@ -19,7 +19,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.teammods import is_server_mod, team_channels
+from vezina.cogs.teammods import holds_team, is_server_mod, team_channels
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.teammods import store
 from vezina.teammods.mutes import can_act, due_mutes, merge_overwrite, mute_flags, strip_overwrite
@@ -111,8 +111,10 @@ class TeamActions(commands.Cog):
             await self.reply(interaction, "Use this inside a team category.")
             return None
         db, config, user = self.bot.db, self.bot.config, interaction.user
+        # a team moderator must still hold the team role (it is self-assigned and
+        # can be swapped; the team_mods row alone is not enough)
         error = can_act(
-            await store.is_team_mod(db, user.id, team.abbrev),
+            await store.is_team_mod(db, user.id, team.abbrev) and holds_team(user, team),
             is_server_mod(user, config),
             target_is_self=target is not None and target.id == user.id,
             target_is_bot=target is not None and target.bot,
@@ -156,7 +158,7 @@ class TeamActions(commands.Cog):
     @group.command(name="unmute", description="Lift a mute in this team category")
     @app_commands.describe(member="Who to unmute")
     async def unmute(self, interaction: discord.Interaction, member: discord.Member) -> None:
-        team = await self.authorize(interaction)
+        team = await self.authorize(interaction, member)  # e.g. a team mod can't unmute self
         if team is None:
             return
         await interaction.response.defer(ephemeral=True)
@@ -176,13 +178,22 @@ class TeamActions(commands.Cog):
         count: app_commands.Range[int, 1, 100],
         member: discord.Member | None = None,
     ) -> None:
-        team = await self.authorize(interaction)
+        team = await self.authorize(interaction, member)
         if team is None:
             return
         await interaction.response.defer(ephemeral=True)
-        deleted = await interaction.channel.purge(
-            limit=count, check=lambda m: member is None or m.author.id == member.id, reason=REASON
-        )
+        config = self.bot.config
+        privileged = is_server_mod(interaction.user, config)
+
+        def check(m: Any) -> bool:
+            if member is not None and m.author.id != member.id:
+                return False
+            # team moderators can't delete server moderators' messages
+            return privileged or not (
+                isinstance(m.author, discord.Member) and is_server_mod(m.author, config)
+            )
+
+        deleted = await interaction.channel.purge(limit=count, check=check, reason=REASON)
         whose = f" by {member.mention}" if member else ""
         await log_action(
             interaction.guild,
