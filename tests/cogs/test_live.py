@@ -63,6 +63,8 @@ async def test_handler_posts_and_persists(env, pbp):
     embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
     assert embeds[3].title == "🚨 CAR PP GOAL!"
     assert embeds[3].image.url == Config().games.placeholder_gif
+    assert embeds[4].title.startswith("⏱️ End of")  # period end: no GIF
+    assert embeds[4].image.url is None
     assert embeds[-1].title == "🏆 CAR WIN!"
     assert embeds[-1].image.url == "https://gif/car-win"
     assert await last(env.db) == pbp.plays[-1].sort_order

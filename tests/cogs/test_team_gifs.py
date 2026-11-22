@@ -325,3 +325,9 @@ async def test_reset_outside_team_category(env):
     inter = interaction(env, 12, env.elsewhere)
     await env.cog.reset.callback(env.cog, inter, GOAL)
     assert "team's category" in reply_text(inter)
+
+
+def test_period_end_not_offered_for_gifs():
+    from vezina.cogs import team_gifs
+
+    assert [c.value for c in team_gifs.EVENT_CHOICES] == ["goal", "powerplay", "win"]

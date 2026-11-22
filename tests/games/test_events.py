@@ -34,6 +34,7 @@ def of(kind, evs):
 def test_event_keys():
     assert events.EVENT_KEYS == ("goal", "powerplay", "period_end", "win")
     assert {Goal.key, PowerPlay.key, PeriodEnd.key, GameEnd.key} == set(events.EVENT_KEYS)
+    assert events.GIF_EVENT_KEYS == ("goal", "powerplay", "win")
 
 
 def test_goals(pbp):

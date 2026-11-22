@@ -23,12 +23,14 @@ from dataclasses import dataclass
 from vezina.db import Database
 from vezina.nhl.models import Play, PlayByPlay
 
-# Canonical event keys, shared with team_gifs.event (the GIF bead validates against EVENT_KEYS).
+# Canonical event keys.
 GOAL = "goal"
 POWERPLAY = "powerplay"
 PERIOD_END = "period_end"
 WIN = "win"
 EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, PERIOD_END, WIN)
+# Events posted with a GIF; these are the keys team_gifs.event may hold.
+GIF_EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, WIN)
 
 POWERPLAY_TYPES = frozenset({"MIN", "BEN", "MAJ", "MAT"})  # minor, bench minor, major, match
 MAX_EVENTS_PER_TICK = 6

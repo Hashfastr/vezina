@@ -19,7 +19,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
-from vezina.games.events import EVENT_KEYS, latest_gif
+from vezina.games.events import GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.onboarding.requests import is_moderator
 from vezina.teamgifs import rules, store
@@ -27,7 +27,7 @@ from vezina.teammods.store import is_team_mod, team_for_channel
 
 log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
-EVENT_CHOICES = [app_commands.Choice(name=rules.event_label(k), value=k) for k in EVENT_KEYS]
+EVENT_CHOICES = [app_commands.Choice(name=rules.event_label(k), value=k) for k in GIF_EVENT_KEYS]
 OUTCOMES = {  # status -> (embed field label, colour)
     rules.APPROVED: ("Approved by", discord.Colour.green()),
     rules.DENIED: ("Denied by", discord.Colour.red()),
@@ -169,7 +169,7 @@ class TeamGifs(commands.Cog):
         if team is None:
             return
         gifs = await store.team_gifs(self.bot.db, team.abbrev)
-        keys = [event.value] if event else list(EVENT_KEYS)
+        keys = [event.value] if event else list(GIF_EVENT_KEYS)
         lines = [
             f"**{rules.event_label(k)}**: {gifs.get(k, '(default placeholder)')}" for k in keys
         ]

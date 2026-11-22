@@ -3,7 +3,8 @@
 Registers `handle` on the Games cog's `live_handlers` (in cog_load if Games is
 already loaded, else on_ready; registration is idempotent). Each live tick it
 posts the events since `games.last_sort_order` through the game's webhook, with
-the team's approved GIF (team_gifs) or the configured placeholder.
+the team's approved GIF (team_gifs) or the configured placeholder; period-end
+posts carry no GIF (see events.GIF_EVENT_KEYS).
 
 `last_sort_order` is saved after every successful post, so a crash or failed
 post re-posts at most one event and never skips one. Runs under the Games lock:
@@ -25,7 +26,7 @@ from discord.ext import commands, tasks
 
 from vezina.db import Database
 from vezina.games import store
-from vezina.games.events import Plan, latest_gif, plan
+from vezina.games.events import GIF_EVENT_KEYS, Plan, latest_gif, plan
 from vezina.games.lifecycle import State
 from vezina.games.live_render import catch_up_embed, event_embed, status_embed
 from vezina.games.postgame import postgame_embed, should_post
@@ -161,7 +162,9 @@ class Live(commands.Cog):
             if todo.catch_up is not None:
                 await send_webhook(self.bot, url, embed=catch_up_embed(todo.catch_up))
             for event in todo.events:
-                gif = await latest_gif(db, event.team, event.key, placeholder)
+                gif = None
+                if event.key in GIF_EVENT_KEYS:
+                    gif = await latest_gif(db, event.team, event.key, placeholder)
                 await send_webhook(self.bot, url, embed=event_embed(event, gif))
                 await save_sort_order(db, row.game_id, event.sort_order)
         except Exception:
