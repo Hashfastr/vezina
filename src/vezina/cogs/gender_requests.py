@@ -21,6 +21,7 @@ from vezina import names
 from vezina.cogs.onboarding import GENDER_LABELS, apply_roles
 from vezina.onboarding import requests, store
 from vezina.onboarding.flow import gender_roles
+from vezina.permissions import is_server_mod
 
 log = logging.getLogger(__name__)
 
@@ -129,12 +130,7 @@ async def handle_request(
 
 
 def caller_is_moderator(interaction: discord.Interaction) -> bool:
-    user = interaction.user
-    return requests.is_moderator(
-        (r.name for r in user.roles),
-        user.guild_permissions.manage_guild,
-        interaction.client.config.roles.moderator,
-    )
+    return is_server_mod(interaction.user, interaction.client.config)
 
 
 async def handle_decision(interaction: discord.Interaction, request_id: int, approve: bool) -> None:

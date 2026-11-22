@@ -6,7 +6,6 @@ below read and write the `gender_requests` table.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 from vezina.db import Database, Row, utcnow
@@ -40,10 +39,6 @@ def validate_request(profile: Profile | None, requested: str, has_pending: bool)
     if has_pending:
         return "You already have a pending request. Please wait for a moderator."
     return None
-
-
-def is_moderator(role_names: Iterable[str], manage_guild: bool, moderator_role: str) -> bool:
-    return manage_guild or moderator_role in role_names
 
 
 # --- Store -----------------------------------------------------------------------

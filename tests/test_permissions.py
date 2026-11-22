@@ -1,0 +1,34 @@
+from types import SimpleNamespace
+
+from vezina.config import Config, RolesConfig
+from vezina.permissions import is_server_mod, outranks
+
+
+def member(*roles, manage_guild=False, admin=False, uid=1, top=0, owner_id=0):
+    return SimpleNamespace(
+        id=uid,
+        roles=[SimpleNamespace(name=n, id=i) for n, i in roles],
+        guild_permissions=SimpleNamespace(manage_guild=manage_guild, administrator=admin),
+        top_role=top,
+        guild=SimpleNamespace(owner_id=owner_id),
+    )
+
+
+def test_server_mod_by_permission_or_role_name():
+    cfg = Config()
+    assert is_server_mod(member(admin=True), cfg)
+    assert is_server_mod(member(manage_guild=True), cfg)
+    assert is_server_mod(member(("Moderator", 9)), cfg)
+    assert not is_server_mod(member(("Fan", 9)), cfg)
+
+
+def test_moderator_role_by_id_ignores_lookalike_names():
+    cfg = Config(roles=RolesConfig(moderator_id=77))
+    assert is_server_mod(member(("Staff", 77)), cfg)
+    assert not is_server_mod(member(("Moderator", 78)), cfg)  # a minted duplicate
+
+
+def test_outranks():
+    assert outranks(member(top=5), member(top=4))
+    assert not outranks(member(top=5), member(top=5))
+    assert outranks(member(top=0, uid=3, owner_id=3), member(top=9))

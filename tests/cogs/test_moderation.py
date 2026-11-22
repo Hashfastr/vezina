@@ -23,10 +23,11 @@ def fake_role(name, role_id=500):
     return role
 
 
-def fake_member(member_id=42, roles=(), perms=None):
+def fake_member(member_id=42, roles=(), perms=None, top=0):
     member = MagicMock(spec=discord.Member)
     member.id, member.bot, member.mention = member_id, False, f"<@{member_id}>"
     member.roles = list(roles)
+    member.top_role = top  # only compared with >
     member.guild_permissions = perms or discord.Permissions.none()
     member.created_at = T0 - timedelta(days=365)
     member.timeout = AsyncMock()
@@ -93,9 +94,10 @@ def env(db):
 
 
 def test_is_moderator():
-    assert mod.is_moderator(fake_member(roles=[fake_role("Moderator")]), "Moderator")
-    assert mod.is_moderator(fake_member(perms=discord.Permissions(administrator=True)), "Moderator")
-    assert not mod.is_moderator(fake_member(roles=[fake_role("Fan")]), "Moderator")
+    cfg = Config()
+    assert mod.is_moderator(fake_member(roles=[fake_role("Moderator")]), cfg)
+    assert mod.is_moderator(fake_member(perms=discord.Permissions(administrator=True)), cfg)
+    assert not mod.is_moderator(fake_member(roles=[fake_role("Fan")]), cfg)
 
 
 def test_to_message_info():
@@ -255,7 +257,7 @@ async def test_button_rejects_non_moderator(env):
 async def test_button_unmute_updates_status_and_embed(env):
     rid = await create_report(env.bot.db, 42, Severity.HIGH, "x", 1)
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword"))
-    clicker = fake_member(7, roles=[env.role])
+    clicker = staff(7, env.role, moderate_members=True)
     interaction = fake_interaction(env, clicker)
     await mod.handle_report_action(interaction, "unmute", rid, 42)
     env.author.timeout.assert_awaited_with(None, reason=f"Report handled by {clicker}")
@@ -282,7 +284,7 @@ async def test_button_ban_requires_ban_permission(env):
     env.guild.ban.assert_not_awaited()
     assert "Ban Members" in interaction.response.send_message.await_args.args[0]
 
-    banner = fake_member(8, roles=[env.role], perms=discord.Permissions(ban_members=True))
+    banner = staff(8, env.role, ban_members=True)
     interaction = fake_interaction(env, banner)
     await mod.handle_report_action(interaction, "ban", rid, 42)
     env.guild.ban.assert_awaited_once()
@@ -292,7 +294,7 @@ async def test_button_ban_requires_ban_permission(env):
 
 async def test_button_mute_missing_member(env):
     rid = await create_report(env.bot.db, 99, Severity.LOW, "x", 1)
-    interaction = fake_interaction(env, fake_member(7, roles=[env.role]))
+    interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
     await mod.handle_report_action(interaction, "mute", rid, 99)
     assert "no longer" in interaction.response.send_message.await_args.args[0]
     assert (await get_report(env.bot.db, rid))["status"] == "open"
@@ -301,7 +303,30 @@ async def test_button_mute_missing_member(env):
 async def test_button_discord_error_reported(env):
     rid = await create_report(env.bot.db, 42, Severity.LOW, "x", 1)
     env.author.timeout.side_effect = discord.Forbidden(MagicMock(status=403), "nope")
-    interaction = fake_interaction(env, fake_member(7, roles=[env.role]))
+    interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
     await mod.handle_report_action(interaction, "mute", rid, 42)
     assert "refused" in interaction.response.send_message.await_args.args[0]
     assert (await get_report(env.bot.db, rid))["status"] == "open"
+
+
+def staff(uid, role, top=10, **perms):
+    return fake_member(uid, roles=[role], perms=discord.Permissions(**perms), top=top)
+
+
+async def test_button_checks_timeout_permission_and_role_order(env):
+    rid = await create_report(env.bot.db, 42, Severity.LOW, "x", 1)
+    no_perm = fake_interaction(env, staff(7, env.role))
+    await mod.handle_report_action(no_perm, "mute", rid, 42)
+    assert "Timeout Members" in no_perm.response.send_message.await_args.args[0]
+
+    env.author.top_role = 10  # reported member ranks as high as the clicker
+    equal = fake_interaction(env, staff(7, env.role, top=10, moderate_members=True))
+    await mod.handle_report_action(equal, "mute", rid, 42)
+    assert "at or above" in equal.response.send_message.await_args.args[0]
+    env.author.timeout.assert_not_awaited()
+
+    env.author.top_role = 0
+    env.author.roles = [env.role]  # since promoted to moderator
+    late = fake_interaction(env, staff(7, env.role, top=10, ban_members=True))
+    await mod.handle_report_action(late, "ban", rid, 42)
+    env.guild.ban.assert_not_awaited()

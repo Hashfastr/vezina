@@ -18,7 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina import names
+from vezina import names, permissions
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 from vezina.roles.selector import get_user_team
 from vezina.services.loops import survive
@@ -42,10 +42,7 @@ async def member_team(db: Any, member: Any) -> Team | None:
     return next((t for t in TEAMS if holds_team(member, t)), None)
 
 
-def is_server_mod(member: Any, config: Any) -> bool:
-    if member.guild_permissions.manage_guild:
-        return True
-    return any(r.name == config.roles.moderator for r in member.roles)
+is_server_mod = permissions.is_server_mod  # re-exported: other cogs import it from here
 
 
 def parse_team(value: str | None) -> Team | None:

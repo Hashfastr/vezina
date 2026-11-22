@@ -30,6 +30,7 @@ from vezina.onboarding.flow import (
     may_join_women_in_hockey,
     next_step,
 )
+from vezina.permissions import is_server_mod
 
 log = logging.getLogger(__name__)
 REASON = "Vezina onboarding"
@@ -203,13 +204,7 @@ async def onboarding_step(bot: Any, guild: discord.Guild) -> str | None:
     return "Onboarding message posted."
 
 
-def is_staff(member: Any, config: Any) -> bool:
-    perms = member.guild_permissions
-    return (
-        perms.administrator
-        or perms.manage_guild
-        or any(r.name == config.roles.moderator for r in member.roles)
-    )
+is_staff = is_server_mod
 
 
 async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:

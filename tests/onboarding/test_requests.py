@@ -23,12 +23,6 @@ def test_validate_request(profile, requested, pending, error):
     assert result is None if error is None else error in result
 
 
-def test_is_moderator():
-    assert requests.is_moderator(["Moderator"], False, "Moderator")
-    assert requests.is_moderator([], True, "Moderator")
-    assert not requests.is_moderator(["Fan"], False, "Moderator")
-
-
 async def test_create_get_and_pending_for(db):
     assert await requests.get(db, 1) is None
     assert await requests.pending_for(db, 7) is None

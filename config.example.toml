@@ -4,6 +4,10 @@ guild_id = 0          # or env VEZINA_GUILD_ID
 db_path = "vezina.sqlite3"
 log_level = "INFO"
 
+[roles]
+moderator = "Moderator"
+moderator_id = 0      # set to the Moderator role's ID: names aren't unique, IDs are
+
 [games]
 open_before_minutes = 30
 archive_after_minutes = 30

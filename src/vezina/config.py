@@ -28,6 +28,7 @@ class BotConfig:
 @dataclass(frozen=True)
 class RolesConfig:
     moderator: str = "Moderator"
+    moderator_id: int = 0  # match the moderator role by ID (names aren't unique)
     unverified: str = "Unverified"
     minor: str = "Junior"  # deliberately innocuous; hidden, not hoisted
     male: str = "Male"

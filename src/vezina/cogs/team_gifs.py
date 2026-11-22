@@ -18,10 +18,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from vezina import names
+from vezina import names, permissions
 from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
-from vezina.onboarding.requests import is_moderator
 from vezina.services import gifs
 from vezina.teamgifs import rules, store
 from vezina.teammods.store import is_team_mod, team_for_channel
@@ -36,12 +35,7 @@ OUTCOMES = {  # status -> (embed field label, colour)
 }
 
 
-def is_server_mod(member: Any, config: Any) -> bool:
-    return is_moderator(
-        (r.name for r in member.roles),
-        member.guild_permissions.manage_guild,
-        config.roles.moderator,
-    )
+is_server_mod = permissions.is_server_mod
 
 
 def proposal_embed(team: Team, proposal: store.Proposal, current: str) -> discord.Embed:

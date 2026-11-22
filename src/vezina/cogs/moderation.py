@@ -33,6 +33,7 @@ from vezina.moderation.reports import (
     set_status,
 )
 from vezina.moderation.wordlists import Wordlists
+from vezina.permissions import is_server_mod, outranks
 from vezina.services.loops import survive
 
 log = logging.getLogger(__name__)
@@ -50,12 +51,7 @@ HIGH_BUTTONS = ("unmute", "keep", "ban")
 LOW_BUTTONS = ("mute", "dismiss", "ban")
 
 
-def is_moderator(member: Any, moderator_role: str) -> bool:
-    """Members with the moderator role or administrator permission."""
-    perms = getattr(member, "guild_permissions", None)
-    if perms is not None and perms.administrator:
-        return True
-    return any(role.name == moderator_role for role in getattr(member, "roles", ()))
+is_moderator = is_server_mod  # see vezina.permissions
 
 
 def to_message_info(message: discord.Message) -> MessageInfo:
@@ -117,18 +113,36 @@ async def _apply_action(
     return None
 
 
+def action_refusal(action: str, clicker: Any, target: Any, config: Any) -> str | None:
+    """Why `clicker` may not take `action` on the reported member, or None. The bot
+    acts with its own permissions, so the clicker's are checked here: the Discord
+    permission for the action, and the role order (no acting on equals, superiors
+    or other moderators, as Discord itself would refuse)."""
+    perms = clicker.guild_permissions
+    if action == "ban" and not perms.ban_members:
+        return "You need the Ban Members permission."
+    if action in ("mute", "unmute") and not perms.moderate_members:
+        return "You need the Timeout Members permission."
+    acts = action in ("mute", "unmute", "ban")
+    if (
+        acts
+        and target is not None
+        and (is_server_mod(target, config) or not outranks(clicker, target))
+    ):
+        return "You can't act on a member at or above your top role."
+    return None
+
+
 async def handle_report_action(
     interaction: discord.Interaction, action: str, report_id: int, user_id: int
 ) -> None:
     bot, guild, clicker = interaction.client, interaction.guild, interaction.user
     config = bot.config
-    if guild is None or not is_moderator(clicker, config.roles.moderator):
+    if guild is None or not is_moderator(clicker, config):
         await interaction.response.send_message("Only moderators can do that.", ephemeral=True)
         return
-    if action == "ban" and not clicker.guild_permissions.ban_members:
-        await interaction.response.send_message(
-            "You need the Ban Members permission.", ephemeral=True
-        )
+    if error := action_refusal(action, clicker, guild.get_member(user_id), config):
+        await interaction.response.send_message(error, ephemeral=True)
         return
     try:
         error = await _apply_action(
@@ -171,7 +185,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         author = message.author
         if author.bot or message.guild is None or not isinstance(author, discord.Member):
             return
-        if is_moderator(author, self.bot.config.roles.moderator):
+        if is_moderator(author, self.bot.config):
             return
         self.index.add(message.id, message.channel.id)
         verdicts = evaluate(self.detectors, to_message_info(message), self.history)
