@@ -50,16 +50,25 @@ class Database:
         """Apply every migration not yet recorded; returns the highest version.
 
         Tracks each applied version (not just the max) so migrations merged out
-        of numeric order are still applied.
+        of numeric order are still applied. Each migration and its version row
+        run in one transaction (SQLite DDL is transactional): a migration that
+        fails part way leaves nothing behind and is retried on the next start.
         """
         await self.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER)")
+        await self.conn.commit()
         applied = {r["version"] for r in await self.fetchall("SELECT version FROM schema_version")}
         for version, sql in _migrations():
-            if version not in applied:
-                await self.conn.executescript(sql)
-                await self.conn.execute("INSERT INTO schema_version VALUES (?)", (version,))
-                applied.add(version)
-        await self.conn.commit()
+            if version in applied:
+                continue
+            script = (
+                f"BEGIN;\n{sql}\n;\nINSERT INTO schema_version VALUES ({int(version)});\nCOMMIT;"
+            )
+            try:
+                await self.conn.executescript(script)
+            except Exception:
+                await self.conn.rollback()
+                raise
+            applied.add(version)
         return max(applied, default=0)
 
     async def execute(self, sql: str, params: Iterable[Any] = ()) -> int:

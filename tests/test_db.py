@@ -58,3 +58,36 @@ async def test_out_of_order_migration_applied(db, monkeypatch):
     monkeypatch.setattr(dbmod, "_migrations", lambda: sorted([*real, late]))
     await db.migrate()
     assert await db.fetchone("SELECT name FROM sqlite_master WHERE name = 'late_one'")
+
+
+async def test_failed_migration_leaves_nothing_and_retries(db, monkeypatch):
+    import sqlite3
+
+    import pytest
+
+    import vezina.db as dbmod
+
+    real = dbmod._migrations()
+    broken = (900, "ALTER TABLE kv ADD COLUMN extra TEXT;\nALTER TABLE nope ADD COLUMN x TEXT;")
+    monkeypatch.setattr(dbmod, "_migrations", lambda: [*real, broken])
+    with pytest.raises(sqlite3.OperationalError):
+        await db.migrate()
+    columns = {r["name"] for r in await db.fetchall("PRAGMA table_info(kv)")}
+    assert "extra" not in columns  # the first ALTER was rolled back
+    assert not await db.fetchone("SELECT 1 FROM schema_version WHERE version = 900")
+
+    fixed = (900, "ALTER TABLE kv ADD COLUMN extra TEXT;")
+    monkeypatch.setattr(dbmod, "_migrations", lambda: [*real, fixed])
+    assert await db.migrate() == 900
+    columns = {r["name"] for r in await db.fetchall("PRAGMA table_info(kv)")}
+    assert "extra" in columns
+    await db.kv_set("still", "works")
+
+
+async def test_schema_version_unique(db):
+    import sqlite3
+
+    import pytest
+
+    with pytest.raises(sqlite3.IntegrityError):
+        await db.execute("INSERT INTO schema_version VALUES (1)")
