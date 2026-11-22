@@ -4,7 +4,8 @@ Shows moderators what a game channel looks like: the pre-game embed, every
 live event (same embeds, GIFs and siren as games.live_render via the Live
 cog's rules) and the post-game summary, posted through a #game-sim webhook
 `delay` seconds apart. Nothing touches the games table, so no real channels,
-statuses or archives are involved. One simulation runs at a time.
+statuses or archives are involved. One simulation runs at a time;
+/gamesim clear wipes the channel between runs.
 """
 
 from __future__ import annotations
@@ -105,6 +106,25 @@ class GameSim(commands.Cog):
             return await self.reply(interaction, "No simulation is running.")
         self.task.cancel()
         await self.reply(interaction, "Simulation stopped.")
+
+    @group.command(name="clear", description="Delete every message in #game-sim")
+    async def clear(self, interaction: discord.Interaction) -> None:
+        if not is_server_mod(interaction.user, self.bot.config):
+            return await self.reply(interaction, "Only server moderators can clear #game-sim.")
+        channel = discord.utils.get(interaction.guild.text_channels, name=names.GAME_SIM)
+        if channel is None:
+            return await self.reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
+        if self.task is not None and not self.task.done():
+            return await self.reply(interaction, "A simulation is running: /gamesim stop first.")
+        await interaction.response.defer(ephemeral=True)
+        try:
+            # purge bulk-deletes recent messages and falls back to one-by-one past 14 days
+            deleted = await channel.purge(limit=None, reason=REASON)
+        except discord.HTTPException as exc:
+            log.warning("sim: clearing #%s failed: %s", names.GAME_SIM, exc)
+            await interaction.followup.send(f"Couldn't clear {channel.mention}: {exc}")
+            return
+        await interaction.followup.send(f"Cleared {len(deleted)} messages from {channel.mention}.")
 
     async def webhook(self, channel: Any) -> str:
         url = await self.bot.db.kv_get(WEBHOOK_KEY)

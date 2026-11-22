@@ -27,6 +27,7 @@ async def env(db, nhl_fixture, monkeypatch):
         name="game-sim",
         mention="#game-sim",
         send=AsyncMock(),
+        purge=AsyncMock(return_value=[object(), object()]),
         create_webhook=AsyncMock(return_value=SimpleNamespace(url="https://hook/sim")),
     )
     guild = SimpleNamespace(text_channels=[channel], emojis=[])
@@ -121,3 +122,31 @@ async def test_stop_and_one_at_a_time(env):
     again = interaction(env)
     await env.cog.stop.callback(env.cog, again)
     assert "No simulation" in again.response.send_message.await_args.args[0]
+
+
+async def test_clear(env):
+    inter = interaction(env)
+    await env.cog.clear.callback(env.cog, inter)
+    env.channel.purge.assert_awaited_once_with(limit=None, reason=cog_mod.REASON)
+    assert inter.followup.send.await_args.args[0] == "Cleared 2 messages from #game-sim."
+
+
+async def test_clear_refusals(env):
+    inter = interaction(env, member(2))
+    await env.cog.clear.callback(env.cog, inter)
+    assert "Only server moderators" in inter.response.send_message.await_args.args[0]
+
+    await env.cog.start.callback(env.cog, interaction(env), game_id=1, delay=30)
+    await asyncio.sleep(0)
+    busy = interaction(env)
+    await env.cog.clear.callback(env.cog, busy)
+    assert "/gamesim stop first" in busy.response.send_message.await_args.args[0]
+    env.cog.task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await env.cog.task
+    env.channel.purge.assert_not_awaited()
+
+    env.guild.text_channels = []
+    inter = interaction(env)
+    await env.cog.clear.callback(env.cog, inter)
+    assert "run /setup" in inter.response.send_message.await_args.args[0]
