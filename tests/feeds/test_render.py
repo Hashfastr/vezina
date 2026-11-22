@@ -1,0 +1,52 @@
+from datetime import UTC, datetime
+
+from vezina.feeds.fetch import FeedEntry
+from vezina.feeds.render import NEUTRAL_COLOUR, TITLE_MAX, entry_embed
+from vezina.nhl.teams import team
+
+WHEN = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
+
+
+def make(**kw) -> FeedEntry:
+    base = dict(
+        id="1",
+        title="Big trade",
+        link="https://news.example.com/a",
+        published=WHEN,
+        summary="Details",
+        image_url="https://img.example.com/x.png",
+    )
+    return FeedEntry(**{**base, **kw})
+
+
+def test_full_entry_with_team():
+    embed = entry_embed(make(), team("TOR"), "https://feeds.example.org/rss")
+    assert embed.title == "Big trade"
+    assert embed.url == "https://news.example.com/a"
+    assert embed.description == "Details"
+    assert embed.image.url == "https://img.example.com/x.png"
+    assert embed.timestamp == WHEN
+    assert embed.colour.value == team("TOR").color
+    assert embed.footer.text == "feeds.example.org"
+
+
+def test_neutral_colour_and_link_host_footer():
+    embed = entry_embed(make(), None)
+    assert embed.colour.value == NEUTRAL_COLOUR
+    assert embed.footer.text == "news.example.com"
+
+
+def test_long_title_truncated():
+    embed = entry_embed(make(title="word " * 100), None)
+    assert len(embed.title) <= TITLE_MAX
+    assert embed.title.endswith("…")
+
+
+def test_missing_fields():
+    embed = entry_embed(make(title="", link="", published=None, summary="", image_url=None), None)
+    assert embed.title == "Untitled"
+    assert embed.url is None
+    assert embed.description is None
+    assert embed.timestamp is None
+    assert embed.image.url is None
+    assert embed.footer.text is None

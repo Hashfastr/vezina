@@ -1,0 +1,192 @@
+"""Feeds cog: poll RSS/Atom feeds and post new entries into channels.
+
+Team feeds post to that team's `<slug>-feed` channel; feeds without a team post
+to #news-feed. Moderators manage subscriptions with `/feed add|remove|list`.
+Fetching, dedupe and storage live in `vezina.feeds`; this module only does
+Discord I/O.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from typing import Any
+from urllib.parse import urlparse
+
+import discord
+import feedparser
+import httpx
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from vezina import names
+from vezina.feeds.render import entry_embed
+from vezina.feeds.store import Feed, add_feed, list_feeds, poll_feed, remove_feed
+from vezina.nhl import teams
+from vezina.nhl.teams import Team
+
+log = logging.getLogger(__name__)
+
+USER_AGENT = "Vezina Discord bot"
+HTTP_TIMEOUT = 15.0
+MAX_POSTS_PER_FEED = 5  # per tick; older surplus entries are skipped (already marked seen)
+MESSAGE_MAX = 2000
+
+
+def target_channel_name(team: Team | None) -> str:
+    """Channel a feed posts to: the team's feed channel, or #news-feed."""
+    return names.team_channel(team, "feed") if team else names.NEWS_FEED
+
+
+def resolve_team(abbrev: str | None) -> Team | None:
+    """Team for an abbreviation, None when no abbreviation. Raises KeyError if unknown."""
+    return teams.team(abbrev) if abbrev else None
+
+
+def is_http_url(url: str) -> bool:
+    parsed = urlparse(url)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+async def check_feed(http: httpx.AsyncClient, url: str) -> str | None:
+    """Fetch `url` once; return an error message if it isn't a usable feed, else None."""
+    try:
+        resp = await http.get(url, follow_redirects=True)
+        resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        return f"Could not fetch feed: {exc}"
+    parsed = feedparser.parse(resp.content)
+    if not parsed.entries and not parsed.version:
+        return "That URL does not look like an RSS or Atom feed."
+    return None
+
+
+async def post_feed(bot: Any, http: httpx.AsyncClient, feed: Feed) -> int:
+    """Poll one feed and post its new entries oldest first. Returns posts sent.
+
+    Feeds whose channel no longer exists are skipped without fetching.
+    httpx and Discord errors propagate; the loop logs them per feed.
+    """
+    channel = bot.get_channel(feed.channel_id)
+    if channel is None:
+        log.warning("feed %s: channel %s is gone, skipping", feed.id, feed.channel_id)
+        return 0
+    entries = (await poll_feed(bot.db, http, feed))[-MAX_POSTS_PER_FEED:]
+    team = resolve_team(feed.team)
+    for entry in entries:
+        await channel.send(embed=entry_embed(entry, team, feed.url))
+    return len(entries)
+
+
+def feed_line(feed: Feed) -> str:
+    team = f" [{feed.team}]" if feed.team else ""
+    return f"`{feed.id}` <#{feed.channel_id}>{team} {feed.url}"
+
+
+def join_lines(lines: list[str], limit: int = MESSAGE_MAX) -> str:
+    """Join lines, replacing the overflow with an '…and N more' line to fit `limit`."""
+    out: list[str] = []
+    size = 0
+    for i, line in enumerate(lines):
+        if size + len(line) + 1 > limit - 20:
+            out.append(f"…and {len(lines) - i} more")
+            break
+        out.append(line)
+        size += len(line) + 1
+    return "\n".join(out)
+
+
+class Feeds(commands.Cog):
+    group = app_commands.Group(
+        name="feed",
+        description="Manage RSS/X feeds",
+        guild_only=True,
+        default_permissions=discord.Permissions(manage_guild=True),
+    )
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.http: httpx.AsyncClient | None = None
+
+    async def cog_load(self) -> None:
+        self.http = httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT)
+        self.poll_loop.change_interval(minutes=self.bot.config.feeds.poll_minutes)
+        self.poll_loop.start()
+
+    async def cog_unload(self) -> None:
+        self.poll_loop.cancel()
+        if self.http is not None:
+            await self.http.aclose()
+
+    @tasks.loop(minutes=10)
+    async def poll_loop(self) -> None:
+        for feed in await list_feeds(self.bot.db):
+            try:
+                await post_feed(self.bot, self.http, feed)
+            except (httpx.HTTPError, discord.HTTPException) as exc:
+                log.warning("feed %s (%s) failed: %s", feed.id, feed.url, exc)
+
+    @poll_loop.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    @group.command(name="add", description="Subscribe a channel to an RSS/Atom feed")
+    @app_commands.describe(url="Feed URL (http/https)", team="Team abbreviation, e.g. TOR")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def add(
+        self, interaction: discord.Interaction, url: str, team: str | None = None
+    ) -> None:
+        await interaction.response.defer(ephemeral=True)
+        text = await self.add_feed(interaction.guild, url, team)
+        await interaction.followup.send(text, ephemeral=True)
+
+    async def add_feed(self, guild: discord.Guild, url: str, abbrev: str | None) -> str:
+        """Validate and store a subscription; returns the reply for the moderator."""
+        if not is_http_url(url):
+            return "Feed URL must start with http:// or https://."
+        try:
+            team = resolve_team(abbrev)
+        except KeyError:
+            return f"Unknown team `{abbrev}`."
+        name = target_channel_name(team)
+        channel = discord.utils.get(guild.text_channels, name=name)
+        if channel is None:
+            return f"No #{name} channel found."
+        if error := await check_feed(self.http, url):
+            return error
+        try:
+            feed_id = await add_feed(self.bot.db, url, channel.id, team.abbrev if team else None)
+        except sqlite3.IntegrityError:
+            return f"{channel.mention} is already subscribed to that feed."
+        return f"Feed `{feed_id}` added: {url} → {channel.mention}."
+
+    @group.command(name="remove", description="Remove a feed subscription")
+    @app_commands.describe(feed_id="Feed id from /feed list")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def remove(self, interaction: discord.Interaction, feed_id: int) -> None:
+        removed = await remove_feed(self.bot.db, feed_id)
+        text = f"Feed `{feed_id}` removed." if removed else f"No feed with id `{feed_id}`."
+        await interaction.response.send_message(text, ephemeral=True)
+
+    @group.command(name="list", description="List feed subscriptions")
+    @app_commands.describe(team="Only this team's feeds")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def list_cmd(self, interaction: discord.Interaction, team: str | None = None) -> None:
+        await interaction.response.send_message(await self.list_text(team), ephemeral=True)
+
+    async def list_text(self, abbrev: str | None) -> str:
+        """Feed listing, optionally filtered to one team."""
+        try:
+            team = resolve_team(abbrev)
+        except KeyError:
+            return f"Unknown team `{abbrev}`."
+        feeds = await list_feeds(self.bot.db)
+        if team:
+            feeds = [f for f in feeds if f.team == team.abbrev]
+        if not feeds:
+            return "No feeds."
+        return join_lines([feed_line(f) for f in feeds])
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Feeds(bot))
