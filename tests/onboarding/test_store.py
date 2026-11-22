@@ -1,0 +1,32 @@
+from vezina.onboarding import store
+from vezina.onboarding.flow import Profile
+
+
+async def test_get_profile_missing_and_ensure(db):
+    assert await store.get_profile(db, 1) is None
+    await store.ensure_profile(db, 1)
+    await store.ensure_profile(db, 1)
+    assert await store.get_profile(db, 1) == Profile(1)
+
+
+async def test_set_minor_upserts(db):
+    await store.set_minor(db, 1, True)
+    assert (await store.get_profile(db, 1)).is_minor is True
+    await store.set_minor(db, 1, False)
+    assert (await store.get_profile(db, 1)).is_minor is False
+
+
+async def test_set_gender_locks_unless_forced(db):
+    assert await store.set_gender(db, 1, "male")
+    assert not await store.set_gender(db, 1, "female")
+    assert (await store.get_profile(db, 1)).gender == "male"
+    assert await store.set_gender(db, 1, "female", force=True)
+    assert (await store.get_profile(db, 1)).gender == "female"
+
+
+async def test_complete_onboarding_keeps_first_timestamp(db):
+    await store.complete_onboarding(db, 1)
+    first = (await store.get_profile(db, 1)).onboarded_at
+    assert first
+    await store.complete_onboarding(db, 1)
+    assert (await store.get_profile(db, 1)).onboarded_at == first

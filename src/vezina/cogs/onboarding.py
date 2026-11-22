@@ -1,0 +1,280 @@
+"""Onboarding cog: Unverified on join, the #welcome "Get started" flow, and the
+self-service /women-in-hockey and /newsfeed role toggles.
+
+The flow runs in ephemeral messages. Every button has a stable custom_id and
+every callback re-reads the profile from the DB (see vezina.onboarding.flow), so
+the views survive restarts and stale clicks simply re-show the current step.
+The minor role is never named in any message, public or ephemeral.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from vezina import names
+from vezina.cogs.setup import SETUP_STEPS
+from vezina.onboarding import store
+from vezina.onboarding.flow import (
+    Profile,
+    RoleChange,
+    Step,
+    accepts,
+    age_roles,
+    completion_roles,
+    gender_roles,
+    may_join_women_in_hockey,
+    next_step,
+)
+
+log = logging.getLogger(__name__)
+REASON = "Vezina onboarding"
+MESSAGE_KEY = "onboarding:message"
+GENDER_LABELS = {"male": "Male", "female": "Female", "unspecified": "Prefer not to say"}
+GENDER_LOCK_NOTE = (
+    "Your gender selection is locked. To change it, ask the moderators with `/gender-request`."
+)
+
+
+# --- Discord helpers ---------------------------------------------------------
+
+
+async def apply_roles(member: discord.Member, change: RoleChange) -> None:
+    """Add/remove roles by name, skipping no-ops and roles the guild lacks."""
+    by_name = {r.name: r for r in member.guild.roles}
+    for name in (*change.add, *change.remove):
+        if name not in by_name:
+            log.warning("onboarding role %r does not exist; run /setup", name)
+    add = [by_name[n] for n in change.add if n in by_name and by_name[n] not in member.roles]
+    remove = [by_name[n] for n in change.remove if n in by_name and by_name[n] in member.roles]
+    if add:
+        await member.add_roles(*add, reason=REASON)
+    if remove:
+        await member.remove_roles(*remove, reason=REASON)
+
+
+def channel_ref(guild: discord.Guild, name: str) -> str:
+    channel = discord.utils.get(guild.text_channels, name=name)
+    return channel.mention if channel else f"#{name}"
+
+
+# --- Screens -----------------------------------------------------------------
+
+
+def done_text(guild: discord.Guild, profile: Profile, *, just_finished: bool) -> str:
+    """Non-sensitive summary: gender and team only, never age."""
+    team_select = channel_ref(guild, names.TEAM_SELECT)
+    head = (
+        "**You're all set!** Welcome aboard."
+        if just_finished
+        else "You've already completed onboarding."
+    )
+    gender = GENDER_LABELS.get(profile.gender or "", "not set")
+    team = profile.team or f"not picked yet, choose one in {team_select}"
+    lines = [head, f"Gender: {gender}", f"Team: {team}", GENDER_LOCK_NOTE]
+    if just_finished:
+        lines.insert(1, f"Next, head to {team_select} to pick your team.")
+    return "\n".join(lines)
+
+
+async def current_screen(bot: Any, member: discord.Member) -> tuple[str, discord.ui.View | None]:
+    """Content and view for wherever the member is in the flow. Finalises
+    onboarding once every answer is in, and restores roles for finished members."""
+    profile = await store.get_profile(bot.db, member.id)
+    step = next_step(profile)
+    if step is Step.AGE:
+        return "**Step 1 of 2:** How old are you?", AgeView()
+    if step is Step.GENDER:
+        return "**Step 2 of 2:** What is your gender? This cannot be changed later.", GenderView()
+    if step is Step.COMPLETE:
+        await store.complete_onboarding(bot.db, member.id)
+        profile = await store.get_profile(bot.db, member.id)
+    assert profile is not None
+    await apply_roles(member, completion_roles(profile, bot.config.roles))
+    return done_text(member.guild, profile, just_finished=step is Step.COMPLETE), None
+
+
+async def handle_start(interaction: discord.Interaction) -> None:
+    content, view = await current_screen(interaction.client, interaction.user)
+    kwargs = {"view": view} if view else {}
+    await interaction.response.send_message(content, ephemeral=True, **kwargs)
+
+
+async def handle_age(interaction: discord.Interaction, is_minor: bool) -> None:
+    bot, member = interaction.client, interaction.user
+    if accepts(await store.get_profile(bot.db, member.id), Step.AGE):
+        await store.set_minor(bot.db, member.id, is_minor)
+        await apply_roles(member, age_roles(is_minor, bot.config.roles))
+    content, view = await current_screen(bot, member)
+    await interaction.response.edit_message(content=content, view=view)
+
+
+async def handle_gender(interaction: discord.Interaction, gender: str) -> None:
+    bot, member = interaction.client, interaction.user
+    if accepts(await store.get_profile(bot.db, member.id), Step.GENDER) and (
+        await store.set_gender(bot.db, member.id, gender)
+    ):
+        await apply_roles(member, gender_roles(gender, bot.config.roles))
+    content, view = await current_screen(bot, member)
+    await interaction.response.edit_message(content=content, view=view)
+
+
+# --- Persistent views --------------------------------------------------------
+
+
+class StartView(discord.ui.View):
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="Get started", style=discord.ButtonStyle.success, custom_id="onboarding:start"
+    )
+    async def start(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await handle_start(interaction)
+
+
+class AgeView(discord.ui.View):
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="I am under 18", custom_id="onboarding:age:minor")
+    async def minor(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await handle_age(interaction, True)
+
+    @discord.ui.button(label="I am 18 or older", custom_id="onboarding:age:adult")
+    async def adult(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await handle_age(interaction, False)
+
+
+class GenderView(discord.ui.View):
+    def __init__(self) -> None:
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label="Male", custom_id="onboarding:gender:male")
+    async def male(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await handle_gender(interaction, "male")
+
+    @discord.ui.button(label="Female", custom_id="onboarding:gender:female")
+    async def female(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await handle_gender(interaction, "female")
+
+    @discord.ui.button(label="Prefer not to say", custom_id="onboarding:gender:unspecified")
+    async def unspecified(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
+        await handle_gender(interaction, "unspecified")
+
+
+# --- /setup step: the persistent #welcome message -----------------------------
+
+
+def welcome_embed(guild: discord.Guild) -> discord.Embed:
+    rules = channel_ref(guild, names.RULES)
+    return discord.Embed(
+        title=f"Welcome to {guild.name}!",
+        description=(
+            "A community for NHL fans: game-day channels, team hubs, standings, news "
+            "and more.\n\n"
+            f"Please read {rules} first, then press **Get started** below to unlock "
+            "the server. It only takes a moment."
+        ),
+        colour=discord.Colour.blurple(),
+    )
+
+
+async def onboarding_step(bot: Any, guild: discord.Guild) -> str | None:
+    """Post the onboarding message in #welcome, or refresh it if it still exists."""
+    channel = discord.utils.get(guild.text_channels, name=names.WELCOME)
+    if channel is None:
+        return f"Onboarding skipped: #{names.WELCOME} not found."
+    embed, view = welcome_embed(guild), StartView()
+    if stored := await bot.db.kv_get(MESSAGE_KEY):
+        try:
+            message = await channel.fetch_message(int(stored))
+        except discord.NotFound:
+            pass
+        else:
+            await message.edit(embed=embed, view=view)
+            return None
+    message = await channel.send(embed=embed, view=view)
+    await bot.db.kv_set(MESSAGE_KEY, str(message.id))
+    return "Onboarding message posted."
+
+
+if onboarding_step not in SETUP_STEPS:
+    SETUP_STEPS.append(onboarding_step)
+
+
+# --- Cog ---------------------------------------------------------------------
+
+
+async def toggle_role(
+    interaction: discord.Interaction, role_name: str, join: bool
+) -> discord.Role | None:
+    """Add or remove a self-service role; replies and returns None if it is missing."""
+    role = discord.utils.get(interaction.guild.roles, name=role_name)
+    if role is None:
+        await interaction.response.send_message(
+            "That role isn't set up yet. Please ask a moderator.", ephemeral=True
+        )
+        return None
+    change = RoleChange(add=(role_name,)) if join else RoleChange(remove=(role_name,))
+    await apply_roles(interaction.user, change)
+    return role
+
+
+class Onboarding(commands.Cog):
+    women_in_hockey = app_commands.Group(
+        name="women-in-hockey", description="Join or leave Women in Hockey", guild_only=True
+    )
+    newsfeed = app_commands.Group(
+        name="newsfeed", description="Join or leave the news feed", guild_only=True
+    )
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    async def cog_load(self) -> None:
+        for view in (StartView(), AgeView(), GenderView()):
+            self.bot.add_view(view)
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        if member.bot:
+            return
+        await store.ensure_profile(self.bot.db, member.id)
+        await apply_roles(member, RoleChange(add=(self.bot.config.roles.unverified,)))
+
+    @women_in_hockey.command(name="join", description="Join Women in Hockey")
+    async def wih_join(self, interaction: discord.Interaction) -> None:
+        profile = await store.get_profile(self.bot.db, interaction.user.id)
+        if not may_join_women_in_hockey(profile):
+            await interaction.response.send_message(
+                "Sorry, Women in Hockey is open to members whose profile gender is Female. "
+                "If your profile is wrong, you can ask the moderators with `/gender-request`.",
+                ephemeral=True,
+            )
+            return
+        if await toggle_role(interaction, self.bot.config.roles.women_in_hockey, True):
+            await interaction.response.send_message("Welcome to Women in Hockey!", ephemeral=True)
+
+    @women_in_hockey.command(name="leave", description="Leave Women in Hockey")
+    async def wih_leave(self, interaction: discord.Interaction) -> None:
+        if await toggle_role(interaction, self.bot.config.roles.women_in_hockey, False):
+            await interaction.response.send_message("You left Women in Hockey.", ephemeral=True)
+
+    @newsfeed.command(name="join", description="Get access to the news feed")
+    async def news_join(self, interaction: discord.Interaction) -> None:
+        if await toggle_role(interaction, self.bot.config.roles.news, True):
+            await interaction.response.send_message("You joined the news feed.", ephemeral=True)
+
+    @newsfeed.command(name="leave", description="Hide the news feed")
+    async def news_leave(self, interaction: discord.Interaction) -> None:
+        if await toggle_role(interaction, self.bot.config.roles.news, False):
+            await interaction.response.send_message("You left the news feed.", ephemeral=True)
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Onboarding(bot))
