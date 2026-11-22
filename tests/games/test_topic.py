@@ -19,13 +19,10 @@ def at(pbp, time_remaining, state="LIVE", **kw):
     return dataclasses.replace(pbp, state=state, clock=clock)
 
 
-def test_rough_minutes():
-    assert [topic.rough_minutes(s) for s in (0, 1, 300, 301, 754, 900)] == [0, 5, 5, 10, 15, 15]
-
-
-def test_clock_text_rounds_only_time_left(pbp):
-    assert topic.clock_text(at(pbp, "12:34")) == "🏒 2nd · ~15 min left"
-    assert topic.clock_text(at(pbp, "04:59")) == "🏒 2nd · ~5 min left"
+def test_clock_text_is_period_only(pbp):
+    assert topic.clock_text(at(pbp, "12:34")) == "🏒 2nd period"
+    ot = dataclasses.replace(pbp, state="LIVE", clock=GameClock(4, "OT", "04:10", True, False))
+    assert topic.clock_text(ot) == "🏒 OT"
     assert topic.clock_text(at(pbp, "00:00")) == "⏱️ End of 2nd"
     assert topic.clock_text(at(pbp, "05:00", in_intermission=True)) == "⏱️ Intermission"
     assert topic.clock_text(at(pbp, "05:00", state="OFF")) == "🏁 Final"
@@ -33,10 +30,8 @@ def test_clock_text_rounds_only_time_left(pbp):
 
 def test_intermission_text():
     ends = T + timedelta(minutes=15)
-    assert topic.intermission_text(1, ends, T) == "⏱️ 1st intermission · ~15 min left"
-    assert topic.intermission_text(2, ends, T + timedelta(minutes=11)) == (
-        "⏱️ 2nd intermission · ~5 min left"
-    )
+    assert topic.intermission_text(1, ends, T) == "⏱️ 1st intermission"
+    assert topic.intermission_text(2, ends, T + timedelta(minutes=11)) == "⏱️ 2nd intermission"
     assert topic.intermission_text(1, ends, ends) is None
 
 

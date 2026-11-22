@@ -21,8 +21,8 @@ Each live tick also keeps a rough period / time left in the game voice
 channel's status (games.vc_status), at most once a minute.
 After the 1st and 2nd periods, `intermission_loop` counts 15 minutes down in
 the game voice channel's status, once a minute (games.intermission).
-Text channels have no status, so the same loop also mirrors both into the game
-text channel topic, roughly (games.topic: every 5 min, ~5-minute steps, the
+Text channels have no status, so the same loop also puts the period (no time
+left) in the game text channel topic (games.topic; at most every 5 min, the
 most Discord's topic rate limit allows). Topic edits happen outside the Games
 lock so a rate-limit wait never stalls live posts.
 

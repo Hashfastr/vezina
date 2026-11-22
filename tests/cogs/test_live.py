@@ -412,7 +412,7 @@ class FakeText:
         self.topics.append(topic)
 
 
-async def test_topic_mirrors_clock_and_intermission_every_5_min(db):
+async def test_topic_shows_period_and_intermission_at_most_every_5_min(db):
     from datetime import timedelta
 
     from vezina.games import intermission
@@ -422,17 +422,17 @@ async def test_topic_mirrors_clock_and_intermission_every_5_min(db):
     await store.update(db, 5, text_channel_id=88)
     cog.bot.get_channel = {77: voice, 88: text}.get
 
-    cog.clock_texts[5] = "🏒 1st · ~15 min left"
+    cog.clock_texts[5] = "🏒 1st period"
     await cog.tick_topics(now=START)
-    cog.clock_texts[5] = "🏒 1st · ~10 min left"
+    cog.clock_texts[5] = "⏱️ End of 1st"
     await cog.tick_topics(now=START + timedelta(minutes=2))  # too soon
     await cog.tick_topics(now=START + timedelta(minutes=5))
     await intermission.start(db, 5, 1, START + timedelta(minutes=25))
     await cog.tick_topics(now=START + timedelta(minutes=10))
     assert text.topics == [
-        "EDM at CAR · 🏒 1st · ~15 min left",
-        "EDM at CAR · 🏒 1st · ~10 min left",
-        "EDM at CAR · ⏱️ 1st intermission · ~15 min left",
+        "EDM at CAR · 🏒 1st period",
+        "EDM at CAR · ⏱️ End of 1st",
+        "EDM at CAR · ⏱️ 1st intermission",
     ]
 
     await store.update(db, 5, state="archived")
