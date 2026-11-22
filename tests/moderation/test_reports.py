@@ -5,7 +5,6 @@ from vezina.moderation.detectors import Severity, Verdict
 from vezina.moderation.reports import (
     create_report,
     excerpt,
-    get_report,
     handled_embed,
     report_embed,
     set_status,
@@ -71,16 +70,19 @@ def test_handled_embed_adds_then_replaces_field():
     assert "Handled" not in [f.name for f in embed.fields]  # original untouched
 
 
+async def report_row(db, rid):
+    return await db.fetchone("SELECT * FROM mod_reports WHERE id = ?", (rid,))
+
+
 async def test_report_rows(db):
     rid = await create_report(db, 42, Severity.HIGH, "slur", 1000)
-    row = await get_report(db, rid)
+    row = await report_row(db, rid)
     assert row is not None
     assert row["severity"] == "high" and row["status"] == "open" and row["message_id"] == 1000
     assert await set_status(db, rid, "banned")
-    row = await get_report(db, rid)
+    row = await report_row(db, rid)
     assert row is not None and row["status"] == "banned"
     assert not await set_status(db, 999, "banned")
-    assert await get_report(db, 999) is None
 
 
 def test_excerpt_trailing_backslash_cannot_break_out_of_spoiler():

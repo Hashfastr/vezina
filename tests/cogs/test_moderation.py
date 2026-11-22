@@ -9,7 +9,7 @@ import pytest
 from vezina.cogs import moderation as mod
 from vezina.config import Config
 from vezina.moderation.detectors import Severity
-from vezina.moderation.reports import create_report, get_report
+from vezina.moderation.reports import create_report
 from vezina.moderation.wordlists import Wordlists
 
 T0 = datetime(2026, 11, 1, 20, 0, tzinfo=UTC)
@@ -62,7 +62,7 @@ NOTHING: Any = None  # from_custom_id ignores its interaction and item
 
 
 async def report_field(db, report_id, field):
-    report = await get_report(db, report_id)
+    report = await db.fetchone("SELECT * FROM mod_reports WHERE id = ?", (report_id,))
     assert report is not None
     return report[field]
 

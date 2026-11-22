@@ -114,8 +114,11 @@ class Roles(commands.Cog):
         self.bot = bot
         # one reaction at a time per member: two quick picks both read "no team"
         # before either wrote, and the member kept two team roles
+        # (entries live only while a reaction is being handled, see handle_reaction)
         self.locks: dict[int, asyncio.Lock] = {}
+        self.lock_users: dict[int, int] = {}  # member -> handlers holding/awaiting the lock
         self.picks: dict[int, list[float]] = {}  # member -> recent team picks (monotonic)
+        self.picks_swept = 0.0  # when stale `picks` entries were last dropped
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -126,8 +129,18 @@ class Roles(commands.Cog):
         await self.handle_reaction(payload, added=False)
 
     async def handle_reaction(self, payload: Any, added: bool) -> None:
-        async with self.locks.setdefault(payload.user_id, asyncio.Lock()):
-            await self._handle_reaction(payload, added)
+        uid = payload.user_id
+        lock = self.locks.setdefault(uid, asyncio.Lock())
+        self.lock_users[uid] = self.lock_users.get(uid, 0) + 1
+        try:
+            async with lock:
+                await self._handle_reaction(payload, added)
+        finally:
+            # drop the lock once nobody holds or awaits it, so one entry per
+            # member who ever reacted anywhere doesn't pile up
+            self.lock_users[uid] -= 1
+            if not self.lock_users[uid]:
+                del self.lock_users[uid], self.locks[uid]
 
     async def _handle_reaction(self, payload: Any, added: bool) -> None:
         if payload.guild_id is None:
@@ -171,6 +184,9 @@ class Roles(commands.Cog):
     def too_fast(self, user_id: int) -> bool:
         """True once a member made PICK_LIMIT team picks within PICK_WINDOW seconds."""
         now = time.monotonic()
+        if now - self.picks_swept >= PICK_WINDOW:  # forget members with no recent pick
+            self.picks = {u: ts for u, ts in self.picks.items() if now - ts[-1] < PICK_WINDOW}
+            self.picks_swept = now
         recent = [t for t in self.picks.get(user_id, []) if now - t < PICK_WINDOW]
         if len(recent) >= PICK_LIMIT:
             self.picks[user_id] = recent

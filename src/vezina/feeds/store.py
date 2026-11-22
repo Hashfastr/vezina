@@ -42,8 +42,20 @@ async def add_feed(db: Database, url: str, channel_id: int, team: str | None = N
     )
 
 
-async def set_channel(db: Database, feed_id: int, channel_id: int) -> None:
-    await db.execute("UPDATE feeds SET channel_id = ? WHERE id = ?", (channel_id, feed_id))
+async def set_channel(db: Database, feed_id: int, channel_id: int) -> bool:
+    """Point a feed at `channel_id`. If that channel already has a feed with the
+    same URL, this one is a stale duplicate: it is deleted and False returned."""
+    async with db.transaction():
+        duplicate = await db.fetchone(
+            "SELECT other.id FROM feeds AS other JOIN feeds AS this ON other.url = this.url"
+            " WHERE this.id = ? AND other.channel_id = ? AND other.id != this.id",
+            (feed_id, channel_id),
+        )
+        if duplicate is not None:
+            await db.execute("DELETE FROM feeds WHERE id = ?", (feed_id,))
+            return False
+        await db.execute("UPDATE feeds SET channel_id = ? WHERE id = ?", (channel_id, feed_id))
+    return True
 
 
 async def remove_feed(db: Database, feed_id: int) -> bool:
@@ -97,9 +109,11 @@ async def select_new(
                 unseen.append(entry)
         if not unseen:
             return []
+        # insert oldest first so the newest entry gets the highest rowid: the trim
+        # below keeps the highest rowids
         await db.executemany(
             "INSERT OR IGNORE INTO feed_seen (feed_id, entry_id) VALUES (?, ?)",
-            [(feed_id, e.id) for e in unseen],
+            [(feed_id, e.id) for e in reversed(unseen)],
         )
         # keep the newest SEEN_KEEP ids: far more than any feed lists at once, so an
         # entry still in the feed is never forgotten (and reposted)

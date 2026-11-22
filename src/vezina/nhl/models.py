@@ -97,7 +97,7 @@ class Play:
     details: dict[str, Any] = field(default_factory=dict)
     period_type: str = "REG"  # REG, OT or SO
     situation_code: str = ""  # away goalie, away skaters, home skaters, home goalie
-    event_id: int | None = None  # stable across feed updates (sortOrder may not be)
+    event_id: int | None = None  # the NHL may reissue it when republishing a play
 
     @classmethod
     def from_api(cls, p: dict[str, Any]) -> Play:

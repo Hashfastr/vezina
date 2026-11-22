@@ -7,6 +7,7 @@ import pkgutil
 from typing import Any, cast
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from vezina import cogs
@@ -87,6 +88,31 @@ def event_guild_id(args: tuple[Any, ...]) -> int | None:
     return None
 
 
+def interaction_allowed(home_guild_id: int, interaction_guild_id: int | None) -> bool:
+    """Only interactions from the configured guild are handled; DMs and other
+    guilds are dropped (no home guild configured: nothing is filtered)."""
+    return not home_guild_id or interaction_guild_id == home_guild_id
+
+
+def _payload_guild_id(data: Any) -> int | None:
+    gid = data.get("guild_id") if isinstance(data, dict) else None
+    return int(gid) if gid is not None else None
+
+
+class GuildTree(app_commands.CommandTree):
+    """Refuses app commands from outside the configured guild (e.g. ones left over
+    from an old global sync). Belt and braces: guard_interactions already drops
+    those before the tree sees them."""
+
+    async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
+        return interaction_allowed(_home_guild(self.client), interaction.guild_id)
+
+
+def _home_guild(client: Any) -> int:
+    config = getattr(client, "config", None)
+    return config.bot.guild_id if config is not None else 0
+
+
 class Vezina(commands.Bot):
     """The bot. Holds config and shared services (db, nhl) for cogs."""
 
@@ -100,8 +126,28 @@ class Vezina(commands.Bot):
             # default for every send: never @everyone/@here or role pings unless a
             # send asks for them (report pings name the moderator role explicitly)
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
+            tree_cls=GuildTree,
         )
         self.config = config
+        self.guard_interactions()
+
+    def guard_interactions(self) -> None:
+        """Drop every interaction (app command, autocomplete, button, select, modal)
+        from outside the configured guild, DMs included. discord.py's
+        INTERACTION_CREATE parser hands components and modals to the view store
+        (persistent views, DynamicItems) and commands to the tree without going
+        through Client.dispatch, so the filter wraps that parser: one place
+        covers every cog."""
+        parsers = self._connection.parsers
+        original = parsers["INTERACTION_CREATE"]
+
+        def parse_interaction_create(data: Any) -> None:
+            if not interaction_allowed(self.config.bot.guild_id, _payload_guild_id(data)):
+                log.debug("dropping interaction from guild %s", _payload_guild_id(data))
+                return
+            original(data)
+
+        parsers["INTERACTION_CREATE"] = parse_interaction_create
 
     async def setup_hook(self) -> None:
         self.db = await Database.open(self.config.bot.db_path)
@@ -112,7 +158,18 @@ class Vezina(commands.Bot):
         if self.config.bot.guild_id:
             guild = discord.Object(id=self.config.bot.guild_id)
             self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
+            try:
+                await self.tree.sync(guild=guild)
+            except discord.Forbidden:
+                # not in the guild (yet): stay up and say how to fix it instead of
+                # crash-looping under systemd; on_ready repeats the hint
+                problem = guild_problem(guild.id, [])
+                log.error(
+                    "could not register slash commands in guild %s (403). %s Invite: %s",
+                    guild.id,
+                    problem,
+                    invite_url(self.application_id),
+                )
         else:
             log.warning("no guild_id configured: slash commands are not registered anywhere")
 
@@ -132,20 +189,32 @@ class Vezina(commands.Bot):
         gid = self.config.bot.guild_id
         if problem := guild_problem(gid, [g.id for g in self.guilds]):
             log.error("%s Invite: %s", problem, invite_url(self.application_id))
+        home_confirmed = bool(gid) and self.get_guild(gid) is not None
         for guild in self.guilds:
             if gid and guild.id != gid:
-                log.warning(
-                    "ignoring guild %s (%s): not the configured guild", guild.name, guild.id
-                )
+                await self._leave_foreign(guild, home_confirmed, "joined while offline")
 
     async def on_guild_join(self, guild: discord.Guild) -> None:
         """Leave servers the bot was added to besides the configured one, but only
         once the configured guild is confirmed (a wrong guild_id must not make the
         bot walk out of the real server)."""
         gid = self.config.bot.guild_id
-        if gid and guild.id != gid and self.get_guild(gid) is not None:
-            log.warning("added to %s (%s); leaving: not the configured guild", guild.name, guild.id)
+        if gid and guild.id != gid:
+            await self._leave_foreign(guild, self.get_guild(gid) is not None, "added while running")
+
+    async def _leave_foreign(self, guild: discord.Guild, home_confirmed: bool, how: str) -> None:
+        """Leave a guild that isn't the configured one, but only once the configured
+        guild is confirmed; otherwise just log (its events are ignored anyway)."""
+        if not home_confirmed:
+            log.warning("ignoring guild %s (%s): not the configured guild", guild.name, guild.id)
+            return
+        log.warning(
+            "leaving guild %s (%s), %s: not the configured guild", guild.name, guild.id, how
+        )
+        try:
             await guild.leave()
+        except discord.HTTPException:
+            log.exception("leaving guild %s failed", guild.id)
 
     async def close(self) -> None:
         await super().close()

@@ -69,6 +69,11 @@ async def list_active(db: Database) -> list[GameRow]:
     return [GameRow.from_row(r) for r in rows]
 
 
+def topic_key(game_id: int) -> str:
+    """kv key of the last topic edit of a game's text channel (see cogs/live.py)."""
+    return f"topic:{game_id}"
+
+
 def _sql_value(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
@@ -91,7 +96,8 @@ async def update(db: Database, game_id: int, **fields: Any) -> None:
 
 async def reset_for_reopen(db: Database, game_id: int) -> None:
     """Make an archived game fresh for /game open: no channels, nothing posted
-    (cursor, summary, intermission, live_posts), as if it were just scheduled.
+    (cursor, summary, intermission, live_posts, last topic), as if it were just
+    scheduled.
     Otherwise the new channel gets no events (cursor already past them), no
     summary (already marked posted) and edits aimed at the old webhook."""
     async with db.transaction():
@@ -102,11 +108,14 @@ async def reset_for_reopen(db: Database, game_id: int) -> None:
             (State.SCHEDULED.value, game_id),
         )
         await db.execute("DELETE FROM live_posts WHERE game_id = ?", (game_id,))
+        await db.kv_delete(topic_key(game_id))
 
 
 async def mark_archived(db: Database, game_id: int) -> None:
     """Archive a game and drop its live_posts (their webhook is gone, so they can't
-    be edited any more), in one transaction: never archived with stale posts."""
+    be edited any more) and its last topic, in one transaction: never archived
+    with stale posts."""
     async with db.transaction():
         await update(db, game_id, state=State.ARCHIVED, webhook_url=None)
         await db.execute("DELETE FROM live_posts WHERE game_id = ?", (game_id,))
+        await db.kv_delete(topic_key(game_id))

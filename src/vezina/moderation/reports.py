@@ -127,12 +127,7 @@ async def claim(db: Database, report_id: int, status: str) -> bool:
 
 
 async def set_status(db: Database, report_id: int, status: str) -> bool:
-    """Update a report's status; False if no such report."""
-    await db.execute("UPDATE mod_reports SET status = ? WHERE id = ?", (status, report_id))
-    row = await db.fetchone("SELECT status FROM mod_reports WHERE id = ?", (report_id,))
-    return row is not None
-
-
-async def get_report(db: Database, report_id: int) -> dict[str, Any] | None:
-    row = await db.fetchone("SELECT * FROM mod_reports WHERE id = ?", (report_id,))
-    return dict(row) if row else None
+    """Set a report's status unconditionally (e.g. back to open when the claimed
+    action failed); False if no such report."""
+    sql = "UPDATE mod_reports SET status = ? WHERE id = ?"
+    return await db.execute_count(sql, (status, report_id)) > 0

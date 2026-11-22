@@ -288,3 +288,30 @@ async def test_a_rejected_repost_does_not_stop_the_rest_or_the_mutes(env):
     assert env.send.await_count == 2
     assert env.general.overwrites[env.a.id].send_messages is False
     assert "1 couldn't be reposted" in inter.followup.send.await_args.args[0]
+
+
+async def test_webhook_deleted_mid_repost_resumes_without_duplicates(env):
+    stored = json.dumps({"url": "https://hook/old", "channel_id": 20})
+    await env.db.kv_set(store.WEBHOOK_KEY, stored)
+    gone = discord.NotFound(MagicMock(status=404, reason="x"), "gone")
+    env.send.side_effect = [None, gone, None]  # first post lands, then the webhook vanishes
+    inter = interaction(env)
+    await run(env, inter, env.a, env.b)
+    sent = [(c.args[1], c.kwargs["content"]) for c in env.send.await_args_list]
+    assert sent == [
+        ("https://hook/old", "you're wrong"),
+        ("https://hook/old", "no YOU\nhttps://cdn/x.png"),
+        ("https://hook/20", "no YOU\nhttps://cdn/x.png"),
+    ]
+    assert "Moved 2 messages" in inter.followup.send.await_args.args[0]
+
+
+async def test_stage_channel_mute_denies_voice_too():
+    stage = MagicMock(spec=discord.StageChannel)
+    stage.overwrites_for.return_value = discord.PermissionOverwrite()
+    stage.set_permissions = AsyncMock()
+    who = member(2)
+    await cog_mod.set_channel_muted(stage, who, muted=True)
+    overwrite = stage.set_permissions.await_args.kwargs["overwrite"]
+    assert overwrite.send_messages is False
+    assert overwrite.speak is False and overwrite.connect is False

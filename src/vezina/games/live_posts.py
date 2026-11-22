@@ -5,6 +5,7 @@ posts) were posted, and with what content
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from vezina.db import Database
@@ -43,3 +44,16 @@ async def retire(db: Database, game_id: int, fingerprint: str, post: LivePost) -
         "DELETE FROM live_posts WHERE game_id = ? AND fingerprint = ?", (game_id, fingerprint)
     )
     await save(db, game_id, f"{fingerprint}#{post.message_id}", post)
+
+
+async def move(db: Database, game_id: int, moves: Mapping[str, str]) -> None:
+    """Re-key posts (old fingerprint -> new) whose event's fingerprint changed in the
+    feed (see games.events.rekey); the targets must be free or moving away too."""
+    async with db.transaction():
+        posts = await load(db, game_id)
+        for old in moves:
+            await db.execute(
+                "DELETE FROM live_posts WHERE game_id = ? AND fingerprint = ?", (game_id, old)
+            )
+        for old, new in moves.items():
+            await save(db, game_id, new, posts[old])

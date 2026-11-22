@@ -167,3 +167,40 @@ async def test_transaction_rolls_back_on_cancel(db):
 async def test_executemany(db):
     await db.executemany("INSERT INTO kv (key, value) VALUES (?, ?)", [("a", "1"), ("b", "2")])
     assert [r["key"] for r in await db.fetchall("SELECT key FROM kv ORDER BY key")] == ["a", "b"]
+
+
+async def test_030_prunes_live_posts_and_topics_of_archived_games(db):
+    for game_id, state in ((1, "archived"), (2, "live")):
+        await db.execute(
+            "INSERT INTO games (game_id, away, home, start_utc, state) "
+            "VALUES (?, 'A', 'B', 'x', ?)",
+            (game_id, state),
+        )
+        await db.execute(
+            "INSERT INTO live_posts (game_id, fingerprint, message_id, signature) "
+            "VALUES (?, 'f', 5, 's')",
+            (game_id,),
+        )
+        await db.kv_set(f"topic:{game_id}", "{}")
+    await db.kv_set("other", "kept")
+    await db.execute("DELETE FROM schema_version WHERE version = 30")
+    await db.migrate()  # re-applies 030 only
+    rows = await db.fetchall("SELECT game_id FROM live_posts")
+    assert [r["game_id"] for r in rows] == [2]
+    assert await db.kv_get("topic:1") is None
+    assert await db.kv_get("topic:2") == "{}"
+    assert await db.kv_get("other") == "kept"
+
+
+def test_duplicate_migration_versions_raise(tmp_path):
+    (tmp_path / "001_init.sql").write_text("SELECT 1;")
+    (tmp_path / "002_a.sql").write_text("SELECT 2;")
+    assert [v for v, _ in _migrations(tmp_path)] == [1, 2]
+    (tmp_path / "002_b.sql").write_text("SELECT 3;")
+    with pytest.raises(RuntimeError, match="duplicate migration version 2"):
+        _migrations(tmp_path)
+
+
+def test_shipped_migrations_have_unique_versions():
+    versions = [v for v, _ in _migrations()]
+    assert len(versions) == len(set(versions)) and versions == sorted(versions)

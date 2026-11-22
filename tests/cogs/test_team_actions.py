@@ -286,6 +286,32 @@ async def test_team_mod_cannot_unmute_self_or_server_mod_target(env):
     assert "yourself" in denied(inter)
     assert await store.get_mute(env.db, "TOR", 1) is not None
 
+    await mute(env, 3, 2)  # 2 gains the server-mod role while muted
+    env.members[2].roles = [SimpleNamespace(name="Moderator")]
+    inter = interaction(env, 1)
+    await env.cog.unmute.callback(env.cog, inter, env.members[2])
+    assert "Server moderators" in denied(inter)
+    assert await store.get_mute(env.db, "TOR", 2) is not None
+
+
+@pytest.mark.parametrize("target", [1, 6, 4])  # self, another team mod, a bot
+async def test_team_mod_may_purge_filtered_by_any_non_server_mod(env, target):
+    inter = interaction(env, 1)
+    await env.cog.purge.callback(env.cog, inter, 20, env.members[target])
+    inter.response.send_message.assert_not_awaited()
+    env.general.purge.assert_awaited_once()
+    assert "Deleted 2" in done(inter)
+
+
+async def test_team_mod_purge_filtered_by_server_mod_refused_clearly(env):
+    inter = interaction(env, 1)
+    await env.cog.purge.callback(env.cog, inter, 20, env.members[3])
+    assert denied(inter) == "Team moderators can't delete server moderators' messages."
+    env.general.purge.assert_not_awaited()
+    server = interaction(env, 3)
+    await env.cog.purge.callback(env.cog, server, 20, env.members[3])  # server mods may
+    env.general.purge.assert_awaited_once()
+
 
 async def test_team_mod_purge_spares_server_mod_messages(env):
     def author(uid, *roles):

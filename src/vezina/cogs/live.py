@@ -11,7 +11,9 @@ Goal and power-play messages are remembered by content fingerprint
 (games.live_posts; see games.events). When the NHL later adds assists, fills
 in a penalty's infraction or republishes a play under a new eventId/sortOrder,
 the existing message is edited, never reposted; a power play cancelled by a
-late coincidental penalty is edited to "No power play".
+late coincidental penalty is edited to "No power play", as is one whose
+penalty leaves the feed (rescinded); posts follow their play when its fingerprint
+changes (see events.rekey).
 
 `last_sort_order` is saved after every successful post, so a crash or failed
 post re-posts at most one event and never skips one. Runs under the Games lock:
@@ -60,6 +62,7 @@ from vezina.games.events import (
     latest_gif,
     offsetting,
     plan,
+    rekey,
     tracked,
 )
 from vezina.games.lifecycle import State
@@ -69,6 +72,7 @@ from vezina.games.live_render import (
     event_embed,
     offsetting_embed,
     overturned_embed,
+    rescinded_embed,
     status_embed,
 )
 from vezina.games.postgame import postgame_embed, should_post
@@ -86,8 +90,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 OFFSETTING = "offsetting"  # live_posts.signature of a power play turned into "No power play"
 OVERTURNED = "overturned"  # live_posts.signature of a goal turned into "No goal"
-# Polls (5 s apart) a posted goal must be missing from the feed before it counts
-# as overturned; the NHL briefly drops plays while republishing them.
+RESCINDED = "rescinded"  # live_posts.signature of a power play whose penalty left the feed
+# Polls (5 s apart) a posted goal / power play must be missing from the feed before
+# it counts as overturned / rescinded; the NHL briefly drops plays while republishing.
 OVERTURN_POLLS = 3
 monotonic = time.monotonic  # module attribute so tests can fake elapsed time
 
@@ -133,8 +138,7 @@ PERIOD_COOLDOWN = 10.0  # seconds between /period uses per channel
 SYNC_SLACK = timedelta(minutes=1)  # countdown drift tolerated before re-syncing
 
 
-def topic_key(game_id: int) -> str:
-    return f"topic:{game_id}"
+topic_key = store.topic_key  # kv key of a game's last topic (format lives in store)
 
 
 async def load_topic(db: Database, game_id: int) -> tuple[str | None, datetime | None]:
@@ -161,7 +165,11 @@ class Live(commands.Cog):
         self.clock_texts: dict[int, str | None] = {}  # game_id -> rough clock, from live ticks
         # game_id -> (topic, when set)
         self.topics: dict[int, tuple[str | None, datetime | None]] = {}
-        self.missing_goals: dict[tuple[int, str], int] = {}  # (game, goal fp) -> polls absent
+        # (game, goal or power-play fp) -> polls absent
+        self.missing_goals: dict[tuple[int, str], int] = {}
+        # game_id -> `through` of a catch-up whose posting failed part way; in memory
+        # (a restart mid-retry may post one more summary), dropped once it completes
+        self.catching_up: dict[int, int] = {}
         self.period_used: dict[int, float] = {}  # channel id -> last /period (monotonic)
 
     async def cog_load(self) -> None:
@@ -331,12 +339,16 @@ class Live(commands.Cog):
         self.period_used[channel_id] = now
         await interaction.response.defer(ephemeral=True)
         try:
-            pbp = await self.bot.nhl.play_by_play(game_id)
+            embed = status_embed(await self.bot.nhl.play_by_play(game_id))
         except httpx.HTTPError as exc:
             log.warning("period lookup for %s failed: %s", game_id, exc)
             await interaction.followup.send("Couldn't reach the NHL API, try again shortly.")
             return
-        await interaction.followup.send(embed=status_embed(pbp))
+        except Exception:  # unexpected feed shape: still answer the deferred interaction
+            log.exception("period lookup for %s failed", game_id)
+            await interaction.followup.send("Couldn't read the NHL game data, sorry.")
+            return
+        await interaction.followup.send(embed=embed)
 
     def register(self) -> bool:
         """Add `handle` to the Games cog once; False if Games is not loaded yet."""
@@ -350,14 +362,40 @@ class Live(commands.Cog):
     async def handle(self, row: GameRow, pbp: PlayByPlay) -> None:
         if not row.webhook_url:
             return
+        current = tracked(pbp)
+        await self.reconcile(row, pbp, current)
         posted = await live_posts.load(self.bot.db, row.game_id)
-        todo = plan(pbp, row.last_sort_order, posted.keys())
+        resume = self.catching_up.get(row.game_id)
+        todo = plan(pbp, row.last_sort_order, posted.keys(), resume)
         if todo.through > row.last_sort_order:
             await self.post(row, todo)
-        await self.refresh_posts(row, pbp)
+        await self.refresh_posts(row, pbp, current)
         await self.sync_intermission(row, pbp)
         await self.update_clock_status(row, pbp)
         self.clock_texts[row.game_id] = topic.clock_text(pbp)  # applied by tick_topics
+
+    async def reconcile(self, row: GameRow, pbp: PlayByPlay, current: list[Tracked]) -> None:
+        """Move posts whose event got a new fingerprint (a goal renumbered after an
+        earlier one was overturned, a corrected penalty time; see events.rekey) and
+        mark the goals they displace overturned, before anything is posted or edited."""
+        posted = await live_posts.load(self.bot.db, row.game_id)
+        active = {k: p.signature for k, p in posted.items() if "#" not in k}
+        change = rekey(pbp, current, active)
+        if not change.moves:
+            return
+        for key in change.displaced:
+            try:
+                await self.mark_overturned(row, key, posted[key])
+            except Exception:  # its key isn't free: retry the whole move next poll
+                log.exception("marking %s of game %s overturned failed", key, row.game_id)
+                return
+        await live_posts.move(self.bot.db, row.game_id, change.moves)
+        events = {e.fingerprint: e for e in current}
+        for old, new in change.moves.items():
+            self.missing_goals.pop((row.game_id, old), None)
+            # the signature has no score: re-render even when it is unchanged
+            edit = self.edit_post(row, events[new], posted[old], force=True)
+            await self.safely(edit, row, new)
 
     async def sync_intermission(self, row: GameRow, pbp: PlayByPlay) -> None:
         """Move a running countdown's end to the NHL's intermission clock: the
@@ -404,6 +442,8 @@ class Live(commands.Cog):
         try:
             if todo.catch_up is not None:
                 await send_webhook(self.bot, url, embed=catch_up_embed(todo.catch_up))
+                # a retry after a failure below finishes this catch-up, not a new one
+                self.catching_up[row.game_id] = todo.through
             for event in todo.events:
                 track = isinstance(event, Goal | PowerPlay)
                 once = isinstance(event, Once)
@@ -444,34 +484,43 @@ class Live(commands.Cog):
             log.exception("posting live events for game %s failed", row.game_id)
             return
         await save_sort_order(db, row.game_id, todo.through)
+        self.catching_up.pop(row.game_id, None)  # any interrupted catch-up is done
 
-    async def refresh_posts(self, row: GameRow, pbp: PlayByPlay) -> None:
+    async def refresh_posts(
+        self, row: GameRow, pbp: PlayByPlay, current: list[Tracked] | None = None
+    ) -> None:
         """Edit posted goal / power-play messages whose details changed in the feed,
-        and mark power plays a later coincidental penalty cancelled."""
-        current = await store.get(self.bot.db, row.game_id)
-        through = current.last_sort_order if current else row.last_sort_order
+        mark power plays a later coincidental penalty cancelled, and goals / power
+        plays gone from the feed overturned / rescinded. `current` is tracked(pbp)."""
+        current = tracked(pbp) if current is None else current
+        saved = await store.get(self.bot.db, row.game_id)
+        through = saved.last_sort_order if saved else row.last_sort_order
         posted = await live_posts.load(self.bot.db, row.game_id)
-        for event in tracked(pbp, through):
+        for event in current:
+            if event.sort_order > through:
+                continue
             post = posted.get(event.fingerprint)
             if post is not None and post.signature != event.signature:
                 await self.safely(self.edit_post(row, event, post), row, event.fingerprint)
-        for fingerprint, post in posted.items():
-            if post.signature != OFFSETTING and offsetting(pbp, fingerprint):
-                await self.safely(self.mark_offsetting(row, fingerprint, post), row, fingerprint)
         # the whole feed, not just up to the cursor: while posting is stuck behind a
-        # failing event, a goal republished past the cursor must not look overturned
-        goals_now = {e.fingerprint for e in tracked(pbp) if isinstance(e, Goal)}
+        # failing event, a play republished past the cursor must not look gone
+        now = {e.fingerprint for e in current}
+        for fingerprint, post in posted.items():
+            if post.signature != OFFSETTING and offsetting(pbp, fingerprint, now):
+                await self.safely(self.mark_offsetting(row, fingerprint, post), row, fingerprint)
         for fingerprint, post in posted.items():
             key = (row.game_id, fingerprint)
-            if not fingerprint.startswith("goal:") or "#" in fingerprint:
-                continue  # not a goal, or an already retired one
-            if fingerprint in goals_now:
+            if "#" in fingerprint or not fingerprint.startswith(("goal:", "pp:")):
+                continue  # an already retired post, or a once-only one
+            is_pp = fingerprint.startswith("pp:")
+            if fingerprint in now or (is_pp and offsetting(pbp, fingerprint, now)):
                 self.missing_goals.pop(key, None)
                 continue
             self.missing_goals[key] = self.missing_goals.get(key, 0) + 1
             if self.missing_goals[key] >= OVERTURN_POLLS:
                 self.missing_goals.pop(key)
-                await self.safely(self.mark_overturned(row, fingerprint, post), row, fingerprint)
+                mark = self.mark_rescinded if is_pp else self.mark_overturned
+                await self.safely(mark(row, fingerprint, post), row, fingerprint)
 
     async def safely(self, edit: Any, row: GameRow, fingerprint: str) -> None:
         try:
@@ -479,10 +528,13 @@ class Live(commands.Cog):
         except Exception:
             log.exception("editing %s of game %s failed", fingerprint, row.game_id)
 
-    async def edit_post(self, row: GameRow, event: Tracked, post: LivePost) -> None:
-        """Edit the event's message if it changed. If the message was deleted the edit is
-        skipped (see replace) and the new signature recorded, so it isn't retried."""
-        if post.signature == event.signature:
+    async def edit_post(
+        self, row: GameRow, event: Tracked, post: LivePost, force: bool = False
+    ) -> None:
+        """Edit the event's message if it changed (or `force`). If the message was deleted
+        the edit is skipped (see replace) and the new signature recorded, so it isn't
+        retried."""
+        if post.signature == event.signature and not force:
             return
         image, file = media(post.gif_url)
         await self.replace(row, post, event_embed(event, image, self.siren()), file)
@@ -495,6 +547,12 @@ class Live(commands.Cog):
         scorer = post.signature.split("|", 1)[0] or None
         await self.replace(row, post, overturned_embed(fingerprint, scorer), None, drop_files=True)
         retired = LivePost(post.message_id, OVERTURNED, None)
+        await live_posts.retire(self.bot.db, row.game_id, fingerprint, retired)
+
+    async def mark_rescinded(self, row: GameRow, fingerprint: str, post: LivePost) -> None:
+        """The penalty left the feed: say so and free the fingerprint (see mark_overturned)."""
+        await self.replace(row, post, rescinded_embed(fingerprint), None, drop_files=True)
+        retired = LivePost(post.message_id, RESCINDED, None)
         await live_posts.retire(self.bot.db, row.game_id, fingerprint, retired)
 
     async def mark_offsetting(self, row: GameRow, fingerprint: str, post: LivePost) -> None:

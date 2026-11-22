@@ -2,7 +2,10 @@
 
 Pure. `script` turns a finished game's play-by-play into the events a live
 game channel would have posted, in order, without the catch-up rule (a real
-channel follows along and never needs it). The /gamesim cog posts them.
+channel follows along and never needs it). A play the NHL republished (same
+fingerprint, see games.events) is one event: at its first position, with the
+latest content, as the live channel's edited message would show it. The
+/gamesim cog posts them.
 """
 
 from __future__ import annotations
@@ -13,7 +16,11 @@ from vezina.nhl.models import PlayByPlay
 
 def script(pbp: PlayByPlay) -> list[GameEvent]:
     """Every event the live channel posts for this game, in feed order."""
-    return [e for p in pbp.plays if (e := classify(p, pbp)) is not None]
+    events: dict[str, GameEvent] = {}  # fingerprint -> latest version, first position
+    for play in pbp.plays:
+        if (event := classify(play, pbp)) is not None:
+            events[event.fingerprint] = event
+    return list(events.values())
 
 
 def banner(away: str, home: str, game_id: int, events: int) -> str:

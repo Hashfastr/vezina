@@ -254,3 +254,40 @@ def test_team_picks_rate_limited(monkeypatch):
     assert not cog.too_fast(2)  # per member
     clock[0] += roles_mod.PICK_WINDOW
     assert not cog.too_fast(1)
+
+
+async def test_reaction_locks_are_dropped_when_idle():
+    import asyncio
+
+    cog = roles_cog.Roles(cast(Any, SimpleNamespace()))
+    seen = []
+
+    async def slow(payload, added):
+        seen.append(payload.user_id in cog.locks)
+        await asyncio.sleep(0.01)
+
+    cog._handle_reaction = slow
+    one, two = SimpleNamespace(user_id=1), SimpleNamespace(user_id=2)
+    await asyncio.gather(*(cog.handle_reaction(p, True) for p in (one, one, two)))
+    assert seen == [True, True, True]
+    assert cog.locks == {} and cog.lock_users == {}
+
+    async def boom(payload, added):
+        raise RuntimeError
+
+    cog._handle_reaction = boom
+    with pytest.raises(RuntimeError):
+        await cog.handle_reaction(one, True)
+    assert cog.locks == {} and cog.lock_users == {}
+
+
+def test_stale_team_picks_are_forgotten(monkeypatch):
+    cog = roles_cog.Roles(cast(Any, SimpleNamespace()))
+    clock = [1000.0]
+    monkeypatch.setattr(roles_cog.time, "monotonic", lambda: clock[0])
+    for uid in range(100):
+        cog.too_fast(uid)
+    assert len(cog.picks) == 100
+    clock[0] += roles_cog.PICK_WINDOW
+    cog.too_fast(500)
+    assert set(cog.picks) == {500}

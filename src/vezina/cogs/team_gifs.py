@@ -1,9 +1,12 @@
 """/teamgif: team moderators propose event GIFs; server moderators approve.
 
-`/teamgif set` (run inside a team category) posts the proposal to
-#mod-approvals with ✅/❌ reactions. Only server moderators' reactions count:
-others are removed. ✅ stores the GIF in team_gifs (used by the live game
-posts via games.events.latest_gif); ❌ discards it. A newer proposal for the
+`/teamgif set` (run inside a team category) downloads the GIF right away and
+posts the proposal to #mod-approvals with that file attached and ✅/❌
+reactions: moderators judge the attached bytes, and ✅ stores exactly those
+(see vezina.teamgifs.rehost), whatever the link serves later. Only server
+moderators' reactions count: others are removed. ✅ stores the copy in
+team_gifs (used by the live game posts via games.events.latest_gif) and
+deletes the copy it replaced; ❌ discards it. A newer proposal for the
 same team and event supersedes the pending one. Each proposal is resolved at
 most once (store.resolve only moves pending rows).
 Rules live in vezina.teamgifs.rules; persistence in vezina.teamgifs.store.
@@ -11,8 +14,8 @@ Rules live in vezina.teamgifs.rules; persistence in vezina.teamgifs.store.
 
 from __future__ import annotations
 
+import io
 import logging
-import secrets
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -33,6 +36,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
 USER_AGENT = "Vezina Discord bot"
+NOT_DOWNLOADABLE = (
+    "Couldn't download a GIF/PNG/WebP/MP4 file from that link (a page link isn't enough)."
+)
 EVENT_CHOICES = [app_commands.Choice(name=rules.event_label(k), value=k) for k in GIF_EVENT_KEYS]
 OUTCOMES = {  # status -> (embed field label, colour)
     rules.APPROVED: ("Approved by", discord.Colour.green()),
@@ -44,7 +50,11 @@ OUTCOMES = {  # status -> (embed field label, colour)
 is_server_mod = permissions.is_server_mod
 
 
-def proposal_embed(team: Team, proposal: store.Proposal, current: str) -> discord.Embed:
+def proposal_embed(
+    team: Team, proposal: store.Proposal, current: str, filename: str
+) -> discord.Embed:
+    """The approval embed; the downloaded file `filename` is attached to the
+    same message (shown in the embed unless it is a video)."""
     event = rules.event_label(proposal.event)
     embed = discord.Embed(title=f"GIF proposal: {team.name} · {event}", colour=team.color)
     embed.add_field(name="Proposed by", value=f"<@{proposal.proposer_id}>")
@@ -52,10 +62,13 @@ def proposal_embed(team: Team, proposal: store.Proposal, current: str) -> discor
     embed.add_field(name="Proposed", value=proposal.url, inline=False)
     embed.add_field(
         name="Moderators",
-        value=f"React {rules.APPROVE_EMOJI} to approve or {rules.DENY_EMOJI} to deny.",
+        value=f"Review the attached file `{filename}`: approving stores exactly that file, "
+        "not whatever the link shows later. "
+        f"React {rules.APPROVE_EMOJI} to approve or {rules.DENY_EMOJI} to deny.",
         inline=False,
     )
-    embed.set_image(url=proposal.url)
+    if not filename.endswith(".mp4"):  # a video plays as the attachment itself
+        embed.set_image(url=f"attachment://{filename}")
     return embed.set_footer(text=f"Proposal #{proposal.id}")
 
 
@@ -102,13 +115,37 @@ async def notify_team(guild: Any, team: Team, text: str) -> None:
         log.info("could not notify %s about a GIF decision", team.abbrev)
 
 
+async def drop_unused(db: Any, gif: str | None, keep: str | None = None) -> None:
+    """Delete the stored copy `gif` once no team uses it (links are left alone)."""
+    if gif and gif != keep and not await store.gif_in_use(db, gif):
+        rehost.remove_stored(gif)
+
+
+async def sweep_pending(db: Any) -> int:
+    """Delete pending files whose proposal is no longer pending (left behind by a
+    crash, or by proposals decided before this cleanup existed)."""
+    directory = rehost.pending_dir()
+    if not directory.is_dir():
+        return 0
+    # list files before reading statuses: a file saved after this listing
+    # belongs to a proposal created after it, which the query still sees pending
+    files = [p for p in directory.iterdir() if rehost.is_pending_name(p)]
+    pending = await store.pending_ids(db)
+    stale = [p for p in files if int(p.stem) not in pending]
+    for path in stale:
+        path.unlink(missing_ok=True)
+    return len(stale)
+
+
 async def rehost_step(bot: Any, guild: Any) -> str | None:
     """/setup step: store local copies of GIFs approved while links were kept
     as-is (before copies were made on approval). A link that can't be fetched
-    stays a link and is retried on the next /setup."""
+    stays a link and is retried on the next /setup. Also clears stale pending
+    files."""
     cog = bot.get_cog("TeamGifs")
     if cog is None or cog.http is None:
         return None
+    await sweep_pending(bot.db)
     rows = await bot.db.fetchall("SELECT team, event, url FROM team_gifs")
     copied = failed = 0
     for row in rows:
@@ -120,7 +157,11 @@ async def rehost_step(bot: Any, guild: Any) -> str | None:
             log.warning("team GIF %s/%s not copied: %s", row["team"], row["event"], exc)
             failed += 1
             continue
-        await store.set_team_gif(bot.db, row["team"], row["event"], str(path))
+        if not await store.replace_team_gif(
+            bot.db, row["team"], row["event"], row["url"], str(path)
+        ):  # approved or reset meanwhile: keep that decision
+            await drop_unused(bot.db, str(path))
+            continue
         copied += 1
     if not (copied or failed):
         return None
@@ -153,7 +194,10 @@ class TeamGifs(commands.Cog):
             await self.http.aclose()
 
     async def reply(self, interaction: discord.Interaction, text: str) -> None:
-        await interaction.response.send_message(text, ephemeral=True)
+        if interaction.response.is_done():  # deferred while downloading
+            await interaction.followup.send(text, ephemeral=True)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
 
     async def channel_team(self, interaction: discord.Interaction) -> Team | None:
         """The team whose category the command ran in; replies with an error if none."""
@@ -182,19 +226,31 @@ class TeamGifs(commands.Cog):
         channel = approvals_channel(interaction.guild)
         if channel is None:
             return await self.reply(interaction, "GIF approvals aren't set up yet.")
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        # download now: moderators review these bytes and approval stores them
+        try:
+            data, ext = await rehost.fetch(self.client, url)
+        except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
+            log.info("GIF proposal link %s not downloadable: %s", url, exc)
+            return await self.reply(interaction, NOT_DOWNLOADABLE)
         proposal_id = await store.create_proposal(db, team.abbrev, event.value, url, user.id)
         proposal = await store.get_proposal(db, proposal_id)
         assert proposal is not None  # just created
         current = await latest_gif(
             db, team.abbrev, event.value, self.bot.config.games.placeholder_gif
         )
+        filename = f"proposal-{proposal_id}{ext}"
         try:
+            rehost.save_pending(proposal_id, data, ext)
             message = await channel.send(
-                embed=proposal_embed(team, proposal, current), allowed_mentions=NO_MENTIONS
+                embed=proposal_embed(team, proposal, current, filename),
+                file=discord.File(io.BytesIO(data), filename=filename),
+                allowed_mentions=NO_MENTIONS,
             )
-        except discord.HTTPException:
+        except (OSError, discord.HTTPException):
             log.exception("could not post GIF proposal %s", proposal_id)
             await store.resolve(db, proposal_id, rules.FAILED)
+            rehost.discard_pending(proposal_id)
             return await self.reply(interaction, "Something went wrong. Please try again later.")
         await store.set_approval_message(db, proposal_id, message.id)
         await self.supersede(channel, proposal)
@@ -208,6 +264,7 @@ class TeamGifs(commands.Cog):
         """Mark older pending proposals for the same team/event superseded by `newer`."""
         for old in await store.pending_for(self.bot.db, newer.team, newer.event, newer.id):
             if await store.resolve(self.bot.db, old.id, rules.SUPERSEDED):
+                rehost.discard_pending(old.id)
                 await stamp_message(
                     channel, old.approval_message_id, rules.SUPERSEDED, f"Proposal #{newer.id}"
                 )
@@ -238,10 +295,12 @@ class TeamGifs(commands.Cog):
         if team is None:
             return
         label = rules.event_label(event.value)
-        if not await store.delete_team_gif(self.bot.db, team.abbrev, event.value):
+        previous = await store.delete_team_gif(self.bot.db, team.abbrev, event.value)
+        if previous is None:
             return await self.reply(
                 interaction, f"{team.name} already uses the default {label} GIF."
             )
+        await drop_unused(self.bot.db, previous)
         await self.reply(interaction, f"{team.name} {label} GIF reset to the default.")
 
     @commands.Cog.listener()
@@ -265,36 +324,32 @@ class TeamGifs(commands.Cog):
             return await self.remove_reaction(channel, payload, member)
         if proposal.status != rules.PENDING:
             return  # already handled: don't download (or touch the stored copy) again
-        copy = None
-        stem = f"{proposal.team}-{proposal.event}-{proposal.id}"
+        pending = None
         if status == rules.APPROVED:
-            # store our own copy: the host can't swap the file after approval. It is
-            # saved under a unique temporary name and only renamed into place once
-            # this reaction has won the resolve, so a concurrent reaction can't
-            # overwrite (or delete) the file team_gifs points to.
-            try:
-                copy = await rehost.download(
-                    self.client, proposal.url, f"{stem}.part-{secrets.token_hex(4)}"
-                )
-            except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
-                log.info("GIF proposal %s not downloadable: %s", proposal.id, exc)
+            # the bytes downloaded at proposal time, attached to the approval message
+            pending = rehost.pending_file(proposal.id)
+            if pending is None:
+                fresh = await store.get_proposal(self.bot.db, proposal.id)
+                if fresh is None or fresh.status != rules.PENDING:
+                    return  # a concurrent reaction decided it (and moved the file)
                 await self.remove_reaction(channel, payload, member)
                 if channel is not None:
                     await channel.send(
-                        f"Proposal #{proposal.id} can't be approved: couldn't download "
-                        "a GIF/PNG/WebP/MP4 file from that link (a page link isn't enough).",
+                        f"Proposal #{proposal.id} can't be approved: its downloaded file is "
+                        "missing. Deny it and propose the GIF again.",
                         allowed_mentions=NO_MENTIONS,
                     )
                 return
         if not await store.resolve(self.bot.db, proposal.id, status):
-            if copy is not None:
-                copy.unlink(missing_ok=True)  # our temporary file, never a stored one
-            return  # already handled
-        if copy is not None:
-            copy = copy.replace(copy.with_name(f"{stem}{copy.suffix}"))
+            return  # already handled: the pending file belongs to the winner
         team = BY_ABBREV[proposal.team]
-        if copy is not None:
-            await store.set_team_gif(self.bot.db, proposal.team, proposal.event, str(copy))
+        if pending is not None:
+            # unique per proposal, so this never overwrites another stored copy
+            stored = str(rehost.promote(pending, f"{proposal.team}-{proposal.event}-{proposal.id}"))
+            previous = await store.set_team_gif(self.bot.db, proposal.team, proposal.event, stored)
+            await drop_unused(self.bot.db, previous, keep=stored)
+        else:
+            rehost.discard_pending(proposal.id)
         await stamp_message(channel, proposal.approval_message_id, status, member.mention)
         await notify_team(
             guild,

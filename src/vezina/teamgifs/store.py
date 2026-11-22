@@ -62,6 +62,12 @@ async def pending_for(db: Database, team: str, event: str, exclude_id: int = 0) 
     return [_proposal(r) for r in rows]
 
 
+async def pending_ids(db: Database) -> set[int]:
+    """Ids of all proposals still awaiting a decision."""
+    rows = await db.fetchall("SELECT id FROM gif_proposals WHERE status = ?", (PENDING,))
+    return {r["id"] for r in rows}
+
+
 async def resolve(db: Database, proposal_id: int, status: str) -> bool:
     """Move a pending proposal to `status`; False if it was not pending, so each
     proposal is handled exactly once."""
@@ -72,12 +78,32 @@ async def resolve(db: Database, proposal_id: int, status: str) -> bool:
     return changed == 1
 
 
-async def set_team_gif(db: Database, team: str, event: str, url: str) -> None:
-    await db.execute(
-        "INSERT INTO team_gifs (team, event, url) VALUES (?, ?, ?) "
-        "ON CONFLICT (team, event) DO UPDATE SET url = excluded.url",
-        (team, event, url),
+async def set_team_gif(db: Database, team: str, event: str, url: str) -> str | None:
+    """Store the team's GIF for `event`; returns the one it replaced, if any."""
+    async with db.transaction():
+        previous = await db.fetchone(
+            "SELECT url FROM team_gifs WHERE team = ? AND event = ?", (team, event)
+        )
+        await db.execute(
+            "INSERT INTO team_gifs (team, event, url) VALUES (?, ?, ?) "
+            "ON CONFLICT (team, event) DO UPDATE SET url = excluded.url",
+            (team, event, url),
+        )
+    return previous["url"] if previous else None
+
+
+async def replace_team_gif(db: Database, team: str, event: str, expected: str, url: str) -> bool:
+    """Swap the team's GIF for `event` to `url` only if it is still `expected`."""
+    changed = await db.execute_count(
+        "UPDATE team_gifs SET url = ? WHERE team = ? AND event = ? AND url = ?",
+        (url, team, event, expected),
     )
+    return changed == 1
+
+
+async def gif_in_use(db: Database, url: str) -> bool:
+    """Whether any team still uses `url` (a link or stored file path)."""
+    return await db.fetchone("SELECT 1 FROM team_gifs WHERE url = ?", (url,)) is not None
 
 
 async def team_gifs(db: Database, team: str) -> dict[str, str]:
@@ -86,9 +112,11 @@ async def team_gifs(db: Database, team: str) -> dict[str, str]:
     return {r["event"]: r["url"] for r in rows}
 
 
-async def delete_team_gif(db: Database, team: str, event: str) -> bool:
-    """Remove the team's GIF for `event`; True if one existed."""
-    changed = await db.execute_count(
-        "DELETE FROM team_gifs WHERE team = ? AND event = ?", (team, event)
-    )
-    return changed == 1
+async def delete_team_gif(db: Database, team: str, event: str) -> str | None:
+    """Remove the team's GIF for `event`; returns the removed one, if any."""
+    async with db.transaction():
+        previous = await db.fetchone(
+            "SELECT url FROM team_gifs WHERE team = ? AND event = ?", (team, event)
+        )
+        await db.execute("DELETE FROM team_gifs WHERE team = ? AND event = ?", (team, event))
+    return previous["url"] if previous else None

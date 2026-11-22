@@ -247,3 +247,43 @@ async def test_feed_follows_a_recreated_channel_after_archive(make_cog, db):
     await db.execute("INSERT INTO feeds (id, url, channel_id) VALUES (7, 'u', 1)")
     assert await cog_mod.feed_channel(cog.bot, stored) is fresh
     assert [f.channel_id for f in await list_feeds(db)] == [2]
+
+
+async def test_feed_repointed_onto_a_channel_already_subscribed_is_dropped(make_cog, db):
+    from vezina import names
+
+    archived = fake_channel(1)
+    archived.category = SimpleNamespace(name=names.ARCHIVE)
+    fresh = fake_channel(2, names.NEWS_FEED)
+    fresh.category = SimpleNamespace(name=names.NEWS)
+    cog, guild = await make_cog([archived, fresh])
+    cog.bot.guilds = [guild]
+    await db.execute("INSERT INTO feeds (id, url, channel_id) VALUES (7, 'u', 1)")
+    await db.execute("INSERT INTO feeds (id, url, channel_id) VALUES (8, 'u', 2)")
+    assert await cog_mod.feed_channel(cog.bot, feed(7, 1)) is None
+    assert [(f.id, f.channel_id) for f in await list_feeds(db)] == [(8, 2)]
+
+
+@respx.mock
+async def test_add_prefers_the_live_channel_over_an_archived_copy(make_cog, db):
+    from vezina import names
+
+    respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
+    archived = fake_channel(1, "maple-leafs-feed")
+    archived.category = SimpleNamespace(name=names.ARCHIVE)
+    stray = fake_channel(2, "maple-leafs-feed")
+    stray.category = SimpleNamespace(name=names.GENERAL)
+    live = fake_channel(3, "maple-leafs-feed")
+    live.category = SimpleNamespace(name="Toronto Maple Leafs")
+    cog, guild = await make_cog([archived, stray, live])
+    assert "added" in await cog.add_feed(guild, URL, "tor")
+    assert [f.channel_id for f in await list_feeds(db)] == [3]
+
+
+async def test_add_ignores_an_archived_only_channel(make_cog):
+    from vezina import names
+
+    archived = fake_channel(1, names.NEWS_FEED)
+    archived.category = SimpleNamespace(name=names.ARCHIVE)
+    cog, guild = await make_cog([archived])
+    assert "No #news-feed" in await cog.add_feed(guild, URL, None)

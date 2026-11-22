@@ -220,13 +220,20 @@ class TeamActions(commands.Cog):
         count: app_commands.Range[int, 1, 100],
         member: discord.Member | None = None,
     ) -> None:
-        team = await self.authorize(interaction, member)
+        # `member` only filters whose messages go: any author may be filtered by
+        # (yourself, a bot, another team mod), so authorize() gets no target and
+        # its mute refusals don't apply. Only server mods' messages are off limits.
+        team = await self.authorize(interaction)
         if team is None:
             return
-        channel: Any = interaction.channel  # a team text channel: authorize() checked
-        await interaction.response.defer(ephemeral=True)
         config = self.bot.config
         privileged = is_server_mod(interaction.user, config)
+        if member is not None and not privileged and is_server_mod(member, config):
+            return await self.reply(
+                interaction, "Team moderators can't delete server moderators' messages."
+            )
+        channel: Any = interaction.channel  # a team text channel: authorize() checked
+        await interaction.response.defer(ephemeral=True)
 
         def check(m: Any) -> bool:
             if member is not None and m.author.id != member.id:

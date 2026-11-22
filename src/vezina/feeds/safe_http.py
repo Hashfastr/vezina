@@ -5,23 +5,33 @@ redirect hop) must go to a public address: not localhost, the LAN, or cloud
 metadata (169.254.169.254). Responses are capped in size and in total time,
 so a huge or slow-drip feed can't exhaust memory or hang the poll loop.
 
-Residual risk: the host is resolved here and again by httpx when connecting, so
-a DNS answer that changes in between (rebinding) isn't caught.
+DNS rebinding: each hop's host is resolved and checked once, and the TCP
+connection is made to exactly that checked address (`_PinnedBackend`). The URL
+is left alone, so the Host header, TLS SNI and certificate verification all
+still use the hostname.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import ipaddress
 import socket
+import ssl
+from collections.abc import Iterable
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlparse
+from typing import Any, cast
 
+import httpcore
 import httpx
 
 MAX_BYTES = 5 * 1024 * 1024
 DEADLINE_SECONDS = 30.0
 MAX_REDIRECTS = 5
+DEFAULT_PORTS = {"http": 80, "https": 443}
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
 
 
 class UnsafeURL(httpx.HTTPError):
@@ -45,20 +55,102 @@ async def resolve_host(host: str, port: int) -> list[str]:
     return [str(info[4][0]) for info in infos]
 
 
-async def check_public(url: str) -> None:
-    """Raise UnsafeURL unless `url` is http(s) to a host whose addresses are all public."""
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise UnsafeURL("only http(s) URLs with a host are allowed")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> list[ipaddress.IPv4Address]:
+    """IPv4 addresses an IPv6 address carries (and may be routed to)."""
+    found: list[ipaddress.IPv4Address] = []
+    if ip.ipv4_mapped:
+        found.append(ip.ipv4_mapped)
+    if ip in _IPV4_COMPATIBLE or ip in _NAT64:  # ::a.b.c.d, 64:ff9b::a.b.c.d
+        found.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if ip.sixtofour:
+        found.append(ip.sixtofour)
+    if ip.teredo:
+        found.extend(ip.teredo)  # (server, client)
+    return found
+
+
+def is_public(address: str) -> bool:
+    """True for a globally routable address, including any IPv4 embedded in IPv6."""
+    ip = ipaddress.ip_address(address.split("%", 1)[0])
+    if not ip.is_global:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        return all(v4.is_global for v4 in _embedded_ipv4(ip))
+    return True
+
+
+def _origin(url: str) -> tuple[str, int]:
+    """(host, port) as httpcore will connect to them; UnsafeURL if not http(s)."""
     try:
-        addresses = await resolve_host(parsed.hostname, port)
+        parsed = httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        raise UnsafeURL("invalid URL") from exc
+    if parsed.scheme not in DEFAULT_PORTS or not parsed.raw_host:
+        raise UnsafeURL("only http(s) URLs with a host are allowed")
+    return parsed.raw_host.decode("ascii"), parsed.port or DEFAULT_PORTS[parsed.scheme]
+
+
+async def check_public(url: str) -> str:
+    """Raise UnsafeURL unless `url` is http(s) to a host whose addresses are all
+    public; return the address to connect to."""
+    host, port = _origin(url)
+    try:
+        addresses = await resolve_host(host, port)
     except OSError as exc:
-        raise UnsafeURL(f"can't resolve {parsed.hostname}") from exc
+        raise UnsafeURL(f"can't resolve {host}") from exc
+    if not addresses:
+        raise UnsafeURL(f"can't resolve {host}")
     for address in addresses:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-        if not ip.is_global:
-            raise UnsafeURL(f"{parsed.hostname} is not a public address")
+        if not is_public(address):
+            raise UnsafeURL(f"{host} is not a public address")
+    return addresses[0].split("%", 1)[0]
+
+
+def _inner_backend() -> httpcore.AsyncNetworkBackend:
+    """The real socket backend (tests replace this: no network)."""
+    # cast: httpcore types AnyIOBackend via an import-guard stub pyright picks up
+    return cast(httpcore.AsyncNetworkBackend, httpcore.AnyIOBackend())
+
+
+class _PinnedBackend(httpcore.AsyncNetworkBackend):
+    """Connects each (host, port) only to the address `check_public` approved."""
+
+    def __init__(self) -> None:
+        self.pins: dict[tuple[str, int], str] = {}
+        self._inner = _inner_backend()
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        address = self.pins.get((host, port))
+        if address is None:
+            raise UnsafeURL(f"{host}:{port} was not checked")
+        return await self._inner.connect_tcp(address, port, timeout, local_address, socket_options)
+
+    async def connect_unix_socket(self, *args: Any, **kwargs: Any) -> httpcore.AsyncNetworkStream:
+        raise UnsafeURL("unix sockets are not allowed")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+@functools.cache
+def _ssl_context() -> ssl.SSLContext:
+    return httpx.create_ssl_context()
+
+
+def _pinned_client(backend: _PinnedBackend) -> httpx.AsyncClient:
+    transport = httpx.AsyncHTTPTransport(verify=_ssl_context())
+    # httpx has no public hook for the network backend; swap in a pool using ours
+    transport._pool = httpcore.AsyncConnectionPool(  # pyright: ignore[reportAttributeAccessIssue]
+        ssl_context=_ssl_context(), network_backend=backend
+    )
+    return httpx.AsyncClient(transport=transport, trust_env=False)
 
 
 async def safe_get(
@@ -66,14 +158,20 @@ async def safe_get(
 ) -> Fetched:
     """GET following redirects by hand (each hop checked), body capped (MAX_BYTES
     unless `max_bytes`), whole exchange bounded by DEADLINE_SECONDS. Raises httpx
-    errors (UnsafeURL, TooLarge) or TimeoutError."""
+    errors (UnsafeURL, TooLarge) or TimeoutError.
+
+    `http` supplies request defaults (headers, timeout); the request itself goes
+    through a private transport that connects only to the checked addresses."""
     limit = max_bytes or MAX_BYTES
-    async with asyncio.timeout(DEADLINE_SECONDS):
+    backend = _PinnedBackend()
+    async with asyncio.timeout(DEADLINE_SECONDS), _pinned_client(backend) as pinned:
         for _ in range(MAX_REDIRECTS + 1):
-            await check_public(url)
-            async with http.stream("GET", url, headers=headers, follow_redirects=False) as resp:
+            backend.pins[_origin(url)] = await check_public(url)
+            request = http.build_request("GET", url, headers=headers)
+            resp = await pinned.send(request, stream=True)
+            try:
                 if resp.is_redirect and "location" in resp.headers:
-                    url = urljoin(url, resp.headers["location"])
+                    url = str(resp.url.join(resp.headers["location"]))
                     continue
                 body = bytearray()
                 async for chunk in resp.aiter_bytes():
@@ -83,4 +181,6 @@ async def safe_get(
                 if resp.status_code != 304:
                     resp.raise_for_status()
                 return Fetched(resp.status_code, resp.headers, bytes(body))
+            finally:
+                await resp.aclose()
     raise UnsafeURL("too many redirects")

@@ -199,3 +199,133 @@ def test_plan_ignores_republished_plays_for_catch_up(pbp):
     p = plan(pbp, -1, posted)
     assert p.catch_up is None
     assert len(p.events) == len(events)  # all kept, so the poster can edit/skip them
+
+
+# --- rekey: posts follow their goal / power play when its fingerprint changes ---
+
+
+def _feed(pbp, *plays):
+    return replace(pbp, state="LIVE", plays=tuple(plays))
+
+
+def _players(pbp):
+    ids = iter(pbp.players)
+    return next(ids), next(ids)
+
+
+def _goal(pbp, order, scorer, time, away, home):
+    d = {"scoringPlayerId": scorer, "awayScore": away, "homeScore": home}
+    return Play(order, "goal", 1, time, pbp.away.id, d)
+
+
+def _signatures(pbp, feed):
+    return {e.fingerprint: e.signature for e in events.tracked(feed)}
+
+
+def test_rekey_renumbered_goal_after_overturn_follows_its_post(pbp):
+    """Goal A (1-0) is overturned after goal B (2-0) posted and B is renumbered
+    to 1-0: B's post moves to 1-0 and A's is displaced (overturned), instead of
+    A's post being edited into B."""
+    x, y = _players(pbp)
+    a, b = _goal(pbp, 10, x, "05:00", 1, 0), _goal(pbp, 20, y, "10:00", 2, 0)
+    posts = _signatures(pbp, _feed(pbp, a, b))
+    renumbered = _feed(pbp, replace(b, sort_order=30, details={**b.details, "awayScore": 1}))
+    change = events.rekey(renumbered, events.tracked(renumbered), posts)
+    assert change.moves == {"goal:1:2-0": "goal:1:1-0"}
+    assert change.displaced == ("goal:1:1-0",)
+
+
+def test_rekey_same_scorer_hat_trick_uses_time(pbp):
+    x, _ = _players(pbp)
+    a, b = _goal(pbp, 10, x, "05:00", 1, 0), _goal(pbp, 20, x, "10:00", 2, 0)
+    posts = _signatures(pbp, _feed(pbp, a, b))
+    renumbered = _feed(pbp, replace(b, details={**b.details, "awayScore": 1}))
+    change = events.rekey(renumbered, events.tracked(renumbered), posts)
+    assert change.moves == {"goal:1:2-0": "goal:1:1-0"}
+    assert change.displaced == ("goal:1:1-0",)
+
+
+def test_rekey_renumbered_with_corrected_time_matches_by_scorer(pbp):
+    x, y = _players(pbp)
+    a, b = _goal(pbp, 10, x, "05:00", 1, 0), _goal(pbp, 20, y, "10:00", 2, 0)
+    posts = _signatures(pbp, _feed(pbp, a, b))
+    moved = replace(b, time_in_period="10:02", details={**b.details, "awayScore": 1})
+    feed = _feed(pbp, moved)
+    assert events.rekey(feed, events.tracked(feed), posts).moves == {"goal:1:2-0": "goal:1:1-0"}
+
+
+def test_rekey_keeps_posts_for_ordinary_republishes(pbp):
+    x, y = _players(pbp)
+    a = _goal(pbp, 10, x, "05:00", 1, 0)
+    posts = _signatures(pbp, _feed(pbp, a))
+    for fixed in (  # corrected scorer, corrected time, new sort order
+        replace(a, details={**a.details, "scoringPlayerId": y}),
+        replace(a, time_in_period="05:03"),
+        replace(a, sort_order=99, event_id=7),
+    ):
+        feed = _feed(pbp, fixed)
+        assert events.rekey(feed, events.tracked(feed), posts) == events.Rekey()
+    assert events.rekey(_feed(pbp), [], posts) == events.Rekey()  # gone: not a move
+
+
+def _pen(pbp, order, team, time, player, desc="hooking"):
+    d = {"typeCode": "MIN", "descKey": desc, "duration": 2, "committedByPlayerId": player}
+    return Play(order, "penalty", 2, time, team, d)
+
+
+def test_rekey_corrected_penalty_time_moves_the_power_play(pbp):
+    x, y = _players(pbp)
+    pen = _pen(pbp, 10, pbp.away.id, "10:36", x)
+    posts = _signatures(pbp, _feed(pbp, pen))
+    (old,) = posts
+    feed = _feed(pbp, replace(pen, sort_order=12, time_in_period="10:38"))
+    change = events.rekey(feed, events.tracked(feed), posts)
+    assert change.moves == {old: old.replace("10:36", "10:38")}
+    assert change.displaced == ()
+    # another player's penalty, or the old penalty still there (offsetting): no move
+    other = _feed(
+        pbp, replace(pen, time_in_period="10:38", details={**pen.details, "committedByPlayerId": y})
+    )
+    assert events.rekey(other, events.tracked(other), posts).moves == {}
+    partner = _pen(pbp, 11, pbp.home.id, "10:36", y)
+    both = _feed(pbp, pen, partner, replace(pen, sort_order=12, time_in_period="12:00"))
+    assert events.rekey(both, events.tracked(both), posts).moves == {}
+
+
+def test_offsetting_uses_precomputed_feed(pbp, monkeypatch):
+    """offsetting() takes the feed's fingerprints instead of re-classifying the
+    whole feed for every posted power play (quadratic per poll)."""
+    x, y = _players(pbp)
+    pen, partner = _pen(pbp, 10, pbp.away.id, "10:36", x), _pen(pbp, 11, pbp.home.id, "10:36", y)
+    (fp,) = _signatures(pbp, _feed(pbp, pen))
+    feed = _feed(pbp, pen, partner)
+    current = {e.fingerprint for e in events.tracked(feed)}
+
+    def boom(*_a, **_k):
+        raise AssertionError("tracked() called")
+
+    monkeypatch.setattr(events, "tracked", boom)
+    monkeypatch.setattr(events, "classify", boom)
+    assert events.offsetting(feed, fp, current)
+    assert not events.offsetting(feed, fp, {fp})
+    assert not events.offsetting(_feed(pbp), fp, set())  # rescinded, not offsetting
+
+
+def test_plan_resuming_an_interrupted_catch_up_posts_no_second_summary(pbp):
+    first = plan(pbp, -1)
+    assert first.catch_up is not None
+    goals = of(Goal, first.events)
+    # posting failed after the first goal: the retry keeps the catch-up's filter
+    resumed = plan(pbp, goals[0].sort_order, resume_through=first.through)
+    assert resumed.catch_up is None
+    assert resumed.events == first.events[1:]
+    assert resumed.through == first.through
+    # without it, the retry floods (or summarises) the skipped events again
+    assert plan(pbp, goals[0].sort_order) != resumed
+
+
+def test_plan_resume_counts_only_later_events(pbp):
+    mid = pbp.plays[len(pbp.plays) // 2].sort_order
+    p = plan(pbp, -1, resume_through=mid)
+    assert p.catch_up is not None  # the newer half is itself a big backlog
+    assert all(isinstance(e, Goal | GameEnd) for e in p.events)

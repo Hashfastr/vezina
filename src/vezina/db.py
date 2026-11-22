@@ -29,13 +29,20 @@ def utcnow() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _migrations() -> list[tuple[int, str]]:
-    files = resources.files("vezina.migrations")
-    out = []
+def _migrations(files: Any = None) -> list[tuple[int, str]]:
+    """(version, sql) for each migration file, in order. Two files sharing a
+    version number would make the second one silently skipped, so it raises."""
+    files = files if files is not None else resources.files("vezina.migrations")
+    out: dict[int, tuple[str, str]] = {}
     for f in files.iterdir():
         if f.name.endswith(".sql"):
-            out.append((int(f.name.split("_", 1)[0]), f.read_text()))
-    return sorted(out)
+            version = int(f.name.split("_", 1)[0])
+            if version in out:
+                raise RuntimeError(
+                    f"duplicate migration version {version}: {out[version][0]} and {f.name}"
+                )
+            out[version] = (f.name, f.read_text())
+    return [(v, sql) for v, (_, sql) in sorted(out.items())]
 
 
 class Database:

@@ -739,3 +739,125 @@ async def test_running_countdown_follows_the_nhl_clock(env, pbp):
     (countdown,) = await intermission.active(env.db)
     expected = discord.utils.utcnow() + timedelta(minutes=12)
     assert abs(countdown.ends - expected) < timedelta(seconds=5)
+
+
+def _numbered_sends(env, fail_at: int | None = None):
+    """send_webhook returning message ids 1, 2, ...; the `fail_at`-th call raises."""
+    calls = []
+
+    async def send(*_args, **_kwargs):
+        calls.append(1)
+        if len(calls) == fail_at:
+            raise RuntimeError("discord down")
+        return SimpleNamespace(id=len(calls))
+
+    env.send.side_effect = send
+
+
+def _live(pbp, *plays):
+    import dataclasses
+
+    return dataclasses.replace(pbp, state="LIVE", plays=tuple(plays))
+
+
+def _goal_play(pbp, order, scorer, time, away):
+    from vezina.nhl.models import Play
+
+    d = {"scoringPlayerId": scorer, "awayScore": away, "homeScore": 0}
+    return Play(order, "goal", 1, time, pbp.away.id, d)
+
+
+async def test_overturn_with_renumbered_later_goal_marks_the_right_posts(env, pbp):
+    """Goal A (1-0) is overturned after goal B (2-0) posted and the NHL renumbers
+    B to 1-0: A's message becomes "No goal", B's keeps B and shows 1-0."""
+    import dataclasses
+
+    x, y = list(pbp.players)[:2]
+    _numbered_sends(env)
+    a, b = _goal_play(pbp, 10, x, "05:00", 1), _goal_play(pbp, 20, y, "10:00", 2)
+    await env.cog.handle(await resume_from(env.db, 0), _live(pbp, a, b))
+    assert env.send.await_count == 2  # A is message 1, B message 2
+
+    renumbered = dataclasses.replace(b, sort_order=30, details={**b.details, "awayScore": 1})
+    for _ in range(live_mod.OVERTURN_POLLS + 1):
+        await env.cog.handle(await get_row(env.db, 1), _live(pbp, renumbered))
+    assert env.send.await_count == 2  # nothing reposted
+    by_message = {}
+    for c in env.edit.await_args_list:
+        by_message.setdefault(c.args[2], []).append(c.kwargs["embed"])
+    assert [e.title for e in by_message[1]] == ["❌ No goal"]
+    assert pbp.players[x] in by_message[1][0].description
+    (b_edit,) = by_message[2]
+    assert pbp.players[y] in b_edit.description
+    assert b_edit.fields[1].value.startswith(f"{pbp.away.abbrev} 1 - 0")
+
+    env.edit.reset_mock()
+    c = _goal_play(pbp, 40, x, "15:00", 2)  # a new 2-0 goal gets its own post
+    await env.cog.handle(await get_row(env.db, 1), _live(pbp, renumbered, c))
+    assert env.send.await_count == 3
+    env.edit.assert_not_awaited()
+
+
+async def test_catch_up_retry_after_a_failed_goal_finishes_the_same_catch_up(env, pbp):
+    _numbered_sends(env, fail_at=3)  # summary, goal 1, then goal 2 fails
+    await env.cog.handle(await get_row(env.db, 1), pbp)
+    assert env.send.await_count == 3
+
+    env.send.reset_mock()
+    env.send.side_effect = None
+    await env.cog.handle(await get_row(env.db, 1), pbp)
+    embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
+    assert not any(e.title == "⏩ Catching up" for e in embeds)
+    assert len(embeds) == 11  # goals 2..11 and the win; no stale power plays/periods
+    assert all("GOAL" in (e.description or "") or "WIN" in (e.description or "") for e in embeds)
+    assert await last(env.db) == pbp.plays[-1].sort_order
+    assert env.cog.catching_up == {}
+
+
+def _penalty(pbp, order, time, player, team=None):
+    from vezina.nhl.models import Play
+
+    d = {"typeCode": "MIN", "descKey": "hooking", "duration": 2, "committedByPlayerId": player}
+    return Play(order, "penalty", 2, time, team or pbp.away.id, d)
+
+
+async def test_corrected_penalty_time_edits_the_power_play_post(env, pbp):
+    player = next(iter(pbp.players))
+    _numbered_sends(env)
+    pen = _penalty(pbp, 437, "10:36", player)
+    await env.cog.handle(await resume_from(env.db, 400), _live(pbp, pen))
+    fixed = _penalty(pbp, 440, "10:38", player)
+    for _ in range(live_mod.OVERTURN_POLLS + 1):
+        await env.cog.handle(await get_row(env.db, 1), _live(pbp, fixed))
+    assert env.send.await_count == 1  # not posted twice
+    (edit,) = env.edit.await_args_list
+    assert edit.args[2] == 1 and edit.kwargs["embed"].footer.text.startswith("10:38")
+
+
+async def test_rescinded_penalty_marks_the_power_play(env, pbp):
+    player = next(iter(pbp.players))
+    _numbered_sends(env)
+    pen = _penalty(pbp, 437, "10:36", player)
+    await env.cog.handle(await resume_from(env.db, 400), _live(pbp, pen))
+    for _ in range(live_mod.OVERTURN_POLLS - 1):  # a republish gap: not yet
+        await env.cog.handle(await get_row(env.db, 1), _live(pbp))
+    env.edit.assert_not_awaited()
+    await env.cog.handle(await get_row(env.db, 1), _live(pbp))
+    (edit,) = env.edit.await_args_list
+    assert edit.kwargs["embed"].description.endswith("rescinded")
+    assert edit.kwargs["drop_files"] is True
+    back = _penalty(pbp, 450, "10:36", player)  # reinstated: a new post
+    await env.cog.handle(await get_row(env.db, 1), _live(pbp, back))
+    assert env.send.await_count == 2
+
+
+async def test_period_command_bad_feed_still_answers(db):
+    nhl = SimpleNamespace(play_by_play=AsyncMock(side_effect=KeyError("plays")))
+    await store.upsert(
+        db, ScheduledGame(42, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "LIVE")
+    )
+    await store.update(db, 42, text_channel_id=999)
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    inter = _interaction(999)
+    await invoke(cog.period, cog, inter)
+    assert "Couldn't read" in inter.followup.send.await_args.args[0]

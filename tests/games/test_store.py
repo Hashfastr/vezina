@@ -111,3 +111,21 @@ async def test_reset_for_reopen_is_atomic(db):
         await store.reset_for_reopen(db, 1)
     row = await get_row(db, 1)
     assert row.state == State.ARCHIVED.value and row.text_channel_id == 5
+
+
+async def test_mark_archived_drops_last_topic(db):
+    await store.upsert(db, game(1))
+    await store.upsert(db, game(2))
+    await db.kv_set(store.topic_key(1), '{"text": "P2", "at": null}')
+    await db.kv_set(store.topic_key(2), '{"text": "P1", "at": null}')
+    await store.mark_archived(db, 1)
+    assert await db.kv_get("topic:1") is None
+    assert await db.kv_get("topic:2") is not None  # other games untouched
+
+
+async def test_reset_for_reopen_drops_last_topic(db):
+    await store.upsert(db, game())
+    await store.update(db, 1, state=State.ARCHIVED, text_channel_id=5)
+    await db.kv_set(store.topic_key(1), '{"text": "Final", "at": null}')
+    await store.reset_for_reopen(db, 1)
+    assert await db.kv_get("topic:1") is None

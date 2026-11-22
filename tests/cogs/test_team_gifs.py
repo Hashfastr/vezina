@@ -11,11 +11,12 @@ from discord import app_commands
 from vezina import names
 from vezina.cogs import team_gifs as cog_mod
 from vezina.config import Config
-from vezina.teamgifs import rules, store
+from vezina.teamgifs import rehost, rules, store
 from vezina.teammods.store import add_team_mod
 
 CFG = Config()
 URL = "https://media.tenor.com/abc/goal.gif"
+GIF_BYTES = b"GIF89a-reviewed"
 BOT_ID = 1000
 GOAL = app_commands.Choice(name="Goal", value="goal")
 WIN = app_commands.Choice(name="Win", value="win")
@@ -43,6 +44,8 @@ class FakeMessage:
         self.embeds = [embed] if embed else []
         self.add_reaction = AsyncMock()
         self.remove_reaction = AsyncMock()
+        self.file: Any = None
+        self.file_bytes: bytes | None = None
 
     async def edit(self, embed=None, allowed_mentions=None):
         self.embeds = [embed]
@@ -54,10 +57,12 @@ class FakeChannel:
         self.messages = {}
         self.sent = []
 
-    async def send(self, content=None, embed=None, allowed_mentions=None):
+    async def send(self, content=None, embed=None, file=None, allowed_mentions=None):
         assert allowed_mentions is not None
         assert allowed_mentions.to_dict() == discord.AllowedMentions.none().to_dict()
         msg = FakeMessage(5000 + len(self.messages), embed)
+        msg.file = file
+        msg.file_bytes = file.fp.read() if file else None
         self.messages[msg.id] = msg
         self.sent.append(content)
         return msg
@@ -73,18 +78,28 @@ class FakeChannel:
 
 @pytest.fixture(autouse=True)
 def fake_download(monkeypatch, tmp_path):
-    """Approval downloads the GIF; here it is "saved" as <tmp>/<stem>.gif."""
+    """Proposals download the GIF; here the host serves `served` (changeable)."""
     calls = []
+    state = SimpleNamespace(calls=calls, dir=tmp_path / "team_gifs", served=GIF_BYTES)
 
-    async def download(http, url, stem):
+    async def fetch(http, url):
         calls.append(url)
-        path = tmp_path / "team_gifs" / f"{stem}.gif"
-        path.parent.mkdir(exist_ok=True)
-        path.write_bytes(b"GIF89a")
-        return path
+        ext = rehost.media_extension(state.served)
+        if ext is None:
+            raise rehost.NotMedia("page, not a file")
+        return state.served, ext
 
-    monkeypatch.setattr(cog_mod.rehost, "download", download)
-    return SimpleNamespace(calls=calls, dir=tmp_path / "team_gifs")
+    monkeypatch.setattr(cog_mod.rehost, "fetch", fetch)
+    monkeypatch.setattr(cog_mod.rehost, "GIF_DIR", state.dir)
+    return state
+
+
+def stored_files(d: Path) -> list[str]:
+    return sorted(p.name for p in d.iterdir() if p.is_file()) if d.is_dir() else []
+
+
+def pending_files(d: Path) -> list[str]:
+    return stored_files(d / "pending")
 
 
 @pytest.fixture
@@ -124,11 +139,18 @@ def env(db):
 
 
 def interaction(env, uid, channel=None):
+    send = AsyncMock()
+    deferred = []
+
+    async def defer(**kwargs):
+        deferred.append(kwargs)
+
     return SimpleNamespace(
         user=env.members[uid],
         guild=env.guild,
         channel=channel or env.general,
-        response=SimpleNamespace(send_message=AsyncMock()),
+        response=SimpleNamespace(send_message=send, defer=defer, is_done=lambda: bool(deferred)),
+        followup=SimpleNamespace(send=send),  # same mock: reply_text reads either
     )
 
 
@@ -162,12 +184,14 @@ async def team_mod(env):
 # --- /teamgif set ------------------------------------------------------------
 
 
-async def test_set_posts_proposal(env, team_mod):
+async def test_set_posts_proposal(env, team_mod, fake_download):
     inter = await propose(env)
     assert "Proposal #1" in reply_text(inter)
     msg = env.approvals.messages[5000]
     embed = msg.embeds[0]
-    assert embed.image.url == URL
+    assert embed.image.url == "attachment://proposal-1.gif"
+    assert msg.file.filename == "proposal-1.gif"
+    assert msg.file_bytes == GIF_BYTES  # moderators review the downloaded bytes
     fields = {f.name: f.value for f in embed.fields}
     assert fields["Current"] == "goal.gif (built-in)"
     assert fields["Proposed"] == URL
@@ -177,6 +201,7 @@ async def test_set_posts_proposal(env, team_mod):
     p = await store.proposal_for_message(env.db, 5000)
     assert p is not None
     assert (p.team, p.event, p.url, p.proposer_id, p.status) == ("TOR", "goal", URL, 10, "pending")
+    assert pending_files(fake_download.dir) == ["1.gif"]
 
 
 async def test_set_shows_current_approved_gif(env, team_mod):
@@ -305,35 +330,6 @@ async def test_double_handling_ignored(env, team_mod):
     assert len(env.general.sent) == 1
 
 
-async def test_second_approval_keeps_the_stored_copy(env, team_mod, fake_download):
-    await propose(env)
-    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
-    await env.cog.handle_reaction(payload(env, 13, 5000, "✅"))
-    assert len(fake_download.calls) == 1  # resolved proposals aren't downloaded again
-    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
-    assert stored.endswith("TOR-goal-1.gif")
-    assert Path(stored).read_bytes() == b"GIF89a"
-    assert [p.name for p in fake_download.dir.iterdir()] == ["TOR-goal-1.gif"]
-    assert len(env.general.sent) == 1
-
-
-async def test_racing_approval_only_removes_its_own_download(
-    env, team_mod, fake_download, monkeypatch
-):
-    """Two ✅ handled concurrently both see the proposal pending; the loser of the
-    resolve must delete only its temporary download, not the stored copy."""
-    await propose(env)
-    stale = await store.proposal_for_message(env.db, 5000)
-    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
-    monkeypatch.setattr(cog_mod.store, "proposal_for_message", AsyncMock(return_value=stale))
-    await env.cog.handle_reaction(payload(env, 13, 5000, "✅"))
-    assert len(fake_download.calls) == 2
-    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
-    assert Path(stored).read_bytes() == b"GIF89a"
-    assert [p.name for p in fake_download.dir.iterdir()] == ["TOR-goal-1.gif"]
-    assert len(env.general.sent) == 1
-
-
 async def test_superseded_proposal_ignores_reactions(env, team_mod):
     await propose(env)
     await propose(env, url="https://example.com/new.gif")
@@ -393,18 +389,6 @@ def test_period_end_not_offered_for_gifs():
     assert [c.value for c in team_gifs.EVENT_CHOICES] == ["goal", "powerplay", "win"]
 
 
-async def test_approval_needs_a_downloadable_media_file(env, team_mod, monkeypatch):
-    async def not_media(http, url, stem):
-        raise cog_mod.rehost.NotMedia("page, not a file")
-
-    monkeypatch.setattr(cog_mod.rehost, "download", not_media)
-    await propose(env)
-    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
-    assert (await proposal(env.db, 1)).status == rules.PENDING  # still decidable
-    assert await store.team_gifs(env.db, "TOR") == {}
-    assert "can't be approved" in env.approvals.sent[-1]
-
-
 async def test_setup_copies_previously_approved_links(env, fake_download):
     await store.set_team_gif(env.db, "TOR", "goal", URL)
     await store.set_team_gif(env.db, "EDM", "win", str(fake_download.dir / "already.gif"))
@@ -414,3 +398,158 @@ async def test_setup_copies_previously_approved_links(env, fake_download):
     assert fake_download.calls == [URL]  # local files left alone
     assert (await store.team_gifs(env.db, "TOR"))["goal"].endswith("TOR-goal.gif")
     assert await cog_mod.rehost_step(env.bot, None) is None  # nothing left to copy
+
+
+# --- Reviewed bytes, pending files, orphan cleanup ---------------------------
+
+MP4 = b"\x00\x00\x00\x18ftypisom-video"
+
+
+async def test_approval_stores_the_reviewed_bytes_not_a_new_download(env, team_mod, fake_download):
+    """A host serving different bytes after the proposal can't change what is stored."""
+    await propose(env)
+    fake_download.served = b"GIF89a-swapped"
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    assert fake_download.calls == [URL]  # downloaded once, at proposal time
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert Path(stored).read_bytes() == GIF_BYTES == env.approvals.messages[5000].file_bytes
+    assert stored_files(fake_download.dir) == ["TOR-goal-1.gif"]
+    assert pending_files(fake_download.dir) == []
+
+
+async def test_set_rejects_a_link_that_is_not_media(env, team_mod, fake_download):
+    fake_download.served = b"<html>tenor page</html>"
+    inter = await propose(env)
+    assert reply_text(inter) == cog_mod.NOT_DOWNLOADABLE
+    assert env.approvals.messages == {}
+    assert await store.get_proposal(env.db, 1) is None
+
+
+async def test_mp4_is_attached_without_embed_image(env, team_mod, fake_download):
+    fake_download.served = MP4
+    await propose(env)
+    msg = env.approvals.messages[5000]
+    assert msg.file.filename == "proposal-1.mp4" and msg.embeds[0].image.url is None
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert stored.endswith("TOR-goal-1.mp4") and Path(stored).read_bytes() == MP4
+
+
+async def test_second_approval_keeps_the_stored_copy(env, team_mod, fake_download):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    await env.cog.handle_reaction(payload(env, 13, 5000, "✅"))
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert stored.endswith("TOR-goal-1.gif") and Path(stored).read_bytes() == GIF_BYTES
+    assert stored_files(fake_download.dir) == ["TOR-goal-1.gif"]
+    assert len(env.general.sent) == 1
+
+
+async def test_racing_approval_leaves_the_stored_copy(env, team_mod, fake_download, monkeypatch):
+    """Two ✅ handled concurrently both see the proposal pending; the loser must
+    neither touch the stored copy nor report a missing file."""
+    await propose(env)
+    stale = await store.proposal_for_message(env.db, 5000)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    monkeypatch.setattr(cog_mod.store, "proposal_for_message", AsyncMock(return_value=stale))
+    await env.cog.handle_reaction(payload(env, 13, 5000, "✅"))
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert Path(stored).read_bytes() == GIF_BYTES
+    assert stored_files(fake_download.dir) == ["TOR-goal-1.gif"]
+    assert env.approvals.sent[-1] is None  # no "can't be approved" notice
+    env.approvals.messages[5000].remove_reaction.assert_not_awaited()
+    assert len(env.general.sent) == 1
+
+
+async def test_approval_without_pending_file_stays_pending(env, team_mod, fake_download):
+    await propose(env)
+    (fake_download.dir / "pending" / "1.gif").unlink()
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    assert (await proposal(env.db, 1)).status == rules.PENDING  # can still be denied
+    assert await store.team_gifs(env.db, "TOR") == {}
+    assert "can't be approved" in env.approvals.sent[-1]
+    env.approvals.messages[5000].remove_reaction.assert_awaited_once()
+
+
+async def test_denied_proposal_pending_file_deleted(env, team_mod, fake_download):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "❌"))
+    assert pending_files(fake_download.dir) == []
+    assert stored_files(fake_download.dir) == []
+
+
+async def test_superseded_proposal_pending_file_deleted(env, team_mod, fake_download):
+    await propose(env)
+    await propose(env)
+    assert pending_files(fake_download.dir) == ["2.gif"]
+
+
+async def test_failed_proposal_pending_file_deleted(env, team_mod, fake_download):
+    env.approvals.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "x"))
+    await propose(env)
+    assert pending_files(fake_download.dir) == []
+
+
+async def test_replaced_copy_is_deleted(env, team_mod, fake_download):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5001, "✅"))
+    assert stored_files(fake_download.dir) == ["TOR-goal-2.gif"]
+
+
+async def test_reset_deletes_the_stored_copy(env, team_mod, fake_download):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    await env.cog.reset.callback(env.cog, interaction(env, 12), GOAL)
+    assert stored_files(fake_download.dir) == []
+
+
+async def test_copy_still_used_elsewhere_is_kept(env, fake_download):
+    fake_download.dir.mkdir()
+    shared = fake_download.dir / "shared.gif"
+    shared.write_bytes(GIF_BYTES)
+    await store.set_team_gif(env.db, "TOR", "goal", str(shared))
+    await store.set_team_gif(env.db, "TOR", "win", str(shared))
+    await env.cog.reset.callback(env.cog, interaction(env, 12), GOAL)
+    assert shared.is_file()
+
+
+async def test_reset_never_deletes_files_outside_the_gif_dir(env, tmp_path):
+    builtin = tmp_path / "goal.gif"
+    builtin.write_bytes(GIF_BYTES)
+    await store.set_team_gif(env.db, "TOR", "goal", str(builtin))
+    await env.cog.reset.callback(env.cog, interaction(env, 12), GOAL)
+    assert builtin.is_file()
+
+
+async def test_setup_does_not_override_a_newer_decision(env, fake_download, monkeypatch):
+    """A GIF approved while /setup downloads the old link stays (and is kept on disk)."""
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    approved = fake_download.dir / "TOR-goal-9.gif"
+    real_download = cog_mod.rehost.download
+
+    async def download_then_approve(http, url, stem):
+        path = await real_download(http, url, stem)
+        fake_download.dir.mkdir(exist_ok=True)
+        approved.write_bytes(GIF_BYTES)
+        await store.set_team_gif(env.db, "TOR", "goal", str(approved))
+        return path
+
+    monkeypatch.setattr(cog_mod.rehost, "download", download_then_approve)
+    env.cog.http = object()
+    env.bot.get_cog = lambda name: env.cog
+    assert await cog_mod.rehost_step(env.bot, None) is None
+    assert await store.team_gifs(env.db, "TOR") == {"goal": str(approved)}
+    assert stored_files(fake_download.dir) == ["TOR-goal-9.gif"]
+
+
+async def test_setup_sweeps_stale_pending_files(env, team_mod, fake_download):
+    await propose(env)  # 1: pending, kept
+    await propose(env, event=WIN)  # 2: decided below, file lost to a "crash"
+    await store.resolve(env.db, 2, rules.DENIED)
+    (fake_download.dir / "pending" / "7.gif").write_bytes(GIF_BYTES)  # no such proposal
+    env.cog.http = object()
+    env.bot.get_cog = lambda name: env.cog
+    await cog_mod.rehost_step(env.bot, None)
+    assert pending_files(fake_download.dir) == ["1.gif"]

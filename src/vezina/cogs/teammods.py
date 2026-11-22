@@ -1,9 +1,12 @@
 """/teammod: fans vote in moderators for their team's category.
 
-A nomination posts a ✅/❌ poll in the team's general channel. A 5-minute loop
-closes due polls, counting only established voters (onboarded, account and
-membership age, see voting.vote_counts) who held the team role before the poll
-opened (not bots, not the nominee). Passing grants manage_messages/manage_threads overwrites
+A nomination posts a poll with Approve/Reject buttons in the team's general
+channel; votes are stored in the database (nomination_votes), not as reactions,
+because team moderators hold manage_messages in their category and could
+remove reactions. A deleted poll is reposted. A 5-minute loop closes due polls,
+counting only established voters (onboarded, account and membership age, see
+voting.vote_counts) who held the team role before the poll opened (not bots,
+not the nominee). Passing grants manage_messages/manage_threads overwrites
 on the team category and its channels. Server moderators can veto, remove, list.
 A team moderator who drops the team role or leaves the server is revoked.
 Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
@@ -12,6 +15,7 @@ Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -21,6 +25,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names, permissions
+from vezina.bot import bot_of
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 from vezina.roles.selector import get_user_team
 from vezina.services.loops import survive
@@ -64,15 +69,99 @@ def parse_team(value: str | None) -> Team | None:
     return BY_ABBREV.get((value or "").upper())
 
 
-def poll_embed(team: Team, nomination_id: int, nominee: Any, nominator: Any, closes_at: str):
-    closes = int(datetime.fromisoformat(closes_at).timestamp())
+def poll_embed(team: Team, nom: store.Nomination):
+    closes = int(datetime.fromisoformat(nom.closes_at).timestamp())
     text = (
-        f"{nominator.mention} nominated {nominee.mention} as a {team.name} moderator.\n"
-        f"{team.name} fans: react {YES} to approve or {NO} to reject.\n"
+        f"<@{nom.nominator_id}> nominated <@{nom.nominee_id}> as a {team.name} moderator.\n"
+        f"{team.name} fans: press {YES} Approve or {NO} Reject (you can change your vote).\n"
         f"Poll closes <t:{closes}:R>."
     )
     embed = discord.Embed(title="Team moderator nomination", description=text, colour=team.color)
-    return embed.set_footer(text=f"Nomination #{nomination_id}")
+    return embed.set_footer(text=f"Nomination #{nom.id}")
+
+
+class VoteButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"teammod:vote:(?P<choice>yes|no):(?P<id>\d+)",
+):
+    """Persistent Approve/Reject button; the custom_id carries the nomination id."""
+
+    def __init__(self, approve: bool, nomination_id: int) -> None:
+        choice = "yes" if approve else "no"
+        super().__init__(
+            discord.ui.Button(
+                label="Approve" if approve else "Reject",
+                emoji=YES if approve else NO,
+                style=discord.ButtonStyle.success if approve else discord.ButtonStyle.danger,
+                custom_id=f"teammod:vote:{choice}:{nomination_id}",
+            )
+        )
+        self.approve, self.nomination_id = approve, nomination_id
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+    ) -> VoteButton:
+        return cls(match["choice"] == "yes", int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await handle_vote(bot_of(interaction), interaction, self.nomination_id, self.approve)
+
+
+def vote_view(nomination_id: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(VoteButton(True, nomination_id))
+    view.add_item(VoteButton(False, nomination_id))
+    return view
+
+
+async def vote_error(bot: Any, voter: Any, team: Team, nom: store.Nomination) -> str | None:
+    """Why `voter`'s vote wouldn't count, or None. Re-checked when the poll closes."""
+    if getattr(voter, "bot", False):
+        return "Bots can't vote."
+    if voter.id == nom.nominee_id:
+        return "You can't vote on your own nomination."
+    if not holds_team(voter, team):
+        return f"Only {team.name} fans can vote."
+    s = await standing_of(bot.db, voter)
+    if error := standing_error(s, bot.config.teammods, "You"):
+        return error
+    opened = datetime.fromisoformat(nom.created_at) if nom.created_at else None
+    if not vote_counts(s, team.abbrev, bot.config.teammods, opened):
+        return f"Only fans who picked the {team.name} before the poll opened can vote."
+    return None
+
+
+async def handle_vote(
+    bot: Any, interaction: discord.Interaction, nomination_id: int, approve: bool
+) -> None:
+    async def reply(text: str) -> None:
+        await interaction.response.send_message(text, ephemeral=True)
+
+    nom = await store.get_nomination(bot.db, nomination_id)
+    if nom is None or nom.status != store.OPEN:
+        return await reply("This poll is closed.")
+    team = BY_ABBREV[nom.team]
+    if error := await vote_error(bot, interaction.user, team, nom):
+        return await reply(error)
+    if not await store.cast_vote(bot.db, nom.id, interaction.user.id, approve):
+        return await reply("This poll is closed.")
+    choice = f"{YES} approve" if approve else f"{NO} reject"
+    await reply(f"Vote recorded: {choice}. You can change it until the poll closes.")
+
+
+async def repost_poll(bot: Any, nom: store.Nomination) -> None:
+    """Post a deleted poll again (votes live in the database, so none are lost)."""
+    channel: Any = bot.get_channel(nom.channel_id) if nom.channel_id else None
+    if channel is None:
+        return
+    log.warning("poll of nomination #%d was deleted; reposting", nom.id)
+    message = await channel.send(
+        f"The poll for nomination #{nom.id} was deleted; votes are kept. Vote here:",
+        embed=poll_embed(BY_ABBREV[nom.team], nom),
+        view=vote_view(nom.id),
+    )
+    await store.set_poll_message(bot.db, nom.id, channel.id, message.id)
 
 
 def team_channels(guild: Any, team: Team) -> list[Any]:
@@ -186,16 +275,21 @@ async def standing_of(db: Any, member: Any) -> Standing:
     return standing(member, rows.get(member.id), datetime.now(UTC))
 
 
-async def eligible_voters(
-    bot: Any, message: Any, emoji: str, guild: Any, team: Team, nom: store.Nomination
-):
-    """IDs of users who reacted `emoji`, hold the team role, and pass vote_counts."""
+async def reaction_voters(message: Any, emoji: str) -> set[int]:
+    """Legacy polls (opened before button votes): IDs of users who reacted `emoji`."""
     reaction = next((r for r in message.reactions if str(r.emoji) == emoji), None)
     if reaction is None:
         return set()
+    return {user.id async for user in reaction.users()}
+
+
+async def eligible_voters(
+    bot: Any, voter_ids: set[int], guild: Any, team: Team, nom: store.Nomination
+) -> set[int]:
+    """The voters who are still members, hold the team role, and pass vote_counts."""
     members = []
-    async for user in reaction.users():
-        member = guild.get_member(user.id)
+    for user_id in sorted(voter_ids):
+        member = guild.get_member(user_id)
         if member is None or member.bot or member.id == nom.nominee_id:
             continue
         if holds_team(member, team):
@@ -229,19 +323,31 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
     try:
         message = await channel.fetch_message(nom.message_id)
     except discord.NotFound:
+        message = None
+    if nom.vote_buttons:
+        yes_ids, no_ids = await store.votes(bot.db, nom.id)
+    elif message is not None:
+        yes_ids, no_ids = await reaction_voters(message, YES), await reaction_voters(message, NO)
+    else:  # a legacy reaction poll whose message is gone: its votes went with it
         if not await store.set_status(bot.db, nom.id, "failed"):
             return await _current_status(bot, nom)
         await channel.send(f"Nomination #{nom.id} failed: the poll message was deleted.")
         return "failed"
     guild = channel.guild
-    yes = await eligible_voters(bot, message, YES, guild, team, nom)
-    no = await eligible_voters(bot, message, NO, guild, team, nom)
+    yes = await eligible_voters(bot, yes_ids, guild, team, nom)
+    no = await eligible_voters(bot, no_ids, guild, team, nom)
     outcome = tally(yes, no, bot.config.teammods.min_turnout)
     nominee = guild.get_member(nom.nominee_id)
     passed = outcome.passed and nominee is not None and holds_team(nominee, team)
     status = "passed" if passed else "failed"
     if not await store.set_status(bot.db, nom.id, status):  # vetoed meanwhile
         return await _current_status(bot, nom)
+    await store.clear_votes(bot.db, nom.id)
+    if message is not None and nom.vote_buttons:
+        try:
+            await message.edit(view=None)  # closed: drop the buttons
+        except discord.HTTPException:
+            log.info("could not remove the buttons of nomination #%d's poll", nom.id)
     if passed and nominee is not None:
         await store.add_team_mod(bot.db, nominee.id, team.abbrev)
         await set_mod_overwrites(guild, team, nominee, grant=True)
@@ -268,6 +374,7 @@ class TeamMods(commands.Cog):
         self.bot = bot
 
     async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(VoteButton)
         self.close_polls.start()
 
     async def cog_unload(self) -> None:
@@ -321,11 +428,8 @@ class TeamMods(commands.Cog):
             return await self.reply(interaction, "They already have an open nomination.")
         nom = await store.get_nomination(db, nom_id)
         assert nom is not None  # just created
-        embed = poll_embed(team, nom_id, member, interaction.user, nom.closes_at)
-        message = await channel.send(embed=embed)
+        message = await channel.send(embed=poll_embed(team, nom), view=vote_view(nom_id))
         await store.set_poll_message(db, nom_id, channel.id, message.id)
-        for emoji in (YES, NO):
-            await message.add_reaction(emoji)
         await self.reply(interaction, f"Nomination #{nom_id} posted in {channel.mention}.")
 
     @group.command(name="veto", description="Veto an open nomination (server moderators)")
@@ -336,6 +440,7 @@ class TeamMods(commands.Cog):
         nom = await store.get_nomination(self.bot.db, nomination_id)
         if nom is None or not await store.set_status(self.bot.db, nom.id, "vetoed"):
             return await self.reply(interaction, f"No open nomination #{nomination_id}.")
+        await store.clear_votes(self.bot.db, nom.id)
         # the team text channel the poll was posted in
         channel: Any = self.bot.get_channel(nom.channel_id) if nom.channel_id else None
         if channel is not None:
@@ -357,6 +462,24 @@ class TeamMods(commands.Cog):
         if not await revoke_team_mod(self.bot.db, interaction.guild, member, picked):
             return await self.reply(interaction, f"{member} is not a {picked.name} moderator.")
         await self.reply(interaction, f"Removed {member} as a {picked.name} moderator.")
+
+    async def _poll_deleted(self, message_ids: Any) -> None:
+        for message_id in message_ids:
+            nom = await store.open_nomination_for_message(self.bot.db, message_id)
+            if nom is not None and nom.vote_buttons:
+                try:
+                    await repost_poll(self.bot, nom)
+                except discord.HTTPException:
+                    log.exception("reposting the poll of nomination #%d failed", nom.id)
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        """A team moderator (manage_messages) deleting a poll can't end the vote."""
+        await self._poll_deleted([payload.message_id])
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        await self._poll_deleted(payload.message_ids)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:

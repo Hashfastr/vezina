@@ -83,9 +83,9 @@ class FakeChannel:
         self.sent = []
         self.guild: Any = None
 
-    async def send(self, content=None, embed=None):
-        msg = SimpleNamespace(id=900 + len(self.messages), embed=embed, reactions=[])
-        msg.add_reaction = AsyncMock()
+    async def send(self, content=None, embed=None, view=None):
+        msg = SimpleNamespace(id=900 + len(self.sent), embed=embed, view=view, reactions=[])
+        msg.edit = AsyncMock()
         self.messages[msg.id] = msg
         self.sent.append(content)
         return msg
@@ -184,9 +184,10 @@ async def test_nominate_posts_poll(env):
     nom = await nomination(env.db, 1)
     assert (nom.team, nom.nominee_id, nom.nominator_id, nom.status) == ("TOR", 2, 1, "open")
     msg = env.general.messages[nom.message_id]
-    assert nom.channel_id == GENERAL_ID
+    assert nom.channel_id == GENERAL_ID and nom.vote_buttons
     assert msg.embed.footer.text == "Nomination #1"
-    assert [c.args[0] for c in msg.add_reaction.await_args_list] == ["✅", "❌"]
+    ids = [item.custom_id for item in msg.view.children]
+    assert ids == ["teammod:vote:yes:1", "teammod:vote:no:1"]  # buttons, not reactions
     closes = datetime.fromisoformat(nom.closes_at)
     assert timedelta(hours=47) < closes - datetime.now(UTC) <= timedelta(hours=48)
 
@@ -203,7 +204,19 @@ async def test_nominate_rejections(env):
 
 
 async def open_poll(env, yes=(), no=()):
+    """A button poll with these votes stored (as cast_vote records them)."""
     await nominate(env)
+    for uid in yes:
+        await store.cast_vote(env.db, 1, uid, True)
+    for uid in no:
+        await store.cast_vote(env.db, 1, uid, False)
+    return await nomination(env.db, 1)
+
+
+async def open_reaction_poll(env, yes=(), no=()):
+    """A legacy poll (opened before button votes) counted from ✅/❌ reactions."""
+    await nominate(env)
+    await env.db.execute("UPDATE nominations SET vote_buttons = 0")
     nom = await nomination(env.db, 1)
     msg = env.general.messages[nom.message_id]
     users = env.members
@@ -216,7 +229,15 @@ async def open_poll(env, yes=(), no=()):
 
 async def test_close_counts_only_eligible_voters(env):
     # 3 = other team, 4 = bot, 2 = nominee, 99 = left the server: none count
-    nom = await open_poll(env, yes=[2, 3, 4, 10, 11], no=[12])
+    nom = await open_poll(env, yes=[2, 3, 4, 10, 11, 99], no=[12])
+    assert await cog_mod.close_nomination(env.bot, nom) == "passed"
+    assert "(✅ 2 / ❌ 1)" in env.general.sent[-1]
+    assert await store.votes(env.db, 1) == (set(), set())  # forgotten once decided
+    env.general.messages[nom.message_id].edit.assert_awaited_once_with(view=None)
+
+
+async def test_legacy_reaction_poll_still_counts(env):
+    nom = await open_reaction_poll(env, yes=[2, 3, 10, 11], no=[12])
     msg = env.general.messages[nom.message_id]
     msg.reactions[0]._users.append(SimpleNamespace(id=99))
     assert await cog_mod.close_nomination(env.bot, nom) == "passed"
@@ -247,8 +268,8 @@ async def test_close_fails_when_nominee_left_team(env):
     assert await cog_mod.close_nomination(env.bot, nom) == "failed"
 
 
-async def test_close_deleted_message_fails(env):
-    nom = await open_poll(env)
+async def test_close_deleted_legacy_message_fails(env):
+    nom = await open_reaction_poll(env)
     env.general.messages.clear()
     assert await cog_mod.close_nomination(env.bot, nom) == "failed"
     assert "deleted" in env.general.sent[-1]
@@ -263,25 +284,17 @@ async def test_close_polls_loop_closes_only_due(env, db):
     assert (await nomination(db, 2)).status == "open"
 
 
-class VetoingReaction(FakeReaction):
-    """A server-mod veto lands while the closing poll is still counting votes."""
-
-    def __init__(self, emoji, users, env):
-        super().__init__(emoji, users)
-        self.env = env
-
-    async def users(self):
-        inter = interaction(self.env, self.env.members[5])
-        await self.env.cog.veto.callback(self.env.cog, inter, 1)
-        async for u in super().users():
-            yield u
-
-
-async def test_veto_during_close_wins(env):
+async def test_veto_during_close_wins(env, monkeypatch):
     nom = await open_poll(env, yes=[1, 10, 11], no=[12])
-    msg = env.general.messages[nom.message_id]
-    first = msg.reactions[0]
-    msg.reactions[0] = VetoingReaction(first.emoji, first._users, env)
+    counting = cog_mod.eligible_voters
+
+    async def vetoed_while_counting(*args):
+        """A server-mod veto lands while the closing poll is still counting votes."""
+        inter = interaction(env, env.members[5])
+        await env.cog.veto.callback(env.cog, inter, 1)
+        return await counting(*args)
+
+    monkeypatch.setattr(cog_mod, "eligible_voters", vetoed_while_counting)
     assert await cog_mod.close_nomination(env.bot, nom) == "vetoed"
     assert (await nomination(env.db, 1)).status == "vetoed"
     assert not await store.is_team_mod(env.db, 2, "TOR")
@@ -493,3 +506,71 @@ async def test_on_ready_revokes_departed_mods(env):
     await env.cog.on_ready()
     assert not await store.is_team_mod(env.db, 77, "TOR")
     assert await store.is_team_mod(env.db, 2, "TOR")
+
+
+def vote_interaction(env, uid) -> Any:
+    return SimpleNamespace(
+        user=env.members[uid], response=SimpleNamespace(send_message=AsyncMock())
+    )
+
+
+async def vote(env, uid, approve=True, nomination_id=1):
+    inter = vote_interaction(env, uid)
+    await cog_mod.handle_vote(env.bot, inter, nomination_id, approve)
+    return reply_text(inter)
+
+
+async def test_button_votes_are_stored_and_changeable(env):
+    await nominate(env)
+    assert "Vote recorded" in await vote(env, 10)
+    assert "Vote recorded" in await vote(env, 11)
+    assert "reject" in await vote(env, 11, approve=False)
+    assert await store.votes(env.db, 1) == ({10}, {11})
+
+
+async def test_ineligible_button_votes_are_refused(env):
+    await nominate(env)
+    assert "own nomination" in await vote(env, 2)
+    assert "Toronto Maple Leafs fans" in await vote(env, 3)
+    assert "Bots" in await vote(env, 4)
+    env.members[12].created_at = datetime.now(UTC)  # alt account
+    assert "account" in await vote(env, 12)
+    assert await store.votes(env.db, 1) == (set(), set())
+    assert "closed" in await vote(env, 10, nomination_id=99)
+
+
+async def test_votes_survive_a_team_mod_deleting_the_poll(env):
+    """Team mods hold manage_messages: deleting the poll (or its reactions) must not
+    change the outcome. Votes live in the DB and the poll is reposted."""
+    nom = await open_poll(env, yes=[1, 10, 11], no=[12])
+    old_id = nom.message_id
+    del env.general.messages[old_id]
+    await env.cog.on_raw_message_delete(SimpleNamespace(message_id=old_id))
+    nom = await nomination(env.db, 1)
+    assert nom.message_id != old_id and nom.message_id in env.general.messages
+    assert "deleted" in env.general.sent[-1]
+    reposted = env.general.messages[nom.message_id]
+    assert reposted.view.children[0].custom_id == "teammod:vote:yes:1"
+    env.general.messages.clear()  # even a purge of the repost doesn't lose the votes
+    await env.cog.on_raw_bulk_message_delete(SimpleNamespace(message_ids={nom.message_id}))
+    nom = await nomination(env.db, 1)
+    assert await cog_mod.close_nomination(env.bot, nom) == "passed"
+    assert "(✅ 3 / ❌ 1)" in env.general.sent[-1]
+
+
+async def test_deleting_unrelated_messages_reposts_nothing(env):
+    await nominate(env)
+    sent = len(env.general.sent)
+    await env.cog.on_raw_message_delete(SimpleNamespace(message_id=12345))
+    assert len(env.general.sent) == sent
+
+
+async def test_vote_button_custom_id_round_trip():
+    import re
+
+    button = cog_mod.VoteButton(False, 7)
+    match = re.fullmatch(cog_mod.VoteButton.__discord_ui_compiled_template__, button.custom_id)
+    assert match is not None
+    no_interaction: Any = None  # from_custom_id doesn't use it
+    parsed = await cog_mod.VoteButton.from_custom_id(no_interaction, button.item, match)
+    assert (parsed.approve, parsed.nomination_id) == (False, 7)

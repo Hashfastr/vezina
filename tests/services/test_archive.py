@@ -300,3 +300,37 @@ async def test_prune_keeps_row_when_delete_is_forbidden(db):
     other.delete.assert_awaited_once()  # the failure didn't stop the rest
     remaining = await db.fetchall("SELECT channel_id FROM archived_channels")
     assert [r["channel_id"] for r in remaining] == [1]
+
+
+async def test_rearchiving_keeps_original_archived_at(db):
+    archive = make_category(names.ARCHIVE)
+    guild = make_guild(categories=[archive])
+    ch = make_channel("old-chat", category=archive, channel_id=42)
+    await insert_row(db, 42, 80)
+    sql = "SELECT archived_at, reason FROM archived_channels WHERE channel_id = 42"
+    before = (await db.fetchone(sql))["archived_at"]
+    await archive_channel(guild, ch, db, config=CFG, reason="again")
+    row = await db.fetchone(sql)
+    assert row["archived_at"] == before and row["reason"] == "again"
+
+
+async def test_rearchiving_in_a_full_archive_evicts_nothing(db):
+    archive = make_category(names.ARCHIVE)
+    old = make_channel("old", category=archive, channel_id=7)
+    ch = make_channel("again", category=archive, channel_id=8)
+    archive.channels = [Obj()] * 50
+    guild = make_guild(categories=[archive], channels=[old, ch])
+    await insert_row(db, 7, 60)
+    await insert_row(db, 8, 1)
+    await archive_channel(guild, ch, db, config=CFG, reason="r")
+    old.delete.assert_not_awaited()
+
+
+async def test_archiving_a_restored_channel_restamps_it(db):
+    games = make_category("Games")
+    guild = make_guild(categories=[games, make_category(names.ARCHIVE)])
+    ch = make_channel("old-chat", category=games, channel_id=42)
+    await insert_row(db, 42, 80)  # stale row of a channel a moderator moved back out
+    await archive_channel(guild, ch, db, config=CFG, reason="r")
+    row = await db.fetchone("SELECT archived_at FROM archived_channels WHERE channel_id = 42")
+    assert datetime.fromisoformat(row["archived_at"]) > datetime.now(UTC) - timedelta(minutes=1)

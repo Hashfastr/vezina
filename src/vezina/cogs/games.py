@@ -20,7 +20,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import discord
 from discord import app_commands
@@ -45,6 +45,7 @@ from vezina.services.webhooks import DEFAULT_USERNAME, delete_webhook, send_webh
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.cogs.live import Live
 
 log = logging.getLogger(__name__)
 REASON = "Vezina: game channels"
@@ -195,6 +196,7 @@ class Games(commands.Cog):
             case Archive():
                 await self.archive_game(row)
                 await store.mark_archived(db, row.game_id)
+                self.forget_live(row.game_id)
 
     async def open_channels(self, row: GameRow) -> None:
         """Create (or reuse) the game's channels and webhook, then post pre-game stats.
@@ -265,6 +267,13 @@ class Games(commands.Cog):
                     reason=f"{REASON} (game {row.game_id} over)",
                 )
 
+    def forget_live(self, game_id: int) -> None:
+        """Drop the Live cog's in-memory state of a game (topic, VC status,
+        pending goal overturns), so a reopened game starts fresh."""
+        live = cast("Live | None", self.bot.get_cog("Live"))
+        if live is not None:
+            live.forget(game_id)
+
     # ---- commands ------------------------------------------------------------
 
     async def force_open(self, game_id: int, now: datetime | None = None) -> str:
@@ -277,6 +286,7 @@ class Games(commands.Cog):
                 await store.upsert(db, ScheduledGame.from_api(await self.bot.nhl.landing(game_id)))
             elif row.state == State.ARCHIVED:
                 await store.reset_for_reopen(db, game_id)
+                self.forget_live(game_id)
             elif row.state != State.SCHEDULED:
                 return f"Game {game_id} is already {row.state}."
             row = await store.get(db, game_id)

@@ -1,4 +1,5 @@
-"""Team-moderator persistence (team_mods, nominations, team_mutes) and lookups.
+"""Team-moderator persistence (team_mods, nominations, nomination_votes,
+team_mutes) and lookups.
 
 Other features (scoped mutes, GIF proposals) use is_team_mod, team_mods_for
 and team_for_channel to check team-moderator rights.
@@ -29,10 +30,12 @@ class Nomination:
     closes_at: str
     status: str
     created_at: str | None = None
+    vote_buttons: bool = False  # votes in nomination_votes (else legacy ✅/❌ reactions)
 
 
 def _nomination(row: Any) -> Nomination:
-    return Nomination(**{k: row[k] for k in Nomination.__dataclass_fields__})
+    fields = {k: row[k] for k in Nomination.__dataclass_fields__}
+    return Nomination(**{**fields, "vote_buttons": bool(fields["vote_buttons"])})
 
 
 async def is_team_mod(db: Database, user_id: int, team_abbrev: str) -> bool:
@@ -87,8 +90,9 @@ async def create_nomination(
     now = now or datetime.now(UTC)
     closes = now + timedelta(hours=poll_hours)
     return await db.execute(
-        "INSERT INTO nominations (team, nominee_id, nominator_id, closes_at, status, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO nominations "
+        "(team, nominee_id, nominator_id, closes_at, status, created_at, vote_buttons) "
+        "VALUES (?, ?, ?, ?, ?, ?, 1)",
         (team_abbrev, nominee_id, nominator_id, closes.isoformat(), OPEN, now.isoformat()),
     )
 
@@ -142,6 +146,43 @@ async def set_status(db: Database, nomination_id: int, status: str) -> bool:
         raise ValueError(f"unknown nomination status: {status}")
     sql = "UPDATE nominations SET status = ? WHERE id = ? AND status = ?"
     return await db.execute_count(sql, (status, nomination_id, OPEN)) > 0
+
+
+async def open_nomination_for_message(db: Database, message_id: int) -> Nomination | None:
+    """The open nomination whose poll is `message_id`, if any."""
+    row = await db.fetchone(
+        "SELECT * FROM nominations WHERE message_id = ? AND status = ?", (message_id, OPEN)
+    )
+    return _nomination(row) if row else None
+
+
+async def cast_vote(
+    db: Database, nomination_id: int, user_id: int, approve: bool, now: datetime | None = None
+) -> bool:
+    """Record (or change) `user_id`'s vote; False if the nomination isn't open."""
+    sql = (
+        "INSERT INTO nomination_votes (nomination_id, user_id, approve, voted_at) "
+        "SELECT id, ?, ?, ? FROM nominations WHERE id = ? AND status = ? "
+        "ON CONFLICT (nomination_id, user_id) DO UPDATE SET "
+        "approve = excluded.approve, voted_at = excluded.voted_at"
+    )
+    stamp = (now or datetime.now(UTC)).isoformat()
+    params = (user_id, int(approve), stamp, nomination_id, OPEN)
+    return await db.execute_count(sql, params) > 0
+
+
+async def votes(db: Database, nomination_id: int) -> tuple[set[int], set[int]]:
+    """(approving, rejecting) voter ids of a nomination."""
+    rows = await db.fetchall(
+        "SELECT user_id, approve FROM nomination_votes WHERE nomination_id = ?", (nomination_id,)
+    )
+    yes = {r["user_id"] for r in rows if r["approve"]}
+    return yes, {r["user_id"] for r in rows} - yes
+
+
+async def clear_votes(db: Database, nomination_id: int) -> None:
+    """Forget who voted once a poll is decided (the tally is announced)."""
+    await db.execute("DELETE FROM nomination_votes WHERE nomination_id = ?", (nomination_id,))
 
 
 def team_for_category_name(name: str | None) -> Team | None:

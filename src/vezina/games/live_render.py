@@ -114,6 +114,16 @@ def offsetting_embed(fingerprint: str) -> discord.Embed:
     ).set_footer(text=f"{time} {period_label(int(period), 'REG')}")
 
 
+def rescinded_embed(fingerprint: str) -> discord.Embed:
+    """Replaces a power-play post once its penalty disappears from the feed."""
+    _, period, team, time = fingerprint.split(":", 3)
+    return discord.Embed(
+        title="⚖️ No power play",
+        description=f"Penalty on {team} rescinded",
+        colour=discord.Colour.dark_grey(),
+    ).set_footer(text=f"{time} {period_label(int(period), 'REG')}")
+
+
 def overturned_embed(fingerprint: str, scorer: str | None) -> discord.Embed:
     """Replaces a goal post once the goal disappears from the feed (overturned)."""
     _, period, score = fingerprint.split(":", 2)

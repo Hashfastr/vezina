@@ -43,7 +43,7 @@ def skrum_channel(guild: Any) -> Any:
 
 async def set_channel_muted(channel: Any, member: Any, muted: bool) -> None:
     """Add (True) or remove (False) the mute denies for `member` in one channel."""
-    flags = mute_flags(voice=isinstance(channel, discord.VoiceChannel))
+    flags = mute_flags(voice=isinstance(channel, (discord.VoiceChannel, discord.StageChannel)))
     current = channel.overwrites_for(member)
     overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
     await channel.set_permissions(member, overwrite=overwrite, reason=REASON)
@@ -170,12 +170,7 @@ class Skrum(commands.Cog):
         ]
         moved = logic.pick_messages(raw, (m.id for m in members), since)
         by_id = {m.id: m for m in members}
-        url = await skrum_webhook(self.bot, target)
-        try:
-            failed = await self.repost(url, moved, by_id)
-        except discord.NotFound:  # webhook deleted: make a new one and retry once
-            await self.bot.db.kv_set(store.WEBHOOK_KEY, "")
-            failed = await self.repost(await skrum_webhook(self.bot, target), moved, by_id)
+        failed = await self.repost(target, moved, by_id)
 
         expires = datetime.now(UTC) + timedelta(minutes=minutes)
         for m in members:
@@ -201,12 +196,16 @@ class Skrum(commands.Cog):
             ephemeral=True,
         )
 
-    async def repost(self, url: str, moved: list[logic.Moved], members: dict[int, Any]) -> int:
-        """Repost in order; returns how many posts failed. One rejected post (rate
-        limit, odd content) doesn't stop the rest or the mutes. A deleted webhook
-        (NotFound) propagates so the caller can make a new one."""
-        failed = 0
-        for item in moved:
+    async def repost(self, target: Any, moved: list[logic.Moved], members: dict[int, Any]) -> int:
+        """Repost in order through the #skrum webhook; returns how many posts failed.
+        One rejected post (rate limit, odd content) doesn't stop the rest or the
+        mutes. If the webhook was deleted (NotFound), a new one is made once and
+        the repost resumes at the message that failed, so nothing already posted
+        is sent twice; a second NotFound propagates."""
+        url = await skrum_webhook(self.bot, target)
+        failed, renewed, i = 0, False, 0
+        while i < len(moved):
+            item = moved[i]
             member = members[item.author_id]
             try:
                 await send_webhook(
@@ -219,10 +218,16 @@ class Skrum(commands.Cog):
                     wait=True,  # Discord confirms each post before the next, keeping order
                 )
             except discord.NotFound:
-                raise
+                if renewed:
+                    raise
+                renewed = True
+                await self.bot.db.kv_set(store.WEBHOOK_KEY, "")
+                url = await skrum_webhook(self.bot, target)
+                continue  # resend this message only
             except discord.HTTPException:
                 log.exception("skrum repost failed")
                 failed += 1
+            i += 1
         return failed
 
     @tasks.loop(minutes=1)

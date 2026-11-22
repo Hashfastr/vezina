@@ -150,15 +150,20 @@ async def archive_channel(
     if moderator is None:
         log.warning("moderator role missing; archive visible to admins only")
     category = await ensure_archive_category(guild, moderator)
-    if len(category.channels) >= CATEGORY_LIMIT:
+    # Archiving a channel already in the Archive category needs no room and keeps
+    # its original archived_at, so re-running /archive can't extend its retention.
+    already = current == names.ARCHIVE
+    if not already and len(category.channels) >= CATEGORY_LIMIT:
         await prune_archive(guild, db, retain_days=None, cap=CATEGORY_LIMIT - 1)
     # Passing `overwrites` replaces all existing ones, dropping per-member grants.
     await channel.edit(
         category=category, overwrites=archive_overwrites(guild, moderator), reason=reason
     )
+    keep_date = "archived_channels.archived_at" if already else "excluded.archived_at"
     await db.execute(
-        "INSERT OR REPLACE INTO archived_channels (channel_id, name, reason, archived_at) "
-        "VALUES (?, ?, ?, ?)",
+        "INSERT INTO archived_channels (channel_id, name, reason, archived_at) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT (channel_id) DO UPDATE SET "
+        f"name = excluded.name, reason = excluded.reason, archived_at = {keep_date}",
         (channel.id, channel.name, reason, utcnow()),
     )
     return decision

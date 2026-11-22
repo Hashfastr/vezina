@@ -81,3 +81,91 @@ async def test_leaves_other_guilds_only_once_home_is_confirmed(monkeypatch):
     monkeypatch.setattr(type(bot), "get_guild", lambda self, gid: SimpleNamespace(id=gid))
     await bot.on_guild_join(other)
     other.leave.assert_awaited_once()
+
+
+def test_interactions_from_other_guilds_and_dms_never_reach_tree_or_views():
+    """Components and modals go straight from the INTERACTION_CREATE parser to the
+    view store (no Client.dispatch), so the guard must wrap that parser."""
+    bot = _bot()
+    parsers = bot._connection.parsers
+    assert parsers["INTERACTION_CREATE"] != bot._connection.parse_interaction_create  # installed
+    seen = []
+    parsers["INTERACTION_CREATE"] = seen.append  # stands in for discord.py's parser
+    bot.guard_interactions()
+    parse = parsers["INTERACTION_CREATE"]
+    button = {"type": 3, "data": {"custom_id": "gender:approve:1", "component_type": 2}}
+    modal = {"type": 5, "data": {"custom_id": "m", "components": []}}
+    command = {"type": 2, "data": {"name": "teammod"}}
+    for payload in (button, modal, command):
+        parse(payload)  # DM
+        parse({**payload, "guild_id": "6"})
+    assert seen == []
+    parse({**button, "guild_id": "5"})
+    assert seen == [{**button, "guild_id": "5"}]
+
+
+async def test_tree_interaction_check_is_guild_locked():
+    from types import SimpleNamespace
+
+    bot = _bot()
+    check = bot.tree.interaction_check
+    inter: Any = SimpleNamespace(guild_id=5)  # duck-typed Interaction
+    assert await check(inter)
+    inter.guild_id = 6
+    assert not await check(inter)
+    inter.guild_id = None  # DM
+    assert not await check(inter)
+
+
+def test_interaction_allowed():
+    from vezina.bot import interaction_allowed
+
+    assert interaction_allowed(5, 5)
+    assert not interaction_allowed(5, 6) and not interaction_allowed(5, None)
+    assert interaction_allowed(0, None)  # no guild configured: nothing to lock to
+
+
+async def test_on_ready_leaves_guilds_joined_while_offline(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    bot = _bot()
+    home = SimpleNamespace(id=5, name="home", leave=AsyncMock())
+    other = SimpleNamespace(id=6, name="x", leave=AsyncMock())
+    monkeypatch.setattr(type(bot), "guilds", property(lambda self: [home, other]))
+    monkeypatch.setattr(type(bot), "get_guild", lambda self, gid: home if gid == 5 else None)
+    await bot.on_ready()
+    other.leave.assert_awaited_once()
+    home.leave.assert_not_awaited()
+
+
+async def test_on_ready_only_logs_foreign_guilds_when_home_missing(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    bot = _bot()
+    other = SimpleNamespace(id=6, name="x", leave=AsyncMock())
+    monkeypatch.setattr(type(bot), "guilds", property(lambda self: [other]))
+    monkeypatch.setattr(type(bot), "get_guild", lambda self, gid: None)
+    await bot.on_ready()  # guild_id may be wrong: don't walk out
+    other.leave.assert_not_awaited()
+
+
+async def test_setup_hook_survives_sync_403(monkeypatch, tmp_path, caplog):
+    from unittest.mock import AsyncMock, MagicMock
+
+    import discord
+
+    from vezina.bot import Vezina
+    from vezina.config import BotConfig, Config
+
+    bot = Vezina(Config(bot=BotConfig(guild_id=5, db_path=str(tmp_path / "v.sqlite3"))))
+    monkeypatch.setattr("vezina.bot.cog_modules", lambda: [])
+    forbidden = discord.Forbidden(MagicMock(status=403, reason="Forbidden"), "Missing Access")
+    monkeypatch.setattr(bot.tree, "sync", AsyncMock(side_effect=forbidden))
+    try:
+        await bot.setup_hook()  # must not raise
+    finally:
+        await bot.db.close()
+        await bot.nhl.close()
+    assert "not a member of guild 5" in caplog.text and "oauth2/authorize" in caplog.text

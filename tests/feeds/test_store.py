@@ -13,6 +13,7 @@ from vezina.feeds.store import (
     poll_feed,
     remove_feed,
     select_new,
+    set_channel,
     update_cache,
 )
 
@@ -160,3 +161,28 @@ async def test_concurrent_select_new_returns_each_entry_once(db):
     await select_new(db, fid, newest_first(1))
     got = await asyncio.gather(*(select_new(db, fid, newest_first(1, 2)) for _ in range(2)))
     assert sorted(got, key=len) == [[], [entry(2)]]
+
+
+async def test_cap_drops_the_oldest_entry_of_a_batch_first(db, monkeypatch):
+    from vezina.feeds import store as feed_store
+
+    monkeypatch.setattr(feed_store, "SEEN_KEEP", 2)
+    fid = await add_feed(db, URL, 1)
+    await select_new(db, fid, newest_first(1, 2, 3))  # one batch, over the cap
+    rows = await db.fetchall("SELECT entry_id FROM feed_seen WHERE feed_id = ?", (fid,))
+    assert sorted(r["entry_id"] for r in rows) == ["id2", "id3"]
+
+
+async def test_set_channel_moves_a_feed(db):
+    fid = await add_feed(db, URL, 1)
+    assert await set_channel(db, fid, 2) is True
+    assert [f.channel_id for f in await list_feeds(db)] == [2]
+
+
+async def test_set_channel_onto_an_existing_subscription_drops_the_duplicate(db):
+    stale = await add_feed(db, URL, 1)
+    live = await add_feed(db, URL, 2)
+    await add_feed(db, "https://other/rss", 2)
+    assert await set_channel(db, stale, 2) is False
+    assert sorted(f.id for f in await list_feeds(db) if f.url == URL) == [live]
+    assert len(await list_feeds(db)) == 2

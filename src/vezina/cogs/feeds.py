@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -72,6 +73,19 @@ async def check_feed(http: httpx.AsyncClient, url: str) -> str | None:
     return None
 
 
+def live_feed_channel(channels: Iterable[Any], team: Team | None) -> Any:
+    """The channel a feed for `team` should post to: named for it, not archived,
+    preferring the one in the expected category (team's own or News)."""
+    name = target_channel_name(team)
+    category = names.team_category(team) if team else names.NEWS
+    live = [
+        c for c in channels if c.name == name and getattr(c.category, "name", None) != names.ARCHIVE
+    ]
+    return next((c for c in live if getattr(c.category, "name", None) == category), None) or (
+        live[0] if live else None
+    )
+
+
 async def feed_channel(bot: Any, feed: Feed) -> Any:
     """The channel a feed posts to. If the stored one was archived (or deleted)
     and /setup made a new one under the same name, the feed moves to it rather
@@ -80,19 +94,13 @@ async def feed_channel(bot: Any, feed: Feed) -> Any:
     if channel is not None and getattr(channel.category, "name", None) != names.ARCHIVE:
         return channel
     guild = main_guild(bot)
-    name = target_channel_name(resolve_team(feed.team))
-    current = guild and next(
-        (
-            c
-            for c in guild.text_channels
-            if c.name == name and getattr(c.category, "name", None) != names.ARCHIVE
-        ),
-        None,
-    )
+    current = guild and live_feed_channel(guild.text_channels, resolve_team(feed.team))
     if current is None:
         return None
-    await set_channel(bot.db, feed.id, current.id)
-    log.info("feed %s moved from archived/missing channel to #%s", feed.id, name)
+    if not await set_channel(bot.db, feed.id, current.id):
+        log.info("feed %s removed: #%s already has that feed", feed.id, current.name)
+        return None
+    log.info("feed %s moved from archived/missing channel to #%s", feed.id, current.name)
     return current
 
 
@@ -184,10 +192,9 @@ class Feeds(commands.Cog):
             team = resolve_team(abbrev)
         except KeyError:
             return f"Unknown team `{abbrev}`."
-        name = target_channel_name(team)
-        channel = discord.utils.get(guild.text_channels, name=name)
+        channel = live_feed_channel(guild.text_channels, team)
         if channel is None:
-            return f"No #{name} channel found."
+            return f"No #{target_channel_name(team)} channel found."
         if error := await check_feed(self.client, url):
             return error
         try:

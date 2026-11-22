@@ -61,9 +61,12 @@ def env(db, monkeypatch):
         landing=AsyncMock(return_value={}),
         play_by_play=AsyncMock(),
     )
-    bot = SimpleNamespace(config=Config(), db=db, nhl=nhl, guilds=[guild])
+    live = SimpleNamespace(forget=MagicMock())
+    bot = SimpleNamespace(
+        config=Config(), db=db, nhl=nhl, guilds=[guild], get_cog={"Live": live}.get
+    )
     mocks = SimpleNamespace(
-        send=AsyncMock(), delete=AsyncMock(), archive=AsyncMock(), guild=guild, nhl=nhl
+        send=AsyncMock(), delete=AsyncMock(), archive=AsyncMock(), guild=guild, nhl=nhl, live=live
     )
     monkeypatch.setattr(cog_mod, "send_webhook", mocks.send)
     monkeypatch.setattr(cog_mod, "delete_webhook", mocks.delete)
@@ -216,7 +219,11 @@ async def test_force_open_reopens_archived_game(env, db):
         "INSERT INTO live_posts (game_id, fingerprint, message_id, signature) "
         "VALUES (1, 'start:1', 5, 'start:1')"
     )
+    await db.kv_set("topic:1", '{"text": "Final", "at": null}')
+    m.live.forget.reset_mock()
     await cog.force_open(1)
+    assert await db.kv_get("topic:1") is None
+    m.live.forget.assert_called_once_with(1)
     row = await get_row(db, 1)
     assert row.state == "open" and row.text_channel_id is not None
     assert row.last_sort_order == -1
@@ -269,8 +276,12 @@ async def test_archiving_drops_live_posts(env, db):
         "INSERT INTO live_posts (game_id, fingerprint, message_id, signature) "
         "VALUES (1, 'goal:1:1-0', 5, 's')"
     )
+    await db.kv_set("topic:1", '{"text": "P3", "at": null}')
     m.nhl.schedule.return_value = scheduled("OFF")
     await cog.schedule_tick(at(150))
+    m.live.forget.assert_not_called()
     await cog.schedule_tick(at(300))
     assert (await get_row(db, 1)).state == "archived"
     assert await db.fetchall("SELECT * FROM live_posts") == []
+    assert await db.kv_get("topic:1") is None
+    m.live.forget.assert_called_once_with(1)

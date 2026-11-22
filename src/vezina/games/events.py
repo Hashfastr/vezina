@@ -18,6 +18,11 @@ Rules (kept deliberately simple):
   score; power play: period + penalized team + time); a republished play edits
   the existing message when its `signature` changed, and a power play later
   cancelled by a coincidental penalty is marked as offsetting (`offsetting`).
+  The score in a goal fingerprint shifts when an earlier goal is overturned
+  and the NHL renumbers the later ones, and a corrected penalty time changes a
+  power-play fingerprint, so `rekey` first matches posts to the feed by
+  identity (goal: scorer and time; power play: penalized team and player) and
+  moves posts whose event's fingerprint changed.
   Period starts, period ends and the game end are posted once: their
   fingerprint (`start:<period>`, `end:<period>`, `game-end`) skips a republish.
 - Catch-up: when more than `MAX_EVENTS_PER_TICK` events are pending at once
@@ -27,8 +32,8 @@ Rules (kept deliberately simple):
 
 from __future__ import annotations
 
-from collections.abc import Collection
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from vezina.db import Database
@@ -333,15 +338,11 @@ def tracked(pbp: PlayByPlay, through: int | None = None) -> list[Tracked]:
     return [e for e in events if isinstance(e, Goal | PowerPlay)]
 
 
-def offsetting(pbp: PlayByPlay, fingerprint: str) -> bool:
-    """A posted power play (by fingerprint) that the feed no longer supports while
-    its penalty is still there: a coincidental penalty was added later."""
+def penalty_present(pbp: PlayByPlay, fingerprint: str) -> bool:
+    """A power-play-producing penalty is in the feed at this power-play fingerprint's
+    period, time and penalized team (whether or not it still gives a power play)."""
     kind, period, team, time = [*fingerprint.split(":", 3), "", "", ""][:4]
-    if kind != "pp" or any(
-        isinstance(e, PowerPlay) and e.fingerprint == fingerprint for e in tracked(pbp)
-    ):
-        return False
-    return any(
+    return kind == "pp" and any(
         _gives_powerplay(p)
         and str(p.period) == period
         and p.time_in_period == time
@@ -350,13 +351,120 @@ def offsetting(pbp: PlayByPlay, fingerprint: str) -> bool:
     )
 
 
-def plan(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str] = ()) -> Plan:
+def offsetting(pbp: PlayByPlay, fingerprint: str, current: Collection[str]) -> bool:
+    """A posted power play (by fingerprint) that the feed no longer supports while
+    its penalty is still there: a coincidental penalty was added later.
+    `current` is the fingerprints of `tracked(pbp)`, computed once per poll by the
+    caller (recomputing it per posted power play made each poll quadratic)."""
+    return fingerprint not in current and penalty_present(pbp, fingerprint)
+
+
+@dataclass(frozen=True)
+class Rekey:
+    """Posted goals / power plays whose event now has another fingerprint."""
+
+    moves: dict[str, str] = field(default_factory=dict)  # post key -> new fingerprint
+    # goal posts whose fingerprint (score) a different goal now has: overturned
+    displaced: tuple[str, ...] = ()
+
+
+def _period(key: str) -> str:
+    return key.split(":", 2)[1] if key.count(":") >= 2 else ""
+
+
+def _goal_identity(signature: str) -> tuple[str, str] | None:
+    """(scorer, time) from a Goal.signature; None for a status signature."""
+    parts = signature.split("|")
+    return (parts[0], parts[3]) if len(parts) >= 4 and parts[0] else None
+
+
+def _pp_player(signature: str) -> str | None:
+    parts = signature.split("|")
+    return (parts[3] or None) if len(parts) == 4 else None
+
+
+def rekey(pbp: PlayByPlay, events: Sequence[Tracked], posts: Mapping[str, str]) -> Rekey:
+    """Match posted messages (`posts`: active fingerprint key -> signature) to the
+    feed's goals and power plays (`events`, usually `tracked(pbp)`) and say which
+    posts must move to a new fingerprint.
+
+    Goals match, in order: same period, scorer and time; else the only post and
+    the only feed goal of that scorer in the period; else the same fingerprint
+    (score), which covers a republish correcting the scorer. So when an earlier
+    goal is overturned and the NHL renumbers a later one to its score, the later
+    post follows its goal and the overturned one is `displaced`.
+    Power plays match by fingerprint; else a post whose penalty left the feed
+    moves to the only feed power play of the same period, penalized team and
+    player (a corrected penalty time).
+    """
+    feed: dict[str, Tracked] = {e.fingerprint: e for e in events}  # a republish: last wins
+    claims: dict[str, str] = {}  # post key -> fingerprint
+
+    def free_posts(prefix: str) -> list[str]:
+        return [k for k in posts if k.startswith(prefix) and k not in claims]
+
+    def free(fp: str) -> bool:
+        return fp not in claims.values()
+
+    def free_goals() -> list[Goal]:
+        return [e for fp, e in feed.items() if isinstance(e, Goal) and free(fp)]
+
+    def free_pps() -> list[PowerPlay]:
+        return [e for fp, e in feed.items() if isinstance(e, PowerPlay) and free(fp)]
+
+    def scorer_of(key: str) -> str | None:
+        ident = _goal_identity(posts[key])
+        return ident[0] if ident else None
+
+    for g in free_goals():
+        for key in free_posts("goal:"):
+            if _period(key) == str(g.period) and _goal_identity(posts[key]) == (g.scorer, g.time):
+                claims[key] = g.fingerprint
+                break
+    for g in free_goals():
+        if not free(g.fingerprint):
+            continue
+        period = str(g.period)
+        keys = [k for k in free_posts("goal:") if _period(k) == period and scorer_of(k) == g.scorer]
+        rivals = [e for e in free_goals() if e.period == g.period and e.scorer == g.scorer]
+        if len(keys) == 1 and len(rivals) == 1:
+            claims[keys[0]] = g.fingerprint
+    for e in [*free_goals(), *free_pps()]:
+        if e.fingerprint in posts and e.fingerprint not in claims:
+            claims[e.fingerprint] = e.fingerprint
+    for key in free_posts("pp:"):
+        player = _pp_player(posts[key])
+        if player is None or penalty_present(pbp, key):
+            continue  # a status post, or the penalty is still there (offsetting)
+        _, period, team, _ = key.split(":", 3)
+        same = [
+            e
+            for e in free_pps()
+            if str(e.period) == period and e.penalized_team == team and e.player == player
+        ]
+        if len(same) == 1:
+            claims[key] = same[0].fingerprint
+    moves = {k: fp for k, fp in claims.items() if k != fp}
+    displaced = tuple(fp for fp in moves.values() if fp in posts and fp not in claims)
+    return Rekey(moves, displaced)
+
+
+def plan(
+    pbp: PlayByPlay,
+    last_sort_order: int,
+    posted: Collection[str] = (),
+    resume_through: int | None = None,
+) -> Plan:
     """Events to post since `last_sort_order`, applying the catch-up rule.
 
     `posted` holds fingerprints already announced: republished plays come back
     with new sort orders, but they aren't new, so they don't count towards the
     catch-up limit (a bulk republish mid-game must not trigger "Catching up").
     They stay in the plan so the poster can edit or skip them.
+
+    `resume_through` is the `through` of a catch-up whose posting failed part
+    way: events up to it stay filtered as that catch-up decided (goals, the game
+    end and repeats), with no second summary; only later events are counted anew.
     """
     plays = new_plays(pbp, last_sort_order)
     if not plays:
@@ -367,13 +475,20 @@ def plan(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str] = ()) ->
     def repeat(e: GameEvent) -> bool:
         return getattr(e, "fingerprint", None) in posted
 
+    def keep(e: GameEvent) -> bool:
+        return isinstance(e, Goal | GameEnd) or repeat(e)
+
+    resumed: list[GameEvent] = []
+    if resume_through is not None and resume_through > last_sort_order:
+        resumed = [e for e in events if e.sort_order <= resume_through and keep(e)]
+        events = [e for e in events if e.sort_order > resume_through]
     fresh = [e for e in events if not repeat(e)]
     if len(fresh) <= MAX_EVENTS_PER_TICK:
-        return Plan(None, tuple(events), through)
-    kept = tuple(e for e in events if isinstance(e, Goal | GameEnd) or repeat(e))
+        return Plan(None, (*resumed, *events), through)
+    kept = tuple(e for e in events if keep(e))
     skipped = sum(1 for e in fresh if not isinstance(e, Goal | GameEnd))
     summary = CatchingUp(skipped, score_at(pbp, through))
-    return Plan(summary, kept, through)
+    return Plan(summary, (*resumed, *kept), through)
 
 
 async def latest_gif(db: Database, team: str | None, event_key: str, placeholder: str) -> str:

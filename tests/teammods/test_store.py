@@ -92,3 +92,29 @@ async def test_one_open_nomination_per_nominee_enforced_by_db(db):
     with pytest.raises(sqlite3.IntegrityError):
         await store.create_nomination(db, "TOR", 2, 3, 48)
     assert await store.remove_team_mod(db, 9, "TOR") is False
+
+
+async def test_button_votes(db):
+    nid = await store.create_nomination(db, "TOR", 2, 1, poll_hours=48, now=NOW)
+    nom = await store.get_nomination(db, nid)
+    assert nom is not None and nom.vote_buttons
+    assert await store.cast_vote(db, nid, 10, True)
+    assert await store.cast_vote(db, nid, 11, True)
+    assert await store.cast_vote(db, nid, 11, False)  # changed their mind
+    assert await store.votes(db, nid) == ({10}, {11})
+    assert not await store.cast_vote(db, 999, 10, True)  # no such nomination
+    await store.set_poll_message(db, nid, 10, 20)
+    found = await store.open_nomination_for_message(db, 20)
+    assert found is not None and found.id == nid
+    assert await store.set_status(db, nid, "failed")
+    assert not await store.cast_vote(db, nid, 12, True)  # closed
+    assert await store.open_nomination_for_message(db, 20) is None
+    await store.clear_votes(db, nid)
+    assert await store.votes(db, nid) == (set(), set())
+
+
+async def test_votes_go_with_their_nomination(db):
+    nid = await store.create_nomination(db, "TOR", 2, 1, poll_hours=48, now=NOW)
+    await store.cast_vote(db, nid, 10, True)
+    await db.execute("DELETE FROM nominations WHERE id = ?", (nid,))  # privacy purge
+    assert await db.fetchall("SELECT * FROM nomination_votes") == []
