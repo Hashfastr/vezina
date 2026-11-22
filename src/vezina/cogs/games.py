@@ -254,15 +254,7 @@ class Games(commands.Cog):
             if row is None:
                 await store.upsert(db, ScheduledGame.from_api(await self.bot.nhl.landing(game_id)))
             elif row.state == State.ARCHIVED:
-                await store.update(
-                    db,
-                    game_id,
-                    state=State.SCHEDULED,
-                    text_channel_id=None,
-                    voice_channel_id=None,
-                    webhook_url=None,
-                    final_at=None,
-                )
+                await store.reset_for_reopen(db, game_id)
             elif row.state != State.SCHEDULED:
                 return f"Game {game_id} is already {row.state}."
             row = await store.get(db, game_id)

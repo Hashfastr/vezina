@@ -87,3 +87,18 @@ async def update(db: Database, game_id: int, **fields: Any) -> None:
     assignments = ", ".join(f"{name} = ?" for name in fields)
     values = [_sql_value(v) for v in fields.values()]
     await db.execute(f"UPDATE games SET {assignments} WHERE game_id = ?", (*values, game_id))
+
+
+async def reset_for_reopen(db: Database, game_id: int) -> None:
+    """Make an archived game fresh for /game open: no channels, nothing posted
+    (cursor, summary, intermission, live_posts), as if it were just scheduled.
+    Otherwise the new channel gets no events (cursor already past them), no
+    summary (already marked posted) and edits aimed at the old webhook."""
+    await db.conn.execute(
+        "UPDATE games SET state = ?, text_channel_id = NULL, voice_channel_id = NULL, "
+        "webhook_url = NULL, final_at = NULL, last_sort_order = -1, summary_posted = 0, "
+        "intermission_period = NULL, intermission_ends = NULL WHERE game_id = ?",
+        (State.SCHEDULED.value, game_id),
+    )
+    await db.conn.execute("DELETE FROM live_posts WHERE game_id = ?", (game_id,))
+    await db.conn.commit()

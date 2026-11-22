@@ -198,9 +198,22 @@ async def test_force_open_reopens_archived_game(env, db):
     cog, m = env
     m.nhl.schedule.return_value = scheduled("OFF")
     await cog.schedule_tick(at(300))
+    # leftovers of the first run of the game
+    await db.execute(
+        "UPDATE games SET last_sort_order = 900, summary_posted = 1, "
+        "intermission_period = 2, intermission_ends = 'x' WHERE game_id = 1"
+    )
+    await db.execute(
+        "INSERT INTO live_posts (game_id, fingerprint, message_id, signature) "
+        "VALUES (1, 'start:1', 5, 'start:1')"
+    )
     await cog.force_open(1)
     row = await store.get(db, 1)
     assert row.state == "open" and row.text_channel_id is not None
+    assert row.last_sort_order == -1
+    raw = await db.fetchone("SELECT * FROM games WHERE game_id = 1")
+    assert raw["summary_posted"] == 0 and raw["intermission_period"] is None
+    assert await db.fetchall("SELECT * FROM live_posts WHERE game_id = 1") == []
 
 
 async def test_game_open_command_reports_errors(env):
