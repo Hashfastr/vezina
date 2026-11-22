@@ -2,7 +2,9 @@
 
 For each member, their messages in the current channel from the last
 `skrum.logic.WINDOW` are reposted in #skrum through a webhook that uses the
-member's display name and avatar (mentions disabled). The members are then
+member's display name and avatar (mentions disabled), one at a time and each
+confirmed by Discord (wait=True), so they keep their order and the ping lands
+after the last one. The members are then
 muted in the source channel (member overwrite, as in team mutes) for `minutes`
 and pinged in #skrum. Originals are left in place. Mutes are stored in
 channel_mutes, lifted by a 1-minute loop, and re-applied by a /setup step.
@@ -174,6 +176,7 @@ class Skrum(commands.Cog):
                 username=logic.webhook_name(member.display_name),
                 avatar_url=member.display_avatar.url,
                 allowed_mentions=NO_PINGS,
+                wait=True,  # Discord confirms each post before the next, keeping order
             )
 
     @tasks.loop(minutes=1)

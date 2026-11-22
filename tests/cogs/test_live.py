@@ -303,3 +303,74 @@ async def test_post_summary_api_error_retries_later(db, nhl_fixture):
     cog.bot.nhl.landing.side_effect = httpx.HTTPError("down")
     assert await cog.post_summary(7, now=datetime(2026, 11, 21, 21, 1, tzinfo=UTC)) is False
     assert await live_mod.summary_pending(db) == [7]
+
+
+class FakeVoice:
+    def __init__(self):
+        self.statuses = []
+
+    async def edit(self, status, reason):
+        self.statuses.append(status)
+
+
+async def _intermission_cog(db, voice):
+    from vezina.games import intermission
+
+    await store.upsert(db, ScheduledGame(5, "EDM", "CAR", START, "LIVE"))
+    await store.update(db, 5, voice_channel_id=77)
+    bot = SimpleNamespace(db=db, config=Config(), get_channel={77: voice}.get)
+    return live_mod.Live(bot), intermission
+
+
+async def test_intermission_countdown_ticks_then_clears(db):
+    from datetime import timedelta
+
+    voice = FakeVoice()
+    cog, intermission = await _intermission_cog(db, voice)
+    await intermission.start(db, 5, 1, START + timedelta(minutes=15))
+    await cog.tick_intermissions(now=START + timedelta(minutes=1))
+    await cog.tick_intermissions(now=START + timedelta(minutes=14, seconds=30))
+    assert await intermission.active(db) != []
+    await cog.tick_intermissions(now=START + timedelta(minutes=15))
+    assert voice.statuses == [
+        "⏱️ 1st intermission · 14 min left",
+        "⏱️ 1st intermission · 1 min left",
+        None,  # cleared
+    ]
+    assert await intermission.active(db) == []
+
+
+async def test_intermission_clears_when_channel_gone(db):
+    from datetime import timedelta
+
+    cog, intermission = await _intermission_cog(db, FakeVoice())
+    cog.bot.get_channel = lambda _id: None
+    await intermission.start(db, 5, 2, START + timedelta(minutes=15))
+    await cog.tick_intermissions(now=START)
+    assert await intermission.active(db) == []
+
+
+async def test_period_end_starts_countdown(env, pbp, monkeypatch):
+    import dataclasses
+
+    from vezina.games import intermission
+
+    voice = FakeVoice()
+    env.cog.bot.get_channel = {77: voice}.get
+    await store.update(env.db, 1, voice_channel_id=77)
+
+    def upto(play):  # the feed as it looked right after `play`
+        return dataclasses.replace(
+            pbp, plays=tuple(p for p in pbp.plays if p.sort_order <= play.sort_order)
+        )
+
+    first_end = next(p for p in pbp.plays if p.type == "period-end" and p.period == 1)
+    await env.cog.handle(await resume_from(env.db, first_end.sort_order - 1), upto(first_end))
+    (countdown,) = await intermission.active(env.db)
+    assert countdown.period == 1
+    assert voice.statuses[0] == "⏱️ 1st intermission · 15 min left"
+
+    third_end = next(p for p in pbp.plays if p.type == "period-end" and p.period == 3)
+    await intermission.clear(env.db, 1)
+    await env.cog.handle(await resume_from(env.db, third_end.sort_order - 1), upto(third_end))
+    assert await intermission.active(env.db) == []

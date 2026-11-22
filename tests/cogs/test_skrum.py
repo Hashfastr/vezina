@@ -113,6 +113,7 @@ async def test_bump_moves_mutes_and_pings(env):
     calls = env.send.await_args_list
     assert [c.kwargs["content"] for c in calls] == ["you're wrong", "no YOU\nhttps://cdn/x.png"]
     assert calls[0].args[1] == "https://hook/20"
+    assert all(c.kwargs["wait"] is True for c in calls)
     assert calls[0].kwargs["username"] == "user2"
     assert calls[1].kwargs["avatar_url"] == "https://avatar/3"
     assert all(c.kwargs["allowed_mentions"].to_dict() == NONE for c in calls)
@@ -192,3 +193,21 @@ async def test_expiry_lifts_and_setup_restores(env):
 
 def test_setup_step_declared():
     assert cog_mod.Skrum.setup_steps == ((55, cog_mod.restore_mutes_step),)
+
+
+async def test_ping_comes_after_every_repost_in_order(env):
+    log = []
+    env.send.side_effect = lambda *a, **kw: log.append(("repost", kw["content"]))
+    original_send = env.skrum.send
+
+    async def send(content, allowed_mentions=None):
+        log.append(("ping", content[0]))
+        await original_send(content, allowed_mentions)
+
+    env.skrum.send = send
+    await run(env, interaction(env), env.b, env.a)
+    assert log == [
+        ("repost", "you're wrong"),
+        ("repost", "no YOU\nhttps://cdn/x.png"),
+        ("ping", "🥊"),
+    ]

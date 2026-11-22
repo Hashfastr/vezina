@@ -15,6 +15,9 @@ reposted, including when the updated play comes back under a new sortOrder.
 post re-posts at most one event and never skips one. Runs under the Games lock:
 never call back into the Games cog from here.
 
+After the 1st and 2nd periods, `intermission_loop` counts 15 minutes down in
+the game voice channel's status, once a minute (games.intermission).
+
 After a game is final, `summary_loop` posts one post-game summary (three stars
 + goalies) once the NHL publishes the stars; see games.postgame.should_post.
 """
@@ -30,7 +33,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina.db import Database
-from vezina.games import goal_posts, store
+from vezina.games import goal_posts, intermission, store
 from vezina.games.events import GIF_EVENT_KEYS, Goal, Plan, goals, latest_gif, plan
 from vezina.games.goal_posts import GoalPost
 from vezina.games.lifecycle import State
@@ -77,9 +80,11 @@ class Live(commands.Cog):
     async def cog_load(self) -> None:
         self.register()
         self.summary_loop.start()
+        self.intermission_loop.start()
 
     async def cog_unload(self) -> None:
         self.summary_loop.cancel()
+        self.intermission_loop.cancel()
         games = self.bot.get_cog("Games")
         if games is not None and self.handle in games.live_handlers:
             games.live_handlers.remove(self.handle)
@@ -96,9 +101,40 @@ class Live(commands.Cog):
             except Exception:
                 log.exception("post-game summary for %s failed", game_id)
 
+    @tasks.loop(minutes=1)
+    async def intermission_loop(self) -> None:
+        await self.tick_intermissions()
+
     @summary_loop.before_loop
+    @intermission_loop.before_loop
     async def _wait_ready(self) -> None:
         await self.bot.wait_until_ready()
+
+    async def tick_intermissions(self, now: datetime | None = None) -> None:
+        """Refresh every running countdown; clear finished ones."""
+        now = now or discord.utils.utcnow()
+        for countdown in await intermission.active(self.bot.db):
+            await self.tick_one(countdown, now)
+
+    async def tick_one(self, countdown: intermission.Countdown, now: datetime) -> None:
+        """show_intermission, logging failures (the next minute retries)."""
+        try:
+            await self.show_intermission(countdown, now)
+        except Exception:
+            log.exception("intermission status for game %s failed", countdown.game_id)
+
+    async def show_intermission(self, countdown: intermission.Countdown, now: datetime) -> None:
+        text = intermission.status_text(countdown.period, countdown.ends, now)
+        channel = (
+            self.bot.get_channel(countdown.voice_channel_id) if countdown.voice_channel_id else None
+        )
+        if channel is not None:
+            try:
+                await channel.edit(status=text, reason="Intermission countdown")
+            except discord.NotFound:
+                channel = None
+        if text is None or channel is None:
+            await intermission.clear(self.bot.db, countdown.game_id)
 
     async def post_summary(self, game_id: int, now: datetime | None = None) -> bool:
         """Post the summary if it's time; True when posted (or given up on)."""
@@ -186,6 +222,13 @@ class Live(commands.Cog):
                         post = GoalPost(msg.id, event.signature, gif)
                         await goal_posts.save(db, row.game_id, event.event_id, post)
                 await save_sort_order(db, row.game_id, event.sort_order)
+                if intermission.starts_intermission(event):
+                    ends = discord.utils.utcnow() + intermission.LENGTH
+                    await intermission.start(db, row.game_id, event.period, ends)
+                    countdown = intermission.Countdown(
+                        row.game_id, row.voice_channel_id, event.period, ends
+                    )
+                    await self.tick_one(countdown, discord.utils.utcnow())
         except Exception:
             log.exception("posting live events for game %s failed", row.game_id)
             return
