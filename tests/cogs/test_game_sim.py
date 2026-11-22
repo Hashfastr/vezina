@@ -24,6 +24,7 @@ def member(uid, *roles):
 async def env(db, nhl_fixture, monkeypatch):
     pbp = PlayByPlay.from_api(nhl_fixture("pbp_final"))
     channel = SimpleNamespace(
+        id=50,
         name="game-sim",
         mention="#game-sim",
         send=AsyncMock(),

@@ -36,7 +36,7 @@ def fake_channel(channel_id: int, name: str = "") -> MagicMock:
 def make_cog(db):
     async def make(channels=()):
         by_id = {c.id: c for c in channels}
-        bot = SimpleNamespace(config=Config(), db=db, get_channel=by_id.get)
+        bot = SimpleNamespace(config=Config(), db=db, get_channel=by_id.get, guilds=[])
         cog = cog_mod.Feeds(bot)
         cog.http = httpx.AsyncClient()
         guild = SimpleNamespace(text_channels=list(channels))
@@ -229,3 +229,20 @@ async def test_cog_load_and_unload(make_cog):
     assert cog.http.headers["User-Agent"] == cog_mod.USER_AGENT
     await cog.cog_unload()
     assert cog.http.is_closed
+
+
+async def test_feed_follows_a_recreated_channel_after_archive(make_cog, db):
+    from vezina import names
+    from vezina.feeds.store import list_feeds
+
+    archived = fake_channel(1)
+    archived.category = SimpleNamespace(name=names.ARCHIVE)
+    fresh = fake_channel(2)
+    fresh.name = names.NEWS_FEED
+    fresh.category = SimpleNamespace(name="News")
+    cog, guild = await make_cog([archived, fresh])
+    cog.bot.guilds = [guild]
+    stored = feed(7, 1)
+    await db.execute("INSERT INTO feeds (id, url, channel_id) VALUES (7, 'u', 1)")
+    assert await cog_mod.feed_channel(cog.bot, stored) is fresh
+    assert [f.channel_id for f in await list_feeds(db)] == [2]

@@ -30,7 +30,7 @@ from vezina.games.render import pregame_embed
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
 from vezina.services.gifs import media
-from vezina.services.webhooks import DEFAULT_USERNAME, send_webhook
+from vezina.services.webhooks import channel_webhook, send_webhook
 
 log = logging.getLogger(__name__)
 WEBHOOK_KEY = "game_sim_webhook_url"
@@ -127,11 +127,7 @@ class GameSim(commands.Cog):
         await interaction.followup.send(f"Cleared {len(deleted)} messages from {channel.mention}.")
 
     async def webhook(self, channel: Any) -> str:
-        url = await self.bot.db.kv_get(WEBHOOK_KEY)
-        if not url:
-            url = (await channel.create_webhook(name=DEFAULT_USERNAME, reason=REASON)).url
-            await self.bot.db.kv_set(WEBHOOK_KEY, url)
-        return url
+        return await channel_webhook(self.bot.db, WEBHOOK_KEY, channel, REASON)
 
     async def run(self, channel: Any, pbp: PlayByPlay, delay: float) -> None:
         try:

@@ -25,7 +25,7 @@ from vezina import names
 from vezina.cogs.team_actions import NO_PINGS, log_action, main_guild, overwrite_target
 from vezina.cogs.teammods import is_server_mod
 from vezina.services.loops import survive
-from vezina.services.webhooks import DEFAULT_USERNAME, send_webhook
+from vezina.services.webhooks import channel_webhook, send_webhook
 from vezina.skrum import logic, store
 from vezina.teammods import store as teammods_store
 from vezina.teammods.mutes import merge_overwrite, mute_flags, strip_overwrite
@@ -63,13 +63,8 @@ def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bo
 
 
 async def skrum_webhook(bot: Any, channel: Any) -> str:
-    """The stored #skrum webhook URL, creating the webhook if needed."""
-    url = await bot.db.kv_get(store.WEBHOOK_KEY)
-    if not url:
-        webhook = await channel.create_webhook(name=DEFAULT_USERNAME, reason=REASON)
-        url = webhook.url
-        await bot.db.kv_set(store.WEBHOOK_KEY, url)
-    return url
+    """The #skrum webhook URL (a new webhook if #skrum was replaced)."""
+    return await channel_webhook(bot.db, store.WEBHOOK_KEY, channel, REASON)
 
 
 async def team_mute_covers(bot: Any, channel: Any, user_id: int) -> bool:

@@ -9,6 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from vezina.cogs.team_actions import main_guild
 from vezina.layout.spec import build_spec, home_category
 from vezina.services.archive import ArchiveIt, Relocate, archive_channel, prune_archive
 from vezina.services.loops import survive
@@ -56,12 +57,16 @@ class Archive(commands.Cog):
     @tasks.loop(hours=6)
     @survive
     async def prune(self) -> None:
-        for guild in self.bot.guilds:
-            pruned = await prune_archive(
-                guild, self.bot.db, retain_days=self.bot.config.archive.retain_days
-            )
-            if pruned:
-                log.info("pruned %d archived channels in %s", len(pruned), guild.name)
+        # archive rows aren't per guild: pruning from any other guild would drop
+        # rows of channels it can't see
+        guild = main_guild(self.bot)
+        if guild is None:
+            return
+        pruned = await prune_archive(
+            guild, self.bot.db, retain_days=self.bot.config.archive.retain_days
+        )
+        if pruned:
+            log.info("pruned %d archived channels in %s", len(pruned), guild.name)
 
     @prune.before_loop
     async def _wait_ready(self) -> None:

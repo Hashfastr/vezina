@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -124,7 +125,10 @@ async def test_bump_moves_mutes_and_pings(env):
     assert calls[0].kwargs["username"] == "user2"
     assert calls[1].kwargs["avatar_url"] == "https://avatar/3"
     assert all(c.kwargs["allowed_mentions"].to_dict() == NONE for c in calls)
-    assert await env.db.kv_get(store.WEBHOOK_KEY) == "https://hook/20"
+    assert json.loads(await env.db.kv_get(store.WEBHOOK_KEY)) == {
+        "url": "https://hook/20",
+        "channel_id": 20,
+    }
 
     for m in (env.a, env.b):
         assert env.general.overwrites[m.id].send_messages is False
@@ -142,13 +146,22 @@ async def test_bump_moves_mutes_and_pings(env):
 
 
 async def test_reuses_webhook_and_recreates_when_gone(env):
-    await env.db.kv_set(store.WEBHOOK_KEY, "https://hook/old")
+    stored = json.dumps({"url": "https://hook/old", "channel_id": 20})
+    await env.db.kv_set(store.WEBHOOK_KEY, stored)
     gone = discord.NotFound(SimpleNamespace(status=404, reason="x"), "gone")
     env.send.side_effect = [gone, None]
     await run(env, interaction(env), env.a)
     urls = [c.args[1] for c in env.send.await_args_list]
     assert urls == ["https://hook/old", "https://hook/20"]
-    assert await env.db.kv_get(store.WEBHOOK_KEY) == "https://hook/20"
+    assert json.loads(await env.db.kv_get(store.WEBHOOK_KEY))["url"] == "https://hook/20"
+
+
+async def test_webhook_of_an_archived_skrum_is_replaced(env):
+    """#skrum archived and recreated: the old webhook still points at the archived copy."""
+    old = json.dumps({"url": "https://hook/archived", "channel_id": 999})
+    await env.db.kv_set(store.WEBHOOK_KEY, old)
+    await run(env, interaction(env), env.a)
+    assert all(c.args[1] == "https://hook/20" for c in env.send.await_args_list)
 
 
 @pytest.mark.parametrize(

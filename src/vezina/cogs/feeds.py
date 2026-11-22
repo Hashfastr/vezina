@@ -21,9 +21,10 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
+from vezina.cogs.team_actions import main_guild
 from vezina.feeds.render import entry_embed
 from vezina.feeds.safe_http import TooLarge, UnsafeURL, safe_get
-from vezina.feeds.store import Feed, add_feed, list_feeds, poll_feed, remove_feed
+from vezina.feeds.store import Feed, add_feed, list_feeds, poll_feed, remove_feed, set_channel
 from vezina.nhl import teams
 from vezina.nhl.teams import Team
 from vezina.services.loops import survive
@@ -67,13 +68,37 @@ async def check_feed(http: httpx.AsyncClient, url: str) -> str | None:
     return None
 
 
+async def feed_channel(bot: Any, feed: Feed) -> Any:
+    """The channel a feed posts to. If the stored one was archived (or deleted)
+    and /setup made a new one under the same name, the feed moves to it rather
+    than posting into the mods-only archived copy."""
+    channel = bot.get_channel(feed.channel_id)
+    if channel is not None and getattr(channel.category, "name", None) != names.ARCHIVE:
+        return channel
+    guild = main_guild(bot)
+    name = target_channel_name(resolve_team(feed.team))
+    current = guild and next(
+        (
+            c
+            for c in guild.text_channels
+            if c.name == name and getattr(c.category, "name", None) != names.ARCHIVE
+        ),
+        None,
+    )
+    if current is None:
+        return None
+    await set_channel(bot.db, feed.id, current.id)
+    log.info("feed %s moved from archived/missing channel to #%s", feed.id, name)
+    return current
+
+
 async def post_feed(bot: Any, http: httpx.AsyncClient, feed: Feed) -> int:
     """Poll one feed and post its new entries oldest first. Returns posts sent.
 
     Feeds whose channel no longer exists are skipped without fetching.
     httpx and Discord errors propagate; the loop logs them per feed.
     """
-    channel = bot.get_channel(feed.channel_id)
+    channel = await feed_channel(bot, feed)
     if channel is None:
         log.warning("feed %s: channel %s is gone, skipping", feed.id, feed.channel_id)
         return 0

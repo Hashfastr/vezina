@@ -7,11 +7,30 @@ reused) or an aiohttp.ClientSession.
 from __future__ import annotations
 
 import contextlib
+import json
 from typing import Any
 
 import discord
 
 DEFAULT_USERNAME = "Vezina"
+
+
+async def channel_webhook(db: Any, key: str, channel: Any, reason: str) -> str:
+    """URL of the bot's webhook for `channel`, stored in kv under `key`.
+
+    The channel id is stored with the URL: if the channel was archived and a new
+    one made under the same name, the old webhook would keep posting into the
+    archived copy, so a different channel gets a fresh webhook."""
+    raw = await db.kv_get(key)
+    try:
+        stored = json.loads(raw) if raw else None
+    except ValueError:
+        stored = None  # older plain-URL value: channel unknown, replace it
+    if isinstance(stored, dict) and stored.get("channel_id") == channel.id:
+        return stored["url"]
+    url = (await channel.create_webhook(name=DEFAULT_USERNAME, reason=reason)).url
+    await db.kv_set(key, json.dumps({"url": url, "channel_id": channel.id}))
+    return url
 
 
 def _webhook(session_or_client: Any, url: str) -> discord.Webhook:
