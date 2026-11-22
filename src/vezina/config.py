@@ -98,9 +98,36 @@ def _build(cls: type, data: dict[str, Any], where: str) -> Any:
     return cls(**data)
 
 
-def load_config(path: str | Path = "config.toml", env: dict[str, str] | None = None) -> Config:
-    """Load config.toml (optional) and DISCORD_TOKEN / VEZINA_GUILD_ID from env."""
-    env = os.environ if env is None else env
+def read_env_file(path: str | Path) -> dict[str, str]:
+    """Parse a .env file: KEY=VALUE lines, `#` comments, optional `export ` and quotes."""
+    path = Path(path)
+    if not path.exists():
+        return {}
+    values = {}
+    for line in path.read_text().splitlines():
+        line = line.strip().removeprefix("export ").strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        values[key.strip()] = value
+    return values
+
+
+def load_config(
+    path: str | Path = "config.toml",
+    env: dict[str, str] | None = None,
+    env_file: str | Path = ".env",
+) -> Config:
+    """Load config.toml (optional) and DISCORD_TOKEN / VEZINA_GUILD_ID.
+
+    Secrets come from the process environment, falling back to `env_file`
+    (real environment variables win). Passing `env` skips both, for tests.
+    """
+    if env is None:
+        env = {**read_env_file(env_file), **os.environ}
     path = Path(path)
     raw: dict[str, Any] = tomllib.loads(path.read_text()) if path.exists() else {}
 

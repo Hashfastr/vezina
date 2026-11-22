@@ -29,3 +29,22 @@ def test_unknown_key_rejected(tmp_path):
     p.write_text("[games]\ntypo = 1\n")
     with pytest.raises(ValueError, match="typo"):
         load_config(p, env={})
+
+
+def test_read_env_file(tmp_path):
+    from vezina.config import read_env_file
+
+    p = tmp_path / ".env"
+    p.write_text("# c\nDISCORD_TOKEN='abc'\nexport VEZINA_GUILD_ID=\"7\"\n\nBROKEN\nEMPTY=\n")
+    assert read_env_file(p) == {"DISCORD_TOKEN": "abc", "VEZINA_GUILD_ID": "7", "EMPTY": ""}
+    assert read_env_file(tmp_path / "missing") == {}
+
+
+def test_env_file_used_and_environment_wins(tmp_path, monkeypatch):
+    p = tmp_path / ".env"
+    p.write_text("DISCORD_TOKEN=fromfile\nVEZINA_GUILD_ID=5\n")
+    monkeypatch.delenv("DISCORD_TOKEN", raising=False)
+    monkeypatch.setenv("VEZINA_GUILD_ID", "9")
+    cfg = load_config(tmp_path / "none.toml", env_file=p)
+    assert cfg.token == "fromfile"
+    assert cfg.bot.guild_id == 9
