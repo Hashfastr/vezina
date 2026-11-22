@@ -1,4 +1,5 @@
-"""Onboarding cog: Unverified on join, the #welcome "Get started" flow, and the
+"""Onboarding cog: Unverified on join (and, on startup and /setup, for anyone who
+never finished onboarding), the #welcome "Get started" flow, and the
 self-service /women-in-hockey and /newsfeed role toggles.
 
 The flow runs in ephemeral messages. Every button has a stable custom_id and
@@ -202,6 +203,50 @@ async def onboarding_step(bot: Any, guild: discord.Guild) -> str | None:
     return "Onboarding message posted."
 
 
+def is_staff(member: Any, config: Any) -> bool:
+    perms = member.guild_permissions
+    return (
+        perms.administrator
+        or perms.manage_guild
+        or any(r.name == config.roles.moderator for r in member.roles)
+    )
+
+
+async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
+    """Give Unverified to every member who never finished onboarding and lacks it:
+    joins while the bot was offline (on_member_join never ran) and members from
+    before the bot. Without it they skip the age question, so the minor role (and
+    every channel it hides) is never applied. Staff and bots are left alone."""
+    unverified = discord.utils.get(guild.roles, name=bot.config.roles.unverified)
+    if unverified is None:
+        log.warning("role %r missing; run /setup", bot.config.roles.unverified)
+        return 0
+    rows = await bot.db.fetchall("SELECT user_id FROM user_profile WHERE onboarded_at IS NOT NULL")
+    onboarded = {r["user_id"] for r in rows}
+    gated = 0
+    for member in guild.members:
+        if member.bot or member.id in onboarded or unverified in member.roles:
+            continue
+        if is_staff(member, bot.config):
+            continue
+        try:
+            await store.ensure_profile(bot.db, member.id)
+            await member.add_roles(unverified, reason=REASON)
+        except discord.HTTPException:
+            log.exception("could not gate %s behind onboarding", member)
+            continue
+        gated += 1
+    if gated:
+        log.info("gated %d member(s) who had not finished onboarding", gated)
+    return gated
+
+
+async def gate_step(bot: Any, guild: discord.Guild) -> str | None:
+    """/setup step: see gate_unonboarded."""
+    gated = await gate_unonboarded(bot, guild)
+    return f"Members sent to onboarding: {gated}" if gated else None
+
+
 # --- Cog ---------------------------------------------------------------------
 
 
@@ -221,7 +266,8 @@ async def toggle_role(
 
 
 class Onboarding(commands.Cog):
-    setup_steps = ((20, onboarding_step),)  # run by /setup, see cogs.setup.collect_steps
+    # run by /setup, see cogs.setup.collect_steps
+    setup_steps = ((20, onboarding_step), (21, gate_step))
     women_in_hockey = app_commands.Group(
         name="women-in-hockey", description="Join or leave Women in Hockey", guild_only=True
     )
@@ -235,6 +281,13 @@ class Onboarding(commands.Cog):
     async def cog_load(self) -> None:
         for view in (StartView(), AgeView(), GenderView()):
             self.bot.add_view(view)
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Catch up on joins missed while offline (on_ready also follows reconnects)."""
+        guild = self.bot.get_guild(self.bot.config.bot.guild_id)
+        if guild is not None:
+            await gate_unonboarded(self.bot, guild)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:

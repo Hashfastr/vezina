@@ -219,3 +219,44 @@ async def test_toggle_missing_role_replies(bot, member):
     cog = ob.Onboarding(bot)
     await cog.news_join.callback(cog, interaction)
     assert "isn't set up" in sent_text(interaction)
+
+
+def staff_perms(admin=False, manage=False):
+    return SimpleNamespace(administrator=admin, manage_guild=manage)
+
+
+async def test_gate_catches_members_who_skipped_onboarding(bot):
+    guild = fake_guild()
+    missed = fake_member(guild, 1)  # joined while offline: no profile, no Unverified
+    done = fake_member(guild, 2)
+    admin = fake_member(guild, 3)
+    robot = fake_member(guild, 4, bot=True)
+    pending = fake_member(guild, 5)
+    pending.roles.append(next(r for r in guild.roles if r.name == R.unverified))
+    for m in (missed, done, robot, pending):
+        m.guild_permissions = staff_perms()
+    admin.guild_permissions = staff_perms(admin=True)
+    guild.members = [missed, done, admin, robot, pending]
+    await store.complete_onboarding(bot.db, 2)
+
+    assert await ob.gate_step(bot, guild) == "Members sent to onboarding: 1"
+    assert role_names(missed) == {R.unverified}
+    assert await store.get_profile(bot.db, 1) is not None
+    for m in (done, admin, robot):
+        assert role_names(m) == set()
+    pending.add_roles.assert_not_awaited()
+    assert await ob.gate_step(bot, guild) is None  # idempotent
+
+
+async def test_gate_runs_on_ready(bot):
+    guild = fake_guild()
+    missed = fake_member(guild, 1)
+    missed.guild_permissions = staff_perms()
+    guild.members = [missed]
+    bot.get_guild = lambda gid: guild
+    await ob.Onboarding(bot).on_ready()
+    assert role_names(missed) == {R.unverified}
+
+
+def test_gate_step_registered():
+    assert (21, ob.gate_step) in ob.Onboarding.setup_steps
