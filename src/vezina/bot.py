@@ -21,6 +21,26 @@ def cog_modules() -> list[str]:
     return sorted(f"{cogs.__name__}.{m.name}" for m in pkgutil.iter_modules(cogs.__path__))
 
 
+def invite_url(application_id: int | None) -> str:
+    """OAuth2 link adding the bot user (scope `bot`) plus slash commands, as Administrator."""
+    return (
+        f"https://discord.com/oauth2/authorize?client_id={application_id}"
+        "&scope=bot+applications.commands&permissions=8"
+    )
+
+
+def guild_problem(guild_id: int, joined: list[int]) -> str | None:
+    """Explain why the configured guild is unusable, or None if it is fine."""
+    if not guild_id:
+        return None
+    if guild_id not in joined:
+        return (
+            f"The bot user is not a member of guild {guild_id}. An install with only the "
+            "applications.commands scope shows under Integrations but does not add the bot."
+        )
+    return None
+
+
 def make_intents() -> discord.Intents:
     intents = discord.Intents.default()
     intents.members = True
@@ -49,6 +69,11 @@ class Vezina(commands.Bot):
             guild = discord.Object(id=self.config.bot.guild_id)
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
+
+    async def on_ready(self) -> None:
+        log.info("logged in as %s in %d guild(s)", self.user, len(self.guilds))
+        if problem := guild_problem(self.config.bot.guild_id, [g.id for g in self.guilds]):
+            log.error("%s Invite: %s", problem, invite_url(self.application_id))
 
     async def close(self) -> None:
         await super().close()
