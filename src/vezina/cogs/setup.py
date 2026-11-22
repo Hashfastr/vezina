@@ -137,11 +137,17 @@ class Applier:
             case MoveChannel(name, category):
                 await self.channels[name].edit(category=self.categories[category], reason=REASON)
             case SyncOverwrites(name, is_category, ow):
+                # The spec owns role overwrites only. Member overwrites (team-mod
+                # grants, team and /skrum mutes, the bot's Archive access, manual
+                # per-user tweaks) are kept as they are.
                 target = (self.categories if is_category else self.channels)[name]
+                current = target.overwrites
                 wanted = self._ow(ow)
-                if target.overwrites == wanted:
+                roles = {t: o for t, o in current.items() if isinstance(t, discord.Role)}
+                if roles == wanted:
                     return False
-                await target.edit(overwrites=wanted, reason=REASON)
+                members = {t: o for t, o in current.items() if not isinstance(t, discord.Role)}
+                await target.edit(overwrites={**members, **wanted}, reason=REASON)
         return True
 
 
@@ -164,7 +170,15 @@ async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | Non
     steps = collect_steps(bot) if steps is None else steps
     actions = reconcile(build_spec(bot.config), snapshot_guild(guild))
     counts = await apply_actions(guild, actions)
-    extra = [line for step in steps if (line := await step(bot, guild))]
+    extra = []
+    for step in steps:  # one failing step must not skip the rest (e.g. mute restores)
+        try:
+            line = await step(bot, guild)
+        except Exception as exc:
+            log.exception("setup step %s failed", getattr(step, "__name__", step))
+            line = f"⚠️ {getattr(step, '__name__', 'step')} failed: {type(exc).__name__}"
+        if line:
+            extra.append(line)
     return summarize(counts, extra)
 
 
@@ -180,7 +194,11 @@ class Setup(commands.Cog):
     async def setup_command(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         assert interaction.guild is not None
-        summary = await run_setup(self.bot, interaction.guild, self.steps)
+        try:
+            summary = await run_setup(self.bot, interaction.guild, self.steps)
+        except Exception as exc:
+            log.exception("/setup failed")
+            summary = f"Setup failed part way ({type(exc).__name__}); see the bot log, then rerun."
         await interaction.followup.send(summary, ephemeral=True)
 
 

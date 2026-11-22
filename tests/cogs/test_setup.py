@@ -183,3 +183,36 @@ async def test_team_emoji_step(monkeypatch):
     err = AsyncMock(side_effect=setup_cog.EmojiSlotsError("need 32"))
     monkeypatch.setattr(setup_cog, "ensure_team_emojis", err)
     assert "need 32" in await setup_cog.team_emoji_step(None, guild)
+
+
+async def test_sync_keeps_member_overwrites():
+    hockey = fake_category("Hockey")
+    guild = fake_guild(categories=[hockey])
+    member = MagicMock(spec=discord.Member)
+    muted = discord.PermissionOverwrite(send_messages=False)
+    deny_all = {EVERYONE: (frozenset(), frozenset({"view_channel"}))}
+    hidden = discord.PermissionOverwrite(view_channel=False)
+
+    hockey.overwrites = {guild.default_role: hidden, member: muted}
+    counts = await setup_cog.apply_actions(guild, [SyncOverwrites("Hockey", True, deny_all)])
+    assert counts == {}  # roles already match; the member overwrite doesn't count
+    hockey.edit.assert_not_awaited()
+
+    hockey.overwrites = {member: muted}
+    await setup_cog.apply_actions(guild, [SyncOverwrites("Hockey", True, deny_all)])
+    sent = hockey.edit.await_args.kwargs["overwrites"]
+    assert sent == {member: muted, guild.default_role: hidden}
+
+
+async def test_failing_step_does_not_skip_later_steps():
+    guild = fake_guild()
+    bot = SimpleNamespace(config=Config())
+
+    async def broken(bot, guild):
+        raise FileNotFoundError("data/logos")
+
+    later = AsyncMock(return_value="mutes restored")
+    summary = await setup_cog.run_setup(bot, guild, [broken, later])
+    later.assert_awaited_once()
+    assert "broken failed: FileNotFoundError" in summary and "mutes restored" in summary
+
