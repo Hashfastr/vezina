@@ -57,15 +57,12 @@ class Live(commands.Cog):
     async def on_ready(self) -> None:
         self.register()
 
-    @app_commands.command(name="period", description="Current period, clock and score of a game")
-    @app_commands.describe(game_id="NHL game id; defaults to this game channel's game")
+    @app_commands.command(name="period", description="Current period, clock and score of this game")
     @app_commands.guild_only()
-    async def period(self, interaction: discord.Interaction, game_id: int | None = None) -> None:
-        game_id = game_id or await game_for_channel(self.bot.db, interaction.channel_id)
+    async def period(self, interaction: discord.Interaction) -> None:
+        game_id = await game_for_channel(self.bot.db, interaction.channel_id)
         if game_id is None:
-            await interaction.response.send_message(
-                "Run this in a game channel, or pass a `game_id`.", ephemeral=True
-            )
+            await interaction.response.send_message("Run this in a game channel.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
         try:

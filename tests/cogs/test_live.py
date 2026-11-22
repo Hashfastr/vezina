@@ -117,7 +117,7 @@ async def test_game_for_channel(db):
 async def test_period_command_outside_game_channel(db):
     cog = live_mod.Live(SimpleNamespace(db=db, nhl=SimpleNamespace()))
     inter = _interaction()
-    await cog.period.callback(cog, inter, None)
+    await cog.period.callback(cog, inter)
     assert "game channel" in inter.response.send_message.await_args.args[0]
 
 
@@ -128,7 +128,7 @@ async def test_period_command_by_channel(db, pbp):
     nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
     cog = live_mod.Live(SimpleNamespace(db=db, nhl=nhl))
     inter = _interaction(999)
-    await cog.period.callback(cog, inter, None)
+    await cog.period.callback(cog, inter)
     nhl.play_by_play.assert_awaited_once_with(pbp.game_id)
     assert inter.followup.send.await_args.kwargs["embed"].description == "Final"
 
@@ -137,7 +137,11 @@ async def test_period_command_api_error(db):
     import httpx
 
     nhl = SimpleNamespace(play_by_play=AsyncMock(side_effect=httpx.HTTPError("down")))
+    await store.upsert(
+        db, ScheduledGame(42, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "LIVE")
+    )
+    await store.update(db, 42, text_channel_id=999)
     cog = live_mod.Live(SimpleNamespace(db=db, nhl=nhl))
-    inter = _interaction()
-    await cog.period.callback(cog, inter, 42)
+    inter = _interaction(999)
+    await cog.period.callback(cog, inter)
     assert "NHL API" in inter.followup.send.await_args.args[0]
