@@ -40,9 +40,9 @@ def _goal(e: Goal) -> discord.Embed:
 
 def _powerplay(e: PowerPlay) -> discord.Embed:
     who = f"{e.player} ({e.penalized_team})" if e.player else e.penalized_team
+    what = f"for {e.penalty.lower()}" if e.detailed else f"{e.penalty.lower()} (details to come)"
     embed = discord.Embed(
-        title=f"⚡ {e.team} POWER PLAY",
-        description=f"{who}: {e.minutes} min for {e.penalty.lower()}",
+        title=f"⚡ {e.team} POWER PLAY", description=f"{who}: {e.minutes} min {what}"
     )
     embed.set_footer(text=f"{e.time} {period_label(e.period, e.period_type)}")
     return embed
@@ -75,6 +75,16 @@ def event_embed(event: GameEvent, gif_url: str | None = None) -> discord.Embed:
     if gif_url:
         embed.set_image(url=gif_url)
     return embed
+
+
+def offsetting_embed(fingerprint: str) -> discord.Embed:
+    """Replaces a power-play post once a coincidental penalty cancels it."""
+    _, period, team, time = fingerprint.split(":", 3)
+    return discord.Embed(
+        title="⚖️ No power play",
+        description=f"Offsetting penalties ({team} and opponent)",
+        colour=team_colour(team),
+    ).set_footer(text=f"{time} {period_label(int(period), 'REG')}")
 
 
 def catch_up_embed(summary: CatchingUp) -> discord.Embed:

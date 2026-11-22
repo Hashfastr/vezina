@@ -56,12 +56,16 @@ async def edit_webhook_message(
     *,
     embed: discord.Embed,
     file: discord.File | None = None,
+    drop_files: bool = False,
 ) -> None:
     """Replace the embed of a message the webhook at `url` posted. With `file`,
-    the message's attachments are replaced by it (for attachment:// images)."""
+    the message's attachments are replaced by it (for attachment:// images);
+    `drop_files` removes them."""
     kwargs: dict[str, Any] = {"embed": embed}
     if file is not None:
         kwargs["attachments"] = [file]
+    elif drop_files:
+        kwargs["attachments"] = []
     await _webhook(session_or_client, url).edit_message(message_id, **kwargs)
 
 

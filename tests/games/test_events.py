@@ -153,13 +153,29 @@ async def test_latest_gif(db):
     assert await latest_gif(db, "CAR", "win", "ph") == "ph"
 
 
-def test_goals_and_signature(pbp):
-    from vezina.games.events import goals
+def test_tracked_fingerprints_and_signatures(pbp):
+    from vezina.games.events import Goal, PowerPlay, tracked
 
-    all_goals = goals(pbp, pbp.plays[-1].sort_order)
-    assert len(all_goals) == 11
-    assert all(g.event_id is not None for g in all_goals)
-    assert goals(pbp, all_goals[0].sort_order) == all_goals[:1]
-    g = all_goals[0]
-    assert g.signature == "|".join([g.scorer, str(g.scorer_total or ""), g.strength, *g.assists])
+    events = tracked(pbp, pbp.plays[-1].sort_order)
+    goals = [e for e in events if isinstance(e, Goal)]
+    pps = [e for e in events if isinstance(e, PowerPlay)]
+    assert len(goals) == 11 and pps
+    assert len({e.fingerprint for e in events}) == len(events)  # unique per game
+    assert tracked(pbp, goals[0].sort_order)[-1] == goals[0]
+    g = goals[0]
+    assert g.fingerprint == f"goal:{g.period}:{g.score.away_goals}-{g.score.home_goals}"
+    assert g.fingerprint == replace(g, time="00:01", sort_order=1, event_id=9).fingerprint
     assert g.signature != replace(g, assists=()).signature
+    assert g.signature != replace(g, time="00:01").signature
+    pp = pps[0]
+    assert pp.fingerprint == f"pp:{pp.period}:{pp.penalized_team}:{pp.time}"
+    assert pp.signature != replace(pp, penalty="Minor").signature
+
+
+def test_generic_penalty_is_not_detailed(pbp):
+    from vezina.games.events import PowerPlay, tracked
+
+    pp = next(e for e in tracked(pbp, 10**6) if isinstance(e, PowerPlay))
+    assert pp.detailed
+    assert not replace(pp, penalty="Minor").detailed
+    assert not replace(pp, penalty="Bench minor").detailed

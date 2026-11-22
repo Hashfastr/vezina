@@ -443,3 +443,62 @@ async def test_topic_mirrors_clock_and_intermission_every_5_min(db):
 async def test_live_tick_records_clock_for_topic(env, pbp):
     await env.cog.handle(await store.get(env.db, 1), pbp)
     assert env.cog.clock_texts[1] == "🏁 Final"
+
+
+async def test_penalty_republished_with_details_then_offset(env, pbp):
+    """Replays 2026020373: a bare "minor", republished under a new eventId and
+    sortOrder as hooking, later cancelled by a coincidental penalty."""
+    import dataclasses
+
+    from vezina.nhl.models import Play
+
+    player = next(iter(pbp.players))
+    away, home = pbp.away.id, pbp.home.id
+
+    def pen(order, team, desc, event_id):
+        details = {"typeCode": "MIN", "descKey": desc, "duration": 2, "committedByPlayerId": player}
+        return Play(order, "penalty", 2, "10:36", team, details, event_id=event_id)
+
+    def feed(*plays):
+        return dataclasses.replace(pbp, state="LIVE", plays=tuple(plays))
+
+    generic = pen(437, away, "minor", 50)
+    await env.cog.handle(await resume_from(env.db, 400), feed(generic))
+    (first,) = env.send.await_args_list
+    assert first.kwargs["embed"].description.endswith("2 min minor (details to come)")
+    assert first.kwargs["wait"] is True
+
+    env.send.reset_mock()
+    hooking = pen(440, away, "hooking", 643)  # the NHL replaced the play
+    await env.cog.handle(await store.get(env.db, 1), feed(hooking))
+    env.send.assert_not_awaited()  # no duplicate
+    env.edit.assert_awaited_once()
+    assert env.edit.await_args.kwargs["embed"].description.endswith("2 min for hooking")
+
+    env.edit.reset_mock()
+    partner = pen(441, home, "roughing", 700)
+    await env.cog.handle(await store.get(env.db, 1), feed(hooking, partner))
+    env.send.assert_not_awaited()
+    assert env.edit.await_args.kwargs["embed"].title == "⚖️ No power play"
+    assert env.edit.await_args.kwargs["drop_files"] is True
+
+    env.edit.reset_mock()
+    await env.cog.handle(await store.get(env.db, 1), feed(hooking, partner))
+    env.edit.assert_not_awaited()  # settled
+
+
+async def test_goal_republished_with_corrected_time_is_edited(env, pbp):
+    goal = next(p for p in pbp.plays if p.type == "goal")
+    import dataclasses
+
+    def feed(*plays):
+        return dataclasses.replace(pbp, state="LIVE", plays=tuple(plays))
+
+    await env.cog.handle(await resume_from(env.db, goal.sort_order - 1), feed(goal))
+    env.send.reset_mock()
+    moved = dataclasses.replace(
+        goal, sort_order=goal.sort_order + 20, event_id=999, time_in_period="13:00"
+    )
+    await env.cog.handle(await store.get(env.db, 1), feed(moved))
+    env.send.assert_not_awaited()
+    assert "13:00" in env.edit.await_args.kwargs["embed"].footer.text

@@ -58,3 +58,11 @@ async def test_send_and_edit_with_file():
         await webhooks.edit_webhook_message(object(), URL, 7, embed=embed, file=file)
     hook.send.assert_awaited_once_with(username="Vezina", embed=embed, file=file)
     hook.edit_message.assert_awaited_once_with(7, embed=embed, attachments=[file])
+
+
+async def test_edit_can_drop_files():
+    hook = MagicMock(edit_message=AsyncMock())
+    embed = discord.Embed(title="t")
+    with patch.object(discord.Webhook, "from_url", return_value=hook):
+        await webhooks.edit_webhook_message(object(), URL, 7, embed=embed, drop_files=True)
+    hook.edit_message.assert_awaited_once_with(7, embed=embed, attachments=[])

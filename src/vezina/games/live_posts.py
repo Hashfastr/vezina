@@ -1,0 +1,35 @@
+"""Which goal / power-play messages were posted, and with what content
+(`live_posts` table), keyed by the event's content fingerprint
+(see games.events: Goal.fingerprint, PowerPlay.fingerprint)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from vezina.db import Database
+
+
+@dataclass(frozen=True)
+class LivePost:
+    message_id: int
+    signature: str
+    gif_url: str | None
+
+
+async def load(db: Database, game_id: int) -> dict[str, LivePost]:
+    """Posted events of a game, by fingerprint."""
+    rows = await db.fetchall(
+        "SELECT fingerprint, message_id, signature, gif_url FROM live_posts WHERE game_id = ?",
+        (game_id,),
+    )
+    return {r["fingerprint"]: LivePost(r["message_id"], r["signature"], r["gif_url"]) for r in rows}
+
+
+async def save(db: Database, game_id: int, fingerprint: str, post: LivePost) -> None:
+    await db.execute(
+        "INSERT INTO live_posts (game_id, fingerprint, message_id, signature, gif_url) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT (game_id, fingerprint) DO UPDATE SET "
+        "message_id = excluded.message_id, signature = excluded.signature, "
+        "gif_url = excluded.gif_url",
+        (game_id, fingerprint, post.message_id, post.signature, post.gif_url),
+    )

@@ -115,3 +115,18 @@ def test_status_embed(nhl_fixture):
     assert embed.description == "Final"
     assert embed.fields[0].name == "Shots"
     assert embed.footer.text == "Game 2026020359"
+
+
+def test_offsetting_embed():
+    from vezina.games.live_render import offsetting_embed
+
+    embed = offsetting_embed("pp:2:CAR:10:36")
+    assert embed.title == "⚖️ No power play"
+    assert "CAR" in embed.description and embed.footer.text == "10:36 2nd"
+
+
+def test_generic_penalty_render():
+    from vezina.games.live_render import event_embed
+
+    pp = PowerPlay(1, "NYR", "CAR", "Minor", 2, "William Carrier", 2, "REG", "10:36")
+    assert event_embed(pp).description == "William Carrier (CAR): 2 min minor (details to come)"

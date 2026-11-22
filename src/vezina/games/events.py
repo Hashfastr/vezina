@@ -11,8 +11,13 @@ Rules (kept deliberately simple):
   only the first penalty of the team with more minutes is reported. This only
   sees penalties already in the feed, so a coincidental partner published on a
   later poll can still let one power play through.
-- Goals are often published before their assists. A posted goal is tracked
-  by eventId; when its `signature` changes, the existing message is edited.
+- The NHL publishes plays early and fixes them later: goals before their
+  assists, penalties as a bare "minor" before the infraction, sometimes the
+  same play again under a new eventId and sortOrder. Posted goals and power
+  plays are tracked by a content `fingerprint` (goal: period + resulting
+  score; power play: period + penalized team + time); a republished play edits
+  the existing message when its `signature` changed, and a power play later
+  cancelled by a coincidental penalty is marked as offsetting (`offsetting`).
 - Catch-up: when more than `MAX_EVENTS_PER_TICK` events are pending at once
   (bot restarted mid-game, or first poll of a finished game), `plan` keeps only
   goals and the game end and adds one `CatchingUp` summary in front.
@@ -40,6 +45,10 @@ GIF_EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, WIN)
 GIF_DIR = Path(__file__).parent / "data"
 DEFAULT_GIFS: dict[str, str] = {GOAL: str(GIF_DIR / "goal.gif")}
 
+# descKeys the NHL uses before it publishes the actual infraction.
+GENERIC_PENALTIES = frozenset(
+    {"minor", "major", "misconduct", "bench minor", "game misconduct", "match", "penalty"}
+)
 POWERPLAY_TYPES = frozenset({"MIN", "BEN", "MAJ", "MAT"})  # minor, bench minor, major, match
 MAX_EVENTS_PER_TICK = 6
 
@@ -77,9 +86,16 @@ class Goal:
     key = GOAL
 
     @property
+    def fingerprint(self) -> str:
+        """Identity that survives the NHL republishing the play (new eventId,
+        sortOrder or corrected time): the score it produced, in its period."""
+        return f"goal:{self.period}:{self.score.away_goals}-{self.score.home_goals}"
+
+    @property
     def signature(self) -> str:
         """The parts the NHL fills in or corrects after first publishing a goal."""
-        return "|".join([self.scorer, str(self.scorer_total or ""), self.strength, *self.assists])
+        parts = [self.scorer, str(self.scorer_total or ""), self.strength, self.time]
+        return "|".join([*parts, *self.assists])
 
 
 @dataclass(frozen=True)
@@ -94,6 +110,20 @@ class PowerPlay:
     period_type: str
     time: str
     key = POWERPLAY
+
+    @property
+    def detailed(self) -> bool:
+        """False while the NHL only says "minor"/"major" (it fills the reason in later)."""
+        return self.penalty.lower() not in GENERIC_PENALTIES
+
+    @property
+    def fingerprint(self) -> str:
+        """Identity that survives a republish: who was penalized, when."""
+        return f"pp:{self.period}:{self.penalized_team}:{self.time}"
+
+    @property
+    def signature(self) -> str:
+        return "|".join([self.team, self.penalty, str(self.minutes), self.player or ""])
 
 
 @dataclass(frozen=True)
@@ -260,13 +290,31 @@ def classify(play: Play, pbp: PlayByPlay) -> GameEvent | None:
     return None
 
 
-def goals(pbp: PlayByPlay, through: int) -> list[Goal]:
-    """Goals at or before sort order `through`, i.e. the ones already handled."""
-    return [
-        g
+Tracked = Goal | PowerPlay  # events whose messages are edited when the feed changes
+
+
+def tracked(pbp: PlayByPlay, through: int) -> list[Tracked]:
+    """Goals and power plays at or before sort order `through` (already handled)."""
+    events = (classify(p, pbp) for p in pbp.plays if p.sort_order <= through)
+    return [e for e in events if isinstance(e, Goal | PowerPlay)]
+
+
+def offsetting(pbp: PlayByPlay, fingerprint: str) -> bool:
+    """A posted power play (by fingerprint) that the feed no longer supports while
+    its penalty is still there: a coincidental penalty was added later."""
+    kind, period, team, time = [*fingerprint.split(":", 3), "", "", ""][:4]
+    if kind != "pp" or any(
+        isinstance(e, PowerPlay) and e.fingerprint == fingerprint
+        for e in tracked(pbp, pbp.plays[-1].sort_order if pbp.plays else -1)
+    ):
+        return False
+    return any(
+        _gives_powerplay(p)
+        and str(p.period) == period
+        and p.time_in_period == time
+        and pbp.team_abbrev(p.team_id) == team
         for p in pbp.plays
-        if p.type == "goal" and p.sort_order <= through and (g := _goal(p, pbp)) is not None
-    ]
+    )
 
 
 def plan(pbp: PlayByPlay, last_sort_order: int) -> Plan:
