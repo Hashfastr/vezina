@@ -22,7 +22,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.team_actions import NO_PINGS, log_action, main_guild
+from vezina.cogs.team_actions import NO_PINGS, log_action, main_guild, overwrite_target
 from vezina.cogs.teammods import is_server_mod
 from vezina.services.loops import survive
 from vezina.services.webhooks import DEFAULT_USERNAME, send_webhook
@@ -56,9 +56,11 @@ async def skrum_webhook(bot: Any, channel: Any) -> str:
 
 
 async def lift(bot: Any, guild: Any, channel_id: int, user_id: int) -> None:
-    channel, member = guild.get_channel(channel_id), guild.get_member(user_id)
-    if channel is not None and member is not None:
-        await set_channel_muted(channel, member, muted=False)
+    """Strip the mute (even if the member left, see overwrite_target), drop the row."""
+    channel = guild.get_channel(channel_id)
+    target = await overwrite_target(bot, guild, user_id) if channel is not None else None
+    if target is not None:
+        await set_channel_muted(channel, target, muted=False)
     await store.remove_mute(bot.db, channel_id, user_id)
 
 

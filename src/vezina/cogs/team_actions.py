@@ -62,12 +62,25 @@ def main_guild(bot: Any) -> Any:
     return bot.guilds[0] if bot.guilds else None
 
 
+async def overwrite_target(bot: Any, guild: Any, user_id: int) -> Any:
+    """Whom to edit a member overwrite for: the member, or (they left) their User.
+    Discord keeps member overwrites after a leave, so a lifted mute must still be
+    stripped or it applies again if they rejoin. None if the account is gone."""
+    member = guild.get_member(user_id)
+    if member is not None:
+        return member
+    try:
+        return await bot.fetch_user(user_id)
+    except discord.NotFound:
+        return None
+
+
 async def lift_mute(bot: Any, guild: Any, mute: store.TeamMute) -> None:
-    """Remove an expired mute. A member who left can't be edited; only the row goes."""
-    member = guild.get_member(mute.user_id)
+    """Remove an expired mute: strip the overwrites (even if the member left), drop the row."""
     team = BY_ABBREV.get(mute.team)
-    if member is not None and team is not None:
-        await set_muted(guild, team, member, muted=False)
+    target = await overwrite_target(bot, guild, mute.user_id)
+    if target is not None and team is not None:
+        await set_muted(guild, team, target, muted=False)
     await store.remove_mute(bot.db, mute.team, mute.user_id)
     if team is not None:
         await log_action(guild, f"[{team.name}] Mute of <@{mute.user_id}> expired.")

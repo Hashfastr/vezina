@@ -211,3 +211,16 @@ async def test_ping_comes_after_every_repost_in_order(env):
         ("repost", "no YOU\nhttps://cdn/x.png"),
         ("ping", "🥊"),
     ]
+
+
+async def test_expiry_strips_overwrite_of_member_who_left(env):
+    from datetime import UTC, datetime
+
+    from vezina.skrum import store as skrum_store
+
+    env.general.overwrites[77] = discord.PermissionOverwrite(send_messages=False)
+    await skrum_store.set_mute(env.db, 10, 77, datetime.now(UTC) - timedelta(seconds=1))
+    env.bot.fetch_user = AsyncMock(return_value=SimpleNamespace(id=77))  # not a member any more
+    await env.cog.expire_mutes.coro(env.cog)
+    assert 77 not in env.general.overwrites  # no mute waiting for their rejoin
+    assert await skrum_store.all_mutes(env.db) == []

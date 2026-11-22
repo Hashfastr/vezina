@@ -68,7 +68,13 @@ async def env(db):
     )
     await store.add_team_mod(db, 1, "TOR")
     await store.add_team_mod(db, 6, "TOR")
-    bot = SimpleNamespace(db=db, config=Config(), guilds=[guild], get_guild=lambda _id: guild)
+    bot = SimpleNamespace(
+        db=db,
+        config=Config(),
+        guilds=[guild],
+        get_guild=lambda _id: guild,
+        fetch_user=AsyncMock(side_effect=lambda uid: SimpleNamespace(id=uid)),
+    )
     return SimpleNamespace(
         cog=cog_mod.TeamActions(bot),
         bot=bot,
@@ -289,3 +295,20 @@ async def test_team_mod_purge_spares_server_mod_messages(env):
     await env.cog.purge.callback(env.cog, interaction(env, 3), 50, None)
     check = env.general.purge.await_args.kwargs["check"]
     assert check(SimpleNamespace(author=author(3, "Moderator")))  # server mods may
+
+
+async def test_expiry_strips_overwrites_of_member_who_left(env):
+    await mute(env, 1, 2)
+    del env.members[2]  # left the server; their overwrites stay on the channels
+    env.bot.fetch_user = AsyncMock(return_value=SimpleNamespace(id=2))
+    await store.set_mute(env.db, "TOR", 2, datetime.now(UTC) - timedelta(seconds=1))
+    await env.cog.expire_mutes.coro(env.cog)
+    assert all(2 not in t.overwrites for t in targets(env))
+    assert await store.get_mute(env.db, "TOR", 2) is None
+
+
+async def test_expiry_for_deleted_account_drops_row(env):
+    env.bot.fetch_user = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "gone"))
+    await store.set_mute(env.db, "TOR", 99, datetime.now(UTC) - timedelta(seconds=1))
+    await env.cog.expire_mutes.coro(env.cog)
+    assert await store.get_mute(env.db, "TOR", 99) is None
