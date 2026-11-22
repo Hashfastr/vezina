@@ -126,6 +126,30 @@ class GameTeam:
 
 
 @dataclass(frozen=True)
+class GameClock:
+    """Where a game is: period and clock. Absent before puck drop."""
+
+    period: int
+    period_type: str  # REG, OT, SO
+    time_remaining: str  # "12:34"
+    running: bool
+    in_intermission: bool
+
+    @classmethod
+    def from_api(cls, d: dict[str, Any]) -> GameClock | None:
+        period, clock = d.get("periodDescriptor"), d.get("clock")
+        if not period or not clock or "number" not in period:
+            return None
+        return cls(
+            period=period["number"],
+            period_type=period.get("periodType", "REG"),
+            time_remaining=clock.get("timeRemaining", ""),
+            running=bool(clock.get("running")),
+            in_intermission=bool(clock.get("inIntermission")),
+        )
+
+
+@dataclass(frozen=True)
 class PlayByPlay:
     game_id: int
     state: str
@@ -133,6 +157,8 @@ class PlayByPlay:
     home: GameTeam
     plays: tuple[Play, ...]
     players: dict[int, str]  # playerId -> "First Last"
+    clock: GameClock | None = None
+    start_utc: datetime | None = None
 
     @classmethod
     def from_api(cls, d: dict[str, Any]) -> PlayByPlay:
@@ -147,6 +173,8 @@ class PlayByPlay:
             home=GameTeam.from_api(d["homeTeam"]),
             plays=tuple(sorted((Play.from_api(p) for p in d["plays"]), key=lambda p: p.sort_order)),
             players=players,
+            clock=GameClock.from_api(d),
+            start_utc=_dt(d["startTimeUTC"]) if d.get("startTimeUTC") else None,
         )
 
     def team_abbrev(self, team_id: int | None) -> str | None:

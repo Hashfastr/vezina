@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import logging
 
+import discord
+import httpx
+from discord import app_commands
 from discord.ext import commands
 
 from vezina.db import Database
 from vezina.games.events import Plan, latest_gif, plan
-from vezina.games.live_render import catch_up_embed, event_embed
+from vezina.games.live_render import catch_up_embed, event_embed, status_embed
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay
 from vezina.services.webhooks import send_webhook
@@ -30,6 +33,12 @@ async def save_sort_order(db: Database, game_id: int, sort_order: int) -> None:
     await db.execute(
         "UPDATE games SET last_sort_order = ? WHERE game_id = ?", (sort_order, game_id)
     )
+
+
+async def game_for_channel(db: Database, channel_id: int) -> int | None:
+    """The game whose text channel this is, if any."""
+    row = await db.fetchone("SELECT game_id FROM games WHERE text_channel_id = ?", (channel_id,))
+    return row["game_id"] if row else None
 
 
 class Live(commands.Cog):
@@ -47,6 +56,25 @@ class Live(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         self.register()
+
+    @app_commands.command(name="period", description="Current period, clock and score of a game")
+    @app_commands.describe(game_id="NHL game id; defaults to this game channel's game")
+    @app_commands.guild_only()
+    async def period(self, interaction: discord.Interaction, game_id: int | None = None) -> None:
+        game_id = game_id or await game_for_channel(self.bot.db, interaction.channel_id)
+        if game_id is None:
+            await interaction.response.send_message(
+                "Run this in a game channel, or pass a `game_id`.", ephemeral=True
+            )
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            pbp = await self.bot.nhl.play_by_play(game_id)
+        except httpx.HTTPError as exc:
+            log.warning("period lookup for %s failed: %s", game_id, exc)
+            await interaction.followup.send("Couldn't reach the NHL API, try again shortly.")
+            return
+        await interaction.followup.send(embed=status_embed(pbp))
 
     def register(self) -> bool:
         """Add `handle` to the Games cog once; False if Games is not loaded yet."""

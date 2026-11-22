@@ -97,3 +97,47 @@ async def test_no_webhook_does_nothing(env, pbp):
     await env.cog.handle(await store.get(env.db, 1), pbp)
     env.send.assert_not_awaited()
     assert await last(env.db) == -1
+
+
+def _interaction(channel_id=999):
+    inter = SimpleNamespace(channel_id=channel_id)
+    inter.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
+    inter.followup = SimpleNamespace(send=AsyncMock())
+    return inter
+
+
+async def test_game_for_channel(db):
+    game = ScheduledGame(1, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "FUT")
+    await store.upsert(db, game)
+    await store.update(db, 1, text_channel_id=555)
+    assert await live_mod.game_for_channel(db, 555) == 1
+    assert await live_mod.game_for_channel(db, 556) is None
+
+
+async def test_period_command_outside_game_channel(db):
+    cog = live_mod.Live(SimpleNamespace(db=db, nhl=SimpleNamespace()))
+    inter = _interaction()
+    await cog.period.callback(cog, inter, None)
+    assert "game channel" in inter.response.send_message.await_args.args[0]
+
+
+async def test_period_command_by_channel(db, pbp):
+    game = ScheduledGame(pbp.game_id, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "OFF")
+    await store.upsert(db, game)
+    await store.update(db, pbp.game_id, text_channel_id=999)
+    nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
+    cog = live_mod.Live(SimpleNamespace(db=db, nhl=nhl))
+    inter = _interaction(999)
+    await cog.period.callback(cog, inter, None)
+    nhl.play_by_play.assert_awaited_once_with(pbp.game_id)
+    assert inter.followup.send.await_args.kwargs["embed"].description == "Final"
+
+
+async def test_period_command_api_error(db):
+    import httpx
+
+    nhl = SimpleNamespace(play_by_play=AsyncMock(side_effect=httpx.HTTPError("down")))
+    cog = live_mod.Live(SimpleNamespace(db=db, nhl=nhl))
+    inter = _interaction()
+    await cog.period.callback(cog, inter, 42)
+    assert "NHL API" in inter.followup.send.await_args.args[0]

@@ -1,4 +1,5 @@
 import discord
+import pytest
 
 from vezina.games.events import CatchingUp, GameEnd, Goal, PeriodEnd, PowerPlay, Score
 from vezina.games.live_render import catch_up_embed, event_embed, period_label
@@ -56,3 +57,61 @@ def test_catch_up_embed():
     e = catch_up_embed(CatchingUp(5, SCORE))
     assert "Skipped 5" in e.description
     assert "EDM 1 - 2 CAR" in e.description
+
+
+def _status_pbp(nhl_fixture, state, **clock):
+    from dataclasses import replace
+
+    from vezina.nhl.models import GameClock, PlayByPlay
+
+    pbp = PlayByPlay.from_api(nhl_fixture("pbp_final"))
+    base = {
+        "period": 2,
+        "period_type": "REG",
+        "time_remaining": "12:34",
+        "running": True,
+        "in_intermission": False,
+    }
+    return replace(pbp, state=state, clock=GameClock(**{**base, **clock}))
+
+
+@pytest.mark.parametrize(
+    ("state", "clock", "expected"),
+    [
+        ("LIVE", {}, "2nd · 12:34 remaining"),
+        ("CRIT", {"running": False}, "2nd · 12:34 remaining (clock stopped)"),
+        (
+            "LIVE",
+            {"in_intermission": True, "time_remaining": "08:10"},
+            "2nd intermission · 08:10 left",
+        ),
+        ("LIVE", {"period": 4, "period_type": "OT"}, "OT · 12:34 remaining"),
+        ("LIVE", {"period": 5, "period_type": "SO"}, "Shootout in progress"),
+        ("OFF", {"period": 3}, "Final"),
+        ("FINAL", {"period": 4, "period_type": "OT"}, "Final/OT"),
+    ],
+)
+def test_status_line(nhl_fixture, state, clock, expected):
+    from vezina.games.live_render import status_line
+
+    assert status_line(_status_pbp(nhl_fixture, state, **clock)) == expected
+
+
+def test_status_line_not_started(nhl_fixture):
+    from dataclasses import replace
+
+    from vezina.games.live_render import status_line
+
+    pbp = replace(_status_pbp(nhl_fixture, "FUT"), clock=None)
+    assert status_line(pbp).startswith("Not started · puck drop <t:")
+    assert status_line(replace(pbp, start_utc=None)) == "Not started · puck drop soon"
+
+
+def test_status_embed(nhl_fixture):
+    from vezina.games.live_render import status_embed
+
+    embed = status_embed(_status_pbp(nhl_fixture, "OFF"))
+    assert embed.title == "EDM 4 - 7 CAR"
+    assert embed.description == "Final"
+    assert embed.fields[0].name == "Shots"
+    assert embed.footer.text == "Game 2026020359"

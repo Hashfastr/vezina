@@ -5,6 +5,7 @@ from __future__ import annotations
 import discord
 
 from vezina.games.events import CatchingUp, GameEnd, GameEvent, Goal, PeriodEnd, PowerPlay
+from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay
 from vezina.nhl.teams import BY_ABBREV
 
 STRENGTH_LABELS = {"PP": "Power-play goal", "SH": "Short-handed goal", "EV": "Even strength"}
@@ -85,3 +86,35 @@ def catch_up_embed(summary: CatchingUp) -> discord.Embed:
         ),
         colour=team_colour(summary.score.leader),
     )
+
+
+def status_line(pbp: PlayByPlay) -> str:
+    """Human summary of where a game is, e.g. '2nd · 12:34 remaining'."""
+    clock = pbp.clock
+    if pbp.state in FINAL_STATES:
+        suffix = "" if clock is None or clock.period_type == "REG" else f"/{clock.period_type}"
+        return f"Final{suffix}"
+    if pbp.state not in LIVE_STATES or clock is None:
+        when = discord.utils.format_dt(pbp.start_utc, "R") if pbp.start_utc else "soon"
+        return f"Not started · puck drop {when}"
+    label = period_label(clock.period, clock.period_type)
+    if clock.in_intermission:
+        return f"{label} intermission · {clock.time_remaining} left"
+    if clock.period_type == "SO":
+        return "Shootout in progress"
+    stopped = "" if clock.running else " (clock stopped)"
+    return f"{label} · {clock.time_remaining} remaining{stopped}"
+
+
+def status_embed(pbp: PlayByPlay) -> discord.Embed:
+    """Scoreline, period/clock and shots for a game."""
+    away, home = pbp.away, pbp.home
+    embed = discord.Embed(
+        title=f"{away.abbrev} {away.score} - {home.score} {home.abbrev}",
+        description=status_line(pbp),
+        colour=team_colour(home.abbrev),
+    )
+    if pbp.state in LIVE_STATES | FINAL_STATES:
+        embed.add_field(name="Shots", value=f"{away.abbrev} {away.sog} - {home.sog} {home.abbrev}")
+    embed.set_footer(text=f"Game {pbp.game_id}")
+    return embed

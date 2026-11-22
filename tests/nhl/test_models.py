@@ -36,3 +36,13 @@ def test_play_by_play(nhl_fixture):
     assert pbp.team_abbrev(goals[0].team_id) in {"EDM", "CAR"}
     assert pbp.players[goals[0].details["scoringPlayerId"]]
     assert pbp.team_abbrev(None) is None
+
+
+def test_game_clock(nhl_fixture):
+    from vezina.nhl.models import GameClock
+
+    pbp = PlayByPlay.from_api(nhl_fixture("pbp_final"))
+    assert pbp.clock == GameClock(3, "REG", "00:00", False, False)
+    assert pbp.start_utc.tzinfo is not None
+    assert GameClock.from_api({}) is None
+    assert GameClock.from_api({"periodDescriptor": {}, "clock": {}}) is None
