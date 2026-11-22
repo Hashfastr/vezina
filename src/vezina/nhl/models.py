@@ -23,6 +23,11 @@ class ScheduledGame:
     home: str
     start_utc: datetime
     state: str
+    schedule_state: str = "OK"  # gameScheduleState: anything else = postponed/suspended
+
+    @property
+    def postponed(self) -> bool:
+        return self.schedule_state != "OK"
 
     @classmethod
     def from_api(cls, g: dict[str, Any]) -> ScheduledGame:
@@ -32,6 +37,7 @@ class ScheduledGame:
             home=g["homeTeam"]["abbrev"],
             start_utc=_dt(g["startTimeUTC"]),
             state=g["gameState"],
+            schedule_state=g.get("gameScheduleState", "OK"),
         )
 
 
