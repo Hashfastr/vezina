@@ -1,0 +1,158 @@
+"""Team selector reaction roles in #team-select.
+
+Posts/repairs the two conference messages (a /setup step) and turns reactions
+on them into team roles. Raw reaction events are used so it works on messages
+that are not in the cache. Decisions come from vezina.roles.selector.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import discord
+from discord.ext import commands
+
+from vezina import names
+from vezina.cogs.setup import SETUP_STEPS
+from vezina.nhl.teams import Team
+from vezina.roles.selector import (
+    SelectionChange,
+    SelectorMessage,
+    format_ref,
+    get_user_team,
+    message_for_team,
+    parse_ref,
+    resolve_selection,
+    selector_messages,
+    selector_refs,
+    set_user_team,
+)
+from vezina.services.emojis import team_emoji, team_from_emoji
+
+log = logging.getLogger(__name__)
+REASON = "Vezina team selector"
+EMBED_COLOR = 0x0B1F3A
+
+
+def guild_emoji(guild: Any, team: Team) -> Any | None:
+    return discord.utils.get(guild.emojis, name=team.emoji_name)
+
+
+def build_embed(msg: SelectorMessage, guild: Any) -> discord.Embed:
+    text = msg.description(lambda t: team_emoji(guild, t.abbrev))
+    return discord.Embed(title=msg.title, description=text, colour=EMBED_COLOR)
+
+
+async def fetch_selector(channel: Any, ref: tuple[int, int] | None) -> Any | None:
+    """The stored message if it still exists in `channel`, else None."""
+    if ref is None or ref[0] != channel.id:
+        return None
+    try:
+        return await channel.fetch_message(ref[1])
+    except discord.NotFound:
+        return None
+
+
+async def add_missing_reactions(message: Any, msg: SelectorMessage, guild: Any) -> None:
+    present = {getattr(r.emoji, "name", r.emoji) for r in message.reactions}
+    for team in msg.teams:
+        emoji = guild_emoji(guild, team)
+        if emoji is not None and emoji.name not in present:
+            await message.add_reaction(emoji)
+
+
+async def ensure_selector_messages(bot: Any, guild: Any) -> str | None:
+    """Post the selector messages if missing, refresh their text and reactions."""
+    channel = discord.utils.get(guild.text_channels, name=names.TEAM_SELECT)
+    if channel is None:
+        return f"Team selector skipped: #{names.TEAM_SELECT} not found"
+    posted = 0
+    for msg in selector_messages():
+        embed = build_embed(msg, guild)
+        message = await fetch_selector(channel, parse_ref(await bot.db.kv_get(msg.kv_key)))
+        if message is None:
+            message = await channel.send(embed=embed)
+            await bot.db.kv_set(msg.kv_key, format_ref(channel.id, message.id))
+            posted += 1
+        elif not message.embeds or message.embeds[0].description != embed.description:
+            await message.edit(embed=embed)
+        await add_missing_reactions(message, msg, guild)
+    return f"Team selector messages posted: {posted}" if posted else None
+
+
+if ensure_selector_messages not in SETUP_STEPS:
+    SETUP_STEPS.append(ensure_selector_messages)  # runs after the team-emoji step
+
+
+async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
+    if change.remove is not None:
+        role = discord.utils.get(guild.roles, name=change.remove.name)
+        if role is not None:
+            await member.remove_roles(role, reason=REASON)
+    if change.add is not None:
+        role = discord.utils.get(guild.roles, name=change.add.name)
+        if role is None:
+            log.warning("team role %r missing; run /setup", change.add.name)
+        else:
+            await member.add_roles(role, reason=REASON)
+
+
+class Roles(commands.Cog):
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self.handle_reaction(payload, added=True)
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        await self.handle_reaction(payload, added=False)
+
+    async def handle_reaction(self, payload: Any, added: bool) -> None:
+        if payload.guild_id is None:
+            return
+        msg = (await selector_refs(self.bot.db)).get(payload.message_id)
+        guild = self.bot.get_guild(payload.guild_id)
+        if msg is None or guild is None:
+            return
+        member = payload.member or guild.get_member(payload.user_id)
+        if member is None or member.bot:
+            return
+        team = team_from_emoji(payload.emoji)
+        if team is None or team not in msg.teams:
+            if added:
+                await self.remove_reaction(
+                    guild, payload.channel_id, payload.message_id, payload.emoji, member
+                )
+            return
+        current = await get_user_team(self.bot.db, member.id)
+        change = resolve_selection(current, team, added)
+        await apply_roles(guild, member, change)
+        if change.team != current:
+            await set_user_team(self.bot.db, member.id, change.team)
+        if added and change.remove is not None:
+            await self.remove_old_reaction(guild, change.remove, member)
+
+    async def remove_old_reaction(self, guild: Any, old: Team, member: Any) -> None:
+        """Drop the member's reaction for their previous team (on either message)."""
+        ref = parse_ref(await self.bot.db.kv_get(message_for_team(old).kv_key))
+        emoji = guild_emoji(guild, old)
+        if ref is not None and emoji is not None:
+            await self.remove_reaction(guild, ref[0], ref[1], emoji, member)
+
+    async def remove_reaction(
+        self, guild: Any, channel_id: int, message_id: int, emoji: Any, member: Any
+    ) -> None:
+        channel = guild.get_channel(channel_id)
+        if channel is None:
+            return
+        try:
+            await channel.get_partial_message(message_id).remove_reaction(emoji, member)
+        except discord.HTTPException as exc:
+            log.warning("could not remove reaction %s: %s", emoji, exc)
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Roles(bot))
