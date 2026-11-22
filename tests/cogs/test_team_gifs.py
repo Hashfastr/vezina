@@ -1,0 +1,327 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+import pytest
+from discord import app_commands
+
+from vezina import names
+from vezina.cogs import team_gifs as cog_mod
+from vezina.config import Config
+from vezina.teamgifs import rules, store
+from vezina.teammods.store import add_team_mod
+
+CFG = Config()
+URL = "https://media.tenor.com/abc/goal.gif"
+BOT_ID = 1000
+GOAL = app_commands.Choice(name="Goal", value="goal")
+WIN = app_commands.Choice(name="Win", value="win")
+
+
+def member(uid, *roles, bot=False, manage_guild=False):
+    return SimpleNamespace(
+        id=uid,
+        bot=bot,
+        roles=[SimpleNamespace(name=r) for r in roles],
+        mention=f"<@{uid}>",
+        guild_permissions=SimpleNamespace(manage_guild=manage_guild),
+    )
+
+
+class FakeMessage:
+    def __init__(self, id, embed):
+        self.id = id
+        self.embeds = [embed] if embed else []
+        self.add_reaction = AsyncMock()
+        self.remove_reaction = AsyncMock()
+
+    async def edit(self, embed=None, allowed_mentions=None):
+        self.embeds = [embed]
+
+
+class FakeChannel:
+    def __init__(self, name, cid, category=None):
+        self.name, self.id, self.category = name, cid, category
+        self.messages = {}
+        self.sent = []
+
+    async def send(self, content=None, embed=None, allowed_mentions=None):
+        assert allowed_mentions.to_dict() == discord.AllowedMentions.none().to_dict()
+        msg = FakeMessage(5000 + len(self.messages), embed)
+        self.messages[msg.id] = msg
+        self.sent.append(content)
+        return msg
+
+    async def fetch_message(self, mid):
+        if mid not in self.messages:
+            raise discord.NotFound(MagicMock(status=404), "gone")
+        return self.messages[mid]
+
+    def get_partial_message(self, mid):
+        return self.messages[mid]
+
+
+@pytest.fixture
+def env(db):
+    tor_cat = SimpleNamespace(name="Toronto Maple Leafs")
+    approvals = FakeChannel(names.MOD_APPROVALS, 1)
+    general = FakeChannel("maple-leafs-general", 2, tor_cat)
+    elsewhere = FakeChannel("hockey-talk", 3, SimpleNamespace(name=names.COMMUNITY))
+    channels = {c.id: c for c in (approvals, general, elsewhere)}
+    members = {
+        10: member(10),  # team mod (added in tests)
+        11: member(11),  # plain fan
+        12: member(12, CFG.roles.moderator),
+        13: member(13, manage_guild=True),
+        14: member(14, bot=True),
+    }
+    guild = SimpleNamespace(id=77, text_channels=list(channels.values()), get_member=members.get)
+    bot = SimpleNamespace(
+        db=db,
+        config=CFG,
+        user=SimpleNamespace(id=BOT_ID),
+        get_guild=lambda gid: guild if gid == 77 else None,
+        get_channel=channels.get,
+    )
+    return SimpleNamespace(
+        db=db,
+        bot=bot,
+        cog=cog_mod.TeamGifs(bot),
+        guild=guild,
+        approvals=approvals,
+        general=general,
+        elsewhere=elsewhere,
+        members=members,
+    )
+
+
+def interaction(env, uid, channel=None):
+    return SimpleNamespace(
+        user=env.members[uid],
+        guild=env.guild,
+        channel=channel or env.general,
+        response=SimpleNamespace(send_message=AsyncMock()),
+    )
+
+
+def reply_text(inter):
+    assert inter.response.send_message.await_args.kwargs["ephemeral"] is True
+    return inter.response.send_message.await_args.args[0]
+
+
+async def propose(env, uid=10, event=GOAL, url=URL, channel=None):
+    inter = interaction(env, uid, channel)
+    await env.cog.set_gif.callback(env.cog, inter, event, url)
+    return inter
+
+
+def payload(env, uid, message_id, emoji="✅"):
+    return SimpleNamespace(
+        guild_id=77,
+        channel_id=env.approvals.id,
+        message_id=message_id,
+        user_id=uid,
+        member=None,
+        emoji=emoji,
+    )
+
+
+@pytest.fixture
+async def team_mod(env):
+    await add_team_mod(env.db, 10, "TOR")
+
+
+# --- /teamgif set ------------------------------------------------------------
+
+
+async def test_set_posts_proposal(env, team_mod):
+    inter = await propose(env)
+    assert "Proposal #1" in reply_text(inter)
+    msg = env.approvals.messages[5000]
+    embed = msg.embeds[0]
+    assert embed.image.url == URL
+    fields = {f.name: f.value for f in embed.fields}
+    assert fields["Current"] == CFG.games.placeholder_gif
+    assert fields["Proposed"] == URL
+    assert fields["Proposed by"] == "<@10>"
+    assert "Toronto Maple Leafs" in embed.title and "Goal" in embed.title
+    assert [c.args[0] for c in msg.add_reaction.await_args_list] == ["✅", "❌"]
+    p = await store.proposal_for_message(env.db, 5000)
+    assert (p.team, p.event, p.url, p.proposer_id, p.status) == ("TOR", "goal", URL, 10, "pending")
+
+
+async def test_set_shows_current_approved_gif(env, team_mod):
+    await store.set_team_gif(env.db, "TOR", "goal", "https://example.com/old.gif")
+    await propose(env)
+    fields = {f.name: f.value for f in env.approvals.messages[5000].embeds[0].fields}
+    assert fields["Current"] == "https://example.com/old.gif"
+
+
+async def test_set_outside_team_category(env, team_mod):
+    inter = await propose(env, channel=env.elsewhere)
+    assert "team's category" in reply_text(inter)
+    assert env.approvals.messages == {}
+
+
+async def test_set_requires_team_mod(env, team_mod):
+    inter = await propose(env, uid=11)
+    assert "Only Toronto Maple Leafs moderators" in reply_text(inter)
+    assert env.approvals.messages == {}
+
+
+async def test_set_team_mod_of_other_team_rejected(env):
+    await add_team_mod(env.db, 10, "EDM")
+    inter = await propose(env, uid=10)
+    assert "Only" in reply_text(inter)
+
+
+async def test_set_server_mod_allowed(env):
+    await propose(env, uid=12)
+    assert 5000 in env.approvals.messages
+
+
+async def test_set_invalid_url(env, team_mod):
+    inter = await propose(env, url="http://example.com/a.gif")
+    assert reply_text(inter) == rules.NOT_HTTPS
+    assert env.approvals.messages == {}
+
+
+async def test_set_without_approvals_channel(env, team_mod):
+    env.guild.text_channels.remove(env.approvals)
+    inter = await propose(env)
+    assert "aren't set up" in reply_text(inter)
+    assert await store.get_proposal(env.db, 1) is None
+
+
+async def test_set_send_failure_marks_failed(env, team_mod):
+    env.approvals.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "x"))
+    inter = await propose(env)
+    assert "went wrong" in reply_text(inter)
+    assert (await store.get_proposal(env.db, 1)).status == rules.FAILED
+
+
+async def test_new_proposal_supersedes_pending(env, team_mod):
+    await propose(env)
+    await propose(env, event=WIN)  # other event, untouched
+    await propose(env, url="https://example.com/new.gif")
+    first, win, newest = [await store.get_proposal(env.db, i) for i in (1, 2, 3)]
+    assert (first.status, win.status, newest.status) == ("superseded", "pending", "pending")
+    stamped = env.approvals.messages[5000].embeds[0]
+    assert {f.name: f.value for f in stamped.fields}["Superseded by"] == "Proposal #3"
+
+
+async def test_supersede_tolerates_deleted_message(env, team_mod):
+    await propose(env)
+    del env.approvals.messages[5000]
+    await propose(env)
+    assert (await store.get_proposal(env.db, 1)).status == rules.SUPERSEDED
+
+
+# --- Reactions ---------------------------------------------------------------
+
+
+async def test_mod_approves(env, team_mod):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    assert (await store.get_proposal(env.db, 1)).status == rules.APPROVED
+    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}
+    fields = {f.name: f.value for f in env.approvals.messages[5000].embeds[0].fields}
+    assert fields["Approved by"] == "<@12>"
+    assert "<@10>" in env.general.sent[-1] and "approved" in env.general.sent[-1]
+
+
+async def test_manage_guild_denies(env, team_mod):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 13, 5000, "❌"))
+    assert (await store.get_proposal(env.db, 1)).status == rules.DENIED
+    assert await store.team_gifs(env.db, "TOR") == {}
+    assert "denied" in env.general.sent[-1]
+
+
+async def test_non_mod_reaction_removed(env, team_mod):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 10, 5000, "✅"))  # team mod is not a server mod
+    msg = env.approvals.messages[5000]
+    msg.remove_reaction.assert_awaited_once_with("✅", env.members[10])
+    assert (await store.get_proposal(env.db, 1)).status == rules.PENDING
+
+
+async def test_other_emoji_from_mod_removed(env, team_mod):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "👍"))
+    env.approvals.messages[5000].remove_reaction.assert_awaited_once()
+    assert (await store.get_proposal(env.db, 1)).status == rules.PENDING
+
+
+async def test_bot_reactions_ignored(env, team_mod):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, BOT_ID, 5000, "✅"))
+    await env.cog.handle_reaction(payload(env, 14, 5000, "✅"))
+    env.approvals.messages[5000].remove_reaction.assert_not_awaited()
+    assert (await store.get_proposal(env.db, 1)).status == rules.PENDING
+
+
+async def test_unrelated_message_ignored(env, team_mod):
+    await env.cog.handle_reaction(payload(env, 12, 4242, "✅"))
+    assert env.general.sent == []
+
+
+async def test_double_handling_ignored(env, team_mod):
+    await propose(env)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    await env.cog.handle_reaction(payload(env, 13, 5000, "❌"))
+    assert (await store.get_proposal(env.db, 1)).status == rules.APPROVED
+    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}
+    assert len(env.general.sent) == 1
+
+
+async def test_superseded_proposal_ignores_reactions(env, team_mod):
+    await propose(env)
+    await propose(env, url="https://example.com/new.gif")
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    assert await store.team_gifs(env.db, "TOR") == {}
+
+
+# --- /teamgif show and reset -------------------------------------------------
+
+
+async def test_show_all_and_one(env):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    inter = interaction(env, 11)
+    await env.cog.show.callback(env.cog, inter, None)
+    text = reply_text(inter)
+    assert f"**Goal**: {URL}" in text and "**Win**: (default placeholder)" in text
+    inter = interaction(env, 11)
+    await env.cog.show.callback(env.cog, inter, WIN)
+    assert "Goal" not in reply_text(inter)
+
+
+async def test_show_outside_team_category(env):
+    inter = interaction(env, 11, env.elsewhere)
+    await env.cog.show.callback(env.cog, inter, None)
+    assert "team's category" in reply_text(inter)
+
+
+async def test_reset(env):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    inter = interaction(env, 12)
+    await env.cog.reset.callback(env.cog, inter, GOAL)
+    assert "reset to the default" in reply_text(inter)
+    assert await store.team_gifs(env.db, "TOR") == {}
+    inter = interaction(env, 12)
+    await env.cog.reset.callback(env.cog, inter, GOAL)
+    assert "already uses the default" in reply_text(inter)
+
+
+async def test_reset_requires_server_mod(env, team_mod):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    inter = interaction(env, 10)
+    await env.cog.reset.callback(env.cog, inter, GOAL)
+    assert "Only server moderators" in reply_text(inter)
+    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}
+
+
+async def test_reset_outside_team_category(env):
+    inter = interaction(env, 12, env.elsewhere)
+    await env.cog.reset.callback(env.cog, inter, GOAL)
+    assert "team's category" in reply_text(inter)

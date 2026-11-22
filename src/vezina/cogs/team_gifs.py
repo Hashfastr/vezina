@@ -1,0 +1,239 @@
+"""/teamgif: team moderators propose event GIFs; server moderators approve.
+
+`/teamgif set` (run inside a team category) posts the proposal to
+#mod-approvals with ✅/❌ reactions. Only server moderators' reactions count:
+others are removed. ✅ stores the GIF in team_gifs (used by the live game
+posts via games.events.latest_gif); ❌ discards it. A newer proposal for the
+same team and event supersedes the pending one. Each proposal is resolved at
+most once (store.resolve only moves pending rows).
+Rules live in vezina.teamgifs.rules; persistence in vezina.teamgifs.store.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from vezina import names
+from vezina.games.events import EVENT_KEYS, latest_gif
+from vezina.nhl.teams import BY_ABBREV, Team
+from vezina.onboarding.requests import is_moderator
+from vezina.teamgifs import rules, store
+from vezina.teammods.store import is_team_mod, team_for_channel
+
+log = logging.getLogger(__name__)
+NO_MENTIONS = discord.AllowedMentions.none()
+EVENT_CHOICES = [app_commands.Choice(name=rules.event_label(k), value=k) for k in EVENT_KEYS]
+OUTCOMES = {  # status -> (embed field label, colour)
+    rules.APPROVED: ("Approved by", discord.Colour.green()),
+    rules.DENIED: ("Denied by", discord.Colour.red()),
+    rules.SUPERSEDED: ("Superseded by", discord.Colour.light_grey()),
+}
+
+
+def is_server_mod(member: Any, config: Any) -> bool:
+    return is_moderator(
+        (r.name for r in member.roles),
+        member.guild_permissions.manage_guild,
+        config.roles.moderator,
+    )
+
+
+def proposal_embed(team: Team, proposal: store.Proposal, current: str) -> discord.Embed:
+    event = rules.event_label(proposal.event)
+    embed = discord.Embed(title=f"GIF proposal: {team.name} · {event}", colour=team.color)
+    embed.add_field(name="Proposed by", value=f"<@{proposal.proposer_id}>")
+    embed.add_field(name="Current", value=current, inline=False)
+    embed.add_field(name="Proposed", value=proposal.url, inline=False)
+    embed.add_field(
+        name="Moderators",
+        value=f"React {rules.APPROVE_EMOJI} to approve or {rules.DENY_EMOJI} to deny.",
+        inline=False,
+    )
+    embed.set_image(url=proposal.url)
+    return embed.set_footer(text=f"Proposal #{proposal.id}")
+
+
+def outcome_embed(message: Any, status: str, by: str) -> discord.Embed:
+    """The original proposal embed, recoloured and stamped with the outcome."""
+    label, colour = OUTCOMES[status]
+    embeds = getattr(message, "embeds", None) or []
+    embed = embeds[0].copy() if embeds else discord.Embed(title="GIF proposal")
+    embed.colour = colour
+    return embed.add_field(name=label, value=by, inline=False)
+
+
+def approvals_channel(guild: Any) -> Any:
+    return discord.utils.get(guild.text_channels, name=names.MOD_APPROVALS)
+
+
+async def stamp_message(channel: Any, message_id: int | None, status: str, by: str) -> None:
+    """Best-effort edit of an approval message to show its outcome."""
+    if channel is None or message_id is None:
+        return
+    try:
+        message = await channel.fetch_message(message_id)
+        await message.edit(embed=outcome_embed(message, status, by), allowed_mentions=NO_MENTIONS)
+    except discord.HTTPException:
+        log.info("could not update GIF approval message %s", message_id)
+
+
+async def notify_team(guild: Any, team: Team, text: str) -> None:
+    channel = discord.utils.get(guild.text_channels, name=names.team_channel(team, "general"))
+    if channel is None:
+        return
+    try:
+        await channel.send(text, allowed_mentions=NO_MENTIONS)
+    except discord.HTTPException:
+        log.info("could not notify %s about a GIF decision", team.abbrev)
+
+
+class TeamGifs(commands.Cog):
+    group = app_commands.Group(
+        name="teamgif", description="Team GIFs for live game posts", guild_only=True
+    )
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    async def reply(self, interaction: discord.Interaction, text: str) -> None:
+        await interaction.response.send_message(text, ephemeral=True)
+
+    async def channel_team(self, interaction: discord.Interaction) -> Team | None:
+        """The team whose category the command ran in; replies with an error if none."""
+        team = await team_for_channel(interaction.channel)
+        if team is None:
+            await self.reply(interaction, "Run this inside a team's category.")
+        return team
+
+    @group.command(name="set", description="Propose a new GIF for a game event (team moderators)")
+    @app_commands.describe(event="Which game event", url="https link to the GIF")
+    @app_commands.choices(event=EVENT_CHOICES)
+    async def set_gif(
+        self, interaction: discord.Interaction, event: app_commands.Choice[str], url: str
+    ) -> None:
+        db, user = self.bot.db, interaction.user
+        team = await self.channel_team(interaction)
+        if team is None:
+            return
+        if not is_server_mod(user, self.bot.config) and not await is_team_mod(
+            db, user.id, team.abbrev
+        ):
+            return await self.reply(interaction, f"Only {team.name} moderators can propose GIFs.")
+        url = url.strip()
+        if error := rules.validate_gif_url(url):
+            return await self.reply(interaction, error)
+        channel = approvals_channel(interaction.guild)
+        if channel is None:
+            return await self.reply(interaction, "GIF approvals aren't set up yet.")
+        proposal_id = await store.create_proposal(db, team.abbrev, event.value, url, user.id)
+        proposal = await store.get_proposal(db, proposal_id)
+        current = await latest_gif(
+            db, team.abbrev, event.value, self.bot.config.games.placeholder_gif
+        )
+        try:
+            message = await channel.send(
+                embed=proposal_embed(team, proposal, current), allowed_mentions=NO_MENTIONS
+            )
+        except discord.HTTPException:
+            log.exception("could not post GIF proposal %s", proposal_id)
+            await store.resolve(db, proposal_id, rules.FAILED)
+            return await self.reply(interaction, "Something went wrong. Please try again later.")
+        await store.set_approval_message(db, proposal_id, message.id)
+        await self.supersede(channel, proposal)
+        for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
+            await message.add_reaction(emoji)
+        await self.reply(
+            interaction, f"Proposal #{proposal_id} sent to the server moderators for approval."
+        )
+
+    async def supersede(self, channel: Any, newer: store.Proposal) -> None:
+        """Mark older pending proposals for the same team/event superseded by `newer`."""
+        for old in await store.pending_for(self.bot.db, newer.team, newer.event, newer.id):
+            if await store.resolve(self.bot.db, old.id, rules.SUPERSEDED):
+                await stamp_message(
+                    channel, old.approval_message_id, rules.SUPERSEDED, f"Proposal #{newer.id}"
+                )
+
+    @group.command(name="show", description="Show this team's current GIFs")
+    @app_commands.describe(event="Only this event")
+    @app_commands.choices(event=EVENT_CHOICES)
+    async def show(
+        self, interaction: discord.Interaction, event: app_commands.Choice[str] | None = None
+    ) -> None:
+        team = await self.channel_team(interaction)
+        if team is None:
+            return
+        gifs = await store.team_gifs(self.bot.db, team.abbrev)
+        keys = [event.value] if event else list(EVENT_KEYS)
+        lines = [
+            f"**{rules.event_label(k)}**: {gifs.get(k, '(default placeholder)')}" for k in keys
+        ]
+        await self.reply(interaction, f"{team.name} GIFs:\n" + "\n".join(lines))
+
+    @group.command(name="reset", description="Reset a team GIF to the default (server moderators)")
+    @app_commands.describe(event="Which game event")
+    @app_commands.choices(event=EVENT_CHOICES)
+    async def reset(
+        self, interaction: discord.Interaction, event: app_commands.Choice[str]
+    ) -> None:
+        if not is_server_mod(interaction.user, self.bot.config):
+            return await self.reply(interaction, "Only server moderators can do that.")
+        team = await self.channel_team(interaction)
+        if team is None:
+            return
+        label = rules.event_label(event.value)
+        if not await store.delete_team_gif(self.bot.db, team.abbrev, event.value):
+            return await self.reply(
+                interaction, f"{team.name} already uses the default {label} GIF."
+            )
+        await self.reply(interaction, f"{team.name} {label} GIF reset to the default.")
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self.handle_reaction(payload)
+
+    async def handle_reaction(self, payload: Any) -> None:
+        if payload.guild_id is None or payload.user_id == self.bot.user.id:
+            return
+        proposal = await store.proposal_for_message(self.bot.db, payload.message_id)
+        guild = self.bot.get_guild(payload.guild_id)
+        if proposal is None or guild is None:
+            return
+        member = payload.member or guild.get_member(payload.user_id)
+        if member is None or member.bot:
+            return
+        channel = self.bot.get_channel(payload.channel_id)
+        status = rules.decision_for(str(payload.emoji))
+        if status is None or not is_server_mod(member, self.bot.config):
+            return await self.remove_reaction(channel, payload, member)
+        if not await store.resolve(self.bot.db, proposal.id, status):
+            return  # already handled
+        team = BY_ABBREV[proposal.team]
+        if status == rules.APPROVED:
+            await store.set_team_gif(self.bot.db, proposal.team, proposal.event, proposal.url)
+        await stamp_message(channel, proposal.approval_message_id, status, member.mention)
+        await notify_team(
+            guild,
+            team,
+            f"<@{proposal.proposer_id}> your {rules.event_label(proposal.event)} GIF proposal "
+            f"#{proposal.id} was {status} by the server moderators.",
+        )
+
+    async def remove_reaction(self, channel: Any, payload: Any, member: Any) -> None:
+        if channel is None:
+            return
+        try:
+            await channel.get_partial_message(payload.message_id).remove_reaction(
+                payload.emoji, member
+            )
+        except discord.HTTPException:
+            log.info("could not remove reaction on GIF proposal message %s", payload.message_id)
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(TeamGifs(bot))

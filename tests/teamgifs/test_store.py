@@ -1,0 +1,47 @@
+from vezina.teamgifs import rules, store
+
+URL = "https://example.com/a.gif"
+
+
+async def test_create_and_get(db):
+    pid = await store.create_proposal(db, "TOR", "goal", URL, 7)
+    p = await store.get_proposal(db, pid)
+    assert (p.team, p.event, p.url, p.proposer_id, p.status) == ("TOR", "goal", URL, 7, "pending")
+    assert p.approval_message_id is None
+    assert await store.get_proposal(db, 999) is None
+
+
+async def test_lookup_by_message(db):
+    pid = await store.create_proposal(db, "TOR", "goal", URL, 7)
+    await store.set_approval_message(db, pid, 555)
+    assert (await store.proposal_for_message(db, 555)).id == pid
+    assert await store.proposal_for_message(db, 556) is None
+
+
+async def test_pending_for_filters_team_event_status_and_excluded(db):
+    a = await store.create_proposal(db, "TOR", "goal", URL, 1)
+    b = await store.create_proposal(db, "TOR", "goal", URL, 1)
+    await store.create_proposal(db, "TOR", "win", URL, 1)
+    await store.create_proposal(db, "EDM", "goal", URL, 1)
+    c = await store.create_proposal(db, "TOR", "goal", URL, 1)
+    await store.resolve(db, b, rules.DENIED)
+    assert [p.id for p in await store.pending_for(db, "TOR", "goal")] == [a, c]
+    assert [p.id for p in await store.pending_for(db, "TOR", "goal", c)] == [a]
+
+
+async def test_resolve_only_once(db):
+    pid = await store.create_proposal(db, "TOR", "goal", URL, 1)
+    assert await store.resolve(db, pid, rules.APPROVED) is True
+    assert await store.resolve(db, pid, rules.DENIED) is False
+    assert (await store.get_proposal(db, pid)).status == rules.APPROVED
+
+
+async def test_team_gif_upsert_list_delete(db):
+    await store.set_team_gif(db, "TOR", "goal", URL)
+    await store.set_team_gif(db, "TOR", "goal", "https://example.com/b.gif")
+    await store.set_team_gif(db, "TOR", "win", URL)
+    await store.set_team_gif(db, "EDM", "goal", URL)
+    assert await store.team_gifs(db, "TOR") == {"goal": "https://example.com/b.gif", "win": URL}
+    assert await store.delete_team_gif(db, "TOR", "goal") is True
+    assert await store.delete_team_gif(db, "TOR", "goal") is False
+    assert await store.team_gifs(db, "TOR") == {"win": URL}
