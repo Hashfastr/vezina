@@ -2,7 +2,6 @@
 
 Layout, top to bottom (1132 x 1259 background):
 
-    title strip      "EDM @ STL", straight on the background
     away panel       logo, name, record, goalies table
     leaders panel    skater leaders table (away | home columns)
     home panel       logo, name, record, goalies table
@@ -30,7 +29,8 @@ BOLD = DATA / "fonts" / "DejaVuSansCondensed-Bold.ttf"
 FILENAME = "pregame.png"
 
 INK = (24, 28, 36, 255)
-TITLE = (255, 255, 255, 255)  # drawn straight on the dark background
+BORDER = 20  # background left around the panels after cropping
+TOP = 108  # first panel; the image is cropped to the panels
 MUTED = (90, 98, 112, 255)
 PANEL = (255, 255, 255, 228)
 MIN_SIZE = 14
@@ -200,15 +200,12 @@ def render(brief: Brief) -> bytes:
     """The brief as PNG bytes."""
     base = Image.open(BACKGROUND).convert("RGBA")
     w = base.width
-    _team(base, brief.away, 108, 415)
+    _team(base, brief.away, TOP, 415)
     _team(base, brief.home, 846, 1153)
 
     _panel(base, 431, 830, None)
     draw = ImageDraw.Draw(base)
     left, right = MARGIN + PAD, w - MARGIN - PAD
-    title = f"{brief.away.abbrev} @ {brief.home.abbrev}"
-    size = fit_size([title], BOLD, 64, right - left)
-    _centred(base, 0, 108, lambda d: d.text((0, 0), title, font=font(BOLD, size), fill=TITLE))
 
     def leaders(d: ImageDraw.ImageDraw) -> None:
         if not brief.leaders:
@@ -220,21 +217,28 @@ def render(brief: Brief) -> bytes:
 
     _centred(base, 431, 830, leaders, horizontal=False)
 
+    bottom = 1153  # bottom of the home panel
     if brief.watch:
         lines = ["Where to watch", *brief.watch]
-        _panel(base, 1164, base.height - 4, None)
+        size = fit_size(lines, FONT, 28, right - left)
+        step = size * 1.25
+        top = bottom + 11
+        bottom = int(top + 2 * PAD + step * len(lines))
+        if bottom + BORDER > base.height:  # grow the canvas with the background's colour
+            grown = Image.new("RGBA", (w, bottom + BORDER), base.getpixel((0, base.height - 1)))
+            grown.alpha_composite(base)
+            base = grown
+        _panel(base, top, bottom, None)
         draw = ImageDraw.Draw(base)
-        height = base.height - 1172 - 8
-        size = min(28, int(height / (len(lines) * 1.25)))
-        size = fit_size(lines, FONT, max(size, MIN_SIZE), right - left)
-        y = 1172
+        y = top + PAD
         for i, text in enumerate(lines):
             path = BOLD if i == 0 else FONT
             draw.text(
                 (left, y), clip(text, path, size, right - left), font=font(path, size), fill=INK
             )
-            y += size * 1.25
+            y += step
 
+    base = base.crop((MARGIN - BORDER, TOP - BORDER, w - MARGIN + BORDER, bottom + BORDER))
     out = io.BytesIO()
     base.convert("RGB").save(out, format="PNG")
     return out.getvalue()

@@ -140,7 +140,7 @@ def test_pregame_post_draws_the_stats_on_the_rink(nhl_fixture):
     assert not embed.fields  # everything else is on the image
     assert embed.footer.text == render.STREAMING_NOTE
     with Image.open(io.BytesIO(image.fp.read())) as png:
-        assert png.format == "PNG" and png.size == (1132, 1259)
+        assert png.format == "PNG" and png.size == (1092, 1237)  # cropped to the panels
 
 
 def test_pregame_brief_contents(nhl_fixture):

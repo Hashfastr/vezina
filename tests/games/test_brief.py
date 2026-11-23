@@ -33,8 +33,14 @@ def test_render_handles_missing_data_and_long_text():
     )
     png = brief.render(data)
     with Image.open(io.BytesIO(png)) as img:
-        assert img.size == Image.open(brief.BACKGROUND).size
-    assert brief.render(Brief(away=team("AAA"), home=team("BBB")))  # no leaders, no watch
+        assert img.width == 1092  # cropped to the panels plus a border
+        edge = img.convert("RGB")
+        bg = Image.open(brief.BACKGROUND).convert("RGB").getpixel((0, 0))
+        for xy in ((5, 5), (img.width - 5, img.height - 5), (img.width // 2, 5)):
+            assert edge.getpixel(xy) == bg  # only the border is left around the panels
+    bare = brief.render(Brief(away=team("AAA"), home=team("BBB")))  # no leaders, no watch
+    with Image.open(io.BytesIO(bare)) as img:
+        assert img.size == (1092, 1085)  # no watch panel: cropped below the home panel
 
 
 def test_centred_places_the_ink_in_the_middle():
