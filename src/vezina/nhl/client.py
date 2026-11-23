@@ -69,6 +69,10 @@ class NHLClient:
         """Raw gamecenter landing (pre-game matchup, leaders, goalie comparison)."""
         return await self.get_json(f"/gamecenter/{game_id}/landing")
 
+    async def club_stats(self, abbrev: str) -> dict[str, Any]:
+        """Raw current-season skater and goalie stats for one team."""
+        return await self.get_json(f"/club-stats/{abbrev}/now")
+
     async def boxscore(self, game_id: int) -> dict[str, Any]:
         """Raw gamecenter boxscore (per-player game stats, incl. goalies)."""
         return await self.get_json(f"/gamecenter/{game_id}/boxscore")

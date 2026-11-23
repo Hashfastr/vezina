@@ -39,7 +39,16 @@ def test_clock_status(pbp):
         "🏒 OT · 5 min left"
     )
     assert vc_status.clock_status(at(pbp, time_remaining="00:00")) == "⏱️ End of 2nd"
-    assert vc_status.clock_status(at(pbp, in_intermission=True)) == "⏱️ Intermission"
+    # NHL-clock fallback when no countdown runs: never a bare "Intermission"
+    assert vc_status.clock_status(at(pbp, in_intermission=True)) == (
+        "⏱️ 2nd intermission · 13 min left"
+    )
+    assert vc_status.clock_status(
+        at(pbp, period=1, in_intermission=True, time_remaining="00:00")
+    ) == ("⏱️ 1st intermission")
+    assert vc_status.clock_status(
+        at(pbp, period=4, period_type="OT", in_intermission=True, time_remaining="01:30")
+    ) == ("⏱️ OT intermission · 2 min left")
     assert vc_status.clock_status(at(pbp, period=5, period_type="SO")) == "🏒 Shootout"
     assert vc_status.clock_status(at(pbp, time_remaining="?")) == "🏒 2nd"
     assert vc_status.clock_status(at(pbp, state="OFF")) == vc_status.FINAL

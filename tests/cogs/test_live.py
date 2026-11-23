@@ -741,6 +741,39 @@ async def test_running_countdown_follows_the_nhl_clock(env, pbp):
     assert abs(countdown.ends - expected) < timedelta(seconds=5)
 
 
+async def test_nhl_intermission_without_countdown_starts_one(env, pbp):
+    """The period end was never posted (vezina-efb.106/107): the NHL clock says
+    intermission, so the countdown starts from it instead of a bare status."""
+    import dataclasses
+    from datetime import timedelta
+
+    import discord
+
+    from vezina.games import intermission
+    from vezina.nhl.models import GameClock
+
+    clock = GameClock(1, "REG", "16:30", False, True)
+    feed = dataclasses.replace(pbp, state="LIVE", clock=clock)
+    await env.cog.sync_intermission(await get_row(env.db, 1), feed)
+    (countdown,) = await intermission.active(env.db)
+    assert countdown.period == 1
+    expected = discord.utils.utcnow() + timedelta(minutes=16, seconds=30)
+    assert abs(countdown.ends - expected) < timedelta(seconds=5)
+    # the last seconds of an intermission don't restart a countdown
+    await intermission.clear(env.db, 1)
+    done = dataclasses.replace(feed, clock=GameClock(1, "REG", "00:20", False, True))
+    await env.cog.sync_intermission(await get_row(env.db, 1), done)
+    assert await intermission.active(env.db) == []
+
+
+async def test_cursor_never_moves_backwards(env):
+    from vezina.cogs.live import save_sort_order
+
+    await save_sort_order(env.db, 1, 500)
+    await save_sort_order(env.db, 1, 299)  # a recovered late period end
+    assert (await get_row(env.db, 1)).last_sort_order == 500
+
+
 def _numbered_sends(env, fail_at: int | None = None):
     """send_webhook returning message ids 1, 2, ...; the `fail_at`-th call raises."""
     calls = []

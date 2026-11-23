@@ -1,0 +1,127 @@
+{
+ "season": "20262027",
+ "gameType": 2,
+ "skaters": [
+  {
+   "playerId": 8478427,
+   "firstName": {
+    "default": "Sebastian"
+   },
+   "lastName": {
+    "default": "Aho"
+   },
+   "gamesPlayed": 24,
+   "goals": 13,
+   "assists": 20,
+   "points": 33
+  },
+  {
+   "playerId": 8482702,
+   "firstName": {
+    "default": "Logan"
+   },
+   "lastName": {
+    "default": "Stankoven"
+   },
+   "gamesPlayed": 24,
+   "goals": 11,
+   "assists": 13,
+   "points": 24
+  },
+  {
+   "playerId": 8480830,
+   "firstName": {
+    "default": "Andrei",
+    "cs": "Andrej",
+    "sk": "Andrej"
+   },
+   "lastName": {
+    "default": "Svechnikov",
+    "cs": "Svečnikov",
+    "fi": "Svetshnikov",
+    "sk": "Svečnikov"
+   },
+   "gamesPlayed": 24,
+   "goals": 13,
+   "assists": 10,
+   "points": 23
+  },
+  {
+   "playerId": 8482809,
+   "firstName": {
+    "default": "Jackson"
+   },
+   "lastName": {
+    "default": "Blake"
+   },
+   "gamesPlayed": 24,
+   "goals": 7,
+   "assists": 16,
+   "points": 23
+  },
+  {
+   "playerId": 8477940,
+   "firstName": {
+    "default": "Nikolaj"
+   },
+   "lastName": {
+    "default": "Ehlers"
+   },
+   "gamesPlayed": 23,
+   "goals": 6,
+   "assists": 16,
+   "points": 22
+  },
+  {
+   "playerId": 8476906,
+   "firstName": {
+    "default": "Shayne"
+   },
+   "lastName": {
+    "default": "Gostisbehere"
+   },
+   "gamesPlayed": 24,
+   "goals": 3,
+   "assists": 16,
+   "points": 19
+  }
+ ],
+ "goalies": [
+  {
+   "playerId": 8481611,
+   "firstName": {
+    "default": "Pyotr",
+    "cs": "Pjotr",
+    "fi": "Pjotr",
+    "sk": "Pjotr"
+   },
+   "lastName": {
+    "default": "Kochetkov",
+    "fi": "Kotshetkov"
+   },
+   "gamesPlayed": 15,
+   "gamesStarted": 15,
+   "wins": 13,
+   "losses": 1,
+   "overtimeLosses": 1,
+   "goalsAgainstAverage": 1.800533,
+   "savePercentage": 0.910596
+  },
+  {
+   "playerId": 8483548,
+   "firstName": {
+    "default": "Brandon"
+   },
+   "lastName": {
+    "default": "Bussi"
+   },
+   "gamesPlayed": 9,
+   "gamesStarted": 9,
+   "wins": 5,
+   "losses": 2,
+   "overtimeLosses": 2,
+   "goalsAgainstAverage": 2.851225,
+   "savePercentage": 0.87907
+  }
+ ]
+}

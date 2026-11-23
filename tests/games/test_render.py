@@ -112,3 +112,16 @@ def test_skater_table_alignment_and_sanitising():
         "```"
     )
     assert render.skater_table({}, "EDM", "STL") is None
+
+
+def test_season_matchup_from_club_stats(nhl_fixture):
+    matchup = render.season_matchup(nhl_fixture("club_stats_EDM"), nhl_fixture("club_stats_CAR"))
+    table = render.skater_table(matchup, "EDM", "CAR")
+    assert table is not None
+    rows = table.strip("`\n").split("\n")
+    assert rows[1].split("  ")[0] == "Points" and "C. McDavid (58)" in rows[1]
+    assert "L. Draisaitl (23)" in rows[2]  # goals leader
+    away = render.goalie_lines(matchup["goalieComparison"]["awayTeam"])
+    assert away[0].startswith("D. Levi · ") and "GAA" in away[0]  # most starts first
+    assert len(away) == 2
+    assert render.season_matchup({}, {})["skaterComparison"]["leaders"] == []

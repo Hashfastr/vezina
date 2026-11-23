@@ -1,0 +1,137 @@
+{
+ "season": "20262027",
+ "gameType": 2,
+ "skaters": [
+  {
+   "playerId": 8478402,
+   "firstName": {
+    "default": "Connor"
+   },
+   "lastName": {
+    "default": "McDavid"
+   },
+   "gamesPlayed": 26,
+   "goals": 13,
+   "assists": 45,
+   "points": 58
+  },
+  {
+   "playerId": 8477934,
+   "firstName": {
+    "default": "Leon"
+   },
+   "lastName": {
+    "default": "Draisaitl"
+   },
+   "gamesPlayed": 26,
+   "goals": 23,
+   "assists": 24,
+   "points": 47
+  },
+  {
+   "playerId": 8480803,
+   "firstName": {
+    "default": "Evan"
+   },
+   "lastName": {
+    "default": "Bouchard"
+   },
+   "gamesPlayed": 26,
+   "goals": 12,
+   "assists": 27,
+   "points": 39
+  },
+  {
+   "playerId": 8481617,
+   "firstName": {
+    "default": "Vasily",
+    "cs": "Vasilij",
+    "fi": "Vasili",
+    "sk": "Vasilij"
+   },
+   "lastName": {
+    "default": "Podkolzin"
+   },
+   "gamesPlayed": 26,
+   "goals": 13,
+   "assists": 9,
+   "points": 22
+  },
+  {
+   "playerId": 8477953,
+   "firstName": {
+    "default": "Kasperi"
+   },
+   "lastName": {
+    "default": "Kapanen"
+   },
+   "gamesPlayed": 26,
+   "goals": 7,
+   "assists": 8,
+   "points": 15
+  },
+  {
+   "playerId": 8475218,
+   "firstName": {
+    "default": "Mattias"
+   },
+   "lastName": {
+    "default": "Ekholm"
+   },
+   "gamesPlayed": 24,
+   "goals": 3,
+   "assists": 8,
+   "points": 11
+  }
+ ],
+ "goalies": [
+  {
+   "playerId": 8477035,
+   "firstName": {
+    "default": "Matt"
+   },
+   "lastName": {
+    "default": "Tomkins"
+   },
+   "gamesPlayed": 2,
+   "gamesStarted": 2,
+   "wins": 1,
+   "losses": 1,
+   "overtimeLosses": 0,
+   "goalsAgainstAverage": 3.091456,
+   "savePercentage": 0.88
+  },
+  {
+   "playerId": 8477465,
+   "firstName": {
+    "default": "Tristan"
+   },
+   "lastName": {
+    "default": "Jarry"
+   },
+   "gamesPlayed": 11,
+   "gamesStarted": 11,
+   "wins": 6,
+   "losses": 1,
+   "overtimeLosses": 4,
+   "goalsAgainstAverage": 2.573838,
+   "savePercentage": 0.906977
+  },
+  {
+   "playerId": 8482221,
+   "firstName": {
+    "default": "Devon"
+   },
+   "lastName": {
+    "default": "Levi"
+   },
+   "gamesPlayed": 13,
+   "gamesStarted": 13,
+   "wins": 10,
+   "losses": 3,
+   "overtimeLosses": 0,
+   "goalsAgainstAverage": 2.834827,
+   "savePercentage": 0.895652
+  }
+ ]
+}

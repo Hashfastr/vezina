@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from vezina.db import Database
-from vezina.nhl.models import Play, PlayByPlay
+from vezina.nhl.models import FINAL_STATES, Play, PlayByPlay
 
 # Canonical event keys.
 GOAL = "goal"
@@ -208,6 +208,32 @@ class Plan:
 def new_plays(pbp: PlayByPlay, last_sort_order: int) -> list[Play]:
     """Plays after `last_sort_order`, in sort order."""
     return [p for p in pbp.plays if p.sort_order > last_sort_order]
+
+
+def missed(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str]) -> list[GameEvent]:
+    """Period / game ends the cursor already passed but that were never announced.
+
+    The NHL sometimes inserts a play below sort orders it already published (the
+    period end shows up after the next stoppage or faceoff), so `new_plays` never
+    sees it and the intermission goes unannounced. Only what is still current is
+    recovered: the end of the period whose intermission is running, and the game
+    end once the game is final; older gaps stay skipped like a catch-up.
+    """
+    clock = pbp.clock
+    found: list[GameEvent] = []
+    for play in pbp.plays:
+        if play.sort_order > last_sort_order:
+            break
+        if play.type == "period-end":
+            current = clock is not None and clock.in_intermission and play.period == clock.period
+            if not current:
+                continue
+        elif not (play.type == "game-end" and pbp.state in FINAL_STATES):
+            continue
+        event = classify(play, pbp)
+        if event is not None and getattr(event, "fingerprint", None) not in posted:
+            found.append(event)
+    return found
 
 
 def score_at(pbp: PlayByPlay, sort_order: int) -> Score:
@@ -466,9 +492,10 @@ def plan(
     way: events up to it stay filtered as that catch-up decided (goals, the game
     end and repeats), with no second summary; only later events are counted anew.
     """
+    late = missed(pbp, last_sort_order, posted)
     plays = new_plays(pbp, last_sort_order)
     if not plays:
-        return Plan(None, (), last_sort_order)
+        return Plan(None, tuple(late), last_sort_order)
     events = [e for p in plays if (e := classify(p, pbp)) is not None]
     through = plays[-1].sort_order
 
@@ -484,11 +511,11 @@ def plan(
         events = [e for e in events if e.sort_order > resume_through]
     fresh = [e for e in events if not repeat(e)]
     if len(fresh) <= MAX_EVENTS_PER_TICK:
-        return Plan(None, (*resumed, *events), through)
+        return Plan(None, (*late, *resumed, *events), through)
     kept = tuple(e for e in events if keep(e))
     skipped = sum(1 for e in fresh if not isinstance(e, Goal | GameEnd))
     summary = CatchingUp(skipped, score_at(pbp, through))
-    return Plan(summary, (*resumed, *kept), through)
+    return Plan(summary, (*late, *resumed, *kept), through)
 
 
 async def latest_gif(db: Database, team: str | None, event_key: str, placeholder: str) -> str:

@@ -26,7 +26,7 @@ from vezina.games import sim
 from vezina.games.events import GIF_EVENT_KEYS, latest_gif
 from vezina.games.live_render import event_embed
 from vezina.games.postgame import postgame_embed
-from vezina.games.render import pregame_embed
+from vezina.games.render import pregame_embed, season_matchup
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
 from vezina.services.gifs import media
@@ -159,6 +159,12 @@ class GameSim(commands.Cog):
         await channel.send(sim.banner(away, home, pbp.game_id, len(events)))
 
         landing = await self.fetch(nhl.landing, pbp.game_id)
+        if landing is not None and not landing.get("matchup"):
+            # final games have no pre-game matchup any more: use season leaders
+            away_stats = await self.fetch(nhl.club_stats, away)
+            home_stats = await self.fetch(nhl.club_stats, home)
+            if away_stats and home_stats:
+                landing = {**landing, "matchup": season_matchup(away_stats, home_stats)}
         standings = await self.fetch(nhl.standings)
         rows = {s.abbrev: s for s in standings or ()}
         start = pbp.start_utc or discord.utils.utcnow()

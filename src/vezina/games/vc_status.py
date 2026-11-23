@@ -34,7 +34,11 @@ def clock_status(pbp: PlayByPlay) -> str | None:
         return None
     label = period_label(clock.period, clock.period_type)
     if clock.in_intermission:
-        return "⏱️ Intermission"
+        # normally the bot's countdown owns the status; this is the NHL-clock fallback
+        left = minutes_left(clock.time_remaining)
+        if left:
+            return f"⏱️ {label} intermission · {left} min left"
+        return f"⏱️ {label} intermission"
     if clock.period_type == "SO":
         return "🏒 Shootout"
     left = minutes_left(clock.time_remaining)

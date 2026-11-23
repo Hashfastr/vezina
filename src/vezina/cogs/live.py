@@ -99,7 +99,9 @@ monotonic = time.monotonic  # module attribute so tests can fake elapsed time
 
 async def save_sort_order(db: Database, game_id: int, sort_order: int) -> None:
     await db.execute(
-        "UPDATE games SET last_sort_order = ? WHERE game_id = ?", (sort_order, game_id)
+        # never backwards: a recovered late play (events.missed) sits below the cursor
+        "UPDATE games SET last_sort_order = MAX(last_sort_order, ?) WHERE game_id = ?",
+        (sort_order, game_id),
     )
 
 
@@ -405,9 +407,14 @@ class Live(commands.Cog):
         ends = intermission.ends_from_clock(pbp, now)
         if ends is None:
             return
-        for countdown in await intermission.active(self.bot.db):
-            if countdown.game_id == row.game_id and abs(countdown.ends - ends) > SYNC_SLACK:
+        mine = [c for c in await intermission.active(self.bot.db) if c.game_id == row.game_id]
+        for countdown in mine:
+            if abs(countdown.ends - ends) > SYNC_SLACK:
                 await intermission.start(self.bot.db, row.game_id, countdown.period, ends)
+        if not mine and pbp.clock is not None and ends - now > SYNC_SLACK:
+            # the period end was never posted (or the countdown was lost): the
+            # NHL says it's intermission, so count down from its clock anyway
+            await intermission.start(self.bot.db, row.game_id, pbp.clock.period, ends)
 
     async def update_clock_status(
         self, row: GameRow, pbp: PlayByPlay, now: datetime | None = None

@@ -134,7 +134,56 @@ def test_plan_small_backlog(pbp):
 
 def test_plan_nothing_new(pbp):
     last = pbp.plays[-1].sort_order
-    assert plan(pbp, last) == events.Plan(None, (), last)
+    assert plan(pbp, last, {"game-end"}) == events.Plan(None, (), last)
+
+
+def _intermission(pbp, period):
+    import dataclasses
+
+    from vezina.nhl.models import GameClock
+
+    clock = GameClock(period, "REG", "14:00", True, True)
+    return dataclasses.replace(pbp, state="LIVE", clock=clock)
+
+
+def _end_of(pbp, period):
+    return next(p for p in pbp.plays if p.type == "period-end" and p.period == period)
+
+
+def test_period_end_published_below_the_cursor_is_recovered(pbp):
+    """The NHL inserted the period end under sort orders already seen (EDM@STL,
+    vezina-efb.107): the cursor passed it, so it was never posted."""
+    end = _end_of(pbp, 1)
+    feed = _intermission(pbp, 1)
+    cursor = end.sort_order + 3  # e.g. the next faceoff was published first
+    p = plan(feed, cursor, {"start:1"})
+    assert [e.fingerprint for e in p.events if isinstance(e, PeriodEnd)] == ["end:1"]
+    again = plan(feed, cursor, {"start:1", "end:1"})  # once posted, done
+    assert "end:1" not in [getattr(e, "fingerprint", None) for e in again.events]
+
+
+def test_missed_only_recovers_what_is_current(pbp):
+    feed = _intermission(pbp, 2)
+    cursor = _end_of(pbp, 2).sort_order + 3
+    found = events.missed(feed, cursor, set())
+    assert [getattr(e, "fingerprint", None) for e in found] == ["end:2"]  # not end:1
+    resumed = _playing(pbp, 3)
+    assert events.missed(resumed, cursor, set()) == []  # play resumed: too late to announce
+
+
+def _playing(pbp, period):
+    import dataclasses
+
+    from vezina.nhl.models import GameClock
+
+    clock = GameClock(period, "REG", "12:00", True, False)
+    return dataclasses.replace(pbp, state="LIVE", clock=clock)
+
+
+def test_game_end_below_the_cursor_is_recovered_once_final(pbp):
+    last = pbp.plays[-1].sort_order
+    assert [type(e) for e in events.missed(pbp, last, set())] == [events.GameEnd]
+    assert events.missed(pbp, last, {"game-end"}) == []
 
 
 def test_plan_catch_up_keeps_goals_and_result(pbp):

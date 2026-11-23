@@ -40,6 +40,7 @@ async def env(db, nhl_fixture, monkeypatch):
         landing=AsyncMock(return_value=nhl_fixture("landing_final")),
         boxscore=AsyncMock(return_value=nhl_fixture("boxscore_final")),
         standings=AsyncMock(side_effect=httpx.HTTPError("down")),
+        club_stats=AsyncMock(side_effect=lambda team: nhl_fixture(f"club_stats_{team}")),
     )
     bot = SimpleNamespace(db=db, nhl=nhl, config=Config())
     send = AsyncMock()
@@ -70,6 +71,11 @@ async def test_full_simulation(env):
     embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
     assert len(embeds) == 1 + 29 + 1  # pre-game, every event, summary
     assert embeds[0].title == "Edmonton Oilers @ Carolina Hurricanes"  # pre-game, no standings
+    # the final landing has no matchup: season leaders from club stats instead
+    pre = {f.name: f.value for f in embeds[0].fields}
+    leaders = pre["Skater leaders (season)"]
+    assert "C. McDavid (58)" in leaders and "S. Aho (33)" in leaders
+    assert "EDM goalies" in pre and "CAR goalies" in pre
     assert embeds[1].title == "🏒 Start of 1st"
     assert any("GOAL!" in (e.description or "") for e in embeds)
     assert embeds[-1].title == "Game summary: EDM at CAR"
@@ -159,3 +165,11 @@ async def test_clear_refusals(env):
     inter = interaction(env)
     await env.cog.clear.callback(env.cog, inter)
     assert "run /setup" in inter.response.send_message.await_args.args[0]
+
+
+async def test_sim_without_club_stats_still_posts_pregame(env):
+    env.nhl.club_stats.side_effect = httpx.HTTPError("down")
+    await env.cog.play(env.channel, env.pbp, 0)
+    pre = env.send.await_args_list[0].kwargs["embed"]
+    assert pre.title == "Edmonton Oilers @ Carolina Hurricanes"
+    assert not any(f.name.startswith("Skater leaders") for f in pre.fields)

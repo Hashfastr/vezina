@@ -75,6 +75,59 @@ def skater_table(matchup: Mapping[str, Any], away: str, home: str) -> str | None
     return "```\n" + "\n".join(lines) + "\n```"
 
 
+LEADER_CATEGORIES = ("points", "goals", "assists")
+
+
+def _short_name(player: Mapping[str, Any]) -> str:
+    first = player.get("firstName", {}).get("default", "")
+    last = player.get("lastName", {}).get("default", "?")
+    return f"{first[:1]}. {last}" if first else last
+
+
+def _top_skater(stats: Mapping[str, Any], category: str) -> dict[str, Any] | None:
+    skaters = [s for s in stats.get("skaters") or [] if isinstance(s.get(category), int)]
+    if not skaters:
+        return None
+    best = max(skaters, key=lambda s: (s[category], -s.get("gamesPlayed", 0)))
+    return {"name": {"default": _short_name(best)}, "value": best[category]}
+
+
+def _goalie_leaders(stats: Mapping[str, Any], limit: int = 2) -> list[dict[str, Any]]:
+    goalies = sorted(
+        stats.get("goalies") or [], key=lambda g: g.get("gamesStarted", 0), reverse=True
+    )
+    return [
+        {
+            "name": {"default": _short_name(g)},
+            "record": f"{g.get('wins', 0)}-{g.get('losses', 0)}-{g.get('overtimeLosses', 0)}",
+            "gaa": g.get("goalsAgainstAverage"),
+            "savePctg": g.get("savePercentage"),
+        }
+        for g in goalies[:limit]
+        if g.get("gamesStarted")
+    ]
+
+
+def season_matchup(away_stats: Mapping[str, Any], home_stats: Mapping[str, Any]) -> dict[str, Any]:
+    """A landing-style `matchup` built from both teams' club stats (season leaders).
+
+    The landing drops `matchup` once a game is final, so a replay (/gamesim) uses
+    this instead; it has the same shape, so `pregame_embed` renders it unchanged.
+    """
+    leaders = []
+    for category in LEADER_CATEGORIES:
+        away, home = _top_skater(away_stats, category), _top_skater(home_stats, category)
+        if away and home:
+            leaders.append({"category": category, "awayLeader": away, "homeLeader": home})
+    return {
+        "skaterComparison": {"contextLabel": "regular_season", "leaders": leaders},
+        "goalieComparison": {
+            "awayTeam": {"leaders": _goalie_leaders(away_stats)},
+            "homeTeam": {"leaders": _goalie_leaders(home_stats)},
+        },
+    }
+
+
 def goalie_lines(side: Mapping[str, Any]) -> list[str]:
     """'J. Korpisalo · 3-0-0 · 1.67 GAA · .940 SV%' for each listed goalie."""
     lines = []
