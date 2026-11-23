@@ -138,9 +138,9 @@ def test_pregame_post_draws_the_stats_on_the_rink(nhl_fixture):
     assert embed.image.url == f"attachment://{render.BRIEF_FILENAME}"
     assert str(int(START.timestamp())) in (embed.description or "")
     assert not embed.fields  # everything else is on the image
-    assert embed.footer.text == render.STREAMING_NOTE
+    assert embed.footer.text is None  # out-of-market streams are on the image
     with Image.open(io.BytesIO(image.fp.read())) as png:
-        assert png.format == "PNG" and png.size == (1092, 1123)  # cropped to the panels
+        assert png.format == "PNG" and png.size == (1092, 1193)  # cropped to the panels
 
 
 def test_pregame_brief_contents(nhl_fixture):
@@ -150,6 +150,7 @@ def test_pregame_brief_contents(nhl_fixture):
     assert brief.home.goalies[0] == ("J. Korpisalo", "3-0-0", "1.67", ".940")
     assert brief.away.name == "Carolina Hurricanes" and "pts" in brief.away.record
     assert brief.watch[0].startswith("US  ")
+    assert brief.out_of_market == render.OUT_OF_MARKET
 
 
 def test_pregame_post_falls_back_to_text_when_drawing_fails(nhl_fixture, monkeypatch):

@@ -5,7 +5,7 @@ Layout, top to bottom (1132 x 1259 background):
     away panel       logo, name, record, goalies table
     leaders panel    skater leaders table (away | home columns)
     home panel       logo, name, record, goalies table
-    watch panel      where to watch
+    watch panel      where to watch | out-of-market streams
 
 Nothing wraps: every line and table is drawn at the largest font size (up to
 its nominal size) whose width fits its box, and a line that still doesn't fit
@@ -58,7 +58,8 @@ class Brief:
     home: TeamBrief
     leaders_title: str = "Skater leaders"
     leaders: Sequence[tuple[str, str, str]] = ()  # category, away, home
-    watch: Sequence[str] = field(default_factory=tuple)
+    watch: Sequence[str] = field(default_factory=tuple)  # this game's broadcasts
+    out_of_market: Sequence[str] = field(default_factory=tuple)  # streams, shown to the right
 
 
 @cache
@@ -233,25 +234,44 @@ def render(brief: Brief) -> bytes:
     bottom = top + TEAM_HEIGHT
     _team(base, brief.home, top, bottom)
 
-    if brief.watch:
-        lines = ["Where to watch", *brief.watch]
-        size = fit_size(lines, FONT, 28, right - left)
+    if brief.watch or brief.out_of_market:
+        # two columns: the game's own broadcasts, then out-of-market streams
+        columns = [["Where to watch", *(brief.watch or ["No listed broadcasts"])]]
+        if brief.out_of_market:
+            columns.append(["Out of market", *brief.out_of_market])
+        col_gap = 2 * PAD
+        avail = right - left - col_gap * (len(columns) - 1)
+
+        def natural(s: int) -> list[float]:
+            return [
+                max(text_width(t, BOLD if i == 0 else FONT, s) for i, t in enumerate(lines))
+                for lines in columns
+            ]
+
+        size = 28  # one size for both columns, shrunk until they fit side by side
+        while size > MIN_SIZE and sum(natural(size)) > avail:
+            size -= 1
+        widths = natural(size)
+        if sum(widths) > avail:  # still too wide at MIN_SIZE: split the room evenly
+            widths = [avail / len(columns)] * len(columns)
+        # first column at the left edge, the last one flush with the right edge
+        xs = [left, right - widths[-1]][: len(columns)]
         step = size * 1.25
         top = bottom + GAP
-        bottom = int(top + 2 * PAD + step * len(lines))
+        bottom = int(top + 2 * PAD + step * max(len(lines) for lines in columns))
         if bottom + BORDER > base.height:  # grow the canvas with the background's colour
             grown = Image.new("RGBA", (w, bottom + BORDER), base.getpixel((0, base.height - 1)))
             grown.alpha_composite(base)
             base = grown
         _panel(base, top, bottom, None)
         draw = ImageDraw.Draw(base)
-        y = top + PAD
-        for i, text in enumerate(lines):
-            path = BOLD if i == 0 else FONT
-            draw.text(
-                (left, y), clip(text, path, size, right - left), font=font(path, size), fill=INK
-            )
-            y += step
+        for c, lines in enumerate(columns):
+            x, y = xs[c], top + PAD
+            for i, text in enumerate(lines):
+                path = BOLD if i == 0 else FONT
+                cell = clip(text, path, size, widths[c])
+                draw.text((x, y), cell, font=font(path, size), fill=INK)
+                y += step
 
     base = base.crop((MARGIN - BORDER, TOP - BORDER, w - MARGIN + BORDER, bottom + BORDER))
     out = io.BytesIO()

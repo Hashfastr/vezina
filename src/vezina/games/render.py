@@ -171,6 +171,8 @@ def _context(section: Mapping[str, Any]) -> str:
 COUNTRY_FLAGS = {"US": "🇺🇸", "CA": "🇨🇦"}
 # Official streaming the API doesn't list per game. Regional blackouts apply.
 # Keep in sync with current NHL rights deals when they change.
+# the same, one per line, for the out-of-market column of the pre-game image
+OUT_OF_MARKET = ("ESPN+ (US)", "Sportsnet+ (Canada)", "NHL.TV (elsewhere)", "Local blackouts apply")
 STREAMING_NOTE = (
     "Out-of-market streams: ESPN+ (US), Sportsnet+ (Canada), NHL.TV (elsewhere). "
     "Local blackouts apply."
@@ -275,6 +277,7 @@ def pregame_brief(
         leaders_title="Skater leaders" + _context(matchup.get("skaterComparison", {})),
         leaders=skater_rows(matchup),
         watch=watch,
+        out_of_market=OUT_OF_MARKET,
     )
 
 
@@ -300,5 +303,4 @@ def pregame_post(
         colour=discord.Colour(home_team.color) if home_team else discord.Colour.default(),
     )
     embed.set_image(url=f"attachment://{BRIEF_FILENAME}")
-    embed.set_footer(text=STREAMING_NOTE)
     return embed, discord.File(io.BytesIO(png), filename=BRIEF_FILENAME)

@@ -30,6 +30,7 @@ def test_render_handles_missing_data_and_long_text():
         home=team("BBB", goalies=[("G" * 80, "99-99-99", "9.99", ".999")]),
         leaders=[("Points", "Z" * 90, "Y" * 90)],
         watch=["US  " + "N" * 300],
+        out_of_market=["O" * 300],
     )
     png = brief.render(data)
     with Image.open(io.BytesIO(png)) as img:
