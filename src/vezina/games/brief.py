@@ -1,11 +1,12 @@
-"""Pre-game brief drawn on the rink background (pure: data in, PNG bytes out).
+"""Pre-game brief drawn on the background image (pure: data in, PNG bytes out).
 
-Layout, top to bottom, following the rink's zones:
+Layout, top to bottom (1132 x 1259 background):
 
-    away team zone   logo, name, record, goalies table
-    neutral zone     skater leaders table (away | home columns)
-    home team zone   logo, name, record, goalies table
-    below goal line  where to watch
+    title strip      "EDM @ STL", straight on the background
+    away panel       logo, name, record, goalies table
+    leaders panel    skater leaders table (away | home columns)
+    home panel       logo, name, record, goalies table
+    watch panel      where to watch
 
 Nothing wraps: every line and table is drawn at the largest font size (up to
 its nominal size) whose width fits its box, and a line that still doesn't fit
@@ -29,6 +30,7 @@ BOLD = DATA / "fonts" / "DejaVuSansCondensed-Bold.ttf"
 FILENAME = "pregame.png"
 
 INK = (24, 28, 36, 255)
+TITLE = (255, 255, 255, 255)  # drawn straight on the dark background
 MUTED = (90, 98, 112, 255)
 PANEL = (255, 255, 255, 228)
 MIN_SIZE = 14
@@ -178,24 +180,24 @@ def render(brief: Brief) -> bytes:
     """The brief as PNG bytes."""
     base = Image.open(BACKGROUND).convert("RGBA")
     w = base.width
-    # zone bounds follow the background's lines (goal lines 100/1162, blue 423/838)
     _team(base, brief.away, 108, 415)
     _team(base, brief.home, 846, 1153)
 
     _panel(base, 431, 830, None)
     draw = ImageDraw.Draw(base)
     left, right = MARGIN + PAD, w - MARGIN - PAD
-    y = 431 + PAD
     title = f"{brief.away.abbrev} @ {brief.home.abbrev}"
-    size = fit_size([title], BOLD, 56, right - left)
+    size = fit_size([title], BOLD, 64, right - left)
     tw = text_width(title, BOLD, size)
-    draw.text(((w - tw) / 2, y), title, font=font(BOLD, size), fill=INK)
-    y += size * 1.5
+    ascent, descent = font(BOLD, size).getmetrics()
+    title_y = (108 - (ascent + descent)) / 2  # centred in the strip above the away panel
+    draw.text(((w - tw) / 2, title_y), title, font=font(BOLD, size), fill=TITLE)
+    y = 431 + PAD + 6
     if brief.leaders:
-        size = _line(draw, (left, y), brief.leaders_title, right - left, 32, BOLD)
-        y += size * 1.5
+        size = _line(draw, (left, y), brief.leaders_title, right - left, 36, BOLD)
+        y += size * 1.7
         rows = [("", brief.away.abbrev, brief.home.abbrev), *brief.leaders]
-        _table(draw, left, y, right - left, rows, 40)
+        _table(draw, left, y, right - left, rows, 44)
     else:
         _line(draw, (left, y), "No leaders yet", right - left, 26, fill=MUTED)
 
