@@ -239,7 +239,7 @@ def render(brief: Brief) -> bytes:
         columns = [["Where to watch", *(brief.watch or ["No listed broadcasts"])]]
         if brief.out_of_market:
             columns.append(["Out of market", *brief.out_of_market])
-        col_gap = 2 * PAD
+        col_gap = 80  # space between the columns (~an inch on a desktop screen)
         avail = right - left - col_gap * (len(columns) - 1)
 
         def natural(s: int) -> list[float]:
@@ -254,8 +254,8 @@ def render(brief: Brief) -> bytes:
         widths = natural(size)
         if sum(widths) > avail:  # still too wide at MIN_SIZE: split the room evenly
             widths = [avail / len(columns)] * len(columns)
-        # first column at the left edge, the last one flush with the right edge
-        xs = [left, right - widths[-1]][: len(columns)]
+        # out of market starts just to the right of the game's broadcasts
+        xs = [left, left + widths[0] + col_gap][: len(columns)]
         step = size * 1.25
         top = bottom + GAP
         bottom = int(top + 2 * PAD + step * max(len(lines) for lines in columns))
