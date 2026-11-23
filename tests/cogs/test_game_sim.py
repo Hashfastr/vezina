@@ -63,7 +63,12 @@ def interaction(env, user=None):
     return inter
 
 
-async def test_full_simulation(env):
+async def test_full_simulation(env, monkeypatch):
+    from vezina.games import render
+
+    briefs = []
+    real = render.render_brief
+    monkeypatch.setattr(render, "render_brief", lambda b: briefs.append(b) or real(b))
     inter = interaction(env)
     await env.cog.start.callback(env.cog, inter, game_id=42, delay=0)
     await env.cog.task
@@ -71,11 +76,13 @@ async def test_full_simulation(env):
     embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
     assert len(embeds) == 1 + 29 + 1  # pre-game, every event, summary
     assert embeds[0].title == "Edmonton Oilers @ Carolina Hurricanes"  # pre-game, no standings
+    # the stats are drawn on the rink image, attached to the pre-game post
+    assert env.send.await_args_list[0].kwargs["file"].filename == "pregame.png"
     # the final landing has no matchup: season leaders from club stats instead
-    pre = {f.name: f.value for f in embeds[0].fields}
-    leaders = pre["Skater leaders (season)"]
-    assert "C. McDavid (58)" in leaders and "S. Aho (33)" in leaders
-    assert "EDM goalies" in pre and "CAR goalies" in pre
+    (brief,) = briefs
+    assert brief.leaders_title == "Skater leaders (season)"
+    assert ("Points", "C. McDavid (58)", "S. Aho (33)") in brief.leaders
+    assert brief.away.goalies and brief.home.goalies
     assert embeds[1].title == "🏒 Start of 1st"
     assert any("GOAL!" in (e.description or "") for e in embeds)
     assert embeds[-1].title == "Game summary: EDM at CAR"
@@ -167,9 +174,14 @@ async def test_clear_refusals(env):
     assert "run /setup" in inter.response.send_message.await_args.args[0]
 
 
-async def test_sim_without_club_stats_still_posts_pregame(env):
+async def test_sim_without_club_stats_still_posts_pregame(env, monkeypatch):
+    from vezina.games import render
+
+    briefs = []
+    real = render.render_brief
+    monkeypatch.setattr(render, "render_brief", lambda b: briefs.append(b) or real(b))
     env.nhl.club_stats.side_effect = httpx.HTTPError("down")
     await env.cog.play(env.channel, env.pbp, 0)
     pre = env.send.await_args_list[0].kwargs["embed"]
     assert pre.title == "Edmonton Oilers @ Carolina Hurricanes"
-    assert not any(f.name.startswith("Skater leaders") for f in pre.fields)
+    assert briefs[0].leaders == []

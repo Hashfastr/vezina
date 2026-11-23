@@ -99,7 +99,7 @@ async def test_full_lifecycle_is_idempotent(env, db):
     assert row.webhook_url == f"https://hook/{row.text_channel_id}"
     m.send.assert_awaited_once()
     assert m.send.await_args.args[1] == row.webhook_url
-    assert m.send.await_args.kwargs["embed"].fields
+    assert m.send.await_args.kwargs["file"].filename == "pregame.png"  # stats on the image
 
     m.nhl.schedule.return_value = scheduled("LIVE")
     await cog.schedule_tick(at(1))
@@ -183,8 +183,10 @@ async def test_pregame_survives_nhl_errors(env):
     m.nhl.standings.side_effect = RuntimeError("x")
     m.nhl.landing.side_effect = RuntimeError("y")
     row = SimpleNamespace(game_id=1, away="EDM", home="CAR", start_utc=START)
-    embed = await cog.pregame(row)
-    assert [f.name for f in embed.fields] == ["EDM", "CAR", "📺 Where to watch"]
+    embed, image = await cog.pregame(row)
+    assert embed.title == "Edmonton Oilers @ Carolina Hurricanes"
+    assert image is not None and image.filename == "pregame.png"
+    assert embed.image.url == "attachment://pregame.png"
 
 
 async def test_live_handler_errors_do_not_stop_finalising(env, db):

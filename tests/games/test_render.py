@@ -125,3 +125,38 @@ def test_season_matchup_from_club_stats(nhl_fixture):
     assert away[0].startswith("D. Levi · ") and "GAA" in away[0]  # most starts first
     assert len(away) == 2
     assert render.season_matchup({}, {})["skaterComparison"]["leaders"] == []
+
+
+def test_pregame_post_draws_the_stats_on_the_rink(nhl_fixture):
+    import io
+
+    from PIL import Image
+
+    table = standings(nhl_fixture)
+    embed, image = render.pregame_post("CAR", "NYR", START, table, nhl_fixture("landing_pre"))
+    assert image is not None and image.filename == render.BRIEF_FILENAME
+    assert embed.image.url == f"attachment://{render.BRIEF_FILENAME}"
+    assert str(int(START.timestamp())) in (embed.description or "")
+    assert not embed.fields  # everything else is on the image
+    assert embed.footer.text == render.STREAMING_NOTE
+    with Image.open(io.BytesIO(image.fp.read())) as png:
+        assert png.format == "PNG" and png.size == (1132, 1259)
+
+
+def test_pregame_brief_contents(nhl_fixture):
+    brief = render.pregame_brief("CAR", "NYR", standings(nhl_fixture), nhl_fixture("landing_pre"))
+    assert brief.leaders_title == "Skater leaders (last 5 games)"
+    assert brief.leaders[0] == ("Points", "S. Aho (9)", "A. Lafrenière (6)")
+    assert brief.home.goalies[0] == ("J. Korpisalo", "3-0-0", "1.67", ".940")
+    assert brief.away.name == "Carolina Hurricanes" and "pts" in brief.away.record
+    assert brief.watch[0].startswith("US  ")
+
+
+def test_pregame_post_falls_back_to_text_when_drawing_fails(nhl_fixture, monkeypatch):
+    def boom(_brief):
+        raise OSError("no font")
+
+    monkeypatch.setattr(render, "render_brief", boom)
+    embed, image = render.pregame_post("CAR", "NYR", START, {}, nhl_fixture("landing_pre"))
+    assert image is None
+    assert "Skater leaders (last 5 games)" in [f.name for f in embed.fields]

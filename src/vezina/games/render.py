@@ -6,15 +6,24 @@ is optional: a missing or malformed section is left out of the embed.
 
 from __future__ import annotations
 
+import io
+import logging
 from collections.abc import Mapping
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import discord
 
+from vezina.games.brief import FILENAME as BRIEF_FILENAME
+from vezina.games.brief import Brief, TeamBrief
+from vezina.games.brief import render as render_brief
 from vezina.nhl.models import StandingRow
 from vezina.nhl.teams import BY_ABBREV
 
+log = logging.getLogger(__name__)
+# data/logos at the repository root (scripts/fetch_logos.py)
+LOGO_DIR = Path(__file__).resolve().parents[3] / "data" / "logos"
 CONTEXT_LABELS = {"last_5_games": "last 5 games", "regular_season": "season"}
 
 
@@ -128,15 +137,28 @@ def season_matchup(away_stats: Mapping[str, Any], home_stats: Mapping[str, Any])
     }
 
 
+def goalie_rows(side: Mapping[str, Any]) -> list[tuple[str, str, str, str]]:
+    """(name, record, GAA, SV%) for each listed goalie; '-' where unknown."""
+    rows = []
+    for g in side.get("leaders", []):
+        gaa, sv = g.get("gaa"), g.get("savePctg")
+        rows.append(
+            (
+                _name(g),
+                g.get("record") or "-",
+                f"{gaa:.2f}" if gaa is not None else "-",
+                f"{sv:.3f}".lstrip("0") if sv is not None else "-",
+            )
+        )
+    return rows
+
+
 def goalie_lines(side: Mapping[str, Any]) -> list[str]:
     """'J. Korpisalo · 3-0-0 · 1.67 GAA · .940 SV%' for each listed goalie."""
     lines = []
-    for g in side.get("leaders", []):
-        parts = [_name(g), g.get("record")]
-        if (gaa := g.get("gaa")) is not None:
-            parts.append(f"{gaa:.2f} GAA")
-        if (sv := g.get("savePctg")) is not None:
-            parts.append(f"{sv:.3f}".lstrip("0") + " SV%")
+    for name, record, gaa, sv in goalie_rows(side):
+        parts = [name, record if record != "-" else None]
+        parts += [f"{gaa} GAA" if gaa != "-" else None, f"{sv} SV%" if sv != "-" else None]
         lines.append(" · ".join(p for p in parts if p))
     return lines
 
@@ -155,9 +177,11 @@ STREAMING_NOTE = (
 )
 
 
-def broadcast_lines(broadcasts: list[Mapping[str, Any]], away: str, home: str) -> list[str]:
-    """One line per country from the API's tvBroadcasts, e.g.
-    '🇺🇸 TNT, truTV · CAR: CARNHL'. National networks first, then each team's regional."""
+def broadcast_rows(
+    broadcasts: list[Mapping[str, Any]], away: str, home: str
+) -> list[tuple[str, str]]:
+    """(country code, 'TNT, truTV · CAR: CARNHL') per country from the API's
+    tvBroadcasts. National networks first, then each team's regional."""
     markets = {"N": "", "H": home, "A": away}
     grouped: dict[str, dict[str, list[str]]] = {}
     for b in sorted(broadcasts, key=lambda b: b.get("sequenceNumber", 0)):
@@ -168,7 +192,7 @@ def broadcast_lines(broadcasts: list[Mapping[str, Any]], away: str, home: str) -
         nets = grouped.setdefault(b.get("countryCode", ""), {}).setdefault(market, [])
         if network not in nets:
             nets.append(network)
-    lines = []
+    rows = []
     order = [*COUNTRY_FLAGS, *sorted(set(grouped) - set(COUNTRY_FLAGS))]
     for country in (c for c in order if c in grouped):
         by_market = grouped[country]
@@ -177,8 +201,16 @@ def broadcast_lines(broadcasts: list[Mapping[str, Any]], away: str, home: str) -
             for m in ("", away, home)
             if m in by_market
         ]
-        lines.append(f"{COUNTRY_FLAGS.get(country, country)} " + " · ".join(parts))
-    return lines
+        rows.append((country, " · ".join(parts)))
+    return rows
+
+
+def broadcast_lines(broadcasts: list[Mapping[str, Any]], away: str, home: str) -> list[str]:
+    """'🇺🇸 TNT, truTV · CAR: CARNHL' per country (see broadcast_rows)."""
+    return [
+        f"{COUNTRY_FLAGS.get(country, country)} {text}"
+        for country, text in broadcast_rows(broadcasts, away, home)
+    ]
 
 
 def pregame_embed(
@@ -210,3 +242,63 @@ def pregame_embed(
     tv = broadcast_lines((landing or {}).get("tvBroadcasts") or [], away, home)
     embed.add_field(name="📺 Where to watch", value="\n".join([*tv, STREAMING_NOTE]), inline=False)
     return embed
+
+
+def _team_brief(abbrev: str, row: StandingRow | None, goalies: Mapping[str, Any]) -> TeamBrief:
+    team = BY_ABBREV.get(abbrev)
+    color = team.color if team else 0x555555
+    return TeamBrief(
+        abbrev=abbrev,
+        name=_team_name(abbrev),
+        color=((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF),
+        record=f"{row.record} · {row.points} pts" if row else "No standings yet",
+        form=f"L10 {row.l10} · Streak {row.streak or '-'}" if row else "",
+        goalies=goalie_rows(goalies),
+        logo=LOGO_DIR / f"{abbrev}.png",
+    )
+
+
+def pregame_brief(
+    away: str,
+    home: str,
+    standings: Mapping[str, StandingRow],
+    landing: Mapping[str, Any] | None,
+) -> Brief:
+    """Everything the pre-game image shows (see games.brief)."""
+    matchup = (landing or {}).get("matchup") or {}
+    goalies = matchup.get("goalieComparison") or {}
+    broadcasts = (landing or {}).get("tvBroadcasts") or []
+    watch = [f"{country}  {text}" for country, text in broadcast_rows(broadcasts, away, home)]
+    return Brief(
+        away=_team_brief(away, standings.get(away), goalies.get("awayTeam") or {}),
+        home=_team_brief(home, standings.get(home), goalies.get("homeTeam") or {}),
+        leaders_title="Skater leaders" + _context(matchup.get("skaterComparison", {})),
+        leaders=skater_rows(matchup),
+        watch=watch,
+    )
+
+
+def pregame_post(
+    away: str,
+    home: str,
+    start_utc: datetime,
+    standings: Mapping[str, StandingRow],
+    landing: Mapping[str, Any] | None,
+) -> tuple[discord.Embed, discord.File | None]:
+    """The pre-game post: the stats drawn on the rink image (games.brief), with
+    only the title and puck drop as text (a Discord timestamp shows each reader
+    their own time zone). Falls back to the text embed if drawing fails."""
+    try:
+        png = render_brief(pregame_brief(away, home, standings, landing))
+    except Exception:
+        log.exception("pre-game image for %s @ %s failed; posting text", away, home)
+        return pregame_embed(away, home, start_utc, standings, landing), None
+    home_team = BY_ABBREV.get(home)
+    embed = discord.Embed(
+        title=f"{_team_name(away)} @ {_team_name(home)}",
+        description=f"Puck drop <t:{int(start_utc.timestamp())}:t>",
+        colour=discord.Colour(home_team.color) if home_team else discord.Colour.default(),
+    )
+    embed.set_image(url=f"attachment://{BRIEF_FILENAME}")
+    embed.set_footer(text=STREAMING_NOTE)
+    return embed, discord.File(io.BytesIO(png), filename=BRIEF_FILENAME)

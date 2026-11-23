@@ -26,7 +26,7 @@ from vezina.games import sim
 from vezina.games.events import GIF_EVENT_KEYS, latest_gif
 from vezina.games.live_render import event_embed
 from vezina.games.postgame import postgame_embed
-from vezina.games.render import pregame_embed, season_matchup
+from vezina.games.render import pregame_post, season_matchup
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
 from vezina.services.gifs import media
@@ -168,7 +168,8 @@ class GameSim(commands.Cog):
         standings = await self.fetch(nhl.standings)
         rows = {s.abbrev: s for s in standings or ()}
         start = pbp.start_utc or discord.utils.utcnow()
-        await send_webhook(self.bot, url, embed=pregame_embed(away, home, start, rows, landing))
+        embed, image = await asyncio.to_thread(pregame_post, away, home, start, rows, landing)
+        await send_webhook(self.bot, url, embed=embed, file=image)
         for event in events:
             await asyncio.sleep(delay)
             gif = None

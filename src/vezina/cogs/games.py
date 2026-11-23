@@ -37,7 +37,7 @@ from vezina.games.lifecycle import (
     State,
     next_action,
 )
-from vezina.games.render import pregame_embed
+from vezina.games.render import pregame_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay, ScheduledGame
 from vezina.services.archive import archive_channel
@@ -232,10 +232,12 @@ class Games(commands.Cog):
             webhook = await text.create_webhook(name=DEFAULT_USERNAME, reason=REASON)
             url = webhook.url
             await store.update(db, row.game_id, webhook_url=url)
-        await send_webhook(self.bot, url, embed=await self.pregame(row))
+        embed, image = await self.pregame(row)
+        await send_webhook(self.bot, url, embed=embed, file=image)
 
-    async def pregame(self, row: GameRow) -> discord.Embed:
-        """Pre-game stats embed; missing standings or landing data are left out."""
+    async def pregame(self, row: GameRow) -> tuple[discord.Embed, discord.File | None]:
+        """Pre-game post (stats drawn on the rink image, games.brief); missing
+        standings or landing data are left out."""
         try:
             standings = {s.abbrev: s for s in await self.bot.nhl.standings()}
         except Exception:
@@ -246,7 +248,10 @@ class Games(commands.Cog):
         except Exception:
             log.warning("landing unavailable for game %s", row.game_id, exc_info=True)
             landing = None
-        return pregame_embed(row.away, row.home, row.start_utc, standings, landing)
+        # drawing the image takes ~0.1 s of CPU: keep it off the event loop
+        return await asyncio.to_thread(
+            pregame_post, row.away, row.home, row.start_utc, standings, landing
+        )
 
     async def archive_game(self, row: GameRow) -> None:
         """Remove the webhook and archive both channels (services.archive keeps the text
