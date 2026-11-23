@@ -40,7 +40,7 @@ def test_render_handles_missing_data_and_long_text():
             assert edge.getpixel(xy) == bg  # only the border is left around the panels
     bare = brief.render(Brief(away=team("AAA"), home=team("BBB")))  # no leaders, no watch
     with Image.open(io.BytesIO(bare)) as img:
-        assert img.size == (1092, 1085)  # no watch panel: cropped below the home panel
+        assert img.size == (1092, 763)  # no watch panel: cropped below the home panel
 
 
 def test_centred_places_the_ink_in_the_middle():

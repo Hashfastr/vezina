@@ -31,9 +31,12 @@ FILENAME = "pregame.png"
 INK = (24, 28, 36, 255)
 BORDER = 20  # background left around the panels after cropping
 TOP = 108  # first panel; the image is cropped to the panels
+TEAM_HEIGHT = 307
+GAP = 16  # between panels
 MUTED = (90, 98, 112, 255)
 PANEL = (255, 255, 255, 228)
 MIN_SIZE = 14
+TABLE_SIZE = 32  # goalie and skater leader tables share one size
 MARGIN = 40  # panels span the full image width, past the boards
 PAD = 18
 
@@ -173,7 +176,7 @@ def _team(base: Image.Image, team: TeamBrief, top: int, bottom: int) -> None:
     y = max(y + 10, top + PAD + logo_size + 14)
     if team.goalies:
         rows = [("Goalie", "Record", "GAA", "SV%"), *team.goalies]
-        _table(draw, left, y, right - left, rows, 32)
+        _table(draw, left, y, right - left, rows, TABLE_SIZE)
 
 
 def _centred(
@@ -196,16 +199,22 @@ def _centred(
     base.alpha_composite(ink, (x, top + (bottom - top - ink.height) // 2))
 
 
+def _ink_height(base: Image.Image, paint: Callable[[ImageDraw.ImageDraw], None]) -> int:
+    """Height of what `paint` draws (scratch layer as tall as the background)."""
+    layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    paint(ImageDraw.Draw(layer))
+    box = layer.getbbox()
+    return box[3] - box[1] if box else 0
+
+
 def render(brief: Brief) -> bytes:
     """The brief as PNG bytes."""
     base = Image.open(BACKGROUND).convert("RGBA")
     w = base.width
-    _team(base, brief.away, TOP, 415)
-    _team(base, brief.home, 846, 1153)
-
-    _panel(base, 431, 830, None)
-    draw = ImageDraw.Draw(base)
     left, right = MARGIN + PAD, w - MARGIN - PAD
+    # panels stack top to bottom; the leaders and watch panels fit their content
+    _team(base, brief.away, TOP, TOP + TEAM_HEIGHT)
+    top = TOP + TEAM_HEIGHT + GAP
 
     def leaders(d: ImageDraw.ImageDraw) -> None:
         if not brief.leaders:
@@ -213,16 +222,22 @@ def render(brief: Brief) -> bytes:
             return
         size = _line(d, (left, 0), brief.leaders_title, right - left, 36, BOLD)
         rows = [("", brief.away.abbrev, brief.home.abbrev), *brief.leaders]
-        _table(d, left, size * 1.7, right - left, rows, 44)
+        _table(d, left, size * 1.7, right - left, rows, TABLE_SIZE)
 
-    _centred(base, 431, 830, leaders, horizontal=False)
+    ink = _ink_height(base, leaders)
+    bottom = top + ink + 2 * (PAD + 8)
+    _panel(base, top, bottom, None)
+    _centred(base, top, bottom, leaders, horizontal=False)
 
-    bottom = 1153  # bottom of the home panel
+    top = bottom + GAP
+    bottom = top + TEAM_HEIGHT
+    _team(base, brief.home, top, bottom)
+
     if brief.watch:
         lines = ["Where to watch", *brief.watch]
         size = fit_size(lines, FONT, 28, right - left)
         step = size * 1.25
-        top = bottom + 11
+        top = bottom + GAP
         bottom = int(top + 2 * PAD + step * len(lines))
         if bottom + BORDER > base.height:  # grow the canvas with the background's colour
             grown = Image.new("RGBA", (w, bottom + BORDER), base.getpixel((0, base.height - 1)))
