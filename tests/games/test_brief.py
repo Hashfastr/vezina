@@ -35,3 +35,10 @@ def test_render_handles_missing_data_and_long_text():
     with Image.open(io.BytesIO(png)) as img:
         assert img.size == Image.open(brief.BACKGROUND).size
     assert brief.render(Brief(away=team("AAA"), home=team("BBB")))  # no leaders, no watch
+
+
+def test_centred_places_the_ink_in_the_middle():
+    base = Image.new("RGBA", (200, 300), (0, 0, 0, 255))
+    brief._centred(base, 100, 200, lambda d: d.rectangle((5, 0, 24, 9), fill=(255, 255, 255, 255)))
+    white = base.getchannel("R").getbbox()  # the background is black: only the box is lit
+    assert white == (90, 145, 110, 155)  # 20x10 box centred in x and in rows 100-200

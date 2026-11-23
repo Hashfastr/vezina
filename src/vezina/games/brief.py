@@ -16,7 +16,7 @@ at the minimum size is cut with an ellipsis.
 from __future__ import annotations
 
 import io
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -176,6 +176,26 @@ def _team(base: Image.Image, team: TeamBrief, top: int, bottom: int) -> None:
         _table(draw, left, y, right - left, rows, 32)
 
 
+def _centred(
+    base: Image.Image,
+    top: int,
+    bottom: int,
+    paint: Callable[[ImageDraw.ImageDraw], None],
+    horizontal: bool = True,
+) -> None:
+    """Paint on a scratch layer, then place the painted pixels (their ink, not the
+    font's line box) vertically centred between `top` and `bottom`, and also
+    horizontally centred unless `horizontal` is False (x is then kept as drawn)."""
+    layer = Image.new("RGBA", (base.width, bottom - top), (0, 0, 0, 0))
+    paint(ImageDraw.Draw(layer))
+    box = layer.getbbox()
+    if box is None:
+        return
+    ink = layer.crop(box)
+    x = (base.width - ink.width) // 2 if horizontal else box[0]
+    base.alpha_composite(ink, (x, top + (bottom - top - ink.height) // 2))
+
+
 def render(brief: Brief) -> bytes:
     """The brief as PNG bytes."""
     base = Image.open(BACKGROUND).convert("RGBA")
@@ -188,18 +208,17 @@ def render(brief: Brief) -> bytes:
     left, right = MARGIN + PAD, w - MARGIN - PAD
     title = f"{brief.away.abbrev} @ {brief.home.abbrev}"
     size = fit_size([title], BOLD, 64, right - left)
-    tw = text_width(title, BOLD, size)
-    ascent, descent = font(BOLD, size).getmetrics()
-    title_y = (108 - (ascent + descent)) / 2  # centred in the strip above the away panel
-    draw.text(((w - tw) / 2, title_y), title, font=font(BOLD, size), fill=TITLE)
-    y = 431 + PAD + 6
-    if brief.leaders:
-        size = _line(draw, (left, y), brief.leaders_title, right - left, 36, BOLD)
-        y += size * 1.7
+    _centred(base, 0, 108, lambda d: d.text((0, 0), title, font=font(BOLD, size), fill=TITLE))
+
+    def leaders(d: ImageDraw.ImageDraw) -> None:
+        if not brief.leaders:
+            _line(d, (left, 0), "No leaders yet", right - left, 26, fill=MUTED)
+            return
+        size = _line(d, (left, 0), brief.leaders_title, right - left, 36, BOLD)
         rows = [("", brief.away.abbrev, brief.home.abbrev), *brief.leaders]
-        _table(draw, left, y, right - left, rows, 44)
-    else:
-        _line(draw, (left, y), "No leaders yet", right - left, 26, fill=MUTED)
+        _table(d, left, size * 1.7, right - left, rows, 44)
+
+    _centred(base, 431, 830, leaders, horizontal=False)
 
     if brief.watch:
         lines = ["Where to watch", *brief.watch]
