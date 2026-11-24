@@ -37,7 +37,7 @@ spam_window_seconds = 10  # ... within this window: spam
 new_account_days = 7      # accounts younger than this can't post links
 
 [teammods]
-poll_hours = 48
+poll_timezone = "America/New_York"  # polls close at midnight ending the day after they open
 min_turnout = 5
 min_account_days = 7      # nominators, nominees and voters: Discord account age
 min_member_days = 3       # ... and time in this server

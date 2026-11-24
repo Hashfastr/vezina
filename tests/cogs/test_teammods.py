@@ -1,7 +1,8 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+from zoneinfo import ZoneInfo
 
 import discord
 import pytest
@@ -118,7 +119,7 @@ async def env(db):
         get_member=members.get,
     )
     general.guild = guild
-    config = Config(teammods=TeamModsConfig(poll_hours=48, min_turnout=3))
+    config = Config(teammods=TeamModsConfig(min_turnout=3))
     bot: Any = SimpleNamespace(
         db=db, config=config, get_channel=lambda cid: general if cid == GENERAL_ID else None
     )
@@ -189,7 +190,8 @@ async def test_nominate_posts_poll(env):
     ids = [item.custom_id for item in msg.view.children]
     assert ids == ["teammod:vote:yes:1", "teammod:vote:no:1"]  # buttons, not reactions
     closes = datetime.fromisoformat(nom.closes_at)
-    assert timedelta(hours=47) < closes - datetime.now(UTC) <= timedelta(hours=48)
+    assert timedelta(hours=24) <= closes - datetime.now(UTC) <= timedelta(hours=48)
+    assert closes.astimezone(ZoneInfo("America/New_York")).time() == time()  # ET midnight
 
 
 async def test_nominate_rejections(env):
@@ -260,6 +262,15 @@ async def test_close_fails_on_tie_or_low_turnout(env):
     assert await cog_mod.close_nomination(env.bot, nom) == "failed"
     assert not await store.is_team_mod(env.db, 2, "TOR")
     assert env.category.overwrites == {}
+    assert "approvals must outnumber rejections" in env.general.sent[-1]
+
+
+async def test_close_explains_uncounted_votes(env):
+    nom = await open_poll(env, yes=[1, 2, 3])  # 2 is the nominee, 3 an Oilers fan
+    assert await cog_mod.close_nomination(env.bot, nom) == "failed"
+    text = env.general.sent[-1]
+    assert "1 eligible vote(s), at least 3 needed" in text
+    assert "2 vote(s) not counted" in text
 
 
 async def test_close_fails_when_nominee_left_team(env):
@@ -574,3 +585,51 @@ async def test_vote_button_custom_id_round_trip():
     no_interaction: Any = None  # from_custom_id doesn't use it
     parsed = await cog_mod.VoteButton.from_custom_id(no_interaction, button.item, match)
     assert (parsed.approve, parsed.nomination_id) == (False, 7)
+
+
+def appoint_target(env, uid):
+    m = env.members[uid]
+    m.mention = f"<@{uid}>"
+    return m
+
+
+async def test_appoint_grants_without_a_vote(env):
+    inter = interaction(env, env.members[5])
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), None)
+    assert "Appointed" in reply_text(inter)
+    assert await store.is_team_mod(env.db, 2, "TOR")
+    assert env.category.overwrites[2].manage_messages
+    assert "appointed a Toronto Maple Leafs moderator" in env.general.sent[-1]
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    assert "already" in reply_text(inter)
+
+
+async def test_appoint_closes_their_open_nomination(env):
+    await nominate(env)
+    await store.cast_vote(env.db, 1, 10, True)
+    inter = interaction(env, env.members[5])
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    nom = await nomination(env.db, 1)
+    assert nom.status == "appointed"
+    assert await store.votes(env.db, 1) == (set(), set())
+    env.general.messages[nom.message_id].edit.assert_awaited_with(view=None)
+    assert "Nomination #1 is closed" in env.general.sent[-1]
+
+
+async def test_appoint_refusals(env):
+    inter = interaction(env, env.members[1])
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    assert "Only server moderators" in reply_text(inter)
+    inter = interaction(env, env.members[5])
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "XXX")
+    assert "Unknown team" in reply_text(inter)
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 3), "TOR")
+    assert "must hold the Toronto Maple Leafs role" in reply_text(inter)
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 4), "TOR")
+    assert "Bots" in reply_text(inter)
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 5), None)
+    assert "no team role" in reply_text(inter)
+    await env.db.execute("UPDATE user_profile SET is_minor = 1 WHERE user_id = 2")
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    assert "can't be a team moderator" in reply_text(inter)
+    assert not await store.is_team_mod(env.db, 2, "TOR")

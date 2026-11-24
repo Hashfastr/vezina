@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from vezina.nhl.teams import Team
 
@@ -21,6 +22,14 @@ class Outcome:
     no: int
 
 
+def poll_closes_at(opened: datetime, tz: str) -> datetime:
+    """Midnight (in `tz`) ending the day after `opened`, in UTC: a poll opened any
+    time on Monday closes when Tuesday ends, so it runs 24-48 hours."""
+    zone = ZoneInfo(tz)
+    day = opened.astimezone(zone).date() + timedelta(days=2)
+    return datetime.combine(day, time(), tzinfo=zone).astimezone(UTC)
+
+
 def tally(yes_ids: Iterable[int], no_ids: Iterable[int], min_turnout: int) -> Outcome:
     """Count a poll. Passes when yes > no and yes + no >= min_turnout.
 
@@ -31,6 +40,26 @@ def tally(yes_ids: Iterable[int], no_ids: Iterable[int], min_turnout: int) -> Ou
     yes, no = yes - both, no - both
     passed = len(yes) > len(no) and len(yes) + len(no) >= min_turnout
     return Outcome(passed=passed, yes=len(yes), no=len(no))
+
+
+def failure_reason(outcome: Outcome, min_turnout: int, cast: int, nominee_ok: bool) -> str:
+    """Why a poll failed, for the announcement. `cast` counts every vote received,
+    eligible or not, so voters can see when theirs weren't counted."""
+    if not nominee_ok:
+        return "the nominee is no longer a fan of the team."
+    counted = outcome.yes + outcome.no
+    parts = []
+    if counted < min_turnout:
+        parts.append(f"{counted} eligible vote(s), at least {min_turnout} needed")
+    if outcome.yes <= outcome.no:
+        parts.append("approvals must outnumber rejections")
+    reason = "; ".join(parts) or "not approved"
+    if cast > counted:
+        reason += (
+            f" ({cast - counted} vote(s) not counted: the nominee's own, or from members "
+            "not yet eligible to vote)"
+        )
+    return reason + "."
 
 
 def nomination_error(

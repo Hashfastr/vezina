@@ -65,7 +65,8 @@ class ModerationConfig:
 
 @dataclass(frozen=True)
 class TeamModsConfig:
-    poll_hours: int = 48
+    # Polls close at midnight ending the day after they open, in this timezone.
+    poll_timezone: str = "America/New_York"
     min_turnout: int = 5
     # Alt-account and team-hopping guards for nominators, nominees and voters.
     min_account_days: int = 7  # Discord account age

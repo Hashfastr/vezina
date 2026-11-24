@@ -6,8 +6,10 @@ because team moderators hold manage_messages in their category and could
 remove reactions. A deleted poll is reposted. A 5-minute loop closes due polls,
 counting only established voters (onboarded, account and membership age, see
 voting.vote_counts) who held the team role before the poll opened (not bots,
-not the nominee). Passing grants manage_messages/manage_threads overwrites
-on the team category and its channels. Server moderators can veto, remove, list.
+not the nominee). Polls close at midnight (teammods.poll_timezone) ending the
+day after they open. Passing grants manage_messages/manage_threads overwrites
+on the team category and its channels. Server moderators can veto, appoint
+(no vote), remove, list.
 A team moderator who drops the team role or leaves the server is revoked.
 Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
 """
@@ -35,8 +37,10 @@ from vezina.teammods.voting import (
     NO,
     YES,
     Standing,
+    failure_reason,
     nomination_error,
     nominee_error,
+    poll_closes_at,
     standing_error,
     tally,
     vote_counts,
@@ -74,7 +78,7 @@ def poll_embed(team: Team, nom: store.Nomination):
     text = (
         f"<@{nom.nominator_id}> nominated <@{nom.nominee_id}> as a {team.name} moderator.\n"
         f"{team.name} fans: press {YES} Approve or {NO} Reject (you can change your vote).\n"
-        f"Poll closes <t:{closes}:R>."
+        f"Poll closes <t:{closes}:f> (<t:{closes}:R>)."
     )
     embed = discord.Embed(title="Team moderator nomination", description=text, colour=team.color)
     return embed.set_footer(text=f"Nomination #{nom.id}")
@@ -310,6 +314,21 @@ async def _current_status(bot: Any, nom: store.Nomination) -> str:
     return current.status if current else nom.status
 
 
+async def drop_buttons(bot: Any, nom: store.Nomination, message: Any = None) -> None:
+    """Remove the vote buttons from a closed button poll (best effort)."""
+    if not nom.vote_buttons:
+        return
+    try:
+        if message is None:
+            channel: Any = bot.get_channel(nom.channel_id) if nom.channel_id else None
+            if channel is None or nom.message_id is None:
+                return
+            message = await channel.fetch_message(nom.message_id)
+        await message.edit(view=None)
+    except discord.HTTPException:
+        log.info("could not remove the buttons of nomination #%d's poll", nom.id)
+
+
 async def close_nomination(bot: Any, nom: store.Nomination) -> str:
     """Count a due poll, apply the result, announce it; returns the new status.
     The status is claimed (open -> result) before anything is granted, so a veto
@@ -336,26 +355,44 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
     guild = channel.guild
     yes = await eligible_voters(bot, yes_ids, guild, team, nom)
     no = await eligible_voters(bot, no_ids, guild, team, nom)
-    outcome = tally(yes, no, bot.config.teammods.min_turnout)
+    min_turnout = bot.config.teammods.min_turnout
+    outcome = tally(yes, no, min_turnout)
     nominee = guild.get_member(nom.nominee_id)
-    passed = outcome.passed and nominee is not None and holds_team(nominee, team)
+    nominee_ok = nominee is not None and holds_team(nominee, team)
+    passed = outcome.passed and nominee_ok
     status = "passed" if passed else "failed"
     if not await store.set_status(bot.db, nom.id, status):  # vetoed meanwhile
         return await _current_status(bot, nom)
     await store.clear_votes(bot.db, nom.id)
-    if message is not None and nom.vote_buttons:
-        try:
-            await message.edit(view=None)  # closed: drop the buttons
-        except discord.HTTPException:
-            log.info("could not remove the buttons of nomination #%d's poll", nom.id)
+    if message is not None:
+        await drop_buttons(bot, nom, message)
     if passed and nominee is not None:
         await store.add_team_mod(bot.db, nominee.id, team.abbrev)
         await set_mod_overwrites(guild, team, nominee, grant=True)
-    verdict = f"<@{nom.nominee_id}> is now a {team.name} moderator!" if passed else "Not elected."
+    if passed:
+        verdict = f"<@{nom.nominee_id}> is now a {team.name} moderator!"
+    else:
+        cast = len(set(yes_ids) | set(no_ids))
+        verdict = "Not elected: " + failure_reason(outcome, min_turnout, cast, nominee_ok)
     await channel.send(
         f"Nomination #{nom.id} {status} ({YES} {outcome.yes} / {NO} {outcome.no}). {verdict}"
     )
     return status
+
+
+def appoint_error(member: Any, team: Team | None, s: Standing, config: Any) -> str | None:
+    """Why a server moderator can't appoint `member` for `team`. The election's
+    account/membership-age guards are skipped (they are anti-alt guards for votes)."""
+    if getattr(member, "bot", False):
+        return "Bots can't be team moderators."
+    if team is None:
+        return f"{member} has no team role; pick the team."
+    if not holds_team(member, team):
+        # a team moderator without the team role is revoked straight away
+        return f"{member} must hold the {team.name} role first."
+    if s.is_minor and not config.teammods.minors_can_moderate:
+        return "They can't be a team moderator."  # never names the minor role
+    return None
 
 
 async def team_autocomplete(_interaction: Any, current: str) -> list[app_commands.Choice[str]]:
@@ -419,10 +456,10 @@ class TeamMods(commands.Cog):
         channel = discord.utils.get(interaction.guild.text_channels, name=channel_name)
         if channel is None:
             return await self.reply(interaction, f"#{channel_name} not found; ask a moderator.")
-        poll_hours = self.bot.config.teammods.poll_hours
+        closes = poll_closes_at(datetime.now(UTC), cfg.poll_timezone)
         try:
             nom_id = await store.create_nomination(
-                db, team.abbrev, member.id, interaction.user.id, poll_hours
+                db, team.abbrev, member.id, interaction.user.id, closes
             )
         except sqlite3.IntegrityError:  # a concurrent nomination of the same member won
             return await self.reply(interaction, "They already have an open nomination.")
@@ -446,6 +483,55 @@ class TeamMods(commands.Cog):
         if channel is not None:
             await channel.send(f"Nomination #{nom.id} was vetoed by the server moderators.")
         await self.reply(interaction, f"Nomination #{nom.id} vetoed.")
+
+    @group.command(
+        name="appoint", description="Make a fan a team moderator without a vote (server moderators)"
+    )
+    @app_commands.describe(
+        member="The fan to appoint", team="Their team (default: their team role)"
+    )
+    @app_commands.autocomplete(team=team_autocomplete)
+    async def appoint(
+        self, interaction: discord.Interaction, member: discord.Member, team: str | None = None
+    ) -> None:
+        if not await self.require_server_mod(interaction):
+            return
+        db, guild = self.bot.db, interaction.guild
+        picked = parse_team(team) if team else await member_team(db, member)
+        if team and picked is None:
+            return await self.reply(interaction, f"Unknown team {team!r}.")
+        if error := appoint_error(member, picked, await standing_of(db, member), self.bot.config):
+            return await self.reply(interaction, error)
+        assert picked is not None  # appoint_error refuses a missing team
+        if await store.is_team_mod(db, member.id, picked.abbrev):
+            return await self.reply(interaction, f"{member} is already a {picked.name} moderator.")
+        await store.add_team_mod(db, member.id, picked.abbrev)
+        note = ""
+        try:
+            await set_mod_overwrites(guild, picked, member, grant=True)
+        except discord.HTTPException:
+            log.exception(
+                "granting team-mod overwrites of %s for %s failed", member.id, picked.abbrev
+            )
+            note = " Setting their channel permissions failed; run /setup to retry."
+        nom = await store.open_nomination_of(db, member.id)
+        closed = (
+            nom is not None
+            and nom.team == picked.abbrev
+            and await store.set_status(db, nom.id, "appointed")
+        )
+        if nom is not None and closed:
+            await store.clear_votes(db, nom.id)
+            await drop_buttons(self.bot, nom)
+        general = discord.utils.get(
+            getattr(guild, "text_channels", []), name=names.team_channel(picked, "general")
+        )
+        if general is not None:
+            await general.send(
+                f"{member.mention} was appointed a {picked.name} moderator by the server "
+                "moderators." + (f" Nomination #{nom.id} is closed." if nom and closed else "")
+            )
+        await self.reply(interaction, f"Appointed {member} as a {picked.name} moderator.{note}")
 
     @group.command(name="remove", description="Remove a team moderator (server moderators)")
     @app_commands.describe(member="The team moderator", team="Their team")

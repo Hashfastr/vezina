@@ -8,7 +8,7 @@ and team_for_channel to check team-moderator rights.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from vezina import names
@@ -16,7 +16,7 @@ from vezina.db import Database
 from vezina.nhl.teams import TEAMS, Team
 
 OPEN = "open"
-CLOSED_STATUSES = ("passed", "failed", "vetoed")
+CLOSED_STATUSES = ("passed", "failed", "vetoed", "appointed")  # appointed: by server mods
 
 
 @dataclass(frozen=True)
@@ -82,13 +82,12 @@ async def create_nomination(
     team_abbrev: str,
     nominee_id: int,
     nominator_id: int,
-    poll_hours: int,
+    closes: datetime,
     now: datetime | None = None,
 ) -> int:
-    """Insert an open nomination closing `poll_hours` from now; returns its id.
+    """Insert an open nomination closing at `closes`; returns its id.
     Raises sqlite3.IntegrityError if the nominee already has one open."""
     now = now or datetime.now(UTC)
-    closes = now + timedelta(hours=poll_hours)
     return await db.execute(
         "INSERT INTO nominations "
         "(team, nominee_id, nominator_id, closes_at, status, created_at, vote_buttons) "
@@ -123,6 +122,13 @@ async def set_poll_message(db: Database, nomination_id: int, channel_id: int, me
         "UPDATE nominations SET channel_id = ?, message_id = ? WHERE id = ?",
         (channel_id, message_id, nomination_id),
     )
+
+
+async def open_nomination_of(db: Database, nominee_id: int) -> Nomination | None:
+    row = await db.fetchone(
+        "SELECT * FROM nominations WHERE nominee_id = ? AND status = ?", (nominee_id, OPEN)
+    )
+    return _nomination(row) if row else None
 
 
 async def get_nomination(db: Database, nomination_id: int) -> Nomination | None:
