@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -70,26 +71,32 @@ def holdings_lines(acct: stocks.Account, price: dict[str, int]) -> list[str]:
     ]
 
 
+@dataclass(frozen=True)
+class Repriced:
+    changed: list[str]  # teams whose price moved
+    backfilled: int  # past price points loaded (first run only)
+    drawn: int  # ticker messages posted or redrawn
+
+    def summary(self) -> str:
+        parts = [f"{self.drawn} tickers redrawn"]
+        if self.backfilled:
+            parts.append(f"{self.backfilled} past prices loaded")
+        if self.changed:
+            parts.append(f"{len(self.changed)} prices moved")
+        return ", ".join(parts)
+
+
 async def tickers_step(bot: Any, guild: discord.Guild) -> str | None:
-    """/setup step: backfill BACKFILL_DAYS of price history (once), price the
-    teams, and post or redraw the tickers."""
+    """/setup step: price the teams (loading the past prices the first time)
+    and post or redraw every ticker."""
     cog = bot.get_cog("Stocks")
     if cog is None:
         return None
     try:
-        added = await cog.backfill_once()
         rows = await bot.nhl.standings()
     except httpx.HTTPError as exc:
         return f"Stock tickers skipped: {exc}"
-    await cog.reprice(rows)
-    redraw = [t.abbrev for t in TEAMS] if added else []  # history changed: redraw all
-    posted = await cog.update_tickers(guild, redraw)
-    parts = [
-        f"{added} past prices added" if added else "",
-        f"{posted} tickers drawn" if posted else "",
-    ]
-    text = ", ".join(p for p in parts if p)
-    return f"Stock tickers: {text}." if text else None
+    return f"Stock tickers: {(await cog.reprice(rows)).summary()}."
 
 
 class Stocks(commands.Cog):
@@ -111,12 +118,18 @@ class Stocks(commands.Cog):
         except Exception:
             log.exception("stocks repricing failed")
 
-    async def reprice(self, rows: list[StandingRow], now: datetime | None = None) -> list[str]:
-        """Follow the standings: record changed prices, apply the floor, redraw
-        every ticker (posting missing ones). Returns the teams that changed."""
+    async def reprice(self, rows: list[StandingRow], now: datetime | None = None) -> Repriced:
+        """Follow the standings: load the past prices if that never happened
+        (backfill_once), record changed prices, apply the floor, and redraw every
+        ticker (posting missing ones)."""
         price = market.prices(rows)
         if not price:
-            return []
+            return Repriced([], 0, 0)
+        try:
+            backfilled = await self.backfill_once()
+        except httpx.HTTPError as exc:  # retried on the next refresh
+            log.warning("stocks backfill failed: %s", exc)
+            backfilled = 0
         now = now or datetime.now(UTC)
         async with self.lock:
             db = self.bot.db
@@ -124,10 +137,11 @@ class Stocks(commands.Cog):
             await db.kv_set(PRICES_AT, now.isoformat())
             await stocks.apply_floor_all(db, price)
             guild = main_guild(self.bot)
+            drawn = 0
             if guild is not None:
                 # every ticker, not just the changed ones: each chart runs up to now
-                await self.update_tickers(guild, [t.abbrev for t in TEAMS])
-        return changed
+                drawn = await self.update_tickers(guild, [t.abbrev for t in TEAMS])
+        return Repriced(changed, backfilled, drawn)
 
     async def backfill_once(self, today: date | None = None) -> int:
         """Load the last BACKFILL_DAYS of daily standings into the price history,

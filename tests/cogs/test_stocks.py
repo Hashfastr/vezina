@@ -60,15 +60,17 @@ async def reply(env, coro_fn, *args):
 
 
 async def test_every_refresh_redraws_every_ticker_in_place(env):
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")  # history already loaded
     t0 = datetime(2026, 11, 24, tzinfo=UTC)
-    changed = await env.cog.reprice(env.rows, t0)
-    assert len(changed) == 32 and env.channel.send.await_count == 32
+    result = await env.cog.reprice(env.rows, t0)
+    assert len(result.changed) == 32 and env.channel.send.await_count == 32
+    assert result.drawn == 32
     assert await env.db.kv_get(cog_mod.ticker_key("CHI")) is not None
     # CHI wins a game: only its price changes, but every chart is redrawn
     bumped = [
         dataclasses.replace(r, points=r.points + 2) if r.abbrev == "CHI" else r for r in env.rows
     ]
-    assert await env.cog.reprice(bumped, t0 + timedelta(days=1)) == ["CHI"]
+    assert (await env.cog.reprice(bumped, t0 + timedelta(days=1))).changed == ["CHI"]
     assert env.channel.send.await_count == 32  # edited in place, no new posts
     edit = env.channel.get_partial_message.return_value.edit
     assert edit.await_count == 32
@@ -191,7 +193,7 @@ async def test_setup_step_backfills_and_draws_every_ticker(env):
     env.bot.nhl.standings = standings
     env.bot.get_cog = lambda name: env.cog
     text = await cog_mod.tickers_step(env.bot, cast(Any, env.bot.get_guild(1)))
-    assert text is not None and "32 tickers drawn" in text
+    assert text is not None and "32 tickers redrawn" in text
     assert await env.db.kv_get(cog_mod.BACKFILLED) == datetime.now(UTC).date().isoformat()
 
 
@@ -215,3 +217,38 @@ async def test_ticker_command_is_private_and_defaults_to_the_channels_team(env):
     elsewhere.channel = SimpleNamespace(category=None)
     await cast(Any, env.cog.ticker.callback)(env.cog, elsewhere, None)
     assert "Which team?" in elsewhere.followup.send.await_args.args[0]
+
+
+async def test_first_reprice_loads_the_past_prices_by_itself(env):
+    """No /setup needed: the first standings refresh backfills the history."""
+
+    async def standings(day=None):
+        if day is None:
+            return env.rows
+        n = (datetime.now(UTC).date() - day).days  # MIN a point lower per day back
+        return [
+            dataclasses.replace(r, points=r.points - n) if r.abbrev == "MIN" else r
+            for r in env.rows
+        ]
+
+    env.bot.nhl.standings = standings
+    result = await env.cog.reprice(env.rows)
+    assert result.backfilled > 0
+    history = await stocks.history(env.db, "MIN")
+    assert len(history) == 15  # 14 past days + today
+    assert history[0][0].date() == datetime.now(UTC).date() - timedelta(days=14)
+    assert (await env.cog.reprice(env.rows)).backfilled == 0  # once only
+
+
+async def test_backfill_failure_does_not_block_repricing(env):
+    import httpx
+
+    async def standings(day=None):
+        if day is not None:
+            raise httpx.HTTPError("down")
+        return env.rows
+
+    env.bot.nhl.standings = standings
+    result = await env.cog.reprice(env.rows)
+    assert result.backfilled == 0 and len(result.changed) == 32
+    assert await env.db.kv_get(cog_mod.BACKFILLED) is None  # retried next time

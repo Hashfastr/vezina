@@ -11,8 +11,12 @@ def make_bot(standings=True, games=True, feeds=True):
     cogs = {
         "Games": SimpleNamespace(schedule_tick=AsyncMock()) if games else None,
         "Feeds": SimpleNamespace(poll_all=AsyncMock(return_value=(3, 1))) if feeds else None,
+        "Stocks": SimpleNamespace(
+            reprice=AsyncMock(return_value=SimpleNamespace(summary=lambda: "32 tickers redrawn"))
+        ),
     }
-    return SimpleNamespace(get_cog=lambda name: cogs.get(name)), cogs
+    nhl = SimpleNamespace(standings=AsyncMock(return_value=[]))
+    return SimpleNamespace(get_cog=lambda name: cogs.get(name), nhl=nhl), cogs
 
 
 GUILD = cast(discord.Guild, SimpleNamespace(name="g"))
@@ -28,6 +32,7 @@ async def test_refresh_all_runs_every_part(monkeypatch):
     cast(Any, cogs["Feeds"]).poll_all.assert_awaited_once()
     assert lines == [
         "✅ Standings redrawn.",
+        "✅ Tickers: 32 tickers redrawn.",
         "✅ Game schedule checked (channels opened/closed as due).",
         "✅ Feeds: 3 polled, 1 failed (see logs).",
     ]
@@ -46,8 +51,9 @@ async def test_a_failing_part_does_not_stop_the_others(monkeypatch):
     bot, _ = make_bot(games=False)
     lines = await cog_mod.refresh_parts(bot, GUILD, "all")
     assert lines[0] == "❌ Standings: RuntimeError: api"
-    assert lines[1] == "⚠️ Games: not loaded."
-    assert lines[2].startswith("✅ Feeds")
+    assert lines[1].startswith("✅ Tickers")
+    assert lines[2] == "⚠️ Games: not loaded."
+    assert lines[3].startswith("✅ Feeds")
 
 
 async def test_command_replies_ephemerally(monkeypatch):

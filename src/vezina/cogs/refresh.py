@@ -1,5 +1,5 @@
-"""/refresh: force the periodic updates to run now (standings, the game
-schedule, feeds) instead of waiting for their loops. Server moderators only
+"""/refresh: force the periodic updates to run now (standings, stock
+tickers, the game schedule, feeds) instead of waiting for their loops. Server moderators only
 (manage server); each part reports how it went in one ephemeral reply."""
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
-Target = Literal["all", "standings", "games", "feeds"]
+Target = Literal["all", "standings", "tickers", "games", "feeds"]
 
 
 async def refresh_parts(bot: Any, guild: discord.Guild, what: Target) -> list[str]:
@@ -27,6 +27,7 @@ async def refresh_parts(bot: Any, guild: discord.Guild, what: Target) -> list[st
     is reported and the others still run."""
     parts: dict[str, Callable[[], Awaitable[str]]] = {
         "standings": lambda: _standings(bot, guild),
+        "tickers": lambda: _tickers(bot),
         "games": lambda: _games(bot),
         "feeds": lambda: _feeds(bot),
     }
@@ -46,6 +47,14 @@ async def _standings(bot: Any, guild: discord.Guild) -> str:
     if await refresh_standings(bot, guild):
         return "✅ Standings redrawn."
     return f"⚠️ Standings: no #{names.STANDINGS} channel."
+
+
+async def _tickers(bot: Any) -> str:
+    stocks = bot.get_cog("Stocks")
+    if stocks is None:
+        return "⚠️ Tickers: not loaded."
+    result = await stocks.reprice(await bot.nhl.standings())
+    return f"✅ Tickers: {result.summary()}."
 
 
 async def _games(bot: Any) -> str:
@@ -69,7 +78,9 @@ class Refresh(commands.Cog):
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
-    @app_commands.command(name="refresh", description="Refresh standings, games and feeds now")
+    @app_commands.command(
+        name="refresh", description="Refresh standings, tickers, games and feeds now"
+    )
     @app_commands.describe(what="What to refresh (default: everything)")
     @app_commands.guild_only()
     @app_commands.default_permissions(manage_guild=True)
