@@ -251,16 +251,27 @@ def render(brief: Brief) -> bytes:
     ]
     if brief.watch or brief.out_of_market:
         sections.append(lambda y: _watch(draw, brief, y))
+    separators: list[float] = []
     y: float = PAD_Y
     for i, section in enumerate(sections):
         if i:
-            y += SEP_SPACE
-            draw.line((SEP_INSET, y, WIDTH - SEP_INSET, y), fill=SEPARATOR, width=2)
-            y += SEP_SPACE
+            separators.append(y + SEP_SPACE)
+            y += 2 * SEP_SPACE
         y = section(y)
     height = int(y) + PAD_Y
     image = background(brief.home.color, brief.away.color, height)
-    image.alpha_composite(layer.crop((0, 0, WIDTH, height)))
+    # sections are left-aligned to each other; the block as a whole is centred
+    text = layer.crop((0, 0, WIDTH, height))
+    box = text.getbbox()
+    shift = 0 if box is None else (WIDTH - (box[2] - box[0])) // 2 - box[0]
+    if shift >= 0:
+        image.alpha_composite(text, (shift, 0))
+    else:
+        image.alpha_composite(text.crop((-shift, 0, WIDTH, height)))
+    rules = Image.new("RGBA", image.size, (0, 0, 0, 0))  # composited, so they stay translucent
+    for sy in separators:
+        ImageDraw.Draw(rules).line((SEP_INSET, sy, WIDTH - SEP_INSET, sy), fill=SEPARATOR, width=2)
+    image.alpha_composite(rules)
     out = io.BytesIO()
     image.convert("RGB").save(out, format="PNG")
     return out.getvalue()

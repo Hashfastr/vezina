@@ -52,3 +52,19 @@ def test_shade_keeps_light_team_colours_dark_enough_for_white_text():
     for color in ((255, 184, 28), (153, 217, 217), (0, 0, 0), (4, 30, 66)):
         r, g, b = brief.shade(color)
         assert 0.2126 * r + 0.7152 * g + 0.0722 * b <= brief.MAX_LUMA + 1
+
+
+def test_content_is_centred_horizontally():
+    data = Brief(
+        away=team("AAA"),
+        home=team("BBB"),
+        leaders=[("Points", "A. Short (1)", "B. Short (1)")],
+        watch=["US  NET"],
+    )
+    with Image.open(io.BytesIO(brief.render(data))) as img:
+        # text is pure white; the background (gradient + wash) never is
+        white = img.convert("L").point(lambda v: 255 if v >= 250 else 0)  # pyright: ignore[reportOperatorIssue]
+        box = white.getbbox()
+    assert box is not None
+    left, right = box[0], brief.WIDTH - box[2]
+    assert abs(left - right) <= 2
