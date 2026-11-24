@@ -41,6 +41,7 @@ BOTTOM_COLOUR = (62, 66, 76)
 TITLE_SIZE = 36
 TABLE_SIZE = 30
 GAP = 22  # between columns
+MARGIN = 32  # background left around the table after trimming
 LOGO_GAP = 10  # between a logo and the team abbreviation
 
 HEADERS = ("#", "Team", "GP", "W", "L", "OT", "PTS", "P%", "L10", "STRK")
@@ -131,27 +132,32 @@ def filename(division: str) -> str:
 
 def render(rows: Sequence[StandingRow], logos: Path | None = None) -> list[tuple[str, bytes]]:
     """One PNG per division, in DIVISIONS order: [(division, png bytes), ...].
-    `logos` holds {ABBR}.png team logos. The tables share one font size so the
-    images match side by side."""
+    `logos` holds {ABBR}.png team logos. Each image is trimmed to its table plus
+    MARGIN; all share one font size and one width so they match side by side."""
     divisions = group_by_division(rows)
     size = table_size(
         [[HEADERS, *(cells(r) for r in rs)] for rs in divisions.values()], WIDTH - 2 * PAD_X
     )
-    return [(d, _image(d, rs, size, logos)) for d, rs in divisions.items()]
+    inks = [(d, _ink(d, rs, size, logos)) for d, rs in divisions.items()]
+    width = max((ink.width for _, ink in inks), default=0) + 2 * MARGIN
+    return [(d, _image(ink, width)) for d, ink in inks]
 
 
-def _image(division: str, rows: Sequence[StandingRow], size: int, logos: Path | None) -> bytes:
+def _ink(division: str, rows: Sequence[StandingRow], size: int, logos: Path | None) -> Image.Image:
+    """The division's title and table on a transparent layer, cropped to the ink."""
     layer = Image.new("RGBA", (WIDTH, 2000), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
     conference = rows[0].conference if rows else ""
     title = f"{division} Division" + (f" · {conference}" if conference else "")
-    y = _division(layer, draw, title, rows, size, logos, PAD_Y)
-    height = int(y) + PAD_Y
-    image = background(TOP_COLOUR, BOTTOM_COLOUR, height)
-    text = layer.crop((0, 0, WIDTH, height))
-    box = text.getbbox()  # centre the block, like the pre-game brief
-    shift = 0 if box is None else (WIDTH - (box[2] - box[0])) // 2 - box[0]
-    image.alpha_composite(text, (max(shift, 0), 0))
+    _division(layer, draw, title, rows, size, logos, PAD_Y)
+    box = layer.getbbox()
+    return layer.crop(box) if box else Image.new("RGBA", (1, 1), (0, 0, 0, 0))
+
+
+def _image(ink: Image.Image, width: int) -> bytes:
+    height = ink.height + 2 * MARGIN
+    image = background(TOP_COLOUR, BOTTOM_COLOUR, height, width)
+    image.alpha_composite(ink, ((width - ink.width) // 2, MARGIN))
     out = io.BytesIO()
     image.convert("RGB").save(out, format="PNG")
     return out.getvalue()

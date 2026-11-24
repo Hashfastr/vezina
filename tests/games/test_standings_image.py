@@ -14,8 +14,11 @@ def test_render_draws_one_image_per_division(nhl_fixture, tmp_path):
     sizes = set()
     for _, png in images:
         with Image.open(io.BytesIO(png)) as img:
-            assert img.format == "PNG" and img.width == WIDTH
+            assert img.format == "PNG" and img.width < WIDTH  # trimmed to the table
             sizes.add(img.size)
+            # only a MARGIN of background around the ink: the corners are background
+            rgb = img.convert("RGB")
+            assert rgb.getpixel((2, 2)) == rgb.getpixel((img.width - 3, 2))
     assert len(sizes) == 1  # same layout and font size for every division
     assert si.render([]) == []
     assert si.filename("Metropolitan") == "standings-metropolitan.png"

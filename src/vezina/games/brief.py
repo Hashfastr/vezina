@@ -225,7 +225,9 @@ def shade(color: tuple[int, int, int]) -> tuple[int, int, int]:
     return int(r * k), int(g * k), int(b * k)
 
 
-def background(top: tuple[int, int, int], bottom: tuple[int, int, int], height: int) -> Image.Image:
+def background(
+    top: tuple[int, int, int], bottom: tuple[int, int, int], height: int, width: int = WIDTH
+) -> Image.Image:
     """Vertical gradient `top` -> `bottom` (shaded) under a light gray wash."""
     (r1, g1, b1), (r2, g2, b2) = shade(top), shade(bottom)
     column = Image.new("RGBA", (1, height))
@@ -235,8 +237,8 @@ def background(top: tuple[int, int, int], bottom: tuple[int, int, int], height: 
             (0, row),
             (round(r1 + (r2 - r1) * t), round(g1 + (g2 - g1) * t), round(b1 + (b2 - b1) * t), 255),
         )
-    image = column.resize((WIDTH, height))
-    image.alpha_composite(Image.new("RGBA", (WIDTH, height), WASH))
+    image = column.resize((width, height))
+    image.alpha_composite(Image.new("RGBA", (width, height), WASH))
     return image
 
 
