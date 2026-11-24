@@ -1,0 +1,186 @@
+{
+ "games": [
+  {
+   "id": 2026020338,
+   "gameDate": "2026-11-17",
+   "startTimeUTC": "2026-11-18T00:30:00Z",
+   "gameState": "OFF",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "TOR"
+   },
+   "homeTeam": {
+    "abbrev": "CHI"
+   }
+  },
+  {
+   "id": 2026020353,
+   "gameDate": "2026-11-19",
+   "startTimeUTC": "2026-11-20T01:00:00Z",
+   "gameState": "OFF",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CBJ"
+   },
+   "homeTeam": {
+    "abbrev": "CHI"
+   }
+  },
+  {
+   "id": 2026020360,
+   "gameDate": "2026-11-21",
+   "startTimeUTC": "2026-11-21T20:30:00Z",
+   "gameState": "OFF",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CHI"
+   },
+   "homeTeam": {
+    "abbrev": "CGY"
+   }
+  },
+  {
+   "id": 2026020377,
+   "gameDate": "2026-11-22",
+   "startTimeUTC": "2026-11-23T01:00:00Z",
+   "gameState": "OFF",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CHI"
+   },
+   "homeTeam": {
+    "abbrev": "VAN"
+   }
+  },
+  {
+   "id": 2026020399,
+   "gameDate": "2026-11-25",
+   "startTimeUTC": "2026-11-26T02:40:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CHI"
+   },
+   "homeTeam": {
+    "abbrev": "SEA"
+   }
+  },
+  {
+   "id": 2026020411,
+   "gameDate": "2026-11-27",
+   "startTimeUTC": "2026-11-27T22:30:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "NYR"
+   },
+   "homeTeam": {
+    "abbrev": "CHI"
+   }
+  },
+  {
+   "id": 2026020428,
+   "gameDate": "2026-11-29",
+   "startTimeUTC": "2026-11-29T19:00:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "MIN"
+   },
+   "homeTeam": {
+    "abbrev": "CHI"
+   }
+  },
+  {
+   "id": 2026020434,
+   "gameDate": "2026-11-30",
+   "startTimeUTC": "2026-12-01T00:30:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CHI"
+   },
+   "homeTeam": {
+    "abbrev": "WPG"
+   }
+  },
+  {
+   "id": 2026020454,
+   "gameDate": "2026-12-03",
+   "startTimeUTC": "2026-12-04T01:00:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CHI"
+   },
+   "homeTeam": {
+    "abbrev": "NSH"
+   }
+  },
+  {
+   "id": 2026020461,
+   "gameDate": "2026-12-04",
+   "startTimeUTC": "2026-12-05T01:00:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CHI"
+   },
+   "homeTeam": {
+    "abbrev": "STL"
+   }
+  },
+  {
+   "id": 2026020479,
+   "gameDate": "2026-12-06",
+   "startTimeUTC": "2026-12-07T00:00:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "EDM"
+   },
+   "homeTeam": {
+    "abbrev": "CHI"
+   }
+  },
+  {
+   "id": 2026020489,
+   "gameDate": "2026-12-08",
+   "startTimeUTC": "2026-12-09T00:30:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CHI"
+   },
+   "homeTeam": {
+    "abbrev": "PIT"
+   }
+  },
+  {
+   "id": 2026020506,
+   "gameDate": "2026-12-10",
+   "startTimeUTC": "2026-12-11T00:00:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "CHI"
+   },
+   "homeTeam": {
+    "abbrev": "WPG"
+   }
+  },
+  {
+   "id": 2026020522,
+   "gameDate": "2026-12-12",
+   "startTimeUTC": "2026-12-13T00:00:00Z",
+   "gameState": "FUT",
+   "gameScheduleState": "OK",
+   "awayTeam": {
+    "abbrev": "UTA"
+   },
+   "homeTeam": {
+    "abbrev": "CHI"
+   }
+  }
+ ]
+}

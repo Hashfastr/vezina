@@ -69,6 +69,11 @@ class NHLClient:
         """Raw gamecenter landing (pre-game matchup, leaders, goalie comparison)."""
         return await self.get_json(f"/gamecenter/{game_id}/landing")
 
+    async def club_schedule(self, abbrev: str) -> list[ScheduledGame]:
+        """One team's games for the current season."""
+        data = await self.get_json(f"/club-schedule-season/{abbrev}/now")
+        return [ScheduledGame.from_api(g) for g in data.get("games", [])]
+
     async def club_stats(self, abbrev: str) -> dict[str, Any]:
         """Raw current-season skater and goalie stats for one team."""
         return await self.get_json(f"/club-stats/{abbrev}/now")
