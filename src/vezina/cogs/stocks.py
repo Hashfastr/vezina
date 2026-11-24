@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -24,6 +24,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.cogs.schedule import channel_team
 from vezina.cogs.team_actions import main_guild
 from vezina.games import store as games
 from vezina.games.render import LOGO_DIR
@@ -39,6 +40,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 PRICES_AT = "stocks:prices_at"  # when prices last followed the standings
+BACKFILLED = "stocks:backfilled"  # set once the past prices were loaded
+BACKFILL_DAYS = 14
 COLOUR = 0x4B5260
 
 
@@ -67,17 +70,25 @@ def holdings_lines(acct: stocks.Account, price: dict[str, int]) -> list[str]:
 
 
 async def tickers_step(bot: Any, guild: discord.Guild) -> str | None:
-    """/setup step: price the teams and post any missing tickers."""
+    """/setup step: backfill BACKFILL_DAYS of price history (once), price the
+    teams, and post or redraw the tickers."""
     cog = bot.get_cog("Stocks")
     if cog is None:
         return None
     try:
+        added = await cog.backfill_once()
         rows = await bot.nhl.standings()
     except httpx.HTTPError as exc:
         return f"Stock tickers skipped: {exc}"
     await cog.reprice(rows)
-    posted = await cog.update_tickers(guild, [])
-    return f"Stock tickers: {posted} posted." if posted else None
+    redraw = [t.abbrev for t in TEAMS] if added else []  # history changed: redraw all
+    posted = await cog.update_tickers(guild, redraw)
+    parts = [
+        f"{added} past prices added" if added else "",
+        f"{posted} tickers drawn" if posted else "",
+    ]
+    text = ", ".join(p for p in parts if p)
+    return f"Stock tickers: {text}." if text else None
 
 
 class Stocks(commands.Cog):
@@ -116,6 +127,25 @@ class Stocks(commands.Cog):
                 await self.update_tickers(guild, changed)
         return changed
 
+    async def backfill_once(self, today: date | None = None) -> int:
+        """Load the last BACKFILL_DAYS of daily standings into the price history,
+        once (kv BACKFILLED). Each day's prices are stamped at noon UTC. Returns
+        how many price points were added (0 when already done). httpx errors
+        propagate and leave it to be retried."""
+        if await self.bot.db.kv_get(BACKFILLED):
+            return 0
+        today = today or datetime.now(UTC).date()
+        days = []
+        for back in range(BACKFILL_DAYS, 0, -1):
+            day = today - timedelta(days=back)
+            price = market.prices(await self.bot.nhl.standings(day))
+            if price:
+                days.append((datetime.combine(day, time(12), tzinfo=UTC), price))
+        async with self.lock:
+            added = await stocks.backfill(self.bot.db, days)
+            await self.bot.db.kv_set(BACKFILLED, today.isoformat())
+        return added
+
     async def current_prices(self) -> dict[str, int]:
         """Latest recorded prices; fetches the standings if none are stored yet."""
         price = await stocks.latest_prices(self.bot.db)
@@ -146,6 +176,7 @@ class Stocks(commands.Cog):
                 rgb(team),
                 history,
                 LOGO_DIR / f"{team.abbrev}.png",
+                datetime.now(UTC),
             )
             embed, file = _ticker(team, png)
             if message_id is not None:
@@ -316,10 +347,26 @@ class Stocks(commands.Cog):
     @group.command(name="chart", description="A team's price chart")
     @app_commands.describe(team="Team abbreviation or name")
     async def chart_command(self, interaction: discord.Interaction, team: str) -> None:
+        await self.show_ticker(interaction, team)
+
+    @app_commands.command(name="ticker", description="A team's stock ticker, just for you")
+    @app_commands.describe(team="Team abbreviation or name (default: this channel's team)")
+    @app_commands.guild_only()
+    async def ticker(self, interaction: discord.Interaction, team: str | None = None) -> None:
+        await self.show_ticker(interaction, team)
+
+    async def show_ticker(self, interaction: discord.Interaction, text: str | None) -> None:
+        """The team's chart, visible only to the caller. Without a team, the
+        channel's team (team categories); elsewhere the member is asked for one."""
         await interaction.response.defer(ephemeral=True, thinking=True)
-        found = find_team(team)
+        found = find_team(text) if text else channel_team(interaction.channel)
         if found is None:
-            await interaction.followup.send(f"Unknown team {team!r}.", ephemeral=True)
+            message = (
+                f"Unknown team {text!r}; use an abbreviation like CHI."
+                if text
+                else "Which team? Use `/ticker team:CHI` (or run it in a team's channel)."
+            )
+            await interaction.followup.send(message, ephemeral=True)
             return
         history = await stocks.history(self.bot.db, found.abbrev)
         if not history:
@@ -332,11 +379,13 @@ class Stocks(commands.Cog):
             rgb(found),
             history,
             LOGO_DIR / f"{found.abbrev}.png",
+            datetime.now(UTC),
         )
         embed, file = _ticker(found, png)
         await interaction.followup.send(embed=embed, file=file, ephemeral=True)
 
     chart_command.autocomplete("team")(team_autocomplete)
+    ticker.autocomplete("team")(team_autocomplete)
 
 
 def _message_in(stored: str | None, channel_id: int) -> int | None:

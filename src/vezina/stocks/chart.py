@@ -45,6 +45,7 @@ def render(
     color: tuple[int, int, int],
     history: Sequence[tuple[datetime, int]],
     logo: Path | None = None,
+    until: datetime | None = None,
 ) -> bytes:
     image = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 255))
     draw = ImageDraw.Draw(image)
@@ -94,21 +95,38 @@ def render(
         )
     image.alpha_composite(layer)
 
-    def point(i: int, value: int) -> tuple[float, float]:
-        span = max(len(values) - 1, 1)
-        px = left + (plot_right - left) * (i / span if len(values) > 1 else 1)
-        return px, bottom - (value - low) / (high - low) * (bottom - top)
+    # x follows time (a price holds until the next change, so the line steps)
+    # from the first recorded price to `until` (default: the last change)
+    start = history[0][0] if history else None
+    end_at = max(until or history[-1][0], history[-1][0]) if history else None
 
-    points = [point(i, v) for i, v in enumerate(values)]
+    def x_at(at: datetime) -> float:
+        if start is None or end_at is None or end_at <= start:
+            return plot_right
+        return (
+            left
+            + (plot_right - left) * (at - start).total_seconds() / (end_at - start).total_seconds()
+        )
+
+    def y_at(value: int) -> float:
+        return bottom - (value - low) / (high - low) * (bottom - top)
+
+    points: list[tuple[float, float]] = []
+    for i, (at, value) in enumerate(history):
+        if i:
+            points.append((x_at(at), points[-1][1]))  # hold the previous price
+        points.append((x_at(at), y_at(value)))
+    if history and end_at is not None:
+        points.append((x_at(end_at), y_at(history[-1][1])))
     colour = line_colour(color)
     if len(points) > 1:
         draw.line(points, fill=colour, width=4, joint="curve")
-    lx, ly = points[-1]
-    draw.ellipse((lx - 6, ly - 6, lx + 6, ly + 6), fill=colour)
-    if history:
-        first, last = history[0][0], history[-1][0]
-        draw.text((left, bottom + 8), f"{first:%b %d}", font=font(FONT, 20), fill=MUTED)
-        end = f"{last:%b %d}"
+    if points:
+        lx, ly = points[-1]
+        draw.ellipse((lx - 6, ly - 6, lx + 6, ly + 6), fill=colour)
+    if start is not None and end_at is not None:
+        draw.text((left, bottom + 8), f"{start:%b %d}", font=font(FONT, 20), fill=MUTED)
+        end = f"{end_at:%b %d}"
         draw.text(
             (plot_right - text_width(end, FONT, 20), bottom + 8),
             end,

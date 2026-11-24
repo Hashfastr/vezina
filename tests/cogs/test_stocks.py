@@ -153,3 +153,61 @@ def test_setup_step_and_layout():
     assert (40, cog_mod.tickers_step) in cog_mod.Stocks.setup_steps
     stocks_category = build_spec(Config()).category(names.STOCKS)
     assert [c.name for c in stocks_category.channels] == [names.STOCKS_CHAT, names.TICKERS]
+
+
+async def test_backfill_loads_two_weeks_once(env):
+    from datetime import date
+
+    asked = []
+
+    async def standings(day=None):
+        asked.append(day)
+        if day is None:
+            return env.rows
+        # MIN (top of the league) gains a point a day; the lowest team stays put
+        n = (date(2026, 11, 24) - day).days
+        return [
+            dataclasses.replace(r, points=r.points - n) if r.abbrev == "MIN" else r
+            for r in env.rows
+        ]
+
+    env.bot.nhl.standings = standings
+    added = await env.cog.backfill_once(date(2026, 11, 24))
+    assert asked == [date(2026, 11, 24) - timedelta(days=d) for d in range(14, 0, -1)]
+    history = await stocks.history(env.db, "MIN")
+    assert len(history) == 14 and history[0][0].date() == date(2026, 11, 10)
+    assert added == 14 + 31  # every MIN day, one point for each other team
+    assert await env.cog.backfill_once(date(2026, 11, 24)) == 0  # only once
+
+
+async def test_setup_step_backfills_and_draws_every_ticker(env):
+    async def standings(day=None):
+        return env.rows
+
+    env.bot.nhl.standings = standings
+    env.bot.get_cog = lambda name: env.cog
+    text = await cog_mod.tickers_step(env.bot, cast(Any, env.bot.get_guild(1)))
+    assert text is not None and "32 tickers drawn" in text
+    assert await env.db.kv_get(cog_mod.BACKFILLED) == datetime.now(UTC).date().isoformat()
+
+
+async def test_ticker_command_is_private_and_defaults_to_the_channels_team(env):
+    from vezina.nhl.teams import BY_ABBREV
+
+    await env.cog.reprice(env.rows, datetime(2026, 11, 24, tzinfo=UTC))
+    inter = interaction()
+    await cast(Any, env.cog.ticker.callback)(env.cog, inter, "Blackhawks")
+    call = inter.followup.send.await_args
+    assert call.kwargs["ephemeral"] is True
+    assert call.kwargs["file"].filename == "ticker-chi.png"
+
+    in_team_channel = interaction()
+    category = SimpleNamespace(name=names.team_category(BY_ABBREV["TOR"]))
+    in_team_channel.channel = SimpleNamespace(category=category)
+    await cast(Any, env.cog.ticker.callback)(env.cog, in_team_channel, None)
+    assert in_team_channel.followup.send.await_args.kwargs["file"].filename == "ticker-tor.png"
+
+    elsewhere = interaction()
+    elsewhere.channel = SimpleNamespace(category=None)
+    await cast(Any, env.cog.ticker.callback)(env.cog, elsewhere, None)
+    assert "Which team?" in elsewhere.followup.send.await_args.args[0]

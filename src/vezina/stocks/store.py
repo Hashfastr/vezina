@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -48,6 +48,42 @@ async def record_prices(db: Database, price: Mapping[str, int], at: datetime) ->
                 (team, at.isoformat(), price[team]),
             )
     return changed
+
+
+async def backfill(db: Database, days: Sequence[tuple[datetime, Mapping[str, int]]]) -> int:
+    """Add past prices (`days`: (when, {team: price}), oldest first) ahead of the
+    recorded history: per team, only points older than its first recorded price
+    and only where the price changed. When the oldest recorded price equals the
+    last backfilled one it was no change, so that row is dropped. Returns how
+    many rows were added."""
+    added = 0
+    async with db.transaction():
+        firsts = {
+            r["team"]: (datetime.fromisoformat(r["at"]), r["price"])
+            for r in await db.fetchall(
+                "SELECT team, MIN(at) AS at, price FROM stock_prices GROUP BY team"
+            )
+        }
+        teams = {t for _, price in days for t in price}
+        for team in sorted(teams):
+            first = firsts.get(team)
+            previous: int | None = None
+            for at, price in days:
+                if team not in price or (first is not None and at >= first[0]):
+                    continue
+                if price[team] != previous:
+                    await db.execute(
+                        "INSERT OR REPLACE INTO stock_prices (team, at, price) VALUES (?, ?, ?)",
+                        (team, at.isoformat(), price[team]),
+                    )
+                    added += 1
+                    previous = price[team]
+            if first is not None and previous == first[1]:
+                await db.execute(
+                    "DELETE FROM stock_prices WHERE team = ? AND at = ?",
+                    (team, first[0].isoformat()),
+                )
+    return added
 
 
 async def history(db: Database, team: str) -> list[tuple[datetime, int]]:

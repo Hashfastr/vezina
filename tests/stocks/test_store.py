@@ -59,3 +59,20 @@ async def test_leaderboard_by_net_worth(db):
     await stocks.account(db, 2, PRICE)
     board = await stocks.leaderboard(db, {**PRICE, "CHI": 30})
     assert board == [(1, 50 + 150), (2, 100)]
+
+
+async def test_backfill_goes_before_recorded_history(db):
+    now = T0 + timedelta(days=10)
+    await stocks.record_prices(db, {"CHI": 12, "TOR": 3}, now)
+    days = [
+        (T0, {"CHI": 8, "TOR": 3}),
+        (T0 + timedelta(days=1), {"CHI": 8, "TOR": 3}),  # no change: not stored
+        (T0 + timedelta(days=2), {"CHI": 10, "TOR": 3}),
+        (now + timedelta(days=1), {"CHI": 99, "TOR": 99}),  # not before the history: ignored
+    ]
+    added = await stocks.backfill(db, days)
+    assert [p for _, p in await stocks.history(db, "CHI")] == [8, 10, 12]
+    # TOR never changed: its old 3 is kept and the equal recorded 3 is dropped
+    assert await stocks.history(db, "TOR") == [(T0, 3)]
+    assert added == 3
+    assert await stocks.latest_prices(db) == {"CHI": 12, "TOR": 3}

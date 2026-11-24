@@ -62,8 +62,10 @@ class NHLClient:
         path = f"/schedule/{day.isoformat()}" if day else "/schedule/now"
         return parse_schedule(await self.get_json(path))
 
-    async def standings(self) -> list[StandingRow]:
-        return parse_standings(await self.get_json("/standings/now"))
+    async def standings(self, day: date | None = None) -> list[StandingRow]:
+        """Current standings, or the standings as of `day`."""
+        path = f"/standings/{day.isoformat()}" if day else "/standings/now"
+        return parse_standings(await self.get_json(path))
 
     async def landing(self, game_id: int) -> dict[str, Any]:
         """Raw gamecenter landing (pre-game matchup, leaders, goalie comparison)."""

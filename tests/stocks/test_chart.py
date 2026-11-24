@@ -25,3 +25,14 @@ def test_dark_team_colours_are_lightened_for_the_black_background():
 def test_change_since_previous_price():
     assert chart.change([(T0, 5)]) == 0
     assert chart.change([(T0, 5), (T0, 8)]) == 3
+
+
+def test_line_runs_to_until_at_the_last_price(tmp_path):
+    history = [(T0, 3), (T0 + timedelta(days=1), 6)]
+    png = chart.render("CHI", "Chicago", (255, 255, 255), history, None, T0 + timedelta(days=10))
+    with Image.open(io.BytesIO(png)) as img:
+        # with time on the x axis the new price (top line) covers ~90% of the width
+        top_row = chart.PAD + 110
+        row = img.convert("RGB").getchannel("R").crop((0, top_row, img.width, top_row + 1))
+        lit = [x for x, value in enumerate(row.tobytes()) if value > 200]
+        assert lit and (max(lit) - min(lit)) > 0.75 * (img.width - 2 * chart.PAD)
