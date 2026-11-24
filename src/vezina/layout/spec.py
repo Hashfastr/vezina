@@ -162,6 +162,7 @@ def _roles(r: RolesConfig) -> tuple[RoleSpec, ...]:
         RoleSpec(r.unspecified),
         RoleSpec(r.women_in_hockey),
         RoleSpec(r.news),
+        RoleSpec(r.team_moderator, color=0xF1C40F),  # cosmetic badge for team mods
     )
     return base + tuple(RoleSpec(t.name, color=t.color) for t in TEAMS)
 

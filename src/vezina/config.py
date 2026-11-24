@@ -36,6 +36,7 @@ class RolesConfig:
     unspecified: str = "Unspecified"
     women_in_hockey: str = "Women in Hockey"
     news: str = "News Feed"
+    team_moderator: str = "Team Moderator"  # cosmetic, no permissions: team mods hold it
 
 
 @dataclass(frozen=True)

@@ -45,6 +45,11 @@ async def is_team_mod(db: Database, user_id: int, team_abbrev: str) -> bool:
     return row is not None
 
 
+async def is_any_team_mod(db: Database, user_id: int) -> bool:
+    row = await db.fetchone("SELECT 1 FROM team_mods WHERE user_id = ?", (user_id,))
+    return row is not None
+
+
 async def team_mods_for(db: Database, team_abbrev: str) -> list[int]:
     rows = await db.fetchall(
         "SELECT user_id FROM team_mods WHERE team = ? ORDER BY user_id", (team_abbrev,)

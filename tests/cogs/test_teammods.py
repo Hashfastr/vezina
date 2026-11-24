@@ -18,14 +18,17 @@ GENERAL_ID = 300
 
 
 def role(name):
-    return SimpleNamespace(name=name)
+    return SimpleNamespace(name=name, id=hash(name))
+
+
+TEAM_MOD_ROLE = role("Team Moderator")
 
 
 LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
 
 
 def member(uid, *roles, bot=False, manage_guild=False):
-    return SimpleNamespace(
+    m = SimpleNamespace(
         id=uid,
         bot=bot,
         roles=[role(r) for r in roles],
@@ -33,7 +36,12 @@ def member(uid, *roles, bot=False, manage_guild=False):
         guild_permissions=SimpleNamespace(manage_guild=manage_guild),
         created_at=LONG_AGO,
         joined_at=LONG_AGO,
+        add_roles=None,
+        remove_roles=None,
     )
+    m.add_roles = AsyncMock(side_effect=lambda r, reason: m.roles.append(r))
+    m.remove_roles = AsyncMock(side_effect=lambda r, reason: m.roles.remove(r))
+    return m
 
 
 async def established(db, uid, team="TOR"):
@@ -117,6 +125,7 @@ async def env(db):
         text_channels=[general],
         categories=[category],
         get_member=members.get,
+        roles=[TEAM_MOD_ROLE],
     )
     general.guild = guild
     config = Config(teammods=TeamModsConfig(min_turnout=3))
@@ -633,3 +642,65 @@ async def test_appoint_refusals(env):
     await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
     assert "can't be a team moderator" in reply_text(inter)
     assert not await store.is_team_mod(env.db, 2, "TOR")
+
+
+def has_badge(m):
+    return TEAM_MOD_ROLE in m.roles
+
+
+async def test_team_mod_role_follows_election_and_removal(env):
+    nom = await open_poll(env, yes=[1, 10, 11])
+    assert await cog_mod.close_nomination(env.bot, nom) == "passed"
+    assert has_badge(env.members[2])
+    inter = interaction(env, env.members[5])
+    await env.cog.remove.callback(env.cog, inter, env.members[2], "TOR")
+    assert not has_badge(env.members[2])
+
+
+async def test_team_mod_role_on_appoint(env):
+    inter = interaction(env, env.members[5])
+    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    assert has_badge(env.members[2])
+    env.members[2].add_roles.assert_awaited_once()
+
+
+async def test_team_mod_role_kept_while_moderating_another_team(env):
+    m = env.members[2]
+    await store.add_team_mod(env.db, 2, "EDM")  # e.g. a second team
+    await cog_mod.grant_team_mod(env.bot, env.guild, m, BY_ABBREV["TOR"])
+    await cog_mod.revoke_team_mod(env.bot, env.guild, m, BY_ABBREV["TOR"])
+    assert has_badge(m)
+
+
+async def test_switching_team_drops_team_mod_role(env):
+    m = env.members[2]
+    await cog_mod.grant_team_mod(env.bot, env.guild, m, BY_ABBREV["TOR"])
+    before = SimpleNamespace(roles=list(m.roles))
+    m.roles = [r for r in m.roles if r.name != TOR]
+    m.guild = env.guild
+    await env.cog.on_member_update(before, m)
+    assert not await store.is_team_mod(env.db, 2, "TOR")
+    assert not has_badge(m)
+
+
+async def test_restore_step_syncs_team_mod_role(env):
+    await store.add_team_mod(env.db, 2, "TOR")  # elected, badge missing
+    stray = env.members[10]
+    stray.roles.append(TEAM_MOD_ROLE)  # badge without moderating
+    TEAM_MOD_ROLE.members = [stray]
+    try:
+        await cog_mod.restore_overwrites_step(env.bot, env.guild)
+    finally:
+        del TEAM_MOD_ROLE.members
+    assert has_badge(env.members[2]) and not has_badge(stray)
+
+
+async def test_departed_member_role_not_touched(env):
+    m = env.members[2]
+    await store.add_team_mod(env.db, 2, "TOR")
+    del env.members[2]  # gone from the guild
+    await env.cog.on_member_remove(
+        SimpleNamespace(id=2, guild=env.guild, roles=[], add_roles=m.add_roles)
+    )
+    m.add_roles.assert_not_awaited()
+    assert not await store.is_any_team_mod(env.db, 2)

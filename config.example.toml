@@ -16,6 +16,7 @@ female = "Female"
 unspecified = "Unspecified"
 women_in_hockey = "Women in Hockey"
 news = "News Feed"
+team_moderator = "Team Moderator"  # cosmetic badge, no permissions: every team moderator holds it
 
 [games]
 open_before_minutes = 30  # game channels open this long before puck drop
