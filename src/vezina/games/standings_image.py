@@ -1,8 +1,7 @@
 """League standings as one image per division (pure: rows in, PNGs out).
 
-Same look as the pre-game brief (games.brief): light text on a gradient under
-a light gray wash, thin inset separators between sections. The colours are
-neutral slate instead of team colours. Each division is a titled table:
+Same type and table style as the pre-game brief (games.brief): light text, on a
+plain black background. Each division is a titled table:
 
     #  [logo] TEAM   GP   W   L  OT  PTS   P%   L10   STRK
 
@@ -27,7 +26,6 @@ from vezina.games.brief import (
     PAD_X,
     PAD_Y,
     WIDTH,
-    background,
     clip,
     font,
     text_width,
@@ -35,9 +33,7 @@ from vezina.games.brief import (
 from vezina.games.standings import format_pct, group_by_division
 from vezina.nhl.models import StandingRow
 
-# neutral slate, top to bottom (background() darkens them a little more)
-TOP_COLOUR = (100, 108, 122)
-BOTTOM_COLOUR = (62, 66, 76)
+BACKGROUND = (0, 0, 0, 255)  # plain black
 TITLE_SIZE = 36
 TABLE_SIZE = 30
 GAP = 22  # between columns
@@ -156,7 +152,7 @@ def _ink(division: str, rows: Sequence[StandingRow], size: int, logos: Path | No
 
 def _image(ink: Image.Image, width: int) -> bytes:
     height = ink.height + 2 * MARGIN
-    image = background(TOP_COLOUR, BOTTOM_COLOUR, height, width)
+    image = Image.new("RGBA", (width, height), BACKGROUND)
     image.alpha_composite(ink, ((width - ink.width) // 2, MARGIN))
     out = io.BytesIO()
     image.convert("RGB").save(out, format="PNG")
