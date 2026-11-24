@@ -78,12 +78,16 @@ def _draw_smooth_line(
     """Anti-aliased 4 px line: drawn SUPERSAMPLE times larger and scaled down."""
     if len(points) < 2:
         return
-    k = SUPERSAMPLE
-    big = Image.new("RGBA", (image.width * k, image.height * k), (0, 0, 0, 0))
+    k, pad = SUPERSAMPLE, 6
+    x0 = int(min(x for x, _ in points)) - pad
+    y0 = int(min(y for _, y in points)) - pad
+    x1 = int(max(x for x, _ in points)) + pad
+    y1 = int(max(y for _, y in points)) + pad
+    big = Image.new("RGBA", ((x1 - x0) * k, (y1 - y0) * k), (0, 0, 0, 0))
     ImageDraw.Draw(big).line(
-        [(x * k, y * k) for x, y in points], fill=colour, width=4 * k, joint="curve"
+        [((x - x0) * k, (y - y0) * k) for x, y in points], fill=colour, width=4 * k, joint="curve"
     )
-    image.alpha_composite(big.resize(image.size, Image.Resampling.LANCZOS))
+    image.alpha_composite(big.resize((x1 - x0, y1 - y0), Image.Resampling.LANCZOS), (x0, y0))
 
 
 def change(history: Sequence[tuple[datetime, int]]) -> int:

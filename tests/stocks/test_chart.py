@@ -1,4 +1,5 @@
 import io
+import itertools
 from datetime import UTC, datetime, timedelta
 
 from PIL import Image
@@ -44,7 +45,7 @@ def test_smooth_passes_through_every_price_without_overshooting():
     assert curve[0] == knots[0] and curve[-1] == knots[-1]
     for x, y in knots:  # every price is on the curve
         assert any(abs(cx - x) < 1e-9 and abs(cy - y) < 1e-9 for cx, cy in curve)
-    for (x0, y0), (x1, y1) in zip(knots, knots[1:], strict=False):
+    for (x0, y0), (x1, y1) in itertools.pairwise(knots):
         between = [cy for cx, cy in curve if x0 <= cx <= x1]
         assert min(y0, y1) - 1e-9 <= min(between) and max(between) <= max(y0, y1) + 1e-9
     flat = chart.smooth([(0.0, 4.0), (5.0, 4.0), (9.0, 4.0)])
