@@ -36,3 +36,17 @@ def test_line_runs_to_until_at_the_last_price(tmp_path):
         row = img.convert("RGB").getchannel("R").crop((0, top_row, img.width, top_row + 1))
         lit = [x for x, value in enumerate(row.tobytes()) if value > 200]
         assert lit and (max(lit) - min(lit)) > 0.75 * (img.width - 2 * chart.PAD)
+
+
+def test_smooth_passes_through_every_price_without_overshooting():
+    knots = [(0.0, 3.0), (10.0, 5.0), (20.0, 6.0), (25.0, 4.0), (30.0, 2.0), (40.0, 4.0)]
+    curve = chart.smooth(knots)
+    assert curve[0] == knots[0] and curve[-1] == knots[-1]
+    for x, y in knots:  # every price is on the curve
+        assert any(abs(cx - x) < 1e-9 and abs(cy - y) < 1e-9 for cx, cy in curve)
+    for (x0, y0), (x1, y1) in zip(knots, knots[1:], strict=False):
+        between = [cy for cx, cy in curve if x0 <= cx <= x1]
+        assert min(y0, y1) - 1e-9 <= min(between) and max(between) <= max(y0, y1) + 1e-9
+    flat = chart.smooth([(0.0, 4.0), (5.0, 4.0), (9.0, 4.0)])
+    assert {y for _, y in flat} == {4.0}  # a flat price stays flat
+    assert chart.smooth([(0.0, 1.0), (1.0, 2.0)]) == [(0.0, 1.0), (1.0, 2.0)]

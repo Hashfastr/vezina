@@ -34,6 +34,58 @@ def line_colour(color: tuple[int, int, int]) -> tuple[int, int, int, int]:
     return (round(r + (255 - r) * k), round(g + (255 - g) * k), round(b + (255 - b) * k), 255)
 
 
+SAMPLES = 24  # curve points drawn between two prices
+SUPERSAMPLE = 3  # the line is drawn this many times larger, then scaled down (anti-aliasing)
+
+
+def smooth(knots: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """A smooth curve through `knots` (x increasing): monotone cubic
+    (Fritsch-Carlson) interpolation, so it never overshoots between two prices
+    (no fake highs or lows) and stays flat where the price was flat."""
+    pts = [k for i, k in enumerate(knots) if i == 0 or k[0] > knots[i - 1][0]]
+    n = len(pts)
+    if n < 3:
+        return list(pts)
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    d = [(ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]) for i in range(n - 1)]
+    m = [d[0], *((d[i - 1] + d[i]) / 2 for i in range(1, n - 1)), d[-1]]
+    for i in range(n - 1):
+        if d[i] == 0:
+            m[i] = m[i + 1] = 0.0
+            continue
+        a, b = m[i] / d[i], m[i + 1] / d[i]
+        if a < 0 or b < 0 or (i and d[i - 1] * d[i] <= 0):
+            m[i] = 0.0  # turning point: flat tangent
+        elif (r := a * a + b * b) > 9:
+            t = 3 / r**0.5
+            m[i], m[i + 1] = t * a * d[i], t * b * d[i]
+    out = []
+    for i in range(n - 1):
+        h = xs[i + 1] - xs[i]
+        for k in range(SAMPLES):
+            t = k / SAMPLES
+            h00, h10 = 2 * t**3 - 3 * t**2 + 1, t**3 - 2 * t**2 + t
+            h01, h11 = -2 * t**3 + 3 * t**2, t**3 - t**2
+            y = h00 * ys[i] + h10 * h * m[i] + h01 * ys[i + 1] + h11 * h * m[i + 1]
+            out.append((xs[i] + t * h, y))
+    out.append(pts[-1])
+    return out
+
+
+def _draw_smooth_line(
+    image: Image.Image, points: Sequence[tuple[float, float]], colour: tuple[int, int, int, int]
+) -> None:
+    """Anti-aliased 4 px line: drawn SUPERSAMPLE times larger and scaled down."""
+    if len(points) < 2:
+        return
+    k = SUPERSAMPLE
+    big = Image.new("RGBA", (image.width * k, image.height * k), (0, 0, 0, 0))
+    ImageDraw.Draw(big).line(
+        [(x * k, y * k) for x, y in points], fill=colour, width=4 * k, joint="curve"
+    )
+    image.alpha_composite(big.resize(image.size, Image.Resampling.LANCZOS))
+
+
 def change(history: Sequence[tuple[datetime, int]]) -> int:
     """Price change since the previous recorded price (0 with fewer than two)."""
     return history[-1][1] - history[-2][1] if len(history) > 1 else 0
@@ -95,8 +147,9 @@ def render(
         )
     image.alpha_composite(layer)
 
-    # x follows time (a price holds until the next change, so the line steps)
-    # from the first recorded price to `until` (default: the last change)
+    # x follows time, from the first recorded price to `until` (default: the
+    # last change); the curve passes through every price and holds flat after
+    # the last one
     start = history[0][0] if history else None
     end_at = max(until or history[-1][0], history[-1][0]) if history else None
 
@@ -108,19 +161,15 @@ def render(
             + (plot_right - left) * (at - start).total_seconds() / (end_at - start).total_seconds()
         )
 
-    def y_at(value: int) -> float:
+    def y_at(value: float) -> float:
         return bottom - (value - low) / (high - low) * (bottom - top)
 
-    points: list[tuple[float, float]] = []
-    for i, (at, value) in enumerate(history):
-        if i:
-            points.append((x_at(at), points[-1][1]))  # hold the previous price
-        points.append((x_at(at), y_at(value)))
-    if history and end_at is not None:
-        points.append((x_at(end_at), y_at(history[-1][1])))
+    knots = [(x_at(at), float(value)) for at, value in history]
+    if history and end_at is not None and x_at(end_at) > knots[-1][0] + 1:
+        knots.append((x_at(end_at), float(history[-1][1])))
+    points = [(x, y_at(v)) for x, v in smooth(knots)]
     colour = line_colour(color)
-    if len(points) > 1:
-        draw.line(points, fill=colour, width=4, joint="curve")
+    _draw_smooth_line(image, points, colour)
     if points:
         lx, ly = points[-1]
         draw.ellipse((lx - 6, ly - 6, lx + 6, ly + 6), fill=colour)
