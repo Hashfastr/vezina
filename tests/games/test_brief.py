@@ -32,20 +32,23 @@ def test_render_handles_missing_data_and_long_text():
         watch=["US  " + "N" * 300],
         out_of_market=["O" * 300],
     )
-    png = brief.render(data)
-    with Image.open(io.BytesIO(png)) as img:
-        assert img.width == 1092  # cropped to the panels plus a border
-        edge = img.convert("RGB")
-        bg = Image.open(brief.BACKGROUND).convert("RGB").getpixel((0, 0))
-        for xy in ((5, 5), (img.width - 5, img.height - 5), (img.width // 2, 5)):
-            assert edge.getpixel(xy) == bg  # only the border is left around the panels
+    with Image.open(io.BytesIO(brief.render(data))) as img:
+        assert img.width == brief.WIDTH
+        full = img.height
     bare = brief.render(Brief(away=team("AAA"), home=team("BBB")))  # no leaders, no watch
     with Image.open(io.BytesIO(bare)) as img:
-        assert img.size == (1092, 763)  # no watch panel: cropped below the home panel
+        assert img.height < full  # as tall as its content
 
 
-def test_centred_places_the_ink_in_the_middle():
-    base = Image.new("RGBA", (200, 300), (0, 0, 0, 255))
-    brief._centred(base, 100, 200, lambda d: d.rectangle((5, 0, 24, 9), fill=(255, 255, 255, 255)))
-    white = base.getchannel("R").getbbox()  # the background is black: only the box is lit
-    assert white == (90, 145, 110, 155)  # 20x10 box centred in x and in rows 100-200
+def test_background_runs_home_to_away_under_a_light_wash():
+    image = brief.background((0, 0, 200), (200, 0, 0), 100).convert("RGB")
+    top, bottom = image.getpixel((10, 0)), image.getpixel((10, 99))
+    assert isinstance(top, tuple) and isinstance(bottom, tuple)
+    assert top[2] > top[0] and bottom[0] > bottom[2]  # blue (home) at the top, red at the bottom
+    assert min(top) > 0  # the gray wash lifts every channel
+
+
+def test_shade_keeps_light_team_colours_dark_enough_for_white_text():
+    for color in ((255, 184, 28), (153, 217, 217), (0, 0, 0), (4, 30, 66)):
+        r, g, b = brief.shade(color)
+        assert 0.2126 * r + 0.7152 * g + 0.0722 * b <= brief.MAX_LUMA + 1

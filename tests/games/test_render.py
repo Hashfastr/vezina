@@ -127,7 +127,7 @@ def test_season_matchup_from_club_stats(nhl_fixture):
     assert render.season_matchup({}, {})["skaterComparison"]["leaders"] == []
 
 
-def test_pregame_post_draws_the_stats_on_the_rink(nhl_fixture):
+def test_pregame_post_draws_the_stats_as_an_image(nhl_fixture):
     import io
 
     from PIL import Image
@@ -140,7 +140,7 @@ def test_pregame_post_draws_the_stats_on_the_rink(nhl_fixture):
     assert not embed.fields  # everything else is on the image
     assert embed.footer.text is None  # out-of-market streams are on the image
     with Image.open(io.BytesIO(image.fp.read())) as png:
-        assert png.format == "PNG" and png.size == (1092, 1193)  # cropped to the panels
+        assert png.format == "PNG" and png.width == 1092
 
 
 def test_pregame_brief_contents(nhl_fixture):

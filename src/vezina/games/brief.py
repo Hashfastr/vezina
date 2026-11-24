@@ -1,21 +1,23 @@
-"""Pre-game brief drawn on the background image (pure: data in, PNG bytes out).
+"""Pre-game brief image (pure: data in, PNG bytes out).
 
-Layout, top to bottom (1132 x 1259 background):
+Light text on a gradient from the home team's colour (top) to the away team's
+(bottom), softened by a light gray wash. Sections, top to bottom, separated by
+thin inset lines:
 
-    away panel       logo, name, record, goalies table
-    leaders panel    skater leaders table (away | home columns)
-    home panel       logo, name, record, goalies table
-    watch panel      where to watch | out-of-market streams
+    home team        logo, name, record, goalies table
+    skater leaders   table (away | home columns)
+    away team        logo, name, record, goalies table
+    where to watch   the game's broadcasts | out-of-market streams
 
 Nothing wraps: every line and table is drawn at the largest font size (up to
 its nominal size) whose width fits its box, and a line that still doesn't fit
-at the minimum size is cut with an ellipsis.
+at the minimum size is cut with an ellipsis. The image is as tall as its content.
 """
 
 from __future__ import annotations
 
 import io
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -23,22 +25,24 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 DATA = Path(__file__).parent / "data"
-BACKGROUND = DATA / "rink.png"
 FONT = DATA / "fonts" / "DejaVuSansCondensed.ttf"
 BOLD = DATA / "fonts" / "DejaVuSansCondensed-Bold.ttf"
 FILENAME = "pregame.png"
 
-INK = (24, 28, 36, 255)
-BORDER = 20  # background left around the panels after cropping
-TOP = 108  # first panel; the image is cropped to the panels
-TEAM_HEIGHT = 307
-GAP = 16  # between panels
-MUTED = (90, 98, 112, 255)
-PANEL = (255, 255, 255, 228)
+WIDTH = 1092
+PAD_X = 48  # text inset from the image edges
+PAD_Y = 44  # space above the first and below the last section
+INK = (255, 255, 255, 255)
+MUTED = (255, 255, 255, 185)  # secondary text: table headers, form line
+WASH = (215, 218, 224, 70)  # light gray layer over the gradient
+SHADE = 0.62  # team colours are darkened so white text stays readable
+MAX_LUMA = 62  # ...and light ones darkened further, to at most this luminance
+SEPARATOR = (255, 255, 255, 110)
+SEP_INSET = 120  # separators stop this far from either edge
+SEP_SPACE = 30  # space above and below a separator
 MIN_SIZE = 14
 TABLE_SIZE = 32  # goalie and skater leader tables share one size
-MARGIN = 40  # panels span the full image width, past the boards
-PAD = 18
+LOGO = 112
 
 
 @dataclass(frozen=True)
@@ -148,132 +152,115 @@ def _table(
     return y
 
 
-def _panel(base: Image.Image, top: int, bottom: int, accent: tuple[int, int, int] | None) -> None:
-    layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    box = (MARGIN, top, base.width - MARGIN, bottom)
-    draw.rounded_rectangle(box, radius=18, fill=PANEL)
-    if accent is not None:
-        draw.rounded_rectangle((MARGIN, top, MARGIN + 10, bottom), radius=5, fill=(*accent, 255))
-    base.alpha_composite(layer)
-
-
-def _team(base: Image.Image, team: TeamBrief, top: int, bottom: int) -> None:
-    _panel(base, top, bottom, team.color)
-    draw = ImageDraw.Draw(base)
-    left, right = MARGIN + PAD + 12, base.width - MARGIN - PAD
-    logo_size = 112
+def _team(draw: ImageDraw.ImageDraw, layer: Image.Image, team: TeamBrief, y: float) -> float:
+    """Logo, name, record and form, then the goalie table; returns the bottom y."""
+    left, right = PAD_X, WIDTH - PAD_X
     text_x = left
     if team.logo is not None and team.logo.is_file():
-        logo = Image.open(team.logo).convert("RGBA").resize((logo_size, logo_size))
-        base.alpha_composite(logo, (left, top + PAD))
-        text_x = left + logo_size + PAD
+        logo = Image.open(team.logo).convert("RGBA").resize((LOGO, LOGO))
+        layer.alpha_composite(logo, (left, int(y)))
+        text_x = left + LOGO + 24
     width = right - text_x
-    y = top + PAD
+    top = y
     y += _line(draw, (text_x, y), team.name, width, 46, BOLD) * 1.25
     y += _line(draw, (text_x, y), team.record, width, 34) * 1.3
     if team.form:
         y += _line(draw, (text_x, y), team.form, width, 30, fill=MUTED) * 1.3
-    y = max(y + 10, top + PAD + logo_size + 14)
+    y = max(y, top + LOGO) + 14
     if team.goalies:
         rows = [("Goalie", "Record", "GAA", "SV%"), *team.goalies]
-        _table(draw, left, y, right - left, rows, TABLE_SIZE)
+        y = _table(draw, left, y, right - left, rows, TABLE_SIZE)
+    return y
 
 
-def _centred(
-    base: Image.Image,
-    top: int,
-    bottom: int,
-    paint: Callable[[ImageDraw.ImageDraw], None],
-    horizontal: bool = True,
-) -> None:
-    """Paint on a scratch layer, then place the painted pixels (their ink, not the
-    font's line box) vertically centred between `top` and `bottom`, and also
-    horizontally centred unless `horizontal` is False (x is then kept as drawn)."""
-    layer = Image.new("RGBA", (base.width, bottom - top), (0, 0, 0, 0))
-    paint(ImageDraw.Draw(layer))
-    box = layer.getbbox()
-    if box is None:
-        return
-    ink = layer.crop(box)
-    x = (base.width - ink.width) // 2 if horizontal else box[0]
-    base.alpha_composite(ink, (x, top + (bottom - top - ink.height) // 2))
+def _leaders(draw: ImageDraw.ImageDraw, brief: Brief, y: float) -> float:
+    left, width = PAD_X, WIDTH - 2 * PAD_X
+    if not brief.leaders:
+        return y + _line(draw, (left, y), "No leaders yet", width, 28, fill=MUTED) * 1.3
+    y += _line(draw, (left, y), brief.leaders_title, width, 36, BOLD) * 1.6
+    rows = [("", brief.away.abbrev, brief.home.abbrev), *brief.leaders]
+    return _table(draw, left, y, width, rows, TABLE_SIZE)
 
 
-def _ink_height(base: Image.Image, paint: Callable[[ImageDraw.ImageDraw], None]) -> int:
-    """Height of what `paint` draws (scratch layer as tall as the background)."""
-    layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    paint(ImageDraw.Draw(layer))
-    box = layer.getbbox()
-    return box[3] - box[1] if box else 0
+def _watch(draw: ImageDraw.ImageDraw, brief: Brief, y: float) -> float:
+    """The game's broadcasts, and out-of-market streams just to their right."""
+    left, right = PAD_X, WIDTH - PAD_X
+    columns = [["Where to watch", *(brief.watch or ["No listed broadcasts"])]]
+    if brief.out_of_market:
+        columns.append(["Out of market", *brief.out_of_market])
+    col_gap = 80  # space between the columns (~an inch on a desktop screen)
+    avail = right - left - col_gap * (len(columns) - 1)
+
+    def natural(s: int) -> list[float]:
+        return [
+            max(text_width(t, BOLD if i == 0 else FONT, s) for i, t in enumerate(lines))
+            for lines in columns
+        ]
+
+    size = 28  # one size for both columns, shrunk until they fit side by side
+    while size > MIN_SIZE and sum(natural(size)) > avail:
+        size -= 1
+    widths = natural(size)
+    if sum(widths) > avail:  # still too wide at MIN_SIZE: split the room evenly
+        widths = [avail / len(columns)] * len(columns)
+    xs = [left, left + widths[0] + col_gap][: len(columns)]
+    step = size * 1.3
+    for c, lines in enumerate(columns):
+        cy = y
+        for i, text in enumerate(lines):
+            path = BOLD if i == 0 else FONT
+            draw.text(
+                (xs[c], cy), clip(text, path, size, widths[c]), font=font(path, size), fill=INK
+            )
+            cy += step
+    return y + step * max(len(lines) for lines in columns)
+
+
+def shade(color: tuple[int, int, int]) -> tuple[int, int, int]:
+    """`color` darkened until its luminance is at most MAX_LUMA, so white text
+    reads on light team colours (gold, silver) as well as on dark ones."""
+    r, g, b = color
+    luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    k = min(SHADE, MAX_LUMA / luma) if luma else SHADE
+    return int(r * k), int(g * k), int(b * k)
+
+
+def background(top: tuple[int, int, int], bottom: tuple[int, int, int], height: int) -> Image.Image:
+    """Vertical gradient `top` -> `bottom` (shaded) under a light gray wash."""
+    (r1, g1, b1), (r2, g2, b2) = shade(top), shade(bottom)
+    column = Image.new("RGBA", (1, height))
+    for row in range(height):
+        t = row / max(height - 1, 1)
+        column.putpixel(
+            (0, row),
+            (round(r1 + (r2 - r1) * t), round(g1 + (g2 - g1) * t), round(b1 + (b2 - b1) * t), 255),
+        )
+    image = column.resize((WIDTH, height))
+    image.alpha_composite(Image.new("RGBA", (WIDTH, height), WASH))
+    return image
 
 
 def render(brief: Brief) -> bytes:
     """The brief as PNG bytes."""
-    base = Image.open(BACKGROUND).convert("RGBA")
-    w = base.width
-    left, right = MARGIN + PAD, w - MARGIN - PAD
-    # panels stack top to bottom; the leaders and watch panels fit their content
-    _team(base, brief.away, TOP, TOP + TEAM_HEIGHT)
-    top = TOP + TEAM_HEIGHT + GAP
-
-    def leaders(d: ImageDraw.ImageDraw) -> None:
-        if not brief.leaders:
-            _line(d, (left, 0), "No leaders yet", right - left, 26, fill=MUTED)
-            return
-        size = _line(d, (left, 0), brief.leaders_title, right - left, 36, BOLD)
-        rows = [("", brief.away.abbrev, brief.home.abbrev), *brief.leaders]
-        _table(d, left, size * 1.7, right - left, rows, TABLE_SIZE)
-
-    ink = _ink_height(base, leaders)
-    bottom = top + ink + 2 * (PAD + 8)
-    _panel(base, top, bottom, None)
-    _centred(base, top, bottom, leaders, horizontal=False)
-
-    top = bottom + GAP
-    bottom = top + TEAM_HEIGHT
-    _team(base, brief.home, top, bottom)
-
+    layer = Image.new("RGBA", (WIDTH, 4000), (0, 0, 0, 0))  # text, cropped later
+    draw = ImageDraw.Draw(layer)
+    sections = [
+        lambda y: _team(draw, layer, brief.home, y),
+        lambda y: _leaders(draw, brief, y),
+        lambda y: _team(draw, layer, brief.away, y),
+    ]
     if brief.watch or brief.out_of_market:
-        # two columns: the game's own broadcasts, then out-of-market streams
-        columns = [["Where to watch", *(brief.watch or ["No listed broadcasts"])]]
-        if brief.out_of_market:
-            columns.append(["Out of market", *brief.out_of_market])
-        col_gap = 80  # space between the columns (~an inch on a desktop screen)
-        avail = right - left - col_gap * (len(columns) - 1)
-
-        def natural(s: int) -> list[float]:
-            return [
-                max(text_width(t, BOLD if i == 0 else FONT, s) for i, t in enumerate(lines))
-                for lines in columns
-            ]
-
-        size = 28  # one size for both columns, shrunk until they fit side by side
-        while size > MIN_SIZE and sum(natural(size)) > avail:
-            size -= 1
-        widths = natural(size)
-        if sum(widths) > avail:  # still too wide at MIN_SIZE: split the room evenly
-            widths = [avail / len(columns)] * len(columns)
-        # out of market starts just to the right of the game's broadcasts
-        xs = [left, left + widths[0] + col_gap][: len(columns)]
-        step = size * 1.25
-        top = bottom + GAP
-        bottom = int(top + 2 * PAD + step * max(len(lines) for lines in columns))
-        if bottom + BORDER > base.height:  # grow the canvas with the background's colour
-            grown = Image.new("RGBA", (w, bottom + BORDER), base.getpixel((0, base.height - 1)))
-            grown.alpha_composite(base)
-            base = grown
-        _panel(base, top, bottom, None)
-        draw = ImageDraw.Draw(base)
-        for c, lines in enumerate(columns):
-            x, y = xs[c], top + PAD
-            for i, text in enumerate(lines):
-                path = BOLD if i == 0 else FONT
-                cell = clip(text, path, size, widths[c])
-                draw.text((x, y), cell, font=font(path, size), fill=INK)
-                y += step
-
-    base = base.crop((MARGIN - BORDER, TOP - BORDER, w - MARGIN + BORDER, bottom + BORDER))
+        sections.append(lambda y: _watch(draw, brief, y))
+    y: float = PAD_Y
+    for i, section in enumerate(sections):
+        if i:
+            y += SEP_SPACE
+            draw.line((SEP_INSET, y, WIDTH - SEP_INSET, y), fill=SEPARATOR, width=2)
+            y += SEP_SPACE
+        y = section(y)
+    height = int(y) + PAD_Y
+    image = background(brief.home.color, brief.away.color, height)
+    image.alpha_composite(layer.crop((0, 0, WIDTH, height)))
     out = io.BytesIO()
-    base.convert("RGB").save(out, format="PNG")
+    image.convert("RGB").save(out, format="PNG")
     return out.getvalue()

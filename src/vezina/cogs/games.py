@@ -236,7 +236,7 @@ class Games(commands.Cog):
         await send_webhook(self.bot, url, embed=embed, file=image)
 
     async def pregame(self, row: GameRow) -> tuple[discord.Embed, discord.File | None]:
-        """Pre-game post (stats drawn on the rink image, games.brief); missing
+        """Pre-game post (stats drawn as an image, games.brief); missing
         standings or landing data are left out."""
         try:
             standings = {s.abbrev: s for s in await self.bot.nhl.standings()}

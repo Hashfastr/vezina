@@ -288,7 +288,7 @@ def pregame_post(
     standings: Mapping[str, StandingRow],
     landing: Mapping[str, Any] | None,
 ) -> tuple[discord.Embed, discord.File | None]:
-    """The pre-game post: the stats drawn on the rink image (games.brief), with
+    """The pre-game post: the stats drawn as an image (games.brief), with
     only the title and puck drop as text (a Discord timestamp shows each reader
     their own time zone). Falls back to the text embed if drawing fails."""
     try:

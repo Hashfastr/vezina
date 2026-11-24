@@ -76,7 +76,7 @@ async def test_full_simulation(env, monkeypatch):
     embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
     assert len(embeds) == 1 + 29 + 1  # pre-game, every event, summary
     assert embeds[0].title == "Edmonton Oilers @ Carolina Hurricanes"  # pre-game, no standings
-    # the stats are drawn on the rink image, attached to the pre-game post
+    # the stats are drawn as an image, attached to the pre-game post
     assert env.send.await_args_list[0].kwargs["file"].filename == "pregame.png"
     # the final landing has no matchup: season leaders from club stats instead
     (brief,) = briefs
