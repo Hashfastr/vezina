@@ -59,20 +59,24 @@ async def reply(env, coro_fn, *args):
     return call.args[0] if call.args else call.kwargs["embed"]
 
 
-async def test_reprice_posts_every_ticker_then_edits_only_changed_ones(env):
+async def test_every_refresh_redraws_every_ticker_in_place(env):
     t0 = datetime(2026, 11, 24, tzinfo=UTC)
     changed = await env.cog.reprice(env.rows, t0)
     assert len(changed) == 32 and env.channel.send.await_count == 32
     assert await env.db.kv_get(cog_mod.ticker_key("CHI")) is not None
-    # CHI wins a game: only its price changes
+    # CHI wins a game: only its price changes, but every chart is redrawn
     bumped = [
         dataclasses.replace(r, points=r.points + 2) if r.abbrev == "CHI" else r for r in env.rows
     ]
     assert await env.cog.reprice(bumped, t0 + timedelta(days=1)) == ["CHI"]
-    assert env.channel.send.await_count == 32  # no new posts
+    assert env.channel.send.await_count == 32  # edited in place, no new posts
     edit = env.channel.get_partial_message.return_value.edit
-    edit.assert_awaited_once()
-    assert edit.await_args.kwargs["attachments"][0].filename == "ticker-chi.png"
+    assert edit.await_count == 32
+    names_ = {c.kwargs["attachments"][0].filename for c in edit.await_args_list}
+    assert "ticker-chi.png" in names_ and len(names_) == 32
+    # a refresh with no price change still redraws them all
+    await env.cog.reprice(bumped, t0 + timedelta(days=2))
+    assert edit.await_count == 64
 
 
 async def test_standings_refresh_dispatches_the_reprice(env):

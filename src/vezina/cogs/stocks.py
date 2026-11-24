@@ -3,8 +3,9 @@
 Prices follow the standings (stocks.market.prices): every standings refresh
 (cogs.standings dispatches `standings_updated`) reprices the teams, records
 the ones that changed, tops up accounts that fell under the floor, and redraws
-those teams' ticker messages. Each team has one message in #tickers, stored in
-kv `stocks:ticker:<TEAM>` as "channel_id:message_id" and edited in place.
+every team's ticker message (so each chart runs up to the latest refresh).
+Each team has one message in #tickers, stored in kv `stocks:ticker:<TEAM>` as
+"channel_id:message_id" and edited in place.
 
 Trading needs a finished onboarding and is closed on a team while its puck is
 in play (stocks.market.closed_reason).
@@ -112,7 +113,7 @@ class Stocks(commands.Cog):
 
     async def reprice(self, rows: list[StandingRow], now: datetime | None = None) -> list[str]:
         """Follow the standings: record changed prices, apply the floor, redraw
-        the changed (or missing) tickers. Returns the teams that changed."""
+        every ticker (posting missing ones). Returns the teams that changed."""
         price = market.prices(rows)
         if not price:
             return []
@@ -124,7 +125,8 @@ class Stocks(commands.Cog):
             await stocks.apply_floor_all(db, price)
             guild = main_guild(self.bot)
             if guild is not None:
-                await self.update_tickers(guild, changed)
+                # every ticker, not just the changed ones: each chart runs up to now
+                await self.update_tickers(guild, [t.abbrev for t in TEAMS])
         return changed
 
     async def backfill_once(self, today: date | None = None) -> int:
