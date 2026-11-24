@@ -1,0 +1,155 @@
+import dataclasses
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from vezina import names
+from vezina.cogs import stocks as cog_mod
+from vezina.games import store as games
+from vezina.nhl.models import GameClock, PlayByPlay, ScheduledGame, parse_standings
+from vezina.onboarding import store as profiles
+from vezina.stocks import store as stocks
+
+
+def ticker_channel():
+    ch = MagicMock()
+    ch.id = 77
+    ch.name = names.TICKERS
+    ch.send = AsyncMock(side_effect=lambda **kw: SimpleNamespace(id=1000 + ch.send.await_count))
+    ch.get_partial_message = MagicMock(return_value=SimpleNamespace(edit=AsyncMock()))
+    return ch
+
+
+@pytest.fixture
+def env(db, nhl_fixture):
+    rows = parse_standings(nhl_fixture("standings"))
+    feed = PlayByPlay.from_api(nhl_fixture("pbp_final"))
+    channel = ticker_channel()
+    guild = SimpleNamespace(id=1, text_channels=[channel], emojis=[])
+    nhl = SimpleNamespace(
+        standings=AsyncMock(return_value=rows), play_by_play=AsyncMock(return_value=feed)
+    )
+    bot = SimpleNamespace(db=db, nhl=nhl, config=SimpleNamespace(bot=SimpleNamespace(guild_id=1)))
+    bot.get_guild = lambda _id: guild
+    cog = cog_mod.Stocks(cast(Any, bot))
+    return SimpleNamespace(cog=cog, bot=bot, db=db, rows=rows, feed=feed, channel=channel)
+
+
+def interaction(user_id=5):
+    return SimpleNamespace(
+        user=SimpleNamespace(id=user_id),
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+async def onboard(db, user_id=5):
+    await profiles.set_minor(db, user_id, False)
+    await profiles.complete_onboarding(db, user_id)
+
+
+async def reply(env, coro_fn, *args):
+    inter = interaction()
+    await cast(Any, coro_fn.callback)(env.cog, inter, *args)
+    call = inter.followup.send.await_args
+    assert call.kwargs.get("ephemeral") is True
+    return call.args[0] if call.args else call.kwargs["embed"]
+
+
+async def test_reprice_posts_every_ticker_then_edits_only_changed_ones(env):
+    t0 = datetime(2026, 11, 24, tzinfo=UTC)
+    changed = await env.cog.reprice(env.rows, t0)
+    assert len(changed) == 32 and env.channel.send.await_count == 32
+    assert await env.db.kv_get(cog_mod.ticker_key("CHI")) is not None
+    # CHI wins a game: only its price changes
+    bumped = [
+        dataclasses.replace(r, points=r.points + 2) if r.abbrev == "CHI" else r for r in env.rows
+    ]
+    assert await env.cog.reprice(bumped, t0 + timedelta(days=1)) == ["CHI"]
+    assert env.channel.send.await_count == 32  # no new posts
+    edit = env.channel.get_partial_message.return_value.edit
+    edit.assert_awaited_once()
+    assert edit.await_args.kwargs["attachments"][0].filename == "ticker-chi.png"
+
+
+async def test_standings_refresh_dispatches_the_reprice(env):
+    from vezina.cogs.standings import refresh_standings
+
+    dispatched = []
+    env.bot.dispatch = lambda name, *args: dispatched.append((name, args))
+    standings = MagicMock()
+    standings.name = names.STANDINGS
+    standings.send = AsyncMock(return_value=SimpleNamespace(id=1))
+    guild = SimpleNamespace(name="g", text_channels=[standings], emojis=[])
+    await refresh_standings(env.bot, cast(Any, guild))
+    assert dispatched == [("standings_updated", (env.rows,))]
+
+
+async def test_trading_needs_onboarding(env):
+    text = await reply(env, env.cog.buy, "CHI", 1)
+    assert "onboarding" in text
+
+
+async def test_buy_and_sell_through_the_commands(env):
+    await onboard(env.db)
+    price = (await env.cog.current_prices())["CHI"]
+    text = await reply(env, env.cog.buy, "chi", 2)
+    assert text.startswith(f"Bought 2 CHI at {price} = {2 * price} points.")
+    text = await reply(env, env.cog.sell, "Blackhawks", None)
+    assert text.startswith(f"Sold 2 CHI at {price}")
+    assert "Unknown team" in await reply(env, env.cog.buy, "Nowhere", 1)
+
+
+async def live_game(env, *, intermission):
+    now = datetime.now(UTC)
+    await games.upsert(env.db, ScheduledGame(9, "CHI", "MIN", now - timedelta(minutes=40), "LIVE"))
+    clock = GameClock(2, "REG", "10:00", not intermission, intermission)
+    env.bot.nhl.play_by_play.return_value = dataclasses.replace(env.feed, state="LIVE", clock=clock)
+
+
+async def test_no_trading_while_the_puck_is_in_play(env):
+    await onboard(env.db)
+    await live_game(env, intermission=False)
+    text = await reply(env, env.cog.buy, "CHI", 1)
+    assert "isn't trading right now" in text and "in play" in text
+    assert "Bought" in await reply(env, env.cog.buy, "TOR", 1)  # other teams still trade
+
+
+async def test_trading_reopens_in_intermission(env):
+    await onboard(env.db)
+    await live_game(env, intermission=True)
+    assert "Bought" in await reply(env, env.cog.buy, "MIN", 1)
+
+
+async def test_portfolio_and_leaderboard(env):
+    await onboard(env.db)
+    await reply(env, env.cog.buy, "CHI", 1)
+    embed = await reply(env, env.cog.portfolio)
+    assert {f.name for f in embed.fields} == {"Cash", "Net worth", "Shares"}
+    inter = interaction()
+    await cast(Any, env.cog.leaderboard.callback)(env.cog, inter)
+    board = inter.followup.send.await_args.kwargs["embed"]
+    assert board.description.startswith("1. <@5> · **100**")
+
+
+async def test_departed_members_stock_data_is_purged(db):
+    from vezina import privacy
+
+    await onboard(db, 9)
+    await stocks.buy(db, 9, "CHI", 1, {"CHI": 5})
+    await db.execute("UPDATE user_profile SET left_at = ?", ("2026-01-01T00:00:00+00:00",))
+    assert await privacy.purge_departed(db, datetime(2026, 6, 1, tzinfo=UTC)) == 1
+    for table in ("stock_accounts", "stock_holdings", "stock_trades"):
+        assert await db.fetchall(f"SELECT * FROM {table}") == []
+
+
+def test_setup_step_and_layout():
+    from vezina.config import Config
+    from vezina.layout.spec import build_spec
+
+    assert (40, cog_mod.tickers_step) in cog_mod.Stocks.setup_steps
+    stocks_category = build_spec(Config()).category(names.STOCKS)
+    assert [c.name for c in stocks_category.channels] == [names.STOCKS_CHAT, names.TICKERS]

@@ -96,6 +96,9 @@ async def refresh_standings(bot: Any, guild: discord.Guild) -> bool:
     if channel is None:
         return False
     rows = await bot.nhl.standings()
+    dispatch = getattr(bot, "dispatch", None)
+    if dispatch is not None:  # the stocks game reprices teams from these rows
+        dispatch("standings_updated", rows)
     updated = datetime.now(UTC)
     images = await draw(rows)
     if images:

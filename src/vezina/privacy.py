@@ -48,6 +48,7 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
       (and their old report buttons then say "already handled"); whether
       reports about banned members should be kept longer is undecided, and
       the current behaviour is kept until it is.
+    - stock_accounts, stock_holdings, stock_trades (the stocks game): deleted.
     - Mutes (team_mutes, channel_mutes) are moderation records that expire on
       their own and are kept.
     """
@@ -62,6 +63,8 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
             cutoff,
         )
         await db.execute(f"DELETE FROM mod_reports WHERE user_id IN ({_DEPARTED})", cutoff)
+        for table in ("stock_holdings", "stock_trades", "stock_accounts"):
+            await db.execute(f"DELETE FROM {table} WHERE user_id IN ({_DEPARTED})", cutoff)
         await db.execute(
             f"DELETE FROM nominations WHERE status != ? AND "
             f"(nominee_id IN ({_DEPARTED}) OR nominator_id IN ({_DEPARTED}))",

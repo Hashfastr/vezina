@@ -221,6 +221,10 @@ def build_spec(config: Config) -> ServerSpec:
             ),
         ),
         CategorySpec(
+            names.STOCKS,
+            (ChannelSpec(names.STOCKS_CHAT), ChannelSpec(names.TICKERS, access=read_only)),
+        ),
+        CategorySpec(
             names.VOICE,
             tuple(ChannelSpec(n, kind="voice") for n in names.VOICE_CHANNELS),
         ),

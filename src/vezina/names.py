@@ -18,6 +18,7 @@ VOICE = "Voice"
 NEWS = "News"
 STAFF = "Staff"
 ARCHIVE = "Archive"
+STOCKS = "Stocks"
 
 # Channels
 WELCOME = "welcome"
@@ -31,6 +32,8 @@ MOD_REPORTS = "mod-reports"
 MOD_APPROVALS = "mod-approvals"
 SKRUM = "skrum"
 GAME_SIM = "game-sim"
+STOCKS_CHAT = "stocks-chat"
+TICKERS = "tickers"
 
 GENERAL = "general"
 SERIOUS = "serious"

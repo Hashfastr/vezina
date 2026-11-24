@@ -1,0 +1,191 @@
+"""Stocks game persistence: prices, accounts, holdings and trades."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from vezina.db import Database, utcnow
+from vezina.stocks import market
+
+
+class TradeError(Exception):
+    """A trade the rules refuse; the message is shown to the member."""
+
+
+@dataclass(frozen=True)
+class Account:
+    user_id: int
+    cash: int
+    holdings: dict[str, int] = field(default_factory=dict)
+
+    def worth(self, price: Mapping[str, int]) -> int:
+        return market.net_worth(self.cash, self.holdings, price)
+
+
+# ---- prices -----------------------------------------------------------------
+
+
+async def latest_prices(db: Database) -> dict[str, int]:
+    rows = await db.fetchall(
+        "SELECT p.team, p.price FROM stock_prices p JOIN "
+        "(SELECT team, MAX(at) AS at FROM stock_prices GROUP BY team) last "
+        "ON p.team = last.team AND p.at = last.at"
+    )
+    return {r["team"]: r["price"] for r in rows}
+
+
+async def record_prices(db: Database, price: Mapping[str, int], at: datetime) -> list[str]:
+    """Store each team's price if it changed; returns the teams that changed
+    (or are new), sorted."""
+    async with db.transaction():
+        previous = await latest_prices(db)
+        changed = sorted(t for t, p in price.items() if previous.get(t) != p)
+        for team in changed:
+            await db.execute(
+                "INSERT OR REPLACE INTO stock_prices (team, at, price) VALUES (?, ?, ?)",
+                (team, at.isoformat(), price[team]),
+            )
+    return changed
+
+
+async def history(db: Database, team: str) -> list[tuple[datetime, int]]:
+    rows = await db.fetchall(
+        "SELECT at, price FROM stock_prices WHERE team = ? ORDER BY at", (team,)
+    )
+    return [(datetime.fromisoformat(r["at"]), r["price"]) for r in rows]
+
+
+# ---- accounts ---------------------------------------------------------------
+
+
+async def _load(db: Database, user_id: int) -> Account | None:
+    row = await db.fetchone("SELECT cash FROM stock_accounts WHERE user_id = ?", (user_id,))
+    if row is None:
+        return None
+    rows = await db.fetchall(
+        "SELECT team, shares FROM stock_holdings WHERE user_id = ? ORDER BY team", (user_id,)
+    )
+    return Account(user_id, row["cash"], {r["team"]: r["shares"] for r in rows})
+
+
+async def account(db: Database, user_id: int, price: Mapping[str, int]) -> Account:
+    """The member's account (opened with STARTING cash on first use), with the
+    FLOOR applied."""
+    async with db.transaction():
+        await db.execute(
+            "INSERT OR IGNORE INTO stock_accounts (user_id, cash, created_at) VALUES (?, ?, ?)",
+            (user_id, market.STARTING, utcnow()),
+        )
+        await _apply_floor(db, user_id, price)
+        acct = await _load(db, user_id)
+    assert acct is not None
+    return acct
+
+
+async def _apply_floor(db: Database, user_id: int, price: Mapping[str, int]) -> int:
+    acct = await _load(db, user_id)
+    if acct is None:
+        return 0
+    add = market.top_up(acct.cash, acct.holdings, price)
+    if add:
+        await db.execute(
+            "UPDATE stock_accounts SET cash = cash + ? WHERE user_id = ?", (add, user_id)
+        )
+        await db.execute(
+            "INSERT INTO stock_trades (user_id, team, shares, price, at) VALUES (?, NULL, 0, ?, ?)",
+            (user_id, add, utcnow()),
+        )
+    return add
+
+
+async def apply_floor_all(db: Database, price: Mapping[str, int]) -> int:
+    """Top up every account worth less than FLOOR; returns how many were."""
+    topped = 0
+    async with db.transaction():
+        for row in await db.fetchall("SELECT user_id FROM stock_accounts"):
+            if await _apply_floor(db, row["user_id"], price):
+                topped += 1
+    return topped
+
+
+async def buy(
+    db: Database, user_id: int, team: str, shares: int, price: Mapping[str, int]
+) -> Account:
+    if shares < 1:
+        raise TradeError("Buy at least 1 share.")
+    if team not in price:
+        raise TradeError(f"{team} has no price yet.")
+    cost = price[team] * shares
+    acct = await account(db, user_id, price)
+    async with db.transaction():
+        paid = await db.execute_count(
+            "UPDATE stock_accounts SET cash = cash - ? WHERE user_id = ? AND cash >= ?",
+            (cost, user_id, cost),
+        )
+        if not paid:
+            raise TradeError(
+                f"{shares} {team} shares cost {cost} points; you have {acct.cash} in cash."
+            )
+        await db.execute(
+            "INSERT INTO stock_holdings (user_id, team, shares) VALUES (?, ?, ?) "
+            "ON CONFLICT (user_id, team) DO UPDATE SET shares = shares + excluded.shares",
+            (user_id, team, shares),
+        )
+        await db.execute(
+            "INSERT INTO stock_trades (user_id, team, shares, price, at) VALUES (?, ?, ?, ?, ?)",
+            (user_id, team, shares, price[team], utcnow()),
+        )
+    return await account(db, user_id, price)
+
+
+async def sell(
+    db: Database, user_id: int, team: str, shares: int | None, price: Mapping[str, int]
+) -> tuple[int, Account]:
+    """Sell `shares` (all when None); returns (shares sold, account)."""
+    acct = await account(db, user_id, price)
+    held = acct.holdings.get(team, 0)
+    if not held:
+        raise TradeError(f"You don't own any {team}.")
+    count = held if shares is None else shares
+    if count < 1:
+        raise TradeError("Sell at least 1 share.")
+    if count > held:
+        raise TradeError(f"You only own {held} {team} shares.")
+    async with db.transaction():
+        left = await db.execute_count(
+            "UPDATE stock_holdings SET shares = shares - ? "
+            "WHERE user_id = ? AND team = ? AND shares > ?",
+            (count, user_id, team, count),
+        )
+        if not left:
+            gone = await db.execute_count(
+                "DELETE FROM stock_holdings WHERE user_id = ? AND team = ? AND shares = ?",
+                (user_id, team, count),
+            )
+            if not gone:
+                raise TradeError("Your holdings just changed; try again.")
+        await db.execute(
+            "UPDATE stock_accounts SET cash = cash + ? WHERE user_id = ?",
+            (price[team] * count, user_id),
+        )
+        await db.execute(
+            "INSERT INTO stock_trades (user_id, team, shares, price, at) VALUES (?, ?, ?, ?, ?)",
+            (user_id, team, -count, price[team], utcnow()),
+        )
+    return count, await account(db, user_id, price)
+
+
+async def leaderboard(
+    db: Database, price: Mapping[str, int], limit: int = 10
+) -> list[tuple[int, int]]:
+    """[(user_id, net worth)] best first."""
+    worth: dict[int, int] = {
+        r["user_id"]: r["cash"]
+        for r in await db.fetchall("SELECT user_id, cash FROM stock_accounts")
+    }
+    for r in await db.fetchall("SELECT user_id, team, shares FROM stock_holdings"):
+        if r["user_id"] in worth:
+            worth[r["user_id"]] += r["shares"] * price.get(r["team"], 1)
+    return sorted(worth.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
