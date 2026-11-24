@@ -158,14 +158,23 @@ class Feeds(commands.Cog):
     @tasks.loop(minutes=10)
     @survive
     async def poll_loop(self) -> None:
+        await self.poll_all()
+
+    async def poll_all(self) -> tuple[int, int]:
+        """Poll every feed once; returns (feeds polled, feeds that failed)."""
         http = self.client
-        for feed in await list_feeds(self.bot.db):
+        feeds = await list_feeds(self.bot.db)
+        failed = 0
+        for feed in feeds:
             try:
                 await post_feed(self.bot, http, feed)
             except (httpx.HTTPError, discord.HTTPException) as exc:
+                failed += 1
                 log.warning("feed %s (%s) failed: %s", feed.id, feed.url, exc)
             except Exception:  # one broken feed must not stop the others
+                failed += 1
                 log.exception("feed %s (%s) failed", feed.id, feed.url)
+        return len(feeds), failed
 
     @poll_loop.before_loop
     async def _wait_ready(self) -> None:

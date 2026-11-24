@@ -1,0 +1,86 @@
+"""/refresh: force the periodic updates to run now (standings, the game
+schedule, feeds) instead of waiting for their loops. Server moderators only
+(manage server); each part reports how it went in one ephemeral reply."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Literal, cast
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from vezina import names
+from vezina.cogs.standings import refresh_standings
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
+
+log = logging.getLogger(__name__)
+Target = Literal["all", "standings", "games", "feeds"]
+
+
+async def refresh_parts(bot: Any, guild: discord.Guild, what: Target) -> list[str]:
+    """Run the chosen refreshes in order; one status line each. A failing part
+    is reported and the others still run."""
+    parts: dict[str, Callable[[], Awaitable[str]]] = {
+        "standings": lambda: _standings(bot, guild),
+        "games": lambda: _games(bot),
+        "feeds": lambda: _feeds(bot),
+    }
+    lines = []
+    for name, run in parts.items():
+        if what not in ("all", name):
+            continue
+        try:
+            lines.append(await run())
+        except Exception as exc:
+            log.exception("/refresh %s failed", name)
+            lines.append(f"❌ {name.capitalize()}: {type(exc).__name__}: {exc}"[:300])
+    return lines
+
+
+async def _standings(bot: Any, guild: discord.Guild) -> str:
+    if await refresh_standings(bot, guild):
+        return "✅ Standings redrawn."
+    return f"⚠️ Standings: no #{names.STANDINGS} channel."
+
+
+async def _games(bot: Any) -> str:
+    games = bot.get_cog("Games")
+    if games is None:
+        return "⚠️ Games: not loaded."
+    await games.schedule_tick()
+    return "✅ Game schedule checked (channels opened/closed as due)."
+
+
+async def _feeds(bot: Any) -> str:
+    feeds = bot.get_cog("Feeds")
+    if feeds is None:
+        return "⚠️ Feeds: not loaded."
+    polled, failed = await feeds.poll_all()
+    note = f", {failed} failed (see logs)" if failed else ""
+    return f"✅ Feeds: {polled} polled{note}."
+
+
+class Refresh(commands.Cog):
+    def __init__(self, bot: Vezina) -> None:
+        self.bot = bot
+
+    @app_commands.command(name="refresh", description="Refresh standings, games and feeds now")
+    @app_commands.describe(what="What to refresh (default: everything)")
+    @app_commands.guild_only()
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def refresh(self, interaction: discord.Interaction, what: Target = "all") -> None:
+        if interaction.guild is None:
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        lines = await refresh_parts(self.bot, interaction.guild, cast(Target, what))
+        await interaction.followup.send("\n".join(lines), ephemeral=True)
+
+
+async def setup(bot: Vezina) -> None:
+    await bot.add_cog(Refresh(bot))
