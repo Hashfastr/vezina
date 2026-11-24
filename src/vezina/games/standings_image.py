@@ -1,14 +1,13 @@
-"""League standings as one image (pure: rows in, PNG bytes out).
+"""League standings as one image per division (pure: rows in, PNGs out).
 
 Same look as the pre-game brief (games.brief): light text on a gradient under
 a light gray wash, thin inset separators between sections. The colours are
-neutral slate instead of team colours. One section per division, in DIVISIONS
-order, each a table:
+neutral slate instead of team colours. Each division is a titled table:
 
     #  [logo] TEAM   GP   W   L  OT  PTS   P%   L10   STRK
 
-Nothing wraps: the tables share one font size, the largest at which the widest
-division fits the image.
+Nothing wraps: all divisions share one font size, the largest at which the
+widest division fits the image width.
 """
 
 from __future__ import annotations
@@ -27,9 +26,6 @@ from vezina.games.brief import (
     MUTED,
     PAD_X,
     PAD_Y,
-    SEP_INSET,
-    SEP_SPACE,
-    SEPARATOR,
     WIDTH,
     background,
     clip,
@@ -39,7 +35,6 @@ from vezina.games.brief import (
 from vezina.games.standings import format_pct, group_by_division
 from vezina.nhl.models import StandingRow
 
-FILENAME = "standings.png"
 # neutral slate, top to bottom (background() darkens them a little more)
 TOP_COLOUR = (100, 108, 122)
 BOTTOM_COLOUR = (62, 66, 76)
@@ -128,36 +123,35 @@ def _division(
     return y
 
 
-def render(rows: Sequence[StandingRow], logos: Path | None = None) -> bytes:
-    """The standings image as PNG bytes; `logos` holds {ABBR}.png team logos."""
+def filename(division: str) -> str:
+    """Attachment name for a division's image, e.g. 'standings-atlantic.png'."""
+    slug = "".join(ch for ch in division.lower() if ch.isalnum()) or "division"
+    return f"standings-{slug}.png"
+
+
+def render(rows: Sequence[StandingRow], logos: Path | None = None) -> list[tuple[str, bytes]]:
+    """One PNG per division, in DIVISIONS order: [(division, png bytes), ...].
+    `logos` holds {ABBR}.png team logos. The tables share one font size so the
+    images match side by side."""
     divisions = group_by_division(rows)
     size = table_size(
         [[HEADERS, *(cells(r) for r in rs)] for rs in divisions.values()], WIDTH - 2 * PAD_X
     )
-    layer = Image.new("RGBA", (WIDTH, 6000), (0, 0, 0, 0))
+    return [(d, _image(d, rs, size, logos)) for d, rs in divisions.items()]
+
+
+def _image(division: str, rows: Sequence[StandingRow], size: int, logos: Path | None) -> bytes:
+    layer = Image.new("RGBA", (WIDTH, 2000), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
-    separators: list[float] = []
-    y: float = PAD_Y
-    for i, (division, rs) in enumerate(divisions.items()):
-        if i:
-            separators.append(y + SEP_SPACE)
-            y += 2 * SEP_SPACE
-        conference = rs[0].conference
-        title = f"{division} Division" + (f" · {conference}" if conference else "")
-        y = _division(layer, draw, title, rs, size, logos, y)
-    if not divisions:
-        draw.text((PAD_X, y), "No standings yet", font=font(FONT, TABLE_SIZE), fill=MUTED)
-        y += TABLE_SIZE * 1.5
+    conference = rows[0].conference if rows else ""
+    title = f"{division} Division" + (f" · {conference}" if conference else "")
+    y = _division(layer, draw, title, rows, size, logos, PAD_Y)
     height = int(y) + PAD_Y
     image = background(TOP_COLOUR, BOTTOM_COLOUR, height)
     text = layer.crop((0, 0, WIDTH, height))
     box = text.getbbox()  # centre the block, like the pre-game brief
     shift = 0 if box is None else (WIDTH - (box[2] - box[0])) // 2 - box[0]
     image.alpha_composite(text, (max(shift, 0), 0))
-    rules = Image.new("RGBA", image.size, (0, 0, 0, 0))
-    for sy in separators:
-        ImageDraw.Draw(rules).line((SEP_INSET, sy, WIDTH - SEP_INSET, sy), fill=SEPARATOR, width=2)
-    image.alpha_composite(rules)
     out = io.BytesIO()
     image.convert("RGB").save(out, format="PNG")
     return out.getvalue()

@@ -49,9 +49,12 @@ async def test_refresh_posts_when_no_kv(make_bot, db):
     bot, guild = make_bot([ch])
     assert await cog_mod.refresh_standings(bot, guild)
     ch.send.assert_awaited_once()
-    (embed,) = ch.send.await_args.kwargs["embeds"]
-    assert embed.image.url == "attachment://standings.png"
-    assert ch.send.await_args.kwargs["file"].filename == "standings.png"
+    embeds = ch.send.await_args.kwargs["embeds"]
+    files = ch.send.await_args.kwargs["files"]
+    names = ["atlantic", "metropolitan", "central", "pacific"]
+    assert [f.filename for f in files] == [f"standings-{n}.png" for n in names]
+    assert [e.image.url for e in embeds] == [f"attachment://standings-{n}.png" for n in names]
+    assert embeds[-1].timestamp is not None and embeds[0].timestamp is None
     assert await db.kv_get(cog_mod.KV_KEY) == "10:99"
 
 
@@ -60,7 +63,7 @@ async def test_every_refresh_redraws_and_swaps_the_image(make_bot, db, monkeypat
 
     def fake_render(rows, logos):
         drawn.append(len(rows))
-        return f"png{len(drawn)}".encode()
+        return [("Atlantic", f"png{len(drawn)}".encode())]
 
     monkeypatch.setattr(cog_mod.standings_image, "render", fake_render)
     ch = fake_channel()
@@ -83,7 +86,16 @@ async def test_text_embeds_when_drawing_fails(make_bot, monkeypatch):
     bot, guild = make_bot([ch])
     assert await cog_mod.refresh_standings(bot, guild)
     assert len(ch.send.await_args.kwargs["embeds"]) == 4  # one per division
-    assert "file" not in ch.send.await_args.kwargs
+    assert "files" not in ch.send.await_args.kwargs
+
+
+async def test_no_standings_still_posts_a_message(make_bot):
+    ch = fake_channel()
+    bot, guild = make_bot([ch])
+    bot.nhl.standings.return_value = []
+    assert await cog_mod.refresh_standings(bot, guild)
+    (embed,) = ch.send.await_args.kwargs["embeds"]
+    assert embed.description == "No standings yet."
 
 
 async def test_refresh_edits_when_kv_present(make_bot, db):

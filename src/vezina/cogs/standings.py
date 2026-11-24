@@ -1,7 +1,7 @@
 """Standings cog: keep one message in #standings showing every division.
 
-The standings are drawn as one image (games.standings_image), regenerated and
-swapped into the message on every refresh. The message id lives in db kv
+The standings are drawn as one image per division (games.standings_image),
+regenerated and swapped into the message on every refresh. The message id lives in db kv
 `standings:message` as "channel_id:message_id"; it is edited in place and
 reposted if missing or deleted. If drawing fails, the per-division text embeds
 are posted instead.
@@ -35,43 +35,54 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 KV_KEY = "standings:message"
+Images = list[tuple[str, bytes]]  # (division, png)
 
 
 async def _edit_stored(
-    channel: Any, stored: str | None, embeds: list[discord.Embed], png: bytes | None
+    channel: Any, stored: str | None, embeds: list[discord.Embed], images: Images
 ) -> bool:
-    """Edit the stored message if it is in `channel` and still exists; the image
-    (if any) replaces the message's attachments."""
+    """Edit the stored message if it is in `channel` and still exists; the
+    images replace the message's attachments."""
     if not stored:
         return False
     channel_id, message_id = (int(x) for x in stored.split(":"))
     if channel_id != channel.id:
         return False
-    files = [_file(png)] if png is not None else []
     try:
-        await channel.get_partial_message(message_id).edit(embeds=embeds, attachments=files)
+        await channel.get_partial_message(message_id).edit(
+            embeds=embeds, attachments=_files(images)
+        )
     except discord.NotFound:
         return False
     return True
 
 
-def _file(png: bytes) -> discord.File:
-    return discord.File(io.BytesIO(png), filename=standings_image.FILENAME)
+def _files(images: Images) -> list[discord.File]:
+    return [
+        discord.File(io.BytesIO(png), filename=standings_image.filename(d)) for d, png in images
+    ]
 
 
-def image_embed(updated: datetime) -> discord.Embed:
-    embed = discord.Embed(title="NHL Standings", colour=0x4B5260, timestamp=updated)
-    embed.set_image(url=f"attachment://{standings_image.FILENAME}")
-    embed.set_footer(text="Updated")
-    return embed
+def image_embeds(images: Images, updated: datetime) -> list[discord.Embed]:
+    """One embed per division image (a message carries up to 10); the last one
+    carries the update time."""
+    embeds = []
+    for division, _png in images:
+        embed = discord.Embed(colour=0x4B5260)
+        embed.set_image(url=f"attachment://{standings_image.filename(division)}")
+        embeds.append(embed)
+    if embeds:
+        embeds[-1].timestamp = updated
+        embeds[-1].set_footer(text="Updated")
+    return embeds
 
 
-async def draw(rows: list[StandingRow]) -> bytes | None:
-    """The standings image, drawn off the event loop; None if drawing fails."""
+async def draw(rows: list[StandingRow]) -> Images | None:
+    """The division images, drawn off the event loop; None if drawing fails."""
     try:
         return await asyncio.to_thread(standings_image.render, rows, LOGO_DIR)
     except Exception:
-        log.exception("standings image failed; posting text embeds")
+        log.exception("standings images failed; posting text embeds")
         return None
 
 
@@ -86,14 +97,17 @@ async def refresh_standings(bot: Any, guild: discord.Guild) -> bool:
         return False
     rows = await bot.nhl.standings()
     updated = datetime.now(UTC)
-    png = await draw(rows)
-    if png is not None:
-        embeds = [image_embed(updated)]
+    images = await draw(rows)
+    if images:
+        embeds = image_embeds(images, updated)
     else:
-        embeds = render_standings(rows, partial(team_emoji, guild), updated=updated)
-    if not await _edit_stored(channel, await bot.db.kv_get(KV_KEY), embeds, png):
-        if png is not None:
-            message = await channel.send(embeds=embeds, file=_file(png))
+        images = []
+        embeds = render_standings(rows, partial(team_emoji, guild), updated=updated) or [
+            discord.Embed(title="NHL Standings", description="No standings yet.")
+        ]
+    if not await _edit_stored(channel, await bot.db.kv_get(KV_KEY), embeds, images):
+        if images:
+            message = await channel.send(embeds=embeds, files=_files(images))
         else:
             message = await channel.send(embeds=embeds)
         await bot.db.kv_set(KV_KEY, f"{channel.id}:{message.id}")

@@ -7,15 +7,18 @@ from vezina.games.brief import WIDTH
 from vezina.nhl.models import parse_standings
 
 
-def test_render_draws_every_division(nhl_fixture, tmp_path):
+def test_render_draws_one_image_per_division(nhl_fixture, tmp_path):
     rows = parse_standings(nhl_fixture("standings"))
-    with Image.open(io.BytesIO(si.render(rows, tmp_path))) as img:  # no logos there
-        assert img.format == "PNG" and img.width == WIDTH
-        tall = img.height
-    one_division = [r for r in rows if r.division == rows[0].division]
-    with Image.open(io.BytesIO(si.render(one_division))) as img:
-        assert img.height < tall / 2  # as tall as its content
-    assert si.render([])  # no standings yet
+    images = si.render(rows, tmp_path)  # no logos there
+    assert [d for d, _ in images] == ["Atlantic", "Metropolitan", "Central", "Pacific"]
+    sizes = set()
+    for _, png in images:
+        with Image.open(io.BytesIO(png)) as img:
+            assert img.format == "PNG" and img.width == WIDTH
+            sizes.add(img.size)
+    assert len(sizes) == 1  # same layout and font size for every division
+    assert si.render([]) == []
+    assert si.filename("Metropolitan") == "standings-metropolitan.png"
 
 
 def test_cells_and_size_fit(nhl_fixture):
