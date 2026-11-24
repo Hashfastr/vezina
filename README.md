@@ -12,7 +12,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Archive | Removed channels go home or to a mods-only Archive, pruned after `archive.retain_days`. | `/archive` |
 | Teams | 32 logo emojis; react on the two `#team-select` messages to pick one team, unlocking its category. | — |
 | Onboarding | New members see only `#welcome` until they answer age (hidden minor role) and gender (locked). | `/gender-request`, `/women-in-hockey`, `/newsfeed` |
-| Standings | One message in `#standings`, an embed per division, refreshed every `[standings] refresh_minutes` (10). | `/standings refresh` |
+| Standings | One message in `#standings` with a table image of every division, redrawn every `[standings] refresh_minutes` (10). | `/standings refresh` |
 | Games | `away-at-home` text + voice channels `[games] open_before_minutes` (30) before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (goals default to the bundled `src/vezina/games/data/goal.gif`), archived `[games] archive_after_minutes` (30) after the final. | `/game open` (debug) |
 | Game sim | Replays a finished game (default: the latest) into the mods-only `#game-sim`: pre-game, every live post with GIFs, summary. No real channels touched; `/gamesim clear` wipes the channel. | `/gamesim start/stop/clear` |
 | Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, executables, phishing, spam. Quiet reports for milder issues. Report buttons: unmute / keep / ban. | — |

@@ -49,8 +49,41 @@ async def test_refresh_posts_when_no_kv(make_bot, db):
     bot, guild = make_bot([ch])
     assert await cog_mod.refresh_standings(bot, guild)
     ch.send.assert_awaited_once()
-    assert len(ch.send.await_args.kwargs["embeds"]) == 4
+    (embed,) = ch.send.await_args.kwargs["embeds"]
+    assert embed.image.url == "attachment://standings.png"
+    assert ch.send.await_args.kwargs["file"].filename == "standings.png"
     assert await db.kv_get(cog_mod.KV_KEY) == "10:99"
+
+
+async def test_every_refresh_redraws_and_swaps_the_image(make_bot, db, monkeypatch):
+    drawn = []
+
+    def fake_render(rows, logos):
+        drawn.append(len(rows))
+        return f"png{len(drawn)}".encode()
+
+    monkeypatch.setattr(cog_mod.standings_image, "render", fake_render)
+    ch = fake_channel()
+    bot, guild = make_bot([ch])
+    await db.kv_set(cog_mod.KV_KEY, "10:55")
+    for _ in range(2):
+        assert await cog_mod.refresh_standings(bot, guild)
+    assert drawn == [32, 32]
+    edits = ch.get_partial_message.return_value.edit.await_args_list
+    assert [e.kwargs["attachments"][0].fp.read() for e in edits] == [b"png1", b"png2"]
+    ch.send.assert_not_awaited()
+
+
+async def test_text_embeds_when_drawing_fails(make_bot, monkeypatch):
+    def boom(rows, logos):
+        raise OSError("no font")
+
+    monkeypatch.setattr(cog_mod.standings_image, "render", boom)
+    ch = fake_channel()
+    bot, guild = make_bot([ch])
+    assert await cog_mod.refresh_standings(bot, guild)
+    assert len(ch.send.await_args.kwargs["embeds"]) == 4  # one per division
+    assert "file" not in ch.send.await_args.kwargs
 
 
 async def test_refresh_edits_when_kv_present(make_bot, db):
