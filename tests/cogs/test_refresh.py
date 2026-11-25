@@ -27,7 +27,7 @@ async def test_refresh_all_runs_every_part(monkeypatch):
     monkeypatch.setattr(cog_mod, "refresh_standings", standings)
     bot, cogs = make_bot()
     lines = await cog_mod.refresh_parts(bot, GUILD, "all")
-    standings.assert_awaited_once_with(bot, GUILD)
+    standings.assert_awaited_once_with(bot, GUILD, force=True)
     cast(Any, cogs["Games"]).schedule_tick.assert_awaited_once()
     cast(Any, cogs["Feeds"]).poll_all.assert_awaited_once()
     assert lines == [

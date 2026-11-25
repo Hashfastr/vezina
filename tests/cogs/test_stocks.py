@@ -59,26 +59,57 @@ async def reply(env, coro_fn, *args):
     return call.args[0] if call.args else call.kwargs["embed"]
 
 
-async def test_every_refresh_redraws_every_ticker_in_place(env):
+async def test_only_changed_or_stale_tickers_are_redrawn(env):
     await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")  # history already loaded
     t0 = datetime(2026, 11, 24, tzinfo=UTC)
     result = await env.cog.reprice(env.rows, t0)
     assert len(result.changed) == 32 and env.channel.send.await_count == 32
     assert result.drawn == 32
     assert await env.db.kv_get(cog_mod.ticker_key("CHI")) is not None
-    # CHI wins a game: only its price changes, but every chart is redrawn
+    edit = env.channel.get_partial_message.return_value.edit
+    # no price change: nothing is redrawn
+    assert (await env.cog.reprice(env.rows, t0 + timedelta(minutes=10))).drawn == 0
+    # CHI wins a game: only its chart is redrawn, in place
     bumped = [
         dataclasses.replace(r, points=r.points + 2) if r.abbrev == "CHI" else r for r in env.rows
     ]
-    assert (await env.cog.reprice(bumped, t0 + timedelta(days=1))).changed == ["CHI"]
+    result = await env.cog.reprice(bumped, t0 + timedelta(minutes=20))
+    assert result.changed == ["CHI"] and result.drawn == 1
     assert env.channel.send.await_count == 32  # edited in place, no new posts
-    edit = env.channel.get_partial_message.return_value.edit
-    assert edit.await_count == 32
-    names_ = {c.kwargs["attachments"][0].filename for c in edit.await_args_list}
-    assert "ticker-chi.png" in names_ and len(names_) == 32
-    # a refresh with no price change still redraws them all
-    await env.cog.reprice(bumped, t0 + timedelta(days=2))
-    assert edit.await_count == 64
+    assert [c.kwargs["attachments"][0].filename for c in edit.await_args_list] == ["ticker-chi.png"]
+    # drawings older than REDRAW_AFTER are redrawn anyway; CHI's is newer
+    later = t0 + cog_mod.REDRAW_AFTER + timedelta(minutes=10)
+    assert (await env.cog.reprice(bumped, later)).drawn == 31
+    # /refresh forces every one
+    assert (await env.cog.reprice(bumped, later, force=True)).drawn == 32
+
+
+async def test_verify_reposts_deleted_tickers(env):
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
+    t0 = datetime(2026, 11, 24, tzinfo=UTC)
+    await env.cog.reprice(env.rows, t0)
+    chi = cog_mod._message_in(await env.db.kv_get(cog_mod.ticker_key("CHI")), 77)
+    ids = [
+        cog_mod._message_in(await env.db.kv_get(cog_mod.ticker_key(t.abbrev)), 77)
+        for t in cog_mod.TEAMS
+    ]
+    seen = {}
+
+    def history(limit, after):
+        seen["after"] = after.id
+
+        async def gen():
+            for i in ids:
+                if i != chi:
+                    yield SimpleNamespace(id=i)
+
+        return gen()
+
+    env.channel.history = history
+    result = await env.cog.reprice(env.rows, t0 + timedelta(minutes=10), verify=True)
+    assert result.drawn == 1 and env.channel.send.await_count == 33
+    assert seen["after"] == min(i for i in ids if i) - 1
+    assert await env.db.kv_get(cog_mod.ticker_key("CHI")) == "77:1033"
 
 
 async def test_standings_refresh_dispatches_the_reprice(env):

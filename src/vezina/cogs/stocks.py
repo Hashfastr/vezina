@@ -2,10 +2,13 @@
 
 Prices follow the standings (stocks.market.prices): every standings refresh
 (cogs.standings dispatches `standings_updated`) reprices the teams, records
-the ones that changed, tops up accounts that fell under the floor, and redraws
-every team's ticker message (so each chart runs up to the latest refresh).
+the ones that changed and tops up accounts that fell under the floor.
 Each team has one message in #tickers, stored in kv `stocks:ticker:<TEAM>` as
-"channel_id:message_id" and edited in place.
+"channel_id:message_id" and edited in place. A ticker is redrawn only when its
+price history changed since it was drawn (services.render_state, kv
+`stocks:ticker_drawn:<TEAM>`) or the drawing is older than REDRAW_AFTER, so
+its chart still runs close to now. /setup checks the messages still exist
+(one history read) and reposts missing ones; /refresh redraws them all.
 
 Trading needs a finished onboarding and is closed on a team while its puck is
 in play (stocks.market.closed_reason).
@@ -33,6 +36,7 @@ from vezina.games.render import LOGO_DIR
 from vezina.nhl.models import StandingRow
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 from vezina.onboarding.store import get_profile
+from vezina.services import render_state
 from vezina.stocks import chart, market
 from vezina.stocks import store as stocks
 from vezina.stocks.store import TradeError
@@ -44,11 +48,27 @@ log = logging.getLogger(__name__)
 PRICES_AT = "stocks:prices_at"  # when prices last followed the standings
 BACKFILLED = "stocks:backfilled"  # set once the past prices were loaded
 BACKFILL_DAYS = 14
+REDRAW_AFTER = timedelta(hours=6)  # redraw unchanged tickers this often anyway
 COLOUR = 0x4B5260
 
 
 def ticker_key(team: str) -> str:
     return f"stocks:ticker:{team}"
+
+
+def drawn_key(team: str) -> str:
+    """kv key of the render_state of a team's ticker."""
+    return f"stocks:ticker_drawn:{team}"
+
+
+async def existing_messages(channel: Any, ids: list[int]) -> set[int]:
+    """Which of `ids` still exist in `channel`: one history read from the
+    oldest of them (a page per 100 messages) instead of a fetch per message."""
+    if not ids:
+        return set()
+    after = discord.Object(id=min(ids) - 1)
+    wanted = set(ids)
+    return {m.id async for m in channel.history(limit=None, after=after) if m.id in wanted}
 
 
 def rgb(team: Team) -> tuple[int, int, int]:
@@ -96,7 +116,7 @@ async def tickers_step(bot: Any, guild: discord.Guild) -> str | None:
         rows = await bot.nhl.standings()
     except httpx.HTTPError as exc:
         return f"Stock tickers skipped: {exc}"
-    return f"Stock tickers: {(await cog.reprice(rows)).summary()}."
+    return f"Stock tickers: {(await cog.reprice(rows, verify=True)).summary()}."
 
 
 class Stocks(commands.Cog):
@@ -118,10 +138,16 @@ class Stocks(commands.Cog):
         except Exception:
             log.exception("stocks repricing failed")
 
-    async def reprice(self, rows: list[StandingRow], now: datetime | None = None) -> Repriced:
+    async def reprice(
+        self,
+        rows: list[StandingRow],
+        now: datetime | None = None,
+        force: bool = False,
+        verify: bool = False,
+    ) -> Repriced:
         """Follow the standings: load the past prices if that never happened
-        (backfill_once), record changed prices, apply the floor, and redraw every
-        ticker (posting missing ones)."""
+        (backfill_once), record changed prices, apply the floor, and update the
+        tickers (see update_tickers for `force` and `verify`)."""
         price = market.prices(rows)
         if not price:
             return Repriced([], 0, 0)
@@ -139,8 +165,7 @@ class Stocks(commands.Cog):
             guild = main_guild(self.bot)
             drawn = 0
             if guild is not None:
-                # every ticker, not just the changed ones: each chart runs up to now
-                drawn = await self.update_tickers(guild, [t.abbrev for t in TEAMS])
+                drawn = await self.update_tickers(guild, now, force=force, verify=verify)
         return Repriced(changed, backfilled, drawn)
 
     async def backfill_once(self, today: date | None = None) -> int:
@@ -170,20 +195,40 @@ class Stocks(commands.Cog):
             price = await stocks.latest_prices(self.bot.db)
         return price
 
-    async def update_tickers(self, guild: discord.Guild, changed: list[str]) -> int:
-        """Redraw the tickers of `changed` teams and post any that are missing;
-        returns how many messages were posted or edited."""
+    async def update_tickers(
+        self,
+        guild: discord.Guild,
+        now: datetime | None = None,
+        force: bool = False,
+        verify: bool = False,
+    ) -> int:
+        """Post missing tickers and redraw the ones whose price history changed
+        since they were drawn or that were drawn REDRAW_AFTER ago or more
+        (every one with `force`). With `verify`, stored messages are checked to
+        still exist and reposted if not. Returns how many were posted or edited."""
         channel = discord.utils.get(guild.text_channels, name=names.TICKERS)
         if channel is None:
             return 0
+        db = self.bot.db
+        now = now or datetime.now(UTC)
+        stored = {
+            t.abbrev: _message_in(await db.kv_get(ticker_key(t.abbrev)), channel.id) for t in TEAMS
+        }
+        if verify:
+            present = await existing_messages(channel, [m for m in stored.values() if m])
+            stored = {team: m if m in present else None for team, m in stored.items()}
         done = 0
         for team in TEAMS:
-            stored = await self.bot.db.kv_get(ticker_key(team.abbrev))
-            message_id = _message_in(stored, channel.id)
-            if message_id is not None and team.abbrev not in changed:
-                continue
-            history = await stocks.history(self.bot.db, team.abbrev)
+            message_id = stored[team.abbrev]
+            history = await stocks.history(db, team.abbrev)
             if not history:
+                continue
+            fp = render_state.fingerprint(history)
+            if (
+                message_id is not None
+                and not force
+                and await render_state.is_current(db, drawn_key(team.abbrev), fp, now, REDRAW_AFTER)
+            ):
                 continue
             png = await asyncio.to_thread(
                 chart.render,
@@ -192,22 +237,26 @@ class Stocks(commands.Cog):
                 rgb(team),
                 history,
                 LOGO_DIR / f"{team.abbrev}.png",
-                datetime.now(UTC),
+                now,
             )
-            embed, file = _ticker(team, png)
-            if message_id is not None:
-                try:
-                    await channel.get_partial_message(message_id).edit(
-                        embed=embed, attachments=[file]
-                    )
-                    done += 1
-                    continue
-                except discord.NotFound:
-                    embed, file = _ticker(team, png)  # the file was consumed
-            message = await channel.send(embed=embed, file=file)
-            await self.bot.db.kv_set(ticker_key(team.abbrev), f"{channel.id}:{message.id}")
+            await self._show_ticker(channel, team, png, message_id)
+            await render_state.mark_drawn(db, drawn_key(team.abbrev), fp, now)
             done += 1
         return done
+
+    async def _show_ticker(
+        self, channel: Any, team: Team, png: bytes, message_id: int | None
+    ) -> None:
+        """Swap the chart into the team's ticker message, or post a new one."""
+        embed, file = _ticker(team, png)
+        if message_id is not None:
+            try:
+                await channel.get_partial_message(message_id).edit(embed=embed, attachments=[file])
+                return
+            except discord.NotFound:
+                embed, file = _ticker(team, png)  # the file was consumed
+        message = await channel.send(embed=embed, file=file)
+        await self.bot.db.kv_set(ticker_key(team.abbrev), f"{channel.id}:{message.id}")
 
     # ---- trading checks ---------------------------------------------------
 

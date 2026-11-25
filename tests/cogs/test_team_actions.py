@@ -8,6 +8,7 @@ import pytest
 
 from vezina.cogs import team_actions as cog_mod
 from vezina.config import Config
+from vezina.nhl.teams import team
 from vezina.teammods import store
 
 TOR = "Toronto Maple Leafs"
@@ -235,6 +236,7 @@ async def test_expire_loop_lifts_due_mutes_only(env):
 
 async def test_expire_loop_keeps_row_on_http_error(env):
     await store.set_mute(env.db, "TOR", 2, datetime.now(UTC) - timedelta(seconds=1))
+    await cog_mod.set_muted(env.guild, team("TOR"), env.guild.get_member(2), muted=True)
     env.category.set_permissions = AsyncMock(
         side_effect=discord.Forbidden(MagicMock(status=403), "no")
     )
@@ -270,6 +272,17 @@ async def test_restore_mutes_step(env):
         await cog_mod.restore_mutes_step(env.bot, SimpleNamespace(get_member=lambda _: None))
         is None
     )
+
+
+async def test_mute_already_in_place_makes_no_request(env, monkeypatch):
+    member = env.guild.get_member(2)
+    await cog_mod.set_muted(env.guild, team("TOR"), member, muted=True)
+    calls = AsyncMock()
+    for target in cog_mod.team_channels(env.guild, team("TOR")):
+        monkeypatch.setattr(target, "set_permissions", calls)
+    await cog_mod.set_muted(env.guild, team("TOR"), member, muted=True)
+    await cog_mod.set_muted(env.guild, team("TOR"), env.guild.get_member(3), muted=False)
+    calls.assert_not_awaited()
 
 
 async def test_team_mod_who_switched_teams_is_refused(env):

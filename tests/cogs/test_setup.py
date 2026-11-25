@@ -123,15 +123,18 @@ async def test_apply_move_and_sync_skips_unchanged():
     counts = await setup_cog.apply_actions(
         guild,
         [
-            MoveChannel("rules", "Information"),
+            MoveChannel("rules", "Information", deny_all),
             SyncOverwrites("Hockey", True, deny_all),
-            SyncOverwrites("rules", False, deny_all),
         ],
         CFG,
     )
-    rules.edit.assert_any_await(category=info, reason=setup_cog.REASON)
+    # one edit moves the channel and sets its overwrites
+    rules.edit.assert_awaited_once()
+    kwargs = rules.edit.await_args.kwargs
+    assert kwargs["category"] is info
+    assert kwargs["overwrites"][guild.default_role].view_channel is False
     hockey.edit.assert_not_awaited()
-    assert counts == {"MoveChannel": 1, "SyncOverwrites": 1}
+    assert counts == {"MoveChannel": 1}
 
 
 def test_summarize():

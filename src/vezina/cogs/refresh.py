@@ -44,7 +44,7 @@ async def refresh_parts(bot: Any, guild: discord.Guild, what: Target) -> list[st
 
 
 async def _standings(bot: Any, guild: discord.Guild) -> str:
-    if await refresh_standings(bot, guild):
+    if await refresh_standings(bot, guild, force=True):
         return "✅ Standings redrawn."
     return f"⚠️ Standings: no #{names.STANDINGS} channel."
 
@@ -53,7 +53,7 @@ async def _tickers(bot: Any) -> str:
     stocks = bot.get_cog("Stocks")
     if stocks is None:
         return "⚠️ Tickers: not loaded."
-    result = await stocks.reprice(await bot.nhl.standings())
+    result = await stocks.reprice(await bot.nhl.standings(), force=True)
     return f"✅ Tickers: {result.summary()}."
 
 

@@ -1,20 +1,25 @@
 """Standings cog: keep one message in #standings showing every division.
 
-The standings are drawn as one image per division (games.standings_image),
-regenerated and swapped into the message on every refresh. The message id lives in db kv
-`standings:message` as "channel_id:message_id"; it is edited in place and
-reposted if missing or deleted. If drawing fails, the per-division text embeds
-are posted instead.
+The standings are drawn as one image per division (games.standings_image).
+The message id lives in db kv `standings:message` as "channel_id:message_id";
+it is edited in place and reposted if missing or deleted. If drawing fails, the
+per-division text embeds are posted instead.
+
+Each refresh fingerprints the standings (services.render_state, kv
+`standings:drawn`) and only re-uploads the images when they changed, or when
+the drawing is older than REDRAW_AFTER. /setup checks the message still exists
+instead of redrawing it; /refresh and /standings refresh always redraw.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import discord
 import httpx
@@ -27,6 +32,7 @@ from vezina.games import standings_image
 from vezina.games.render import LOGO_DIR
 from vezina.games.standings import render_standings
 from vezina.nhl.models import StandingRow
+from vezina.services import render_state
 from vezina.services.emojis import team_emoji
 from vezina.services.loops import survive
 
@@ -35,6 +41,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 KV_KEY = "standings:message"
+STATE_KEY = "standings:drawn"  # render_state of the message's images
+REDRAW_AFTER = timedelta(hours=6)  # redraw unchanged standings this often anyway
+Outcome = Literal["drawn", "unchanged"]
 Images = list[tuple[str, bytes]]  # (division, png)
 
 
@@ -86,20 +95,52 @@ async def draw(rows: list[StandingRow]) -> Images | None:
         return None
 
 
-async def refresh_standings(bot: Any, guild: discord.Guild) -> bool:
-    """Fetch standings and update (or post) the guild's standings message,
-    redrawing the image every time.
+def standings_fingerprint(rows: list[StandingRow]) -> str:
+    return render_state.fingerprint([dataclasses.asdict(r) for r in rows])
 
-    Returns False when the guild has no #standings channel. httpx errors propagate.
+
+async def _stored_exists(channel: Any, stored: str | None) -> bool:
+    """True if the stored standings message is in `channel` and still exists."""
+    if not stored:
+        return False
+    channel_id, message_id = (int(x) for x in stored.split(":"))
+    if channel_id != channel.id:
+        return False
+    try:
+        await channel.fetch_message(message_id)
+    except discord.NotFound:
+        return False
+    return True
+
+
+async def refresh_standings(
+    bot: Any, guild: discord.Guild, force: bool = False, verify: bool = False
+) -> Outcome | None:
+    """Fetch standings and update (or post) the guild's standings message.
+
+    The images are redrawn only when the standings changed since the last
+    drawing or it is older than REDRAW_AFTER, unless `force`. With `verify`
+    (/setup), an unchanged message is checked to still exist and reposted if
+    not. Returns None when the guild has no #standings channel, else whether
+    the message was "drawn" or left "unchanged". httpx errors propagate.
     """
     channel = discord.utils.get(guild.text_channels, name=names.STANDINGS)
     if channel is None:
-        return False
+        return None
     rows = await bot.nhl.standings()
     dispatch = getattr(bot, "dispatch", None)
     if dispatch is not None:  # the stocks game reprices teams from these rows
         dispatch("standings_updated", rows)
     updated = datetime.now(UTC)
+    stored = await bot.db.kv_get(KV_KEY)
+    fp = standings_fingerprint(rows)
+    if (
+        not force
+        and stored
+        and await render_state.is_current(bot.db, STATE_KEY, fp, updated, REDRAW_AFTER)
+        and (not verify or await _stored_exists(channel, stored))
+    ):
+        return "unchanged"
     images = await draw(rows)
     if images:
         embeds = image_embeds(images, updated)
@@ -108,22 +149,26 @@ async def refresh_standings(bot: Any, guild: discord.Guild) -> bool:
         embeds = render_standings(rows, partial(team_emoji, guild), updated=updated) or [
             discord.Embed(title="NHL Standings", description="No standings yet.")
         ]
-    if not await _edit_stored(channel, await bot.db.kv_get(KV_KEY), embeds, images):
+    if not await _edit_stored(channel, stored, embeds, images):
         if images:
             message = await channel.send(embeds=embeds, files=_files(images))
         else:
             message = await channel.send(embeds=embeds)
         await bot.db.kv_set(KV_KEY, f"{channel.id}:{message.id}")
-    return True
+    if images:
+        await render_state.mark_drawn(bot.db, STATE_KEY, fp, updated)
+    else:  # text fallback: try the images again next refresh
+        await render_state.forget(bot.db, STATE_KEY)
+    return "drawn"
 
 
 async def standings_step(bot: Any, guild: discord.Guild) -> str | None:
     """/setup step: post or refresh the standings message once."""
     try:
-        posted = await refresh_standings(bot, guild)
+        outcome = await refresh_standings(bot, guild, verify=True)
     except httpx.HTTPError as exc:
         return f"Standings skipped: {exc}"
-    return "Standings refreshed." if posted else None
+    return "Standings refreshed." if outcome == "drawn" else None
 
 
 class Standings(commands.Cog):
@@ -168,7 +213,7 @@ class Standings(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         try:
-            posted = await refresh_standings(self.bot, interaction.guild)
+            posted = await refresh_standings(self.bot, interaction.guild, force=True)
         except httpx.HTTPError as exc:
             await interaction.followup.send(f"NHL API error: {exc}", ephemeral=True)
             return

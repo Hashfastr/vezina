@@ -131,21 +131,31 @@ class Applier:
                         name, category=parent, topic=topic, overwrites=self._ow(ow), reason=REASON
                     )
                 self.channels[name] = ch
-            case MoveChannel(name, category):
-                await self.channels[name].edit(category=self.categories[category], reason=REASON)
+            case MoveChannel(name, category, ow):
+                channel = self.channels[name]
+                await channel.edit(
+                    category=self.categories[category],
+                    overwrites=self._merged(channel, ow)[1],
+                    reason=REASON,
+                )
             case SyncOverwrites(name, is_category, ow):
-                # The spec owns role overwrites only. Member overwrites (team-mod
-                # grants, team and /skrum mutes, the bot's Archive access, manual
-                # per-user tweaks) are kept as they are.
                 target = (self.categories if is_category else self.channels)[name]
-                current = target.overwrites
-                wanted = self._ow(ow)
-                roles = {t: o for t, o in current.items() if isinstance(t, discord.Role)}
-                if roles == wanted:
+                changed, merged = self._merged(target, ow)
+                if not changed:
                     return False
-                members = {t: o for t, o in current.items() if not isinstance(t, discord.Role)}
-                await target.edit(overwrites={**members, **wanted}, reason=REASON)
+                await target.edit(overwrites=merged, reason=REASON)
         return True
+
+    def _merged(self, target: Any, ow: Overwrites) -> tuple[bool, PermissionOverwrites]:
+        """(whether the role overwrites differ, the overwrites to set). The spec
+        owns role overwrites only. Member overwrites (team-mod grants, team and
+        /skrum mutes, the bot's Archive access, manual per-user tweaks) are kept
+        as they are."""
+        current = target.overwrites
+        wanted = self._ow(ow)
+        roles = {t: o for t, o in current.items() if isinstance(t, discord.Role)}
+        members = {t: o for t, o in current.items() if not isinstance(t, discord.Role)}
+        return roles != wanted, {**members, **wanted}
 
 
 async def apply_actions(guild: discord.Guild, actions: list[Action], config: Any) -> Counter[str]:

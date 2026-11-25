@@ -51,16 +51,18 @@ def test_misplaced_channel_is_moved():
     snap = full_snapshot()
     snap.locations["rules"] = names.ARCHIVE
     actions = reconcile(SPEC, snap)
-    assert MoveChannel("rules", names.INFORMATION) in actions
-    assert [a for a in actions if not isinstance(a, SyncOverwrites)] == [
-        MoveChannel("rules", names.INFORMATION)
-    ]
+    [move] = [a for a in actions if not isinstance(a, SyncOverwrites)]
+    assert isinstance(move, MoveChannel)
+    assert (move.name, move.category) == ("rules", names.INFORMATION)
+    assert move.overwrites  # set in the same edit: no SyncOverwrites for it
+    assert not [a for a in actions if isinstance(a, SyncOverwrites) and a.name == "rules"]
 
 
 def test_uncategorised_channel_is_moved():
     snap = full_snapshot()
     snap.locations["food"] = None
-    assert MoveChannel("food", names.COMMUNITY) in reconcile(SPEC, snap)
+    moves = [a for a in reconcile(SPEC, snap) if isinstance(a, MoveChannel)]
+    assert [(m.name, m.category) for m in moves] == [("food", names.COMMUNITY)]
 
 
 def test_missing_pieces_created_and_extras_ignored():

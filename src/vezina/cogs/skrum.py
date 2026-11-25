@@ -46,7 +46,10 @@ async def set_channel_muted(channel: Any, member: Any, muted: bool) -> None:
     flags = mute_flags(voice=isinstance(channel, (discord.VoiceChannel, discord.StageChannel)))
     current = channel.overwrites_for(member)
     overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
-    await channel.set_permissions(member, overwrite=overwrite, reason=REASON)
+    if (
+        overwrite or discord.PermissionOverwrite()
+    ) != current:  # skip no-ops, e.g. /setup restoring a mute it kept
+        await channel.set_permissions(member, overwrite=overwrite, reason=REASON)
 
 
 def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bool:

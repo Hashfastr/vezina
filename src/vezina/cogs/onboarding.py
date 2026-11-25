@@ -11,6 +11,7 @@ The minor role is never named in any message, public or ephemeral.
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -33,6 +34,8 @@ from vezina.onboarding.flow import (
     next_step,
 )
 from vezina.permissions import is_server_mod
+from vezina.services import render_state
+from vezina.services.members import change_roles
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -40,6 +43,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 REASON = "Vezina onboarding"
 MESSAGE_KEY = "onboarding:message"
+DRAWN_KEY = "onboarding:message_drawn"  # render_state of the #welcome message
+WELCOME_REDRAW_AFTER = timedelta(days=7)  # re-edit an unchanged message this often anyway
 GENDER_LABELS = {"male": "Male", "female": "Female", "unspecified": "Prefer not to say"}
 GENDER_LOCK_NOTE = (
     "Your gender selection is locked. To change it, ask the moderators with `/gender-request`."
@@ -58,11 +63,7 @@ async def apply_roles(member: discord.Member, change: RoleChange) -> bool:
             log.warning("onboarding role %r does not exist; run /setup", name)
     add = [by_name[n] for n in change.add if n in by_name and by_name[n] not in member.roles]
     remove = [by_name[n] for n in change.remove if n in by_name and by_name[n] in member.roles]
-    if add:
-        await member.add_roles(*add, reason=REASON)
-    if remove:
-        await member.remove_roles(*remove, reason=REASON)
-    return bool(add or remove)
+    return await change_roles(member, add, remove, reason=REASON)
 
 
 def channel_ref(guild: discord.Guild, name: str) -> str:
@@ -213,17 +214,31 @@ async def onboarding_step(bot: Any, guild: discord.Guild) -> str | None:
     if channel is None:
         return f"Onboarding skipped: #{names.WELCOME} not found."
     embed, view = welcome_embed(guild), StartView()
+    fp = welcome_fingerprint(embed, view)
+    now = datetime.now(UTC)
     if stored := await bot.db.kv_get(MESSAGE_KEY):
         try:
             message = await channel.fetch_message(int(stored))
         except discord.NotFound:
             pass
         else:
-            await message.edit(embed=embed, view=view)
+            if not await render_state.is_current(bot.db, DRAWN_KEY, fp, now, WELCOME_REDRAW_AFTER):
+                await message.edit(embed=embed, view=view)
+                await render_state.mark_drawn(bot.db, DRAWN_KEY, fp, now)
             return None
     message = await channel.send(embed=embed, view=view)
     await bot.db.kv_set(MESSAGE_KEY, str(message.id))
+    await render_state.mark_drawn(bot.db, DRAWN_KEY, fp, now)
     return "Onboarding message posted."
+
+
+def welcome_fingerprint(embed: discord.Embed, view: discord.ui.View) -> str:
+    """What the #welcome message shows: its embed and buttons."""
+    buttons = [
+        (getattr(i, "custom_id", None), getattr(i, "label", None), str(getattr(i, "style", "")))
+        for i in view.children
+    ]
+    return render_state.fingerprint([embed.to_dict(), buttons])
 
 
 is_staff = is_server_mod
@@ -247,12 +262,12 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
         if member.bot or member.id in onboarded or is_staff(member, bot.config):
             continue
         try:
-            if unverified not in member.roles:
+            newly = unverified not in member.roles
+            if newly:
                 await store.ensure_profile(bot.db, member.id)
-                await member.add_roles(unverified, reason=REASON)
-                gated += 1
-            if held := [r for r in member.roles if r.name in forbidden]:
-                await member.remove_roles(*held, reason=REASON)
+            held = [r for r in member.roles if r.name in forbidden]
+            await change_roles(member, [unverified], held, reason=REASON)
+            gated += newly
         except discord.HTTPException:
             log.exception("could not gate %s behind onboarding", member)
     if gated:

@@ -50,6 +50,8 @@ async def set_muted(
         current = target.overwrites_for(member)
         flags = flags_for(target)
         overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
+        if (overwrite or discord.PermissionOverwrite()) == current:
+            continue  # already in place (e.g. /setup restoring a mute it kept)
         try:
             await target.set_permissions(member, overwrite=overwrite, reason=REASON)
         except discord.NotFound:

@@ -46,6 +46,9 @@ def fake_member(guild, user_id=42, bot=False):
     member.remove_roles = AsyncMock(
         side_effect=lambda *rs, **kw: [member.roles.remove(r) for r in rs]
     )
+    member.edit = AsyncMock(
+        side_effect=lambda roles, **kw: member.roles.__setitem__(slice(None), roles)
+    )
     return member
 
 
@@ -177,6 +180,11 @@ async def test_onboarding_step_posts_then_refreshes(bot):
     welcome.fetch_message = AsyncMock(return_value=message)
     assert await ob.onboarding_step(bot, guild) is None
     welcome.fetch_message.assert_awaited_once_with(777)
+    message.edit.assert_not_awaited()  # unchanged since it was posted
+
+    guild.name = "Renamed Hub"  # the embed changes: edited once
+    assert await ob.onboarding_step(bot, guild) is None
+    assert await ob.onboarding_step(bot, guild) is None
     message.edit.assert_awaited_once()
 
 

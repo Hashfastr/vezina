@@ -31,6 +31,7 @@ from vezina.roles.selector import (
     set_user_team,
 )
 from vezina.services.emojis import team_emoji, team_from_emoji
+from vezina.services.members import change_roles
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -87,16 +88,15 @@ async def ensure_selector_messages(bot: Any, guild: Any) -> str | None:
 
 
 async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
+    """Swap team roles in one request (see services.members.change_roles)."""
+    remove = add = None
     if change.remove is not None:
-        role = discord.utils.get(guild.roles, name=change.remove.name)
-        if role is not None:
-            await member.remove_roles(role, reason=REASON)
+        remove = discord.utils.get(guild.roles, name=change.remove.name)
     if change.add is not None:
-        role = discord.utils.get(guild.roles, name=change.add.name)
-        if role is None:
+        add = discord.utils.get(guild.roles, name=change.add.name)
+        if add is None:
             log.warning("team role %r missing; run /setup", change.add.name)
-        else:
-            await member.add_roles(role, reason=REASON)
+    await change_roles(member, [r for r in (add,) if r], [r for r in (remove,) if r], reason=REASON)
 
 
 async def onboarded(db: Any, user_id: int) -> bool:

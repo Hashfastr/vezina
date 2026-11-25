@@ -78,8 +78,17 @@ def fake_guild(channel=None, members=()):
     )
 
 
-def fake_member(uid=7, bot=False):
-    return SimpleNamespace(id=uid, bot=bot, add_roles=AsyncMock(), remove_roles=AsyncMock())
+def fake_member(uid=7, bot=False, roles=()):
+    member = SimpleNamespace(
+        id=uid,
+        bot=bot,
+        roles=list(roles),
+        guild=SimpleNamespace(default_role=FakeRole("@everyone")),
+        add_roles=AsyncMock(),
+        remove_roles=AsyncMock(),
+        edit=AsyncMock(),
+    )
+    return member
 
 
 def emoji(guild, abbrev):
@@ -164,19 +173,21 @@ async def test_first_pick_adds_role_and_profile(env):
 
 async def test_switch_removes_old_role_and_reaction(env):
     await set_user_team(env.db, 7, "TOR")
+    env.member.roles = [FakeRole("@everyone"), FakeRole("Fan"), FakeRole("Toronto Maple Leafs")]
     await env.cog.on_raw_reaction_add(payload(WEST_ID, emoji(env.guild, "EDM")))
-    env.member.remove_roles.assert_awaited_once_with(
-        FakeRole("Toronto Maple Leafs"), reason=roles_cog.REASON
+    # one request for the swap, @everyone left out
+    env.member.edit.assert_awaited_once_with(
+        roles=[FakeRole("Fan"), FakeRole("Edmonton Oilers")], reason=roles_cog.REASON
     )
-    env.member.add_roles.assert_awaited_once_with(
-        FakeRole("Edmonton Oilers"), reason=roles_cog.REASON
-    )
+    env.member.remove_roles.assert_not_awaited()
+    env.member.add_roles.assert_not_awaited()
     env.east.remove_reaction.assert_awaited_once_with(emoji(env.guild, "TOR"), env.member)
     assert await get_user_team(env.db, 7) == "EDM"
 
 
 async def test_unreact_current_clears_team(env):
     await set_user_team(env.db, 7, "TOR")
+    env.member.roles = [FakeRole("Toronto Maple Leafs")]
     await env.cog.on_raw_reaction_remove(payload(EAST_ID, emoji(env.guild, "TOR")))
     env.member.remove_roles.assert_awaited_once_with(
         FakeRole("Toronto Maple Leafs"), reason=roles_cog.REASON

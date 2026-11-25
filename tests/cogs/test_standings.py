@@ -1,3 +1,6 @@
+import dataclasses
+import json
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -58,23 +61,84 @@ async def test_refresh_posts_when_no_kv(make_bot, db):
     assert await db.kv_get(cog_mod.KV_KEY) == "10:99"
 
 
-async def test_every_refresh_redraws_and_swaps_the_image(make_bot, db, monkeypatch):
+def fake_render(monkeypatch):
     drawn = []
 
-    def fake_render(rows, logos):
+    def render(rows, logos):
         drawn.append(len(rows))
         return [("Atlantic", f"png{len(drawn)}".encode())]
 
-    monkeypatch.setattr(cog_mod.standings_image, "render", fake_render)
+    monkeypatch.setattr(cog_mod.standings_image, "render", render)
+    return drawn
+
+
+async def test_unchanged_standings_are_not_redrawn(make_bot, db, monkeypatch):
+    drawn = fake_render(monkeypatch)
     ch = fake_channel()
     bot, guild = make_bot([ch])
     await db.kv_set(cog_mod.KV_KEY, "10:55")
-    for _ in range(2):
-        assert await cog_mod.refresh_standings(bot, guild)
+    assert await cog_mod.refresh_standings(bot, guild) == "drawn"
+    assert await cog_mod.refresh_standings(bot, guild) == "unchanged"
+    assert drawn == [32]
+    ch.get_partial_message.return_value.edit.assert_awaited_once()
+    ch.send.assert_not_awaited()
+
+
+async def test_changed_standings_redraw_and_swap_the_image(make_bot, db, monkeypatch):
+    drawn = fake_render(monkeypatch)
+    ch = fake_channel()
+    bot, guild = make_bot([ch])
+    await db.kv_set(cog_mod.KV_KEY, "10:55")
+    await cog_mod.refresh_standings(bot, guild)
+    rows = bot.nhl.standings.return_value
+    bot.nhl.standings.return_value = [dataclasses.replace(rows[0], points=99), *rows[1:]]
+    assert await cog_mod.refresh_standings(bot, guild) == "drawn"
     assert drawn == [32, 32]
     edits = ch.get_partial_message.return_value.edit.await_args_list
     assert [e.kwargs["attachments"][0].fp.read() for e in edits] == [b"png1", b"png2"]
-    ch.send.assert_not_awaited()
+
+
+async def test_stale_or_forced_standings_are_redrawn(make_bot, db, monkeypatch):
+    drawn = fake_render(monkeypatch)
+    bot, guild = make_bot([fake_channel()])
+    await db.kv_set(cog_mod.KV_KEY, "10:55")
+    await cog_mod.refresh_standings(bot, guild)
+    assert await cog_mod.refresh_standings(bot, guild, force=True) == "drawn"
+    state = json.loads(await db.kv_get(cog_mod.STATE_KEY))
+    old = datetime.fromisoformat(state["at"]) - cog_mod.REDRAW_AFTER
+    await db.kv_set(cog_mod.STATE_KEY, json.dumps({**state, "at": old.isoformat()}))
+    assert await cog_mod.refresh_standings(bot, guild) == "drawn"
+    assert drawn == [32, 32, 32]
+
+
+async def test_verify_reposts_a_deleted_unchanged_message(make_bot, db, monkeypatch):
+    drawn = fake_render(monkeypatch)
+    ch = fake_channel()
+    bot, guild = make_bot([ch])
+    await db.kv_set(cog_mod.KV_KEY, "10:55")
+    await cog_mod.refresh_standings(bot, guild)
+    ch.fetch_message = AsyncMock()  # still there: nothing to do
+    assert await cog_mod.refresh_standings(bot, guild, verify=True) == "unchanged"
+    ch.fetch_message.assert_awaited_once_with(55)
+    resp = SimpleNamespace(status=404, reason="Not Found")
+    ch.fetch_message = AsyncMock(side_effect=discord.NotFound(cast(Any, resp), "gone"))
+    ch.get_partial_message.return_value.edit.side_effect = discord.NotFound(cast(Any, resp), "gone")
+    assert await cog_mod.refresh_standings(bot, guild, verify=True) == "drawn"
+    ch.send.assert_awaited_once()
+    assert await db.kv_get(cog_mod.KV_KEY) == "10:99"
+    assert drawn == [32, 32]
+
+
+async def test_text_fallback_retries_the_images_next_time(make_bot, db, monkeypatch):
+    def broken(rows, logos):
+        raise RuntimeError("no fonts")
+
+    monkeypatch.setattr(cog_mod.standings_image, "render", broken)
+    bot, guild = make_bot([fake_channel()])
+    await db.kv_set(cog_mod.KV_KEY, "10:55")
+    assert await cog_mod.refresh_standings(bot, guild) == "drawn"
+    assert await cog_mod.refresh_standings(bot, guild) == "drawn"
+    assert await db.kv_get(cog_mod.STATE_KEY) is None
 
 
 async def test_text_embeds_when_drawing_fails(make_bot, monkeypatch):

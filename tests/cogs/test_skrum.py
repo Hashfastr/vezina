@@ -210,6 +210,11 @@ async def test_expiry_lifts_and_setup_restores(env):
 
     assert await cog_mod.restore_mutes_step(env.bot, env.guild) == "Skrum mutes restored: 1"
     assert env.general.overwrites[env.b.id].send_messages is False
+    # restoring again finds the mute in place: no request
+    env.general.set_permissions = AsyncMock()
+    await cog_mod.restore_mutes_step(env.bot, env.guild)
+    await cog_mod.set_channel_muted(env.general, env.a, muted=False)  # not muted
+    env.general.set_permissions.assert_not_awaited()
 
 
 def test_setup_step_declared():

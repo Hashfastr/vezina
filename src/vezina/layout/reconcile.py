@@ -6,8 +6,9 @@ ordered roles -> categories -> channels, which the setup cog applies.
 Guarantees:
 - Never deletes or renames anything; unknown roles/channels are left alone.
 - Channels are matched by name only (kind is not compared).
-- Every category/channel that already exists gets a SyncOverwrites, so a
-  snapshot that already matches the spec yields only SyncOverwrites actions.
+- Every category/channel that already exists gets a SyncOverwrites (a moved
+  channel's MoveChannel carries its overwrites instead: one edit does both),
+  so a snapshot that already matches the spec yields only SyncOverwrites actions.
   The apply layer skips those whose overwrites are already correct, so
   re-running is idempotent in effect.
 """
@@ -57,8 +58,11 @@ class CreateChannel:
 
 @dataclass(frozen=True)
 class MoveChannel:
+    """Move an existing channel and set its role overwrites in the same edit."""
+
     name: str
     category: str
+    overwrites: Overwrites
 
 
 @dataclass(frozen=True)
@@ -109,6 +113,7 @@ def _channel_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
                 actions.append(CreateChannel(ch.name, ch.kind, cat.name, ch.topic, ow))
                 continue
             if snapshot.locations[ch.name] != cat.name:
-                actions.append(MoveChannel(ch.name, cat.name))
-            actions.append(SyncOverwrites(ch.name, False, ow))
+                actions.append(MoveChannel(ch.name, cat.name, ow))
+            else:
+                actions.append(SyncOverwrites(ch.name, False, ow))
     return actions
