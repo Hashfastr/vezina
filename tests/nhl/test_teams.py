@@ -1,6 +1,14 @@
 import pytest
 
-from vezina.nhl.teams import CONFERENCES, DIVISIONS, TEAMS, by_conference, by_division, team
+from vezina.nhl.teams import (
+    BY_NHL_ID,
+    CONFERENCES,
+    DIVISIONS,
+    TEAMS,
+    by_conference,
+    by_division,
+    team,
+)
 
 
 def test_32_unique_teams():
@@ -24,6 +32,13 @@ def test_derived_names():
     assert t.slug == "golden-knights"
     assert t.emoji_name == "nhl_vgk"
     assert t.logo_url.endswith("/VGK_light.svg")
+    assert t.site == "goldenknights"
+    assert team("UTA").site == "utah"
+
+
+def test_nhl_ids_unique():
+    assert len(BY_NHL_ID) == 32
+    assert (team("MTL").nhl_id, team("TOR").nhl_id, team("UTA").nhl_id) == (8, 10, 68)
 
 
 def test_matches_api_standings(nhl_fixture):

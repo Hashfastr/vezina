@@ -16,6 +16,8 @@ from vezina.feeds.store import Feed, add_feed, list_feeds
 
 URL = "https://example.com/feed.xml"
 RSS = (FIXTURES / "feeds" / "rss.xml").read_bytes()
+NHL_STORIES = (FIXTURES / "feeds" / "nhl_stories.json").read_bytes()
+FORGE = "https://forge-dapi.d3.nhle.com/"
 
 
 def entry(n: int) -> FeedEntry:
@@ -287,3 +289,49 @@ async def test_add_ignores_an_archived_only_channel(make_cog):
     archived.category = SimpleNamespace(name=names.ARCHIVE)
     cog, guild = await make_cog([archived])
     assert "No #news-feed" in await cog.add_feed(guild, URL, None)
+
+
+# --- NHL.com news -------------------------------------------------------------
+
+
+@respx.mock
+async def test_add_nhl_stories_feed(make_cog, db):
+    respx.get(url__startswith=FORGE).mock(return_value=httpx.Response(200, content=NHL_STORIES))
+    cog, guild = await make_cog([fake_channel(5, "canadiens-feed")])
+    url = cog_mod.nhl_news_url(cog_mod.teams.team("MTL"))
+    assert "added" in await cog.add_feed(guild, url, "MTL")
+
+
+@respx.mock
+async def test_add_rejects_bad_nhl_stories(make_cog, db):
+    respx.get(url__startswith=FORGE).mock(return_value=httpx.Response(200, content=b"{}"))
+    cog, guild = await make_cog([fake_channel(5, "canadiens-feed")])
+    url = cog_mod.nhl_news_url(cog_mod.teams.team("MTL"))
+    assert "NHL.com" in await cog.add_feed(guild, url, "MTL")
+    assert await list_feeds(db) == []
+
+
+async def test_nhl_news_step_subscribes_each_team_feed_channel(db):
+    channels = [
+        fake_channel(i, cog_mod.target_channel_name(t))
+        for i, t in enumerate(cog_mod.teams.TEAMS, start=1)
+        if t.abbrev != "TOR"
+    ]
+    bot = SimpleNamespace(db=db)
+    guild = SimpleNamespace(text_channels=channels)
+    text = await cog_mod.nhl_news_step(bot, cast(Any, guild))
+    assert text == "NHL.com news feeds: 31 added. No feed channel for TOR."
+    feeds = await list_feeds(db)
+    by_team = {f.team: f for f in feeds}
+    assert len(feeds) == 31 and "TOR" not in by_team
+    mtl = by_team["MTL"]
+    assert mtl.url == cog_mod.nhl_news_url(cog_mod.teams.team("MTL"))
+    assert next(c for c in channels if c.id == mtl.channel_id).name == "canadiens-feed"
+    # rerunning /setup adds nothing
+    again = await cog_mod.nhl_news_step(bot, cast(Any, guild))
+    assert again is not None and again.startswith("NHL.com news feeds: 0 added.")
+    assert len(await list_feeds(db)) == 31
+
+
+def test_feeds_cog_declares_setup_step():
+    assert (45, cog_mod.nhl_news_step) in cog_mod.Feeds.setup_steps

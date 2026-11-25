@@ -1,0 +1,69 @@
+{
+  "pagination": {
+    "nextUrl": "https://forge-dapi.d3.nhle.com/v2/content/en-us/stories?$limit=3&tags.slug=teamid-8&$skip=3",
+    "maxItems": 100
+  },
+  "meta": {
+    "apiVersion": "2.0",
+    "generatedAt": "2026-11-25T07:17:06.9628365Z"
+  },
+  "items": [
+    {
+      "type": "story",
+      "_entityId": "7b35c73c-3390-4016-b288-47b711966f6e",
+      "slug": "nhl-fantasy-hockey-spin-dylan-larkin-montreal-canadiens-trade-2026",
+      "title": "NHL fantasy hockey spin Dylan Larkin Montreal Canadiens trade 2026",
+      "contentDate": "2026-11-24T21:03:36.321Z",
+      "headline": "Fantasy spin: Larkin has high ceiling after trade to Canadiens",
+      "summary": "NHL.com has the complete fantasy hockey reaction to Dylan Larkin being traded to the Montreal Canadiens. For more coverage, visit NHL.com/Fantasy.",
+      "context": {
+        "slug": "nhl",
+        "title": "NHL",
+        "externalSourceName": "taxonomy"
+      },
+      "thumbnail": {
+        "title": "Larkin Canadiens fantasy",
+        "templateUrl": "https://media.d3.nhle.com/image/private/{formatInstructions}/prd/j3l5gj5ybxs8bkdk0l2x",
+        "thumbnailUrl": "https://media.d3.nhle.com/image/private/t_ratio1_1-size20/prd/j3l5gj5ybxs8bkdk0l2x"
+      }
+    },
+    {
+      "type": "story",
+      "_entityId": "af535a58-d1c0-48b3-bb9b-8d272f6292b6",
+      "slug": "lines-and-defense-pairings-at-practice-nov-24",
+      "title": "Lines and defense pairings at practice – Nov. 24",
+      "contentDate": "2026-11-24T18:15:00Z",
+      "headline": "Lines and defense pairings at practice – Nov. 24",
+      "summary": "BROSSARD – The Canadiens held a full practice at the CN Sports Complex before flying out to the US on Tuesday.\nIvan Demidov skated on his own and stayed for a few minutes with the main group before leaving the ice. Head coach Martin St-Louis confirmed that Demidov could join",
+      "context": {
+        "slug": "teamid-8",
+        "title": "Montreal Canadiens",
+        "externalSourceName": "team"
+      },
+      "thumbnail": {
+        "title": "forgeen",
+        "templateUrl": "https://media.d3.nhle.com/image/private/{formatInstructions}/prd/it0mditmbkfwhmld2ykk",
+        "thumbnailUrl": "https://media.d3.nhle.com/image/private/t_ratio1_1-size20/prd/it0mditmbkfwhmld2ykk"
+      }
+    },
+    {
+      "type": "story",
+      "_entityId": "5003e7f4-353f-4743-a5e5-5b9d9ad7715a",
+      "slug": "michael-hage-had-ties-to-dylan-larkin-before-trade-between-red-wings-and-canadiens",
+      "title": "Michael Hage had ties to Dylan Larkin before trade between Red Wings and Canadiens",
+      "contentDate": "2026-11-24T16:00:00Z",
+      "headline": "Hage had ties to Larkin, Red Wings long before blockbuster trade from Montreal",
+      "summary": "ANN ARBOR, Mich. -- The best story about the big trade didn’t happen in Detroit or Montreal. It happened at the University of Michigan.\nDylan Larkin practiced at Michigan, his alma mater, while waiting for the Detroit Red Wings to move him. He skated with Michael Hage, the biggest asset",
+      "context": {
+        "slug": "nhl",
+        "title": "NHL",
+        "externalSourceName": "taxonomy"
+      },
+      "thumbnail": {
+        "title": "Hage Michigan Hockey",
+        "templateUrl": "https://media.d3.nhle.com/image/private/{formatInstructions}/v1795533053/prd/ytpgfpvkb4l5s01plngr",
+        "thumbnailUrl": "https://media.d3.nhle.com/image/private/t_ratio1_1-size20/v1795533053/prd/ytpgfpvkb4l5s01plngr"
+      }
+    }
+  ]
+}

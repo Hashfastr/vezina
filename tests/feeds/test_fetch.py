@@ -6,10 +6,22 @@ import pytest
 import respx
 
 from tests.conftest import FIXTURES
-from vezina.feeds.fetch import FeedEntry, fetch_feed, parse_feed, strip_html, truncate
+from vezina.feeds.fetch import (
+    FeedEntry,
+    fetch_feed,
+    is_nhl_stories,
+    nhl_news_url,
+    parse_content,
+    parse_feed,
+    parse_nhl_stories,
+    strip_html,
+    truncate,
+)
+from vezina.nhl.teams import team
 
 RSS = (FIXTURES / "feeds" / "rss.xml").read_bytes()
 ATOM = (FIXTURES / "feeds" / "atom.xml").read_bytes()
+NHL_STORIES = (FIXTURES / "feeds" / "nhl_stories.json").read_bytes()
 URL = "https://example.com/feed.xml"
 
 
@@ -115,3 +127,70 @@ async def test_fetch_error_raises():
     async with httpx.AsyncClient() as http:
         with pytest.raises(httpx.HTTPStatusError):
             await fetch_feed(http, URL)
+
+
+# --- NHL.com stories ------------------------------------------------------------
+
+
+def test_nhl_news_url():
+    url = nhl_news_url(team("MTL"))
+    assert url.startswith("https://forge-dapi.d3.nhle.com/v2/content/en-us/stories?")
+    assert "tags.slug=teamid-8" in url
+    assert is_nhl_stories(url)
+    assert not is_nhl_stories(URL)
+
+
+def test_parse_nhl_stories():
+    entries = parse_nhl_stories(NHL_STORIES)
+    dates = [e.published for e in entries]
+    assert None not in dates
+    assert dates == sorted((d for d in dates if d), reverse=True)
+    first, practice = entries[0], entries[1]
+    assert first.id == "7b35c73c-3390-4016-b288-47b711966f6e"
+    assert first.title == "Fantasy spin: Larkin has high ceiling after trade to Canadiens"
+    # league stories live under /news, team stories under the team's site
+    assert first.link == (
+        "https://www.nhl.com/news/nhl-fantasy-hockey-spin-dylan-larkin-montreal-canadiens-trade-2026"
+    )
+    assert practice.link == (
+        "https://www.nhl.com/canadiens/news/lines-and-defense-pairings-at-practice-nov-24"
+    )
+    assert first.published == datetime(2026, 11, 24, 21, 3, 36, 321000, tzinfo=UTC)
+    assert first.image_url == (
+        "https://media.d3.nhle.com/image/private/t_ratio16_9-size40/prd/j3l5gj5ybxs8bkdk0l2x"
+    )
+    assert "\n" not in practice.summary and len(practice.summary) <= 300
+
+
+def test_parse_nhl_story_fallbacks():
+    content = (
+        b'{"items": [{"slug": "s", "title": "T", "contentDate": "bad",'
+        b' "context": {"slug": "teamid-999"}, "thumbnail": {"thumbnailUrl": "https://i/x"}},'
+        b' {"title": "no slug"}, "junk"]}'
+    )
+    [entry] = parse_nhl_stories(content)
+    assert (entry.id, entry.title, entry.published) == ("s", "T", None)
+    assert entry.link == "https://www.nhl.com/news/s"  # unknown team id
+    assert entry.image_url == "https://i/x"
+
+
+@pytest.mark.parametrize("content", [b"[]", b'{"error": 1}', b"<rss/>"])
+def test_parse_nhl_stories_rejects_other_content(content):
+    with pytest.raises(ValueError):
+        parse_nhl_stories(content)
+
+
+def test_parse_content_dispatches_on_url():
+    assert len(parse_content(nhl_news_url(team("MTL")), NHL_STORIES)) == 3
+    assert len(parse_content(URL, RSS)) == 4
+
+
+@respx.mock
+async def test_fetch_nhl_stories():
+    url = nhl_news_url(team("MTL"))
+    respx.get(url__startswith="https://forge-dapi.d3.nhle.com/").mock(
+        return_value=httpx.Response(200, content=NHL_STORIES)
+    )
+    async with httpx.AsyncClient() as http:
+        result = await fetch_feed(http, url)
+    assert len(result.entries) == 3

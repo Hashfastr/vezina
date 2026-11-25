@@ -1,8 +1,10 @@
 """Fetch and parse RSS/Atom feeds into plain `FeedEntry` values.
 
-X/Twitter accounts are consumed through any RSS bridge, so every feed is just
-RSS or Atom here. Parsing is pure; `fetch_feed` is the only network call and
-uses conditional GET so unchanged feeds cost a 304.
+X/Twitter accounts are consumed through any RSS bridge, so most feeds are RSS
+or Atom. NHL.com publishes no RSS; its team news comes from the JSON content
+API behind nhl.com (`nhl_news_url`), parsed by `parse_nhl_stories`. Parsing is
+pure; `fetch_feed` is the only network call and uses conditional GET so
+unchanged feeds cost a 304.
 """
 
 from __future__ import annotations
@@ -10,18 +12,25 @@ from __future__ import annotations
 import asyncio
 import calendar
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlparse
 
 import feedparser
 import httpx
 
 from vezina.feeds.safe_http import safe_get
+from vezina.nhl.teams import BY_NHL_ID, Team
 
 SUMMARY_MAX = 300
+
+NHL_STORIES_URL = "https://forge-dapi.d3.nhle.com/v2/content/en-us/stories"
+NHL_STORIES_LIMIT = 20
+NHL_IMAGE_FORMAT = "t_ratio16_9-size40"  # 16:9, large enough for an embed image
 
 
 @dataclass(frozen=True)
@@ -122,6 +131,73 @@ def parse_feed(content: bytes) -> list[FeedEntry]:
     return sorted(entries, key=lambda e: e.published or oldest, reverse=True)
 
 
+def nhl_news_url(team: Team) -> str:
+    """NHL.com's news stories tagged with `team`, newest first."""
+    return f"{NHL_STORIES_URL}?tags.slug=teamid-{team.nhl_id}&$limit={NHL_STORIES_LIMIT}"
+
+
+def is_nhl_stories(url: str) -> bool:
+    return urlparse(url).hostname == urlparse(NHL_STORIES_URL).hostname
+
+
+def _story_link(item: dict[str, Any]) -> str:
+    """nhl.com URL of a story: team stories live under the team's site."""
+    context = item.get("context") or {}
+    team_id = str(context.get("slug", "")).removeprefix("teamid-")
+    team = BY_NHL_ID.get(int(team_id)) if team_id.isdigit() else None
+    section = f"{team.site}/news" if team else "news"
+    return f"https://www.nhl.com/{section}/{item['slug']}"
+
+
+def _story_date(value: Any) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _story_image(item: dict[str, Any]) -> str | None:
+    thumb = item.get("thumbnail") or {}
+    template = thumb.get("templateUrl")
+    if isinstance(template, str) and "{formatInstructions}" in template:
+        return template.replace("{formatInstructions}", NHL_IMAGE_FORMAT)
+    return thumb.get("thumbnailUrl") or None
+
+
+def _story_entry(item: Any) -> FeedEntry | None:
+    if not isinstance(item, dict) or not item.get("slug"):
+        return None
+    title = item.get("headline") or item.get("title") or ""
+    return FeedEntry(
+        id=str(item.get("_entityId") or item["slug"]),
+        title=strip_html(str(title)),
+        link=_story_link(item),
+        published=_story_date(item.get("contentDate")),
+        summary=truncate(strip_html(str(item.get("summary") or ""))),
+        image_url=_story_image(item),
+    )
+
+
+def parse_nhl_stories(content: bytes) -> list[FeedEntry]:
+    """Parse an NHL.com content-API stories response, newest first.
+
+    Raises ValueError if `content` isn't one.
+    """
+    data = json.loads(content)
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("not an NHL.com stories response")
+    entries = [e for e in map(_story_entry, items) if e is not None]
+    oldest = datetime.min.replace(tzinfo=UTC)
+    return sorted(entries, key=lambda e: e.published or oldest, reverse=True)
+
+
+def parse_content(url: str, content: bytes) -> list[FeedEntry]:
+    """Entries of the feed at `url`: NHL.com stories JSON or RSS/Atom."""
+    return parse_nhl_stories(content) if is_nhl_stories(url) else parse_feed(content)
+
+
 async def fetch_feed(
     http: httpx.AsyncClient,
     url: str,
@@ -142,7 +218,7 @@ async def fetch_feed(
         return FetchResult(304, [], etag, last_modified)
     return FetchResult(
         status=resp.status_code,
-        entries=await asyncio.to_thread(parse_feed, resp.content),  # CPU-bound
+        entries=await asyncio.to_thread(parse_content, url, resp.content),  # CPU-bound
         etag=resp.headers.get("ETag"),
         last_modified=resp.headers.get("Last-Modified"),
     )

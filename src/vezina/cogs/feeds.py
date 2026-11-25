@@ -1,7 +1,8 @@
 """Feeds cog: poll RSS/Atom feeds and post new entries into channels.
 
 Team feeds post to that team's `<slug>-feed` channel; feeds without a team post
-to #news-feed. Moderators manage subscriptions with `/feed add|remove|list`.
+to #news-feed. Moderators manage subscriptions with `/feed add|remove|list`;
+/setup subscribes every team's feed channel to its NHL.com news.
 Fetching, dedupe and storage live in `vezina.feeds`; this module only does
 Discord I/O.
 """
@@ -23,6 +24,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.cogs.team_actions import main_guild
+from vezina.feeds.fetch import is_nhl_stories, nhl_news_url, parse_nhl_stories
 from vezina.feeds.render import entry_embed
 from vezina.feeds.safe_http import TooLarge, UnsafeURL, safe_get
 from vezina.feeds.store import Feed, add_feed, list_feeds, poll_feed, remove_feed, set_channel
@@ -67,10 +69,43 @@ async def check_feed(http: httpx.AsyncClient, url: str) -> str | None:
         return f"Could not fetch feed: HTTP {exc.response.status_code}."
     except (httpx.HTTPError, TimeoutError):
         return "Could not fetch feed: the site didn't answer."
+    if is_nhl_stories(url):
+        try:
+            await asyncio.to_thread(parse_nhl_stories, resp.content)
+        except ValueError:
+            return "That URL does not look like an NHL.com stories feed."
+        return None
     parsed = await asyncio.to_thread(feedparser.parse, resp.content)
     if not parsed.entries and not parsed.version:
         return "That URL does not look like an RSS or Atom feed."
     return None
+
+
+async def subscribe_nhl_news(db: Any, channels: Iterable[Any]) -> tuple[int, list[str]]:
+    """Subscribe each team's feed channel to its NHL.com news, skipping ones
+    already subscribed. Returns (feeds added, teams with no feed channel)."""
+    channels = list(channels)
+    added, missing = 0, []
+    for team in teams.TEAMS:
+        channel = live_feed_channel(channels, team)
+        if channel is None:
+            missing.append(team.abbrev)
+            continue
+        try:
+            await add_feed(db, nhl_news_url(team), channel.id, team.abbrev)
+        except sqlite3.IntegrityError:
+            continue  # already subscribed
+        added += 1
+    return added, missing
+
+
+async def nhl_news_step(bot: Any, guild: discord.Guild) -> str | None:
+    """/setup step: every team's feed channel follows that team's NHL.com news."""
+    added, missing = await subscribe_nhl_news(bot.db, guild.text_channels)
+    text = f"NHL.com news feeds: {added} added."
+    if missing:
+        text += f" No feed channel for {', '.join(missing)}."
+    return text
 
 
 def live_feed_channel(channels: Iterable[Any], team: Team | None) -> Any:
@@ -127,6 +162,7 @@ def feed_line(feed: Feed) -> str:
 
 
 class Feeds(commands.Cog):
+    setup_steps = ((45, nhl_news_step),)  # run by /setup, see cogs.setup.collect_steps
     group = app_commands.Group(
         name="feed",
         description="Manage RSS/X feeds",
