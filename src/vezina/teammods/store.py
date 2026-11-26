@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+import discord
+
 from vezina import names
 from vezina.db import Database
 from vezina.nhl.teams import TEAMS, Team
@@ -200,8 +202,12 @@ def team_for_category_name(name: str | None) -> Team | None:
     return next((t for t in TEAMS if names.team_category(t) == name), None)
 
 
-async def team_for_channel(channel: Any) -> Team | None:
-    """The team whose category contains `channel` (or a thread in it), else None."""
+def team_for_channel(channel: Any) -> Team | None:
+    """The team whose category contains `channel` (or a thread's parent), else
+    None. A thread whose parent isn't cached has no team (Thread.category would
+    raise, so it is never read)."""
+    if isinstance(channel, discord.Thread):
+        channel = channel.parent
     category = getattr(channel, "category", None)
     return team_for_category_name(getattr(category, "name", None))
 

@@ -62,18 +62,6 @@ async def test_other_channels_show_the_next_two_days(env):
     assert embed.title == "NHL games in the next 2 days"
 
 
-def test_threads_use_their_parent_channels_team():
-    from unittest.mock import MagicMock
-
-    chi = BY_ABBREV["CHI"]
-    parent = SimpleNamespace(category=SimpleNamespace(name=names.team_category(chi)))
-    thread = MagicMock(spec=discord.Thread)
-    thread.parent = parent
-    thread.category = None  # a thread's own category isn't the team's
-    assert cog_mod.channel_team(thread) is chi
-    assert cog_mod.channel_team(SimpleNamespace(category=None)) is None
-
-
 async def test_thread_with_uncached_parent_falls_back_to_the_league(env):
     from unittest.mock import MagicMock, PropertyMock
 

@@ -1,12 +1,15 @@
-"""Pure decisions for team-scoped mutes: which permissions a mute denies, how
+"""Decisions for team-scoped mutes: which permissions a mute denies, how
 it merges into an existing member overwrite, who may mute whom, and which
-mutes have expired. The Discord side lives in vezina.cogs.team_actions.
+mutes have expired; plus set_member_overwrite, the one Discord call they share
+with /skrum and team-moderator grants. The rest of the Discord side lives in
+vezina.cogs.team_actions.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
+from typing import Any
 
 import discord
 
@@ -49,6 +52,17 @@ def strip_overwrite(
     stripped = _copy(existing)
     stripped.update(**dict.fromkeys(flags, None))
     return None if stripped.is_empty() else stripped
+
+
+async def set_member_overwrite(
+    target: Any, member: Any, overwrite: discord.PermissionOverwrite | None, reason: str
+) -> bool:
+    """Set `member`'s overwrite on `target` (None removes it) unless it is already
+    in place (e.g. /setup restoring what it kept). Returns whether Discord was called."""
+    if (overwrite or discord.PermissionOverwrite()) == target.overwrites_for(member):
+        return False
+    await target.set_permissions(member, overwrite=overwrite, reason=reason)
+    return True
 
 
 def can_act(

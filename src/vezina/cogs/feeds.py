@@ -25,8 +25,6 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.team_actions import main_guild
-from vezina.cogs.teammods import team_autocomplete
 from vezina.feeds.fetch import fetch_since, is_nhl_stories, nhl_news_url, parse_content
 from vezina.feeds.render import embed_key, entry_embed, entry_key
 from vezina.feeds.safe_http import TooLarge, UnsafeURL, reuse_connections, safe_get
@@ -40,9 +38,12 @@ from vezina.feeds.store import (
     set_channel,
 )
 from vezina.nhl import teams
-from vezina.nhl.teams import Team
+from vezina.nhl.teams import Team, find_team
 from vezina.permissions import MODERATOR, moderator_only
+from vezina.services.choices import team_autocomplete
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
+from vezina.services.replies import reply_late
 from vezina.services.text import join_lines
 
 if TYPE_CHECKING:
@@ -63,9 +64,14 @@ def target_channel_name(team: Team | None) -> str:
     return names.team_channel(team, "feed") if team else names.NEWS_FEED
 
 
-def resolve_team(abbrev: str | None) -> Team | None:
-    """Team for an abbreviation, None when no abbreviation. Raises KeyError if unknown."""
-    return teams.team(abbrev) if abbrev else None
+def resolve_team(text: str | None) -> Team | None:
+    """The team `text` names (see find_team), None when there is no text.
+    Raises KeyError if it names no team."""
+    if not text:
+        return None
+    if (team := find_team(text)) is None:
+        raise KeyError(text)
+    return team
 
 
 def is_http_url(url: str) -> bool:
@@ -204,19 +210,6 @@ async def backfill_feed(
     finally:
         await mark_seen(bot.db, feed.id, window.all_entries)
     return len(todo)
-
-
-async def reply_late(interaction: discord.Interaction, text: str) -> None:
-    """Follow up a deferred interaction with `text`. A long backfill can outlive
-    the 15-minute interaction token; then the reply goes to the channel instead
-    (mentioning no one)."""
-    try:
-        await interaction.followup.send(text, ephemeral=True)
-    except discord.HTTPException:
-        channel = interaction.channel
-        if not isinstance(channel, discord.abc.Messageable):
-            raise
-        await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
 
 
 def feed_label(feed: Feed) -> str:

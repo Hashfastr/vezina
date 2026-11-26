@@ -61,9 +61,6 @@ SCANNED_MAX = 5000  # remembered message scans (edits of older messages are re-s
 LOW_BUTTONS = ("mute", "dismiss", "ban")
 
 
-is_moderator = is_server_mod  # see vezina.permissions
-
-
 def to_message_info(message: discord.Message) -> MessageInfo:
     """Forwarded messages carry their text and files in snapshots, not content."""
     snapshots = getattr(message, "message_snapshots", None) or ()
@@ -160,7 +157,7 @@ async def handle_report_action(
 ) -> None:
     bot, guild, clicker = bot_of(interaction), interaction.guild, interaction.user
     config = bot.config
-    if guild is None or not is_moderator(clicker, config):
+    if guild is None or not is_server_mod(clicker, config):
         await interaction.response.send_message("Only moderators can do that.", ephemeral=True)
         return
     if error := action_refusal(action, clicker, guild.get_member(user_id), config):
@@ -227,7 +224,7 @@ class Moderation(commands.Cog, name=COG_NAME):
             return
         if getattr(message, "type", discord.MessageType.default) not in USER_MESSAGE_TYPES:
             return  # pins, thread notices, boosts: not something the member wrote
-        if is_moderator(author, self.bot.config):
+        if is_server_mod(author, self.bot.config):
             return
         self.index.add(message.id, message.channel.id)
         info = to_message_info(message)
@@ -247,7 +244,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         author = message.author
         if message.guild is None or author.bot or not isinstance(author, discord.Member):
             return
-        if is_moderator(author, self.bot.config):
+        if is_server_mod(author, self.bot.config):
             return
         info = to_message_info(message)
         if not self.first_scan(info):

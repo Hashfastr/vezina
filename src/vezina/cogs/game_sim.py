@@ -21,7 +21,6 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
-from vezina.cogs.teammods import is_server_mod
 from vezina.games import sim, store
 from vezina.games.choices import game_choices_for
 from vezina.games.events import GIF_EVENT_KEYS, latest_gif
@@ -29,7 +28,7 @@ from vezina.games.live_render import event_embed
 from vezina.games.postgame import postgame_embed
 from vezina.games.render import pregame_post, season_matchup
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
-from vezina.permissions import MODERATOR
+from vezina.permissions import MODERATOR, is_server_mod
 from vezina.services import emojis
 from vezina.services.gifs import media
 from vezina.services.webhooks import channel_webhook, send_webhook

@@ -165,13 +165,6 @@ def test_registered_setup_step():
     assert (40, cog_mod.restore_overwrites_step) in cog_mod.TeamMods.setup_steps
 
 
-def test_is_server_mod():
-    config = Config()
-    assert cog_mod.is_server_mod(member(1, "Moderator"), config)
-    assert cog_mod.is_server_mod(member(1, manage_guild=True), config)
-    assert not cog_mod.is_server_mod(member(1, TOR), config)
-
-
 async def test_member_team_prefers_stored_pick(db):
     both = member(1, "Edmonton Oilers", TOR)
     team = await cog_mod.member_team(db, both)
@@ -264,6 +257,15 @@ async def test_close_pass_grants_overwrites(env):
         ow = target.overwrites[2]
         assert ow.manage_messages and ow.manage_threads
     assert "now a Toronto Maple Leafs moderator" in env.general.sent[-1]
+
+
+async def test_close_pass_announced_when_overwrites_fail(env):
+    nom = await open_poll(env, yes=[1, 10, 11], no=[12])
+    env.category.set_permissions = AsyncMock(side_effect=discord.Forbidden(MagicMock(), "no"))
+    assert await cog_mod.close_nomination(env.bot, nom) == "passed"
+    assert await store.is_team_mod(env.db, 2, "TOR")
+    assert "now a Toronto Maple Leafs moderator" in env.general.sent[-1]
+    assert "a server moderator will finish it" in env.general.sent[-1]
 
 
 async def test_close_fails_on_tie_or_low_turnout(env):
@@ -390,10 +392,16 @@ async def test_restore_step(env):
     assert env.category.overwrites[2].manage_messages
 
 
-async def test_team_autocomplete():
-    choices = await cog_mod.team_autocomplete(None, "leaf")
-    assert [c.value for c in choices] == ["TOR"]
-    assert len(await cog_mod.team_autocomplete(None, "")) == 25
+async def test_restore_step_skips_overwrites_in_place(env, monkeypatch):
+    await store.add_team_mod(env.db, 2, "TOR")
+    await cog_mod.restore_overwrites_step(env.bot, env.guild)
+    calls = AsyncMock()
+    for target in [env.category, *env.category.channels]:
+        monkeypatch.setattr(target, "set_permissions", calls)
+    assert await cog_mod.restore_overwrites_step(env.bot, env.guild) == (
+        "Team moderator permissions restored: 1"
+    )
+    calls.assert_not_awaited()
 
 
 async def test_switching_team_revokes_team_mod(env):

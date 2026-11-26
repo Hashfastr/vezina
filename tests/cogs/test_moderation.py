@@ -101,13 +101,6 @@ def env(db):
     )
 
 
-def test_is_moderator():
-    cfg = Config()
-    assert mod.is_moderator(fake_member(roles=[fake_role("Moderator")]), cfg)
-    assert mod.is_moderator(fake_member(perms=discord.Permissions(administrator=True)), cfg)
-    assert not mod.is_moderator(fake_member(roles=[fake_role("Fan")]), cfg)
-
-
 def test_to_message_info():
     author = fake_member()
     msg = fake_message(author, None, fake_text_channel(10), "hi", files=["a.png"])

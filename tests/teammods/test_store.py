@@ -1,6 +1,8 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import discord
 import pytest
 
 from vezina.teammods import store
@@ -51,11 +53,23 @@ def chan(category):
     return SimpleNamespace(category=SimpleNamespace(name=category) if category else None)
 
 
-async def test_team_for_channel():
-    team = await store.team_for_channel(chan("Toronto Maple Leafs"))
+def test_team_for_channel():
+    team = store.team_for_channel(chan("Toronto Maple Leafs"))
     assert team is not None and team.abbrev == "TOR"
-    assert await store.team_for_channel(chan("Hockey")) is None
-    assert await store.team_for_channel(chan(None)) is None
+    assert store.team_for_channel(chan("Hockey")) is None
+    assert store.team_for_channel(chan(None)) is None
+    assert store.team_for_channel(None) is None
+
+
+def test_team_for_channel_threads_use_their_parent():
+    thread = MagicMock(spec=discord.Thread)
+    thread.parent = chan("Chicago Blackhawks")
+    thread.category = None  # a thread's own category isn't the team's
+    team = store.team_for_channel(thread)
+    assert team is not None and team.abbrev == "CHI"
+    orphan = MagicMock(spec=discord.Thread)
+    orphan.parent = None  # parent not cached
+    assert store.team_for_channel(orphan) is None
 
 
 async def test_mute_rows(db):

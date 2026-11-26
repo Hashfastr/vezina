@@ -259,11 +259,10 @@ def pregame_embed(
 
 def _team_brief(abbrev: str, row: StandingRow | None, goalies: Mapping[str, Any]) -> TeamBrief:
     team = BY_ABBREV.get(abbrev)
-    color = team.color if team else 0x555555
     return TeamBrief(
         abbrev=abbrev,
         name=_team_name(abbrev),
-        color=((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF),
+        color=team.rgb if team else (0x55, 0x55, 0x55),
         record=_record(row) if row else "No standings yet",
         form=_form(row) if row else "",
         goalies=goalie_rows(goalies),

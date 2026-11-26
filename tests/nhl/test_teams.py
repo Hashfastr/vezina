@@ -7,6 +7,7 @@ from vezina.nhl.teams import (
     TEAMS,
     by_conference,
     by_division,
+    find_team,
     team,
 )
 
@@ -34,6 +35,23 @@ def test_derived_names():
     assert t.logo_url.endswith("/VGK_light.svg")
     assert t.site == "goldenknights"
     assert team("UTA").site == "utah"
+
+
+def test_find_team():
+    assert find_team("tor") is team("TOR")
+    assert find_team(" CHI ") is team("CHI")
+    assert find_team("Blackhawks") is team("CHI")
+    assert find_team("leafs") is team("TOR")
+    assert find_team("Toronto Maple Leafs") is team("TOR")
+    assert find_team("New York") is None  # Islanders and Rangers
+    assert find_team("xyz") is None
+    assert find_team("") is None
+    assert find_team(None) is None
+
+
+def test_rgb():
+    assert team("TOR").rgb == (0x00, 0x20, 0x5B)
+    assert team("BOS").rgb == (0xFF, 0xB8, 0x1C)
 
 
 def test_nhl_ids_unique():

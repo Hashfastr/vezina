@@ -33,6 +33,11 @@ class Team:
     def logo_url(self) -> str:
         return f"https://assets.nhle.com/logos/nhl/svg/{self.abbrev}_light.svg"
 
+    @property
+    def rgb(self) -> tuple[int, int, int]:
+        """The primary colour as (r, g, b)."""
+        return (self.color >> 16) & 0xFF, (self.color >> 8) & 0xFF, self.color & 0xFF
+
 
 SITE_OVERRIDES = {"UTA": "utah"}  # NHL.com team sites not named for the common name
 
@@ -83,6 +88,20 @@ CONFERENCES: tuple[str, ...] = (_E, _W)
 def team(abbrev: str) -> Team:
     """Look up a team by NHL abbreviation (case-insensitive). Raises KeyError."""
     return BY_ABBREV[abbrev.upper()]
+
+
+def find_team(text: str | None) -> Team | None:
+    """A team from what a member typed: its abbreviation (any case), else the one
+    team whose name or common name contains `text` ('chi', 'Blackhawks', 'leafs').
+    None for no text, no match or an ambiguous one ('New York')."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    if (found := BY_ABBREV.get(text.upper())) is not None:
+        return found
+    low = text.lower()
+    matches = [t for t in TEAMS if low in t.name.lower() or low in t.common_name.lower()]
+    return matches[0] if len(matches) == 1 else None
 
 
 def by_division(division: str) -> list[Team]:

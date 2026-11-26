@@ -36,9 +36,10 @@ import httpx
 from discord import app_commands
 from discord.ext import commands
 
-from vezina import names, permissions
+from vezina import names
 from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
+from vezina.permissions import TEAM_MODERATOR, is_server_mod
 from vezina.services import gifs
 from vezina.teamgifs import convert, rehost, rules, store
 from vezina.teammods.store import is_team_mod, team_for_channel
@@ -59,9 +60,6 @@ OUTCOMES = {  # status -> (embed field label, colour)
     rules.DENIED: ("Denied by", discord.Colour.red()),
     rules.SUPERSEDED: ("Superseded by", discord.Colour.light_grey()),
 }
-
-
-is_server_mod = permissions.is_server_mod
 
 
 def proposal_embed(
@@ -231,7 +229,7 @@ class TeamGifs(commands.Cog):
         name="teamgif",
         description="Team GIFs for live game posts (team moderators)",
         guild_only=True,
-        default_permissions=permissions.TEAM_MODERATOR,
+        default_permissions=TEAM_MODERATOR,
     )
 
     def __init__(self, bot: Vezina) -> None:
@@ -267,7 +265,7 @@ class TeamGifs(commands.Cog):
 
     async def channel_team(self, interaction: discord.Interaction) -> Team | None:
         """The team whose category the command ran in; replies with an error if none."""
-        team = await team_for_channel(interaction.channel)
+        team = team_for_channel(interaction.channel)
         if team is None:
             await self.reply(interaction, "Run this inside a team's category.")
         return team

@@ -22,14 +22,14 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.team_actions import NO_PINGS, log_action, main_guild, overwrite_target
-from vezina.cogs.teammods import is_server_mod
-from vezina.permissions import MODERATOR
+from vezina.cogs.team_actions import NO_PINGS, log_action, overwrite_target
+from vezina.permissions import MODERATOR, is_server_mod
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.webhooks import channel_webhook, send_webhook
 from vezina.skrum import logic, store
 from vezina.teammods import store as teammods_store
-from vezina.teammods.mutes import merge_overwrite, mute_flags, strip_overwrite
+from vezina.teammods.mutes import merge_overwrite, mute_flags, set_member_overwrite, strip_overwrite
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -47,10 +47,7 @@ async def set_channel_muted(channel: Any, member: Any, muted: bool) -> None:
     flags = mute_flags(voice=isinstance(channel, (discord.VoiceChannel, discord.StageChannel)))
     current = channel.overwrites_for(member)
     overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
-    if (
-        overwrite or discord.PermissionOverwrite()
-    ) != current:  # skip no-ops, e.g. /setup restoring a mute it kept
-        await channel.set_permissions(member, overwrite=overwrite, reason=REASON)
+    await set_member_overwrite(channel, member, overwrite, REASON)
 
 
 def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bool:
@@ -59,7 +56,7 @@ def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bo
     (freaky-memes). Reposting it would show it to a wider audience. Team
     channels are exempt: only their team sees them, but nothing in them is
     restricted content."""
-    if teammods_store.team_for_category_name(getattr(source.category, "name", None)):
+    if teammods_store.team_for_channel(source):
         return False
     audiences = [guild.default_role, discord.utils.get(guild.roles, name=config.roles.minor)]
     return any(
@@ -77,7 +74,7 @@ async def skrum_webhook(bot: Any, channel: Any) -> str:
 async def team_mute_covers(bot: Any, channel: Any, user_id: int) -> bool:
     """True if a running team mute also covers `channel` (same overwrite flags:
     lifting the /skrum mute there would lift the team mute too)."""
-    team = await teammods_store.team_for_channel(channel)
+    team = teammods_store.team_for_channel(channel)
     if team is None:
         return False
     mute = await teammods_store.get_mute(bot.db, team.abbrev, user_id)

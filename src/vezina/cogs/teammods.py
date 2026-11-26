@@ -27,14 +27,16 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina import names, permissions
+from vezina import names
 from vezina.bot import bot_of
-from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
-from vezina.permissions import MODERATOR
+from vezina.nhl.teams import BY_ABBREV, TEAMS, Team, find_team
+from vezina.permissions import MODERATOR, is_server_mod
 from vezina.roles.selector import get_user_team
+from vezina.services.choices import team_autocomplete
 from vezina.services.loops import survive
 from vezina.services.text import join_lines
 from vezina.teammods import store
+from vezina.teammods.mutes import set_member_overwrite
 from vezina.teammods.voting import (
     NO,
     YES,
@@ -66,13 +68,6 @@ async def member_team(db: Any, member: Any) -> Team | None:
     if stored is not None and holds_team(member, stored):
         return stored
     return next((t for t in TEAMS if holds_team(member, t)), None)
-
-
-is_server_mod = permissions.is_server_mod  # re-exported: other cogs import it from here
-
-
-def parse_team(value: str | None) -> Team | None:
-    return BY_ABBREV.get((value or "").upper())
 
 
 def poll_embed(team: Team, nom: store.Nomination):
@@ -177,13 +172,14 @@ def team_channels(guild: Any, team: Team) -> list[Any]:
 
 
 async def set_mod_overwrites(guild: Any, team: Team, member: Any, grant: bool) -> None:
-    """Grant (True) or clear (None) the team-mod flags for `member` across the category."""
+    """Grant (True) or clear (None) the team-mod flags for `member` across the
+    category; channels already set that way are skipped."""
     value = True if grant else None
     for target in team_channels(guild, team):
-        overwrite = target.overwrites_for(member)
+        overwrite = discord.PermissionOverwrite.from_pair(*target.overwrites_for(member).pair())
         overwrite.update(**dict.fromkeys(MOD_PERMS, value))
-        await target.set_permissions(
-            member, overwrite=None if overwrite.is_empty() else overwrite, reason=REASON
+        await set_member_overwrite(
+            target, member, None if overwrite.is_empty() else overwrite, REASON
         )
 
 
@@ -403,10 +399,19 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
     await store.clear_votes(bot.db, nom.id)
     if message is not None:
         await drop_buttons(bot, nom, message)
+    note = ""
     if passed and nominee is not None:
-        await grant_team_mod(bot, guild, nominee, team)
+        try:
+            await grant_team_mod(bot, guild, nominee, team)
+        except discord.HTTPException:  # the status is claimed: still announce the result
+            log.exception("granting team-mod overwrites of %s for %s failed", nominee.id, nom.team)
+            # posted in the team channel: fans can't fix it, server mods rerun /setup
+            note = (
+                " Their moderator permissions couldn't be set yet; "
+                "a server moderator will finish it."
+            )
     if passed:
-        verdict = f"<@{nom.nominee_id}> is now a {team.name} moderator!"
+        verdict = f"<@{nom.nominee_id}> is now a {team.name} moderator!{note}"
     else:
         cast = len(set(yes_ids) | set(no_ids))
         verdict = "Not elected: " + failure_reason(outcome, min_turnout, cast, nominee_ok)
@@ -429,12 +434,6 @@ def appoint_error(member: Any, team: Team | None, s: Standing, config: Any) -> s
     if s.is_minor and not config.teammods.minors_can_moderate:
         return "They can't be a team moderator."  # never names the minor role
     return None
-
-
-async def team_autocomplete(_interaction: Any, current: str) -> list[app_commands.Choice[str]]:
-    current = current.lower()
-    matches = [t for t in TEAMS if current in t.abbrev.lower() or current in t.name.lower()]
-    return [app_commands.Choice(name=t.name, value=t.abbrev) for t in matches[:25]]
 
 
 class TeamMods(commands.Cog):
@@ -537,7 +536,7 @@ class TeamMods(commands.Cog):
         if not await self.require_server_mod(interaction):
             return
         db, guild = self.bot.db, interaction.guild
-        picked = parse_team(team) if team else await member_team(db, member)
+        picked = find_team(team) if team else await member_team(db, member)
         if team and picked is None:
             return await self.reply(interaction, f"Unknown team {team!r}.")
         if error := appoint_error(member, picked, await standing_of(db, member), self.bot.config):
@@ -581,7 +580,7 @@ class TeamMods(commands.Cog):
         # discord.User (not Member) so a mod who left the server can still be removed
         if not await self.require_server_mod(interaction):
             return
-        picked = parse_team(team)
+        picked = find_team(team)
         if picked is None:
             return await self.reply(interaction, f"Unknown team {team!r}.")
         if not await revoke_team_mod(self.bot, interaction.guild, member, picked):
@@ -638,7 +637,7 @@ class TeamMods(commands.Cog):
     async def list_mods(self, interaction: discord.Interaction, team: str | None = None) -> None:
         if not await self.require_server_mod(interaction):
             return
-        picked = parse_team(team)
+        picked = find_team(team)
         if team and picked is None:
             return await self.reply(interaction, f"Unknown team {team!r}.")
         pairs = await store.all_team_mods(self.bot.db)

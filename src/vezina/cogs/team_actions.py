@@ -19,13 +19,21 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.teammods import holds_team, is_server_mod, team_channels
+from vezina.cogs.teammods import holds_team, team_channels
 from vezina.nhl.teams import BY_ABBREV, Team
-from vezina.permissions import TEAM_MODERATOR
+from vezina.permissions import TEAM_MODERATOR, is_server_mod
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.skrum import store as skrum_store
 from vezina.teammods import store
-from vezina.teammods.mutes import can_act, due_mutes, merge_overwrite, mute_flags, strip_overwrite
+from vezina.teammods.mutes import (
+    can_act,
+    due_mutes,
+    merge_overwrite,
+    mute_flags,
+    set_member_overwrite,
+    strip_overwrite,
+)
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -51,10 +59,8 @@ async def set_muted(
         current = target.overwrites_for(member)
         flags = flags_for(target)
         overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
-        if (overwrite or discord.PermissionOverwrite()) == current:
-            continue  # already in place (e.g. /setup restoring a mute it kept)
         try:
-            await target.set_permissions(member, overwrite=overwrite, reason=REASON)
+            await set_member_overwrite(target, member, overwrite, REASON)
         except discord.NotFound:
             log.warning("channel %s vanished while updating mute for %s", target, member)
 
@@ -65,13 +71,6 @@ async def log_action(guild: Any, text: str) -> None:
         log.warning("no #%s channel; team action not logged: %s", names.MOD_REPORTS, text)
         return
     await channel.send(text, allowed_mentions=NO_PINGS)
-
-
-def main_guild(bot: Any) -> Any:
-    gid = bot.config.bot.guild_id
-    if gid:
-        return bot.get_guild(gid)
-    return bot.guilds[0] if bot.guilds else None
 
 
 async def overwrite_target(bot: Any, guild: Any, user_id: int) -> Any:
@@ -142,7 +141,7 @@ class TeamActions(commands.Cog):
 
     async def authorize(self, interaction: discord.Interaction, target: Any = None) -> Team | None:
         """The team for the current channel if the invoker may act (on `target`); else replies."""
-        team = await store.team_for_channel(interaction.channel)
+        team = store.team_for_channel(interaction.channel)
         if team is None:
             await self.reply(interaction, "Use this inside a team category.")
             return None

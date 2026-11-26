@@ -28,7 +28,6 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.team_actions import main_guild
 from vezina.games import standings_image
 from vezina.games.render import LOGO_DIR
 from vezina.games.standings import render_standings
@@ -36,6 +35,7 @@ from vezina.nhl.models import StandingRow
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services import render_state
 from vezina.services.emojis import team_emoji
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 
 if TYPE_CHECKING:

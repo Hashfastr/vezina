@@ -55,14 +55,14 @@ GENDER_LOCK_NOTE = (
 
 
 async def apply_roles(member: discord.Member, change: RoleChange) -> bool:
-    """Add/remove roles by name, skipping no-ops and roles the guild lacks.
-    Returns whether any role changed."""
+    """Add/remove roles by name, skipping roles the guild lacks (change_roles
+    skips the no-ops). Returns whether any role changed."""
     by_name = {r.name: r for r in member.guild.roles}
     for name in (*change.add, *change.remove):
         if name not in by_name:
             log.warning("onboarding role %r does not exist; run /setup", name)
-    add = [by_name[n] for n in change.add if n in by_name and by_name[n] not in member.roles]
-    remove = [by_name[n] for n in change.remove if n in by_name and by_name[n] in member.roles]
+    add = [by_name[n] for n in change.add if n in by_name]
+    remove = [by_name[n] for n in change.remove if n in by_name]
     return await change_roles(member, add, remove, reason=REASON)
 
 
@@ -241,9 +241,6 @@ def welcome_fingerprint(embed: discord.Embed, view: discord.ui.View) -> str:
     return render_state.fingerprint([embed.to_dict(), buttons])
 
 
-is_staff = is_server_mod
-
-
 async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
     """Give Unverified to every member who never finished onboarding and lacks it:
     joins while the bot was offline (on_member_join never ran) and members from
@@ -259,7 +256,7 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
     forbidden = set(gated_roles(bot.config.roles).remove)
     gated = 0
     for member in guild.members:
-        if member.bot or member.id in onboarded or is_staff(member, bot.config):
+        if member.bot or member.id in onboarded or is_server_mod(member, bot.config):
             continue
         try:
             newly = unverified not in member.roles

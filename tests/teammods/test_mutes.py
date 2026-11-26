@@ -1,9 +1,18 @@
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import discord
 import pytest
 
-from vezina.teammods.mutes import can_act, due_mutes, merge_overwrite, mute_flags, strip_overwrite
+from vezina.teammods.mutes import (
+    can_act,
+    due_mutes,
+    merge_overwrite,
+    mute_flags,
+    set_member_overwrite,
+    strip_overwrite,
+)
 from vezina.teammods.store import TeamMute
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -59,3 +68,27 @@ def test_due_mutes():
     exact = TeamMute("TOR", 2, NOW.isoformat())
     later = TeamMute("TOR", 3, (NOW + timedelta(minutes=1)).isoformat())
     assert due_mutes([early, exact, later], NOW) == [early, exact]
+
+
+class Target:
+    def __init__(self, overwrite=None):
+        self.current = overwrite or discord.PermissionOverwrite()
+        self.set_permissions = AsyncMock()
+
+    def overwrites_for(self, member):
+        return self.current
+
+
+async def test_set_member_overwrite_skips_no_ops():
+    who = SimpleNamespace(id=1)
+    muted = discord.PermissionOverwrite(send_messages=False)
+    same = Target(discord.PermissionOverwrite(send_messages=False))
+    assert not await set_member_overwrite(same, who, muted, "r")
+    empty = Target()
+    assert not await set_member_overwrite(empty, who, None, "r")  # nothing to remove
+    same.set_permissions.assert_not_awaited()
+    empty.set_permissions.assert_not_awaited()
+    assert await set_member_overwrite(empty, who, muted, "r")
+    empty.set_permissions.assert_awaited_once_with(who, overwrite=muted, reason="r")
+    assert await set_member_overwrite(same, who, None, "r")
+    same.set_permissions.assert_awaited_once_with(who, overwrite=None, reason="r")

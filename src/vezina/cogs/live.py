@@ -47,7 +47,6 @@ import httpx
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina.cogs.team_actions import main_guild
 from vezina.db import Database
 from vezina.games import intermission, live_posts, store, topic, vc_status
 from vezina.games.events import (
@@ -80,6 +79,7 @@ from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
 from vezina.services.gifs import media
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.webhooks import edit_webhook_message, send_webhook
 

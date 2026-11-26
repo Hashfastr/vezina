@@ -18,22 +18,13 @@ from discord.ext import commands
 from vezina.games import schedule_view
 from vezina.nhl.teams import Team
 from vezina.services.emojis import team_emoji
-from vezina.teammods.store import team_for_category_name
+from vezina.teammods.store import team_for_channel
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 COLOUR = 0x4B5260
-
-
-def channel_team(channel: Any) -> Team | None:
-    """The team whose category `channel` (or a thread's parent) sits in. None
-    for a thread whose parent isn't cached (Thread.category would raise)."""
-    if isinstance(channel, discord.Thread):
-        channel = channel.parent
-    category = getattr(channel, "category", None)
-    return team_for_category_name(getattr(category, "name", None))
 
 
 class Schedule(commands.Cog):
@@ -47,7 +38,7 @@ class Schedule(commands.Cog):
     @app_commands.guild_only()
     async def schedule(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
-        team = channel_team(interaction.channel)
+        team = team_for_channel(interaction.channel)
         try:
             embed = await self.build(team, interaction.guild, datetime.now(UTC))
         except httpx.HTTPError as exc:

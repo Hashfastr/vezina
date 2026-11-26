@@ -96,7 +96,7 @@ async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
         add = discord.utils.get(guild.roles, name=change.add.name)
         if add is None:
             log.warning("team role %r missing; run /setup", change.add.name)
-    await change_roles(member, [r for r in (add,) if r], [r for r in (remove,) if r], reason=REASON)
+    await change_roles(member, [add] if add else [], [remove] if remove else [], reason=REASON)
 
 
 async def onboarded(db: Any, user_id: int) -> bool:

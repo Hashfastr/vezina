@@ -9,10 +9,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina.cogs.team_actions import main_guild
 from vezina.layout.spec import build_spec
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.archive import ArchiveIt, Relocate, archive_channel, prune_archive
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 
 if TYPE_CHECKING:

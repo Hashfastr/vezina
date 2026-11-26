@@ -38,19 +38,20 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
-from vezina.cogs.schedule import channel_team
-from vezina.cogs.team_actions import main_guild
 from vezina.games import store as games
 from vezina.games.lifecycle import State
 from vezina.games.render import LOGO_DIR
 from vezina.games.store import GameRow
 from vezina.nhl.models import FINAL_STATES, StandingRow
-from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
+from vezina.nhl.teams import TEAMS, Team, find_team
 from vezina.onboarding.store import get_profile
 from vezina.services import render_state
+from vezina.services.choices import team_autocomplete
+from vezina.services.guild import main_guild
 from vezina.stocks import chart, market
 from vezina.stocks import store as stocks
 from vezina.stocks.store import TradeError
+from vezina.teammods.store import team_for_channel
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -128,19 +129,6 @@ def _json(raw: str | None) -> Any:
         return json.loads(raw) if raw else None
     except ValueError:
         return None
-
-
-def rgb(team: Team) -> tuple[int, int, int]:
-    return (team.color >> 16) & 0xFF, (team.color >> 8) & 0xFF, team.color & 0xFF
-
-
-def find_team(text: str) -> Team | None:
-    """A team by abbreviation or (part of) its name: 'chi', 'Blackhawks'."""
-    text = text.strip()
-    if (team := BY_ABBREV.get(text.upper())) is not None:
-        return team
-    matches = [t for t in TEAMS if text.lower() in t.name.lower()]
-    return matches[0] if len(matches) == 1 else None
 
 
 def holdings_lines(acct: stocks.Account, price: dict[str, int]) -> list[str]:
@@ -334,7 +322,7 @@ class Stocks(commands.Cog):
                 chart.render,
                 team.abbrev,
                 team.name,
-                rgb(team),
+                team.rgb,
                 history,
                 LOGO_DIR / f"{team.abbrev}.png",
                 now,
@@ -398,6 +386,7 @@ class Stocks(commands.Cog):
     # ---- commands -----------------------------------------------------------
 
     @group.command(name="buy", description="Buy shares of a team")
+    @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Team abbreviation or name", shares="How many shares")
     async def buy(
         self,
@@ -408,6 +397,7 @@ class Stocks(commands.Cog):
         await self.trade(interaction, team, shares, selling=False)
 
     @group.command(name="sell", description="Sell shares of a team (all if no amount)")
+    @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Team abbreviation or name", shares="How many (default: all)")
     async def sell(
         self,
@@ -416,17 +406,6 @@ class Stocks(commands.Cog):
         shares: app_commands.Range[int, 1, 100_000] | None = None,
     ) -> None:
         await self.trade(interaction, team, shares, selling=True)
-
-    @buy.autocomplete("team")
-    @sell.autocomplete("team")
-    async def team_autocomplete(
-        self, interaction: discord.Interaction, current: str
-    ) -> list[app_commands.Choice[str]]:
-        text = current.lower()
-        hits = [t for t in TEAMS if text in t.abbrev.lower() or text in t.name.lower()]
-        return [app_commands.Choice(name=f"{t.abbrev} · {t.name}", value=t.abbrev) for t in hits][
-            :25
-        ]
 
     async def trade(
         self, interaction: discord.Interaction, text: str, shares: int | None, *, selling: bool
@@ -521,11 +500,13 @@ class Stocks(commands.Cog):
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @group.command(name="chart", description="A team's price chart")
+    @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Team abbreviation or name")
     async def chart_command(self, interaction: discord.Interaction, team: str) -> None:
         await self.show_ticker(interaction, team)
 
     @app_commands.command(name="ticker", description="A team's stock ticker, just for you")
+    @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Team abbreviation or name (default: this channel's team)")
     @app_commands.guild_only()
     async def ticker(self, interaction: discord.Interaction, team: str | None = None) -> None:
@@ -535,7 +516,7 @@ class Stocks(commands.Cog):
         """The team's chart, visible only to the caller. Without a team, the
         channel's team (team categories); elsewhere the member is asked for one."""
         await interaction.response.defer(ephemeral=True, thinking=True)
-        found = find_team(text) if text else channel_team(interaction.channel)
+        found = find_team(text) if text else team_for_channel(interaction.channel)
         if found is None:
             message = (
                 f"Unknown team {text!r}; use an abbreviation like CHI."
@@ -552,16 +533,13 @@ class Stocks(commands.Cog):
             chart.render,
             found.abbrev,
             found.name,
-            rgb(found),
+            found.rgb,
             history,
             LOGO_DIR / f"{found.abbrev}.png",
             datetime.now(UTC),
         )
         embed, file = _ticker(found, png)
         await interaction.followup.send(embed=embed, file=file, ephemeral=True)
-
-    chart_command.autocomplete("team")(team_autocomplete)
-    ticker.autocomplete("team")(team_autocomplete)
 
 
 def _message_in(stored: str | None, channel_id: int) -> int | None:

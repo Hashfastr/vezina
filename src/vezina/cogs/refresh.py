@@ -16,6 +16,7 @@ from vezina import names
 from vezina.cogs.standings import refresh_standings
 from vezina.nhl.models import StandingRow
 from vezina.permissions import MODERATOR, moderator_only
+from vezina.services.replies import reply_late
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -126,7 +127,7 @@ class Refresh(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         lines = await refresh_parts(self.bot, interaction.guild, cast(Target, what), backfill_days)
-        await interaction.followup.send("\n".join(lines), ephemeral=True)
+        await reply_late(interaction, "\n".join(lines))  # a backfill can take a while
 
 
 async def setup(bot: Vezina) -> None:
