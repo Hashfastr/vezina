@@ -1,12 +1,15 @@
+import io
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
+import av
 import discord
 import httpx
 import pytest
 from discord import app_commands
+from PIL import Image
 
 from vezina import names
 from vezina.cogs import team_gifs as cog_mod
@@ -16,7 +19,52 @@ from vezina.teammods.store import add_team_mod
 
 CFG = Config()
 URL = "https://media.tenor.com/abc/goal.gif"
-GIF_BYTES = b"GIF89a-reviewed"
+KLIPY = "https://klipy.com/gifs/colorado-avalanche-avalanche-55"
+
+
+def frames(colour: tuple[int, int, int], count: int, size: int = 8) -> list[Image.Image]:
+    """`count` distinct solid frames (identical ones would be merged)."""
+    r, g, b = colour
+    return [Image.new("RGB", (size, size), ((r + 20 * i) % 256, g, b)) for i in range(count)]
+
+
+def gif_bytes(colour: tuple[int, int, int] = (200, 0, 0)) -> bytes:
+    """A real (tiny, animated) GIF; different colours give different bytes."""
+    images = frames(colour, 3)
+    out = io.BytesIO()
+    images[0].save(out, format="GIF", save_all=True, append_images=images[1:], duration=100, loop=0)
+    return out.getvalue()
+
+
+def webp_bytes() -> bytes:
+    images = frames((0, 0, 200), 3)
+    out = io.BytesIO()
+    images[0].save(out, format="WEBP", save_all=True, append_images=images[1:], duration=100)
+    return out.getvalue()
+
+
+def mp4_bytes(count: int = 10) -> bytes:
+    """A real (tiny) MP4 video."""
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="mp4") as out:
+        stream = out.add_stream("mpeg4", rate=30)
+        stream.width = stream.height = 16
+        stream.pix_fmt = "yuv420p"
+        for image in frames((0, 120, 0), count, size=16):
+            for packet in stream.encode(av.VideoFrame.from_image(image)):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    return buf.getvalue()
+
+
+def decodes_as_gif(data: bytes) -> bool:
+    with Image.open(io.BytesIO(data)) as image:
+        return image.format == "GIF" and getattr(image, "n_frames", 1) > 1
+
+
+GIF_BYTES = gif_bytes()
+MP4 = mp4_bytes()
 BOT_ID = 1000
 GOAL = app_commands.Choice(name="Goal", value="goal")
 WIN = app_commands.Choice(name="Win", value="win")
@@ -126,7 +174,7 @@ def env(db):
         get_channel=channels.get,
     )
     cog = cog_mod.TeamGifs(cast(Any, bot))
-    cog.http = MagicMock(spec=httpx.AsyncClient)  # unused: rehost.download is faked
+    cog.http = MagicMock(spec=httpx.AsyncClient)  # unused: rehost.fetch is faked
     return SimpleNamespace(
         db=db,
         bot=bot,
@@ -160,10 +208,27 @@ def reply_text(inter):
     return inter.response.send_message.await_args.args[0]
 
 
-async def propose(env, uid=10, event=GOAL, url=URL, channel=None):
+async def propose(env, uid=10, event=GOAL, link: str | None = URL, file=None, channel=None):
     inter = interaction(env, uid, channel)
-    await env.cog.set_gif.callback(env.cog, inter, event, url)
+    await env.cog.set_gif.callback(env.cog, inter, event, link, cast(Any, file))
     return inter
+
+
+def upload(data: bytes, filename="goal.gif", size: int | None = None):
+    """A discord.Attachment stand-in."""
+    return SimpleNamespace(
+        filename=filename,
+        size=len(data) if size is None else size,
+        read=AsyncMock(return_value=data),
+    )
+
+
+async def propose_upload(env, data: bytes, **kwargs):
+    attachment = upload(data, **kwargs)
+    return await propose(env, link=None, file=attachment), attachment
+
+
+PROPOSED = "Proposal sent to the server moderators for approval."
 
 
 def payload(env, uid, message_id, emoji="✅"):
@@ -187,7 +252,7 @@ async def team_mod(env):
 
 async def test_set_posts_proposal(env, team_mod, fake_download):
     inter = await propose(env)
-    assert "Proposal #1" in reply_text(inter)
+    assert reply_text(inter) == PROPOSED
     msg = env.approvals.messages[5000]
     embed = msg.embeds[0]
     assert embed.image.url == "attachment://proposal-1.gif"
@@ -236,7 +301,7 @@ async def test_set_server_mod_allowed(env):
 
 
 async def test_set_invalid_url(env, team_mod):
-    inter = await propose(env, url="http://example.com/a.gif")
+    inter = await propose(env, link="http://example.com/a.gif")
     assert reply_text(inter) == rules.NOT_HTTPS
     assert env.approvals.messages == {}
 
@@ -258,7 +323,7 @@ async def test_set_send_failure_marks_failed(env, team_mod):
 async def test_new_proposal_supersedes_pending(env, team_mod):
     await propose(env)
     await propose(env, event=WIN)  # other event, untouched
-    await propose(env, url="https://example.com/new.gif")
+    await propose(env, link="https://example.com/new.gif")
     first, win, newest = [await proposal(env.db, i) for i in (1, 2, 3)]
     assert (first.status, win.status, newest.status) == ("superseded", "pending", "pending")
     stamped = env.approvals.messages[5000].embeds[0]
@@ -284,6 +349,7 @@ async def test_mod_approves(env, team_mod):
     fields = {f.name: f.value for f in env.approvals.messages[5000].embeds[0].fields}
     assert fields["Approved by"] == "<@12>"
     assert "<@10>" in env.general.sent[-1] and "approved" in env.general.sent[-1]
+    assert "#" not in env.general.sent[-1]  # no proposal number for fans
 
 
 async def test_manage_guild_denies(env, team_mod):
@@ -333,7 +399,7 @@ async def test_double_handling_ignored(env, team_mod):
 
 async def test_superseded_proposal_ignores_reactions(env, team_mod):
     await propose(env)
-    await propose(env, url="https://example.com/new.gif")
+    await propose(env, link="https://example.com/new.gif")
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
     assert await store.team_gifs(env.db, "TOR") == {}
 
@@ -382,7 +448,7 @@ async def test_team_mod_reset_waits_for_a_server_moderator(env, team_mod):
     await store.set_team_gif(env.db, "TOR", "goal", URL)
     inter = interaction(env, 10)
     await env.cog.reset.callback(env.cog, inter, GOAL)
-    assert "Reset request #1" in reply_text(inter)
+    assert reply_text(inter) == "Reset request sent to the server moderators for approval."
     assert await store.team_gifs(env.db, "TOR") == {"goal": URL}  # not yet
     msg = env.approvals.messages[5000]
     assert msg.file is None and "GIF reset" in msg.embeds[0].title
@@ -393,7 +459,7 @@ async def test_team_mod_reset_waits_for_a_server_moderator(env, team_mod):
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
     assert await store.team_gifs(env.db, "TOR") == {}
     assert (await proposal(env.db, 1)).status == rules.APPROVED
-    assert "reset request #1 was approved" in env.general.sent[-1]
+    assert "reset request was approved" in env.general.sent[-1]
 
 
 async def test_denied_reset_keeps_the_gif(env, team_mod):
@@ -442,23 +508,21 @@ def test_period_end_not_offered_for_gifs():
 async def test_setup_copies_previously_approved_links(env, fake_download):
     await store.set_team_gif(env.db, "TOR", "goal", URL)
     await store.set_team_gif(env.db, "EDM", "win", str(fake_download.dir / "already.gif"))
-    env.cog.http = object()
-    env.bot.get_cog = lambda name: env.cog
-    assert await cog_mod.rehost_step(env.bot, None) == "Team GIFs copied locally: 1"
+    setup_env(env)
+    assert await cog_mod.rehost_step(env.bot, None) == "Team GIFs: 1 made postable."
     assert fake_download.calls == [URL]  # local files left alone
-    assert (await store.team_gifs(env.db, "TOR"))["goal"].endswith("TOR-goal.gif")
+    stored = (await store.team_gifs(env.db, "TOR"))["goal"]
+    assert stored.endswith("TOR-goal.gif") and Path(stored).read_bytes() == GIF_BYTES
     assert await cog_mod.rehost_step(env.bot, None) is None  # nothing left to copy
 
 
 # --- Reviewed bytes, pending files, orphan cleanup ---------------------------
 
-MP4 = b"\x00\x00\x00\x18ftypisom-video"
-
 
 async def test_approval_stores_the_reviewed_bytes_not_a_new_download(env, team_mod, fake_download):
     """A host serving different bytes after the proposal can't change what is stored."""
     await propose(env)
-    fake_download.served = b"GIF89a-swapped"
+    fake_download.served = gif_bytes((0, 0, 255))
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
     assert fake_download.calls == [URL]  # downloaded once, at proposal time
     (stored,) = (await store.team_gifs(env.db, "TOR")).values()
@@ -470,19 +534,43 @@ async def test_approval_stores_the_reviewed_bytes_not_a_new_download(env, team_m
 async def test_set_rejects_a_link_that_is_not_media(env, team_mod, fake_download):
     fake_download.served = b"<html>tenor page</html>"
     inter = await propose(env)
-    assert reply_text(inter) == cog_mod.NOT_DOWNLOADABLE
+    assert reply_text(inter) == f"That isn't a usable GIF: page, not a file. {cog_mod.MEDIA_KINDS}"
     assert env.approvals.messages == {}
     assert await store.get_proposal(env.db, 1) is None
 
 
-async def test_mp4_is_attached_without_embed_image(env, team_mod, fake_download):
-    fake_download.served = MP4
-    await propose(env)
+async def test_set_rejects_a_fake_gif(env, team_mod, fake_download):
+    """Starting like a GIF isn't enough: the whole file must decode."""
+    fake_download.served = b"GIF89a-not-really"
+    inter = await propose(env)
+    assert reply_text(inter).startswith("That isn't a usable GIF: ")
+    assert env.approvals.messages == {}
+    assert await store.get_proposal(env.db, 1) is None
+    assert pending_files(fake_download.dir) == []
+
+
+async def test_set_link_download_failure(env, team_mod, fake_download, monkeypatch):
+    async def fetch(http, url):
+        raise httpx.ConnectError("no route")
+
+    monkeypatch.setattr(cog_mod.rehost, "fetch", fetch)
+    inter = await propose(env)
+    assert reply_text(inter) == cog_mod.NOT_DOWNLOADABLE
+    assert env.approvals.messages == {}
+
+
+@pytest.mark.parametrize("served", [MP4, webp_bytes()], ids=["mp4", "webp"])
+async def test_video_link_becomes_a_gif(env, team_mod, fake_download, served):
+    fake_download.served = served
+    await propose(env, link="https://example.com/goal.mp4")
     msg = env.approvals.messages[5000]
-    assert msg.file.filename == "proposal-1.mp4" and msg.embeds[0].image.url is None
+    assert msg.file.filename == "proposal-1.gif"
+    assert msg.embeds[0].image.url == "attachment://proposal-1.gif"
+    assert msg.file_bytes is not None and decodes_as_gif(msg.file_bytes)
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
     (stored,) = (await store.team_gifs(env.db, "TOR")).values()
-    assert stored.endswith("TOR-goal-1.mp4") and Path(stored).read_bytes() == MP4
+    assert stored.endswith("TOR-goal-1.gif")
+    assert Path(stored).read_bytes() == msg.file_bytes  # what moderators reviewed
 
 
 async def test_second_approval_keeps_the_stored_copy(env, team_mod, fake_download):
@@ -577,18 +665,17 @@ async def test_setup_does_not_override_a_newer_decision(env, fake_download, monk
     """A GIF approved while /setup downloads the old link stays (and is kept on disk)."""
     await store.set_team_gif(env.db, "TOR", "goal", URL)
     approved = fake_download.dir / "TOR-goal-9.gif"
-    real_download = cog_mod.rehost.download
+    real_fetch = cog_mod.rehost.fetch
 
-    async def download_then_approve(http, url, stem):
-        path = await real_download(http, url, stem)
+    async def fetch_then_approve(http, url):
+        fetched = await real_fetch(http, url)
         fake_download.dir.mkdir(exist_ok=True)
         approved.write_bytes(GIF_BYTES)
         await store.set_team_gif(env.db, "TOR", "goal", str(approved))
-        return path
+        return fetched
 
-    monkeypatch.setattr(cog_mod.rehost, "download", download_then_approve)
-    env.cog.http = object()
-    env.bot.get_cog = lambda name: env.cog
+    monkeypatch.setattr(cog_mod.rehost, "fetch", fetch_then_approve)
+    setup_env(env)
     assert await cog_mod.rehost_step(env.bot, None) is None
     assert await store.team_gifs(env.db, "TOR") == {"goal": str(approved)}
     assert stored_files(fake_download.dir) == ["TOR-goal-9.gif"]
@@ -599,89 +686,147 @@ async def test_setup_sweeps_stale_pending_files(env, team_mod, fake_download):
     await propose(env, event=WIN)  # 2: decided below, file lost to a "crash"
     await store.resolve(env.db, 2, rules.DENIED)
     (fake_download.dir / "pending" / "7.gif").write_bytes(GIF_BYTES)  # no such proposal
-    env.cog.http = object()
-    env.bot.get_cog = lambda name: env.cog
+    setup_env(env)
     await cog_mod.rehost_step(env.bot, None)
     assert pending_files(fake_download.dir) == ["1.gif"]
 
 
-# --- Klipy / Tenor / Giphy page links -------------------------------------------------
-
-KLIPY = "https://klipy.com/gifs/colorado-avalanche-avalanche-55"
-KLIPY_MP4 = "https://static.klipy.com/ii/abc/avalanche.mp4"
+# --- Page links and uploads --------------------------------------------------
 
 
-def unfurls(env, monkeypatch, embed_dict, after=1):
-    """Discord adds `embed_dict` to the posted link's message after `after` checks."""
-    monkeypatch.setattr(cog_mod, "UNFURL_DELAY", 0)
-    original = env.approvals.fetch_message
-    checks = []
-
-    async def fetch_message(mid):
-        message = await original(mid)
-        checks.append(mid)
-        if len(checks) >= after and embed_dict is not None:
-            message.embeds = [discord.Embed.from_dict(embed_dict)]
-        return message
-
-    env.approvals.fetch_message = fetch_message
-    return checks
+@pytest.mark.parametrize(
+    "link", [KLIPY, "https://tenor.com/view/goal-123", "https://giphy.com/gifs/goal-abc"]
+)
+async def test_gif_page_link_refused(env, team_mod, fake_download, link):
+    inter = await propose(env, link=link)
+    assert reply_text(inter) == rules.NOT_A_FILE
+    assert fake_download.calls == []  # nothing downloaded
+    assert env.approvals.messages == {}  # nor posted
+    assert await store.get_proposal(env.db, 1) is None
 
 
-async def test_klipy_page_link_resolved_through_discords_preview(
-    env, team_mod, fake_download, monkeypatch
-):
-    unfurls(
-        env,
-        monkeypatch,
-        {
-            "type": "gifv",
-            "url": KLIPY,
-            "video": {"url": KLIPY_MP4, "proxy_url": "https://images-ext-1.discordapp.net/x.mp4"},
-            "thumbnail": {"url": "https://static.klipy.com/ii/abc/still.png"},
-        },
-        after=2,
-    )
-    inter = await propose(env, url=KLIPY)
-    assert "Proposal #1" in reply_text(inter)
-    assert fake_download.calls == [KLIPY_MP4]  # the video, not the page or the still
-    preview = env.approvals.messages[5000]
-    preview.delete.assert_awaited_once()  # the link posted for its preview is removed
-    assert env.approvals.sent[0] == KLIPY
-    proposal_msg = env.approvals.messages[5001]
-    assert proposal_msg.file_bytes == GIF_BYTES
-    assert (await proposal(env.db, 1)).url == KLIPY
-
-
-async def test_page_link_without_a_preview_is_refused(env, team_mod, fake_download, monkeypatch):
-    unfurls(env, monkeypatch, None)
-    inter = await propose(env, url=KLIPY)
-    assert reply_text(inter) == cog_mod.NOT_DOWNLOADABLE
+async def test_set_needs_exactly_one_source(env, team_mod, fake_download):
+    neither = await propose(env, link=None)
+    both = await propose(env, file=upload(GIF_BYTES))
+    assert reply_text(neither) == reply_text(both) == cog_mod.ONE_SOURCE
     assert fake_download.calls == []
-    env.approvals.messages[5000].delete.assert_awaited_once()
-    assert await store.pending_ids(env.db) == set()
+    assert env.approvals.messages == {}
 
 
-async def test_preview_falls_back_to_discords_proxy(env, team_mod, fake_download, monkeypatch):
-    unfurls(
-        env,
-        monkeypatch,
-        {"type": "gifv", "video": {"url": KLIPY_MP4, "proxy_url": "https://proxy/x.mp4"}},
+async def test_uploaded_gif_is_proposed(env, team_mod, fake_download):
+    inter, attachment = await propose_upload(env, GIF_BYTES)
+    assert reply_text(inter) == PROPOSED
+    attachment.read.assert_awaited_once()
+    assert fake_download.calls == []
+    msg = env.approvals.messages[5000]
+    assert msg.file.filename == "proposal-1.gif" and msg.file_bytes == GIF_BYTES
+    fields = {f.name: f.value for f in msg.embeds[0].fields}
+    assert fields["Proposed"] == "Uploaded file: goal.gif"
+    assert (await proposal(env.db, 1)).url == "Uploaded file: goal.gif"
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert Path(stored).read_bytes() == GIF_BYTES
+
+
+async def test_uploaded_mp4_becomes_a_gif(env, team_mod, fake_download):
+    await propose_upload(env, MP4, filename="goal.mp4")
+    msg = env.approvals.messages[5000]
+    assert msg.file.filename == "proposal-1.gif"
+    assert msg.file_bytes is not None and decodes_as_gif(msg.file_bytes)
+    assert pending_files(fake_download.dir) == ["1.gif"]
+
+
+async def test_oversized_upload_refused_unread(env, team_mod):
+    inter, attachment = await propose_upload(env, GIF_BYTES, size=rehost.MAX_INPUT_BYTES + 1)
+    assert "larger than 25 MB" in reply_text(inter)
+    attachment.read.assert_not_awaited()
+    assert env.approvals.messages == {}
+    assert await store.get_proposal(env.db, 1) is None
+
+
+async def test_upload_that_is_not_media_refused(env, team_mod):
+    inter, _ = await propose_upload(env, b"just some text", filename="goal.txt")
+    assert reply_text(inter) == (
+        f"That isn't a usable GIF: it isn't a GIF, MP4, WebP or PNG file. {cog_mod.MEDIA_KINDS}"
     )
-    original = cog_mod.rehost.fetch
-
-    async def fetch(http, url):
-        if url == KLIPY_MP4:
-            raise httpx.HTTPStatusError("403", request=MagicMock(), response=MagicMock())
-        return await original(http, url)
-
-    monkeypatch.setattr(cog_mod.rehost, "fetch", fetch)
-    inter = await propose(env, url=KLIPY)
-    assert "Proposal #1" in reply_text(inter)
-    assert fake_download.calls == ["https://proxy/x.mp4"]
+    assert env.approvals.messages == {}
 
 
-async def test_direct_media_links_skip_the_preview(env, team_mod, fake_download):
-    await propose(env, url="https://static.klipy.com/ii/abc/goal.gif")
-    assert env.approvals.sent == [None]  # only the proposal itself
-    assert fake_download.calls == ["https://static.klipy.com/ii/abc/goal.gif"]
+async def test_upload_that_cant_be_read(env, team_mod):
+    attachment = upload(GIF_BYTES)
+    attachment.read.side_effect = discord.HTTPException(MagicMock(status=500), "x")
+    inter = await propose(env, link=None, file=attachment)
+    assert reply_text(inter) == cog_mod.NOT_DOWNLOADABLE
+    assert env.approvals.messages == {}
+
+
+# --- /setup: make stored GIFs postable -----------------------------------------
+
+
+def setup_env(env):
+    env.cog.http = object()
+    env.bot.get_cog = lambda name: env.cog
+
+
+async def test_setup_converts_a_stored_mp4(env, fake_download):
+    fake_download.dir.mkdir()
+    old = fake_download.dir / "TOR-goal-3.mp4"
+    old.write_bytes(MP4)
+    await store.set_team_gif(env.db, "TOR", "goal", str(old))
+    setup_env(env)
+    assert await cog_mod.rehost_step(env.bot, None) == "Team GIFs: 1 made postable."
+    stored = (await store.team_gifs(env.db, "TOR"))["goal"]
+    assert stored == str(fake_download.dir / "TOR-goal-3.gif")
+    assert decodes_as_gif(Path(stored).read_bytes())
+    assert stored_files(fake_download.dir) == ["TOR-goal-3.gif"]  # the MP4 is gone
+    assert fake_download.calls == []
+
+
+async def test_setup_resets_a_stored_page_link(env, fake_download):
+    await store.set_team_gif(env.db, "TOR", "goal", KLIPY)
+    setup_env(env)
+    assert await cog_mod.rehost_step(env.bot, None) == (
+        "Team GIFs: 1 GIF page link reset to the default."
+    )
+    assert await store.team_gifs(env.db, "TOR") == {}
+    assert fake_download.calls == []
+
+
+async def test_setup_downloads_and_converts_a_stored_link(env, fake_download):
+    link = "https://example.com/goal.mp4"
+    await store.set_team_gif(env.db, "TOR", "goal", link)
+    await store.set_team_gif(env.db, "EDM", "win", KLIPY)
+    fake_download.served = MP4
+    setup_env(env)
+    assert await cog_mod.rehost_step(env.bot, None) == (
+        "Team GIFs: 1 made postable, 1 GIF page link reset to the default."
+    )
+    assert fake_download.calls == [link]
+    stored = (await store.team_gifs(env.db, "TOR"))["goal"]
+    assert stored == str(fake_download.dir / "TOR-goal.gif")
+    assert decodes_as_gif(Path(stored).read_bytes())
+
+
+async def test_setup_leaves_gif_and_png_files_alone(env, fake_download):
+    fake_download.dir.mkdir()
+    gif = fake_download.dir / "TOR-goal-1.gif"
+    gif.write_bytes(GIF_BYTES)
+    png = fake_download.dir / "TOR-win-2.png"
+    Image.new("RGB", (4, 4)).save(png, format="PNG")
+    png_bytes = png.read_bytes()
+    await store.set_team_gif(env.db, "TOR", "goal", str(gif))
+    await store.set_team_gif(env.db, "TOR", "win", str(png))
+    setup_env(env)
+    assert await cog_mod.rehost_step(env.bot, None) is None
+    assert await store.team_gifs(env.db, "TOR") == {"goal": str(gif), "win": str(png)}
+    assert gif.read_bytes() == GIF_BYTES and png.read_bytes() == png_bytes
+    assert stored_files(fake_download.dir) == ["TOR-goal-1.gif", "TOR-win-2.png"]
+
+
+async def test_setup_counts_failures_and_keeps_the_gif(env, fake_download):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    fake_download.served = b"GIF89a-not-really"
+    setup_env(env)
+    assert await cog_mod.rehost_step(env.bot, None) == "Team GIFs: 1 failed."
+    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}  # retried next /setup
+    assert stored_files(fake_download.dir) == []

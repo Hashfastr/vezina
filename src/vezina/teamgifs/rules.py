@@ -24,20 +24,8 @@ APPROVE_EMOJI = "✅"
 DENY_EMOJI = "❌"
 DECISIONS = {APPROVE_EMOJI: APPROVED, DENY_EMOJI: DENIED}
 
-MEDIA_EXTENSIONS = (".gif", ".gifv", ".mp4", ".webp")
-MEDIA_HOSTS = frozenset(
-    {
-        "tenor.com",
-        "media.tenor.com",
-        "giphy.com",
-        "media.giphy.com",
-        "i.imgur.com",
-        "klipy.com",
-        "static.klipy.com",
-    }
-)
-# GIF *pages* (what Discord's GIF picker shares), not files: the file is read from
-# Discord's own preview of the link (klipy.com pages also block bots outright)
+MEDIA_EXTENSIONS = (".gif", ".gifv", ".mp4", ".webp", ".png")
+# GIF *pages* (what Discord's GIF picker shares) on these sites, not files: refused
 PAGE_HOSTS = frozenset({"tenor.com", "giphy.com", "klipy.com"})
 MAX_URL_LENGTH = 500
 
@@ -51,8 +39,9 @@ EVENT_LABELS = {
 
 INVALID = "That doesn't look like a valid link."
 NOT_HTTPS = "The link must start with https://."
-NOT_MEDIA = (
-    "The link must be a .gif, .gifv, .mp4 or .webp file, or a Klipy, Tenor, Giphy or Imgur link."
+NOT_A_FILE = (
+    "That's a GIF page, not the file. Upload the GIF instead, or link the file itself "
+    "(a link ending in .gif, .mp4, .webp or .png)."
 )
 
 
@@ -63,8 +52,8 @@ def event_label(event_key: str) -> str:
 def validate_gif_url(url: str) -> str | None:
     """An error message for an unusable GIF link, else None.
 
-    Accepts https links whose path ends in a media extension, or any https
-    link on a known GIF host.
+    Any https link passes except a Klipy/Tenor/Giphy page: whether it really
+    is a media file is decided by its contents once downloaded (convert).
     """
     if not url or len(url) > MAX_URL_LENGTH or any(c.isspace() for c in url):
         return INVALID
@@ -77,16 +66,13 @@ def validate_gif_url(url: str) -> str | None:
         return NOT_HTTPS
     if not host:
         return INVALID
-    if host.removeprefix("www.") in MEDIA_HOSTS:
-        return None
-    if parsed.path.lower().endswith(MEDIA_EXTENSIONS):
-        return None
-    return NOT_MEDIA
+    if is_gif_page(url):
+        return NOT_A_FILE
+    return None
 
 
 def is_gif_page(url: str) -> bool:
-    """A Klipy/Tenor/Giphy page link (not a direct media file), resolved through
-    Discord's link preview."""
+    """A Klipy/Tenor/Giphy page link (not a direct media file)."""
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower().removeprefix("www.")

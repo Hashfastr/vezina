@@ -1,0 +1,116 @@
+import io
+
+import av
+import pytest
+from PIL import Image
+
+from vezina.teamgifs import convert, rehost
+
+
+def gif(frames=3, size=(40, 30)) -> bytes:
+    images = [Image.new("RGB", size, (i * 60, 20, 200)) for i in range(frames)]
+    out = io.BytesIO()
+    images[0].save(out, "GIF", save_all=True, append_images=images[1:], duration=80, loop=0)
+    return out.getvalue()
+
+
+def webp(frames=4) -> bytes:
+    images = [Image.new("RGBA", (50, 50), (200, i * 50, 0, 128)) for i in range(frames)]
+    out = io.BytesIO()
+    images[0].save(out, "WEBP", save_all=True, append_images=images[1:], duration=50)
+    return out.getvalue()
+
+
+def mp4(seconds=1.0, fps=30, size=(640, 360)) -> bytes:
+    out = io.BytesIO()
+    with av.open(out, "w", format="mp4") as container:
+        stream = container.add_stream("mpeg4", rate=fps)
+        stream.width, stream.height, stream.pix_fmt = size[0], size[1], "yuv420p"
+        for i in range(int(seconds * fps)):
+            frame = av.VideoFrame.from_image(Image.new("RGB", size, (i * 8 % 256, 90, 30)))
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return out.getvalue()
+
+
+def decoded(data: bytes) -> Image.Image:
+    image = Image.open(io.BytesIO(data))
+    image.load()
+    return image
+
+
+def frames(image: Image.Image) -> int:
+    return getattr(image, "n_frames", 1)
+
+
+def test_gif_and_png_are_kept():
+    data = gif()
+    assert convert.to_postable(data, ".gif") == (data, ".gif")
+    png = io.BytesIO()
+    Image.new("RGB", (10, 10)).save(png, "PNG")
+    assert convert.to_postable(png.getvalue(), ".png") == (png.getvalue(), ".png")
+
+
+def test_mp4_becomes_a_scaled_gif():
+    data = mp4(seconds=1.0)
+    assert rehost.media_extension(data) == ".mp4"
+    out, ext = convert.to_postable(data, ".mp4")
+    image = decoded(out)
+    assert ext == ".gif" and image.format == "GIF"
+    assert max(image.size) == convert.MAX_SIDE and image.size == (480, 270)
+    assert 1 < frames(image) <= convert.MAX_FPS  # one second sampled at MAX_FPS
+
+
+def test_mp4_is_cut_at_max_seconds(monkeypatch):
+    monkeypatch.setattr(convert, "MAX_SECONDS", 0.5)
+    out, _ = convert.to_postable(mp4(seconds=2.0, size=(64, 48)), ".mp4")
+    assert frames(decoded(out)) <= round(0.5 * convert.MAX_FPS) + 1
+
+
+def test_webp_becomes_a_gif():
+    out, ext = convert.to_postable(webp(), ".webp")
+    image = decoded(out)
+    assert ext == ".gif" and frames(image) == 4
+
+
+def test_oversized_gif_is_scaled_down(monkeypatch):
+    data = gif(frames=2, size=(900, 600))
+    monkeypatch.setattr(convert, "MAX_BYTES", len(data) - 1)
+    out, ext = convert.to_postable(data, ".gif")
+    assert ext == ".gif" and max(decoded(out).size) <= convert.MAX_SIDE
+
+
+def test_gif_that_cannot_fit_is_refused(monkeypatch):
+    monkeypatch.setattr(convert, "MAX_BYTES", 10)
+    with pytest.raises(rehost.NotMedia, match="too large"):
+        convert.to_postable(mp4(seconds=0.2, size=(64, 48)), ".mp4")
+
+
+@pytest.mark.parametrize(
+    ("data", "ext"),
+    [
+        (b"GIF89a" + b"\x00" * 40, ".gif"),  # only the header
+        (gif()[:60], ".gif"),  # cut short
+        (b"\x89PNG\r\n\x1a\n" + b"junk", ".png"),
+        (b"RIFF\x00\x00\x00\x00WEBPVP8 junk", ".webp"),
+        (b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64, ".mp4"),
+    ],
+)
+def test_fake_or_damaged_files_are_refused(data, ext):
+    with pytest.raises(rehost.NotMedia):
+        convert.to_postable(data, ext)
+
+
+def test_huge_dimensions_are_refused_before_decoding(monkeypatch):
+    monkeypatch.setattr(convert, "MAX_PIXELS", 100)
+    with pytest.raises(rehost.NotMedia, match="too large"):
+        convert.to_postable(gif(size=(20, 20)), ".gif")
+    with pytest.raises(rehost.NotMedia, match="too large"):
+        convert.to_postable(mp4(seconds=0.1, size=(64, 48)), ".mp4")
+
+
+def test_unknown_kind_is_refused():
+    with pytest.raises(rehost.NotMedia):
+        convert.to_postable(b"x", ".heic")

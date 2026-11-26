@@ -24,7 +24,8 @@ from vezina.feeds import safe_http
 
 GIF_DIR = Path("data/team_gifs")
 PENDING = "pending"  # subdirectory of GIF_DIR for proposals awaiting a decision
-MAX_BYTES = 8 * 1024 * 1024  # stays under Discord's attachment limit
+MAX_BYTES = 8 * 1024 * 1024  # a stored GIF: stays under Discord's attachment limit
+MAX_INPUT_BYTES = 25 * 1024 * 1024  # a proposed file, before conversion shrinks it
 # leading bytes -> file extension
 SIGNATURES = ((b"GIF87a", ".gif"), (b"GIF89a", ".gif"), (b"\x89PNG\r\n\x1a\n", ".png"))
 # ISO-BMFF major brands that are MP4 video (HEIC, QuickTime, 3GP... are not)
@@ -71,19 +72,16 @@ def _write(path: Path, data: bytes) -> Path:
 async def fetch(http: httpx.AsyncClient, url: str) -> tuple[bytes, str]:
     """Download `url`: (bytes, extension). Raises httpx errors (unsafe target,
     too large, HTTP failure), TimeoutError, or NotMedia."""
-    fetched = await safe_http.safe_get(http, url, max_bytes=MAX_BYTES)
+    fetched = await safe_http.safe_get(http, url, max_bytes=MAX_INPUT_BYTES)
     ext = media_extension(fetched.content)
     if ext is None:
         raise NotMedia("that link isn't a GIF, PNG, WebP or MP4 file")
     return fetched.content, ext
 
 
-async def download(
-    http: httpx.AsyncClient, url: str, stem: str, directory: Path | None = None
-) -> Path:
-    """Fetch `url` and save it as `<directory>/<stem><ext>` (see `fetch`)."""
-    data, ext = await fetch(http, url)
-    return _write((directory or gif_dir()) / f"{stem}{ext}", data)
+def save_stored(stem: str, data: bytes, ext: str) -> Path:
+    """Save a team GIF as `<GIF_DIR>/<stem><ext>`."""
+    return _write(gif_dir() / f"{stem}{ext}", data)
 
 
 def save_pending(proposal_id: int, data: bytes, ext: str) -> Path:

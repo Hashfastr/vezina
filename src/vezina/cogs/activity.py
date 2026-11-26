@@ -1,0 +1,145 @@
+"""Activity log: what happens in Discord, at INFO on the `vezina.activity` logger.
+
+Logged: slash commands and buttons/selects used (who, where, which options),
+members joining, leaving and being banned, their role changes, channels
+created and deleted, and the messages the bot itself sends. Web requests
+(NHL API, feeds) are kept out of the INFO log instead (vezina.logs).
+
+Private details stay out: role changes leave out the age and gender roles,
+/gender-request's options aren't logged, and other members' messages aren't
+logged at all. Members are named as `name (id)`.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from vezina.services.text import clip
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
+
+log = logging.getLogger("vezina.activity")
+PRIVATE_COMMANDS = frozenset({"gender-request"})  # options name the member's gender
+PREVIEW = 80  # characters of a bot message shown
+
+
+def who(user: Any) -> str:
+    return f"{getattr(user, 'name', '?')} ({getattr(user, 'id', '?')})"
+
+
+def where(channel: Any) -> str:
+    name = getattr(channel, "name", None)
+    return f"#{name}" if name else "a DM"
+
+
+def command_options(interaction: Any, name: str) -> str:
+    """' key=value ...' of a command's options ('' for private commands)."""
+    if name.split(" ")[0] in PRIVATE_COMMANDS:
+        return ""
+    data = getattr(interaction, "data", None) or {}
+    options = data.get("options") or []
+    while options and options[0].get("type") in (1, 2):  # subcommand (group): go inside
+        options = options[0].get("options") or []
+    parts = [f"{o.get('name')}={o.get('value')!r}" for o in options if "value" in o]
+    return (" " + " ".join(parts)) if parts else ""
+
+
+def role_change(before: list[Any], after: list[Any], private: set[str]) -> str | None:
+    """'+Added -Removed' between two role lists, leaving out `private` roles."""
+    old = {r.name for r in before} - private
+    new = {r.name for r in after} - private
+    added = sorted(new - old)
+    removed = sorted(old - new)
+    if not added and not removed:
+        return None
+    return " ".join([*(f"+{r}" for r in added), *(f"-{r}" for r in removed)])
+
+
+def message_preview(message: Any) -> str:
+    """What a bot message shows: its text, else its first embed's title."""
+    text = (message.content or "").replace("\n", " ")
+    if not text and message.embeds:
+        text = f"[embed] {message.embeds[0].title or ''}".strip()
+    if not text and message.attachments:
+        text = f"[file] {message.attachments[0].filename}"
+    return clip(text, PREVIEW)
+
+
+class Activity(commands.Cog):
+    def __init__(self, bot: Vezina) -> None:
+        self.bot = bot
+
+    def private_roles(self) -> set[str]:
+        r = self.bot.config.roles
+        return {r.minor, r.male, r.female, r.unspecified, r.women_in_hockey}
+
+    @commands.Cog.listener()
+    async def on_app_command_completion(
+        self,
+        interaction: discord.Interaction,
+        command: app_commands.Command[Any, ..., Any] | app_commands.ContextMenu,
+    ) -> None:
+        name = command.qualified_name
+        log.info(
+            "/%s%s by %s in %s",
+            name,
+            command_options(interaction, name),
+            who(interaction.user),
+            where(interaction.channel),
+        )
+
+    @commands.Cog.listener()
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        if interaction.type is not discord.InteractionType.component:
+            return
+        custom_id = (interaction.data or {}).get("custom_id", "?")
+        log.info(
+            "pressed %s by %s in %s", custom_id, who(interaction.user), where(interaction.channel)
+        )
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        log.info("member joined: %s", who(member))
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        log.info("member left: %s", who(member))
+
+    @commands.Cog.listener()
+    async def on_member_ban(self, guild: discord.Guild, user: discord.abc.User) -> None:
+        log.info("member banned: %s", who(user))
+
+    @commands.Cog.listener()
+    async def on_member_unban(self, guild: discord.Guild, user: discord.abc.User) -> None:
+        log.info("member unbanned: %s", who(user))
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        change = role_change(list(before.roles), list(after.roles), self.private_roles())
+        if change:
+            log.info("roles of %s: %s", who(after), change)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
+        category = getattr(channel.category, "name", None)
+        log.info("channel created: #%s%s", channel.name, f" in {category}" if category else "")
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        log.info("channel deleted: #%s", channel.name)
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if self.bot.user is None or message.author.id != self.bot.user.id:
+            return
+        log.info("bot posted in %s: %s", where(message.channel), message_preview(message))
+
+
+async def setup(bot: Vezina) -> None:
+    await bot.add_cog(Activity(bot))

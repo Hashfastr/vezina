@@ -4,7 +4,10 @@
 server moderators; /gifs shows a team's GIFs to everyone. A team moderator's
 reset is a proposal too (kind RESET, no file): ✅ puts the default back.
 
-`/teamgif set` (run inside a team category) downloads the GIF right away and
+`/teamgif set` (run inside a team category) takes the GIF as an uploaded file
+or a direct link to one (GIF pages such as klipy.com/gifs/... are refused),
+reads it right away, checks the whole file decodes (vezina.teamgifs.convert)
+and converts MP4/WebP to GIF, so live posts can show it as the embed image. It
 posts the proposal to #mod-approvals with that file attached and ✅/❌
 reactions: moderators judge the attached bytes, and ✅ stores exactly those
 (see vezina.teamgifs.rehost), whatever the link serves later. Only server
@@ -21,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -32,7 +36,7 @@ from vezina import names, permissions
 from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.services import gifs
-from vezina.teamgifs import rehost, rules, store
+from vezina.teamgifs import convert, rehost, rules, store
 from vezina.teammods.store import is_team_mod, team_for_channel
 
 if TYPE_CHECKING:
@@ -41,10 +45,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
 USER_AGENT = "Vezina Discord bot"
-UNFURL_TRIES, UNFURL_DELAY = 10, 1.0  # wait up to ~10 s for Discord's link preview
-NOT_DOWNLOADABLE = (
-    "Couldn't download a GIF/PNG/WebP/MP4 file from that link (a page link isn't enough)."
-)
+NOT_DOWNLOADABLE = "Couldn't download that link. Check it opens the file itself, or upload it."
+ONE_SOURCE = "Give the GIF either as a link or as an uploaded file (one of them)."
+MEDIA_KINDS = "Use a .gif, .mp4, .webp or .png file."
 EVENT_CHOICES = [app_commands.Choice(name=rules.event_label(k), value=k) for k in GIF_EVENT_KEYS]
 OUTCOMES = {  # status -> (embed field label, colour)
     rules.APPROVED: ("Approved by", discord.Colour.green()),
@@ -60,7 +63,7 @@ def proposal_embed(
     team: Team, proposal: store.Proposal, current: str, filename: str
 ) -> discord.Embed:
     """The approval embed; the downloaded file `filename` is attached to the
-    same message (shown in the embed unless it is a video)."""
+    same message and shown in the embed."""
     event = rules.event_label(proposal.event)
     embed = discord.Embed(title=f"GIF proposal: {team.name} · {event}", colour=team.color)
     embed.add_field(name="Proposed by", value=f"<@{proposal.proposer_id}>")
@@ -73,8 +76,7 @@ def proposal_embed(
         f"React {rules.APPROVE_EMOJI} to approve or {rules.DENY_EMOJI} to deny.",
         inline=False,
     )
-    if not filename.endswith(".mp4"):  # a video plays as the attachment itself
-        embed.set_image(url=f"attachment://{filename}")
+    embed.set_image(url=f"attachment://{filename}")  # always a GIF or PNG (convert)
     return embed.set_footer(text=f"Proposal #{proposal.id}")
 
 
@@ -109,45 +111,6 @@ def gif_status(approved: dict[str, str], key: str) -> str:
     if key in DEFAULT_GIFS:
         return f"(default: {gifs.label(DEFAULT_GIFS[key])})"
     return "(default placeholder)"
-
-
-def embed_media(embeds: Any) -> list[str]:
-    """Animated media in Discord link previews: video then image URLs, each
-    also through Discord's proxy. Thumbnails are left out: they're stills."""
-    found: list[str] = []
-    for embed in embeds or []:
-        for part in (embed.video, embed.image):
-            for url in (getattr(part, "url", None), getattr(part, "proxy_url", None)):
-                if url and url not in found:
-                    found.append(url)
-    return found
-
-
-async def unfurl_media(channel: Any, url: str) -> list[str]:
-    """Media URLs Discord's preview of `url` shows: post the link in `channel`
-    (#mod-approvals), wait up to UNFURL_TRIES x UNFURL_DELAY for Discord to add
-    its embed, then delete the message. Discord's crawler gets through the
-    bot checks some GIF sites put in front of their pages."""
-    try:
-        message = await channel.send(url, allowed_mentions=NO_MENTIONS)
-    except discord.HTTPException:
-        log.info("could not post %s to read its preview", url)
-        return []
-    try:
-        for _ in range(UNFURL_TRIES):
-            await asyncio.sleep(UNFURL_DELAY)
-            try:
-                found = embed_media((await channel.fetch_message(message.id)).embeds)
-            except discord.HTTPException:
-                return []
-            if found:
-                return found
-        return []
-    finally:
-        try:
-            await message.delete()
-        except discord.HTTPException:
-            log.info("could not delete the preview message for %s", url)
 
 
 def approvals_channel(guild: Any) -> Any:
@@ -198,34 +161,54 @@ async def sweep_pending(db: Any) -> int:
 
 
 async def rehost_step(bot: Any, guild: Any) -> str | None:
-    """/setup step: store local copies of GIFs approved while links were kept
-    as-is (before copies were made on approval). A link that can't be fetched
-    stays a link and is retried on the next /setup. Also clears stale pending
-    files."""
+    """/setup step: make every stored team GIF a verified local file that an
+    embed shows. Links (approved before copies were made) are downloaded,
+    MP4/WebP copies (approved before conversion) are converted to GIF, and GIF
+    page links (which never showed) are reset to the default. A GIF that can't
+    be fixed is left as it is and retried on the next /setup. Also clears
+    stale pending files."""
     cog = bot.get_cog("TeamGifs")
     if cog is None or cog.http is None:
         return None
     await sweep_pending(bot.db)
     rows = await bot.db.fetchall("SELECT team, event, url FROM team_gifs")
-    copied = failed = 0
+    fixed = reset = failed = 0
     for row in rows:
-        if not gifs.is_url(row["url"]):
+        team, event, gif = row["team"], row["event"], row["url"]
+        if gifs.is_url(gif) and rules.is_gif_page(gif):
+            await store.delete_team_gif(bot.db, team, event)
+            reset += 1
             continue
         try:
-            path = await rehost.download(cog.http, row["url"], f"{row['team']}-{row['event']}")
-        except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
-            log.warning("team GIF %s/%s not copied: %s", row["team"], row["event"], exc)
+            if gifs.is_url(gif):
+                data, ext = await rehost.fetch(cog.http, gif)
+                stem = f"{team}-{event}"
+            elif Path(gif).suffix.lower() in CONVERTED and Path(gif).is_file():
+                data = Path(gif).read_bytes()
+                ext = rehost.media_extension(data) or Path(gif).suffix.lower()
+                stem = Path(gif).stem
+            else:
+                continue
+            data, ext = await asyncio.to_thread(convert.to_postable, data, ext)
+        except (httpx.HTTPError, TimeoutError, OSError, rehost.NotMedia) as exc:
+            log.warning("team GIF %s/%s not fixed: %s", team, event, exc)
             failed += 1
             continue
-        if not await store.replace_team_gif(
-            bot.db, row["team"], row["event"], row["url"], str(path)
-        ):  # approved or reset meanwhile: keep that decision
-            await drop_unused(bot.db, str(path))
+        path = str(rehost.save_stored(stem, data, ext))
+        if not await store.replace_team_gif(bot.db, team, event, gif, path):
+            await drop_unused(bot.db, path)  # approved or reset meanwhile: keep that
             continue
-        copied += 1
-    if not (copied or failed):
-        return None
-    return f"Team GIFs copied locally: {copied}" + (f" ({failed} failed)" if failed else "")
+        await drop_unused(bot.db, gif, keep=path)
+        fixed += 1
+    parts = [f"{fixed} made postable"] if fixed else []
+    if reset:
+        parts.append(f"{reset} GIF page link{'s' if reset > 1 else ''} reset to the default")
+    if failed:
+        parts.append(f"{failed} failed")
+    return f"Team GIFs: {', '.join(parts)}." if parts else None
+
+
+CONVERTED = (".mp4", ".webp")  # stored copies from before conversion existed
 
 
 class TeamGifs(commands.Cog):
@@ -270,10 +253,18 @@ class TeamGifs(commands.Cog):
         return team
 
     @group.command(name="set", description="Propose a new GIF for a game event (team moderators)")
-    @app_commands.describe(event="Which game event", url="https link to the GIF")
+    @app_commands.describe(
+        event="Which game event",
+        link="Direct https link to a .gif, .mp4, .webp or .png file",
+        file="Or upload the file (.gif, .mp4, .webp or .png)",
+    )
     @app_commands.choices(event=EVENT_CHOICES)
     async def set_gif(
-        self, interaction: discord.Interaction, event: app_commands.Choice[str], url: str
+        self,
+        interaction: discord.Interaction,
+        event: app_commands.Choice[str],
+        link: str | None = None,
+        file: discord.Attachment | None = None,
     ) -> None:
         db, user = self.bot.db, interaction.user
         team = await self.channel_team(interaction)
@@ -283,20 +274,26 @@ class TeamGifs(commands.Cog):
             db, user.id, team.abbrev
         ):
             return await self.reply(interaction, f"Only {team.name} moderators can propose GIFs.")
-        url = url.strip()
-        if error := rules.validate_gif_url(url):
+        link = (link or "").strip() or None
+        if (link is None) == (file is None):
+            return await self.reply(interaction, ONE_SOURCE)
+        if link is not None and (error := rules.validate_gif_url(link)):
             return await self.reply(interaction, error)
         channel = approvals_channel(interaction.guild)
         if channel is None:
             return await self.reply(interaction, "GIF approvals aren't set up yet.")
         await interaction.response.defer(ephemeral=True, thinking=True)
-        # download now: moderators review these bytes and approval stores them
+        # read it now: moderators review these bytes and approval stores them
         try:
-            data, ext = await self.fetch_media(channel, url)
-        except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
-            log.info("GIF proposal link %s not downloadable: %s", url, exc)
+            data, ext = await self.load_media(link, file)
+        except rehost.NotMedia as exc:
+            log.info("GIF proposal refused: %s", exc)
+            return await self.reply(interaction, f"That isn't a usable GIF: {exc}. {MEDIA_KINDS}")
+        except (httpx.HTTPError, TimeoutError, discord.HTTPException) as exc:
+            log.info("GIF proposal %s not downloadable: %s", link or "upload", exc)
             return await self.reply(interaction, NOT_DOWNLOADABLE)
-        proposal_id = await store.create_proposal(db, team.abbrev, event.value, url, user.id)
+        source = link if link is not None else f"Uploaded file: {file.filename if file else ''}"
+        proposal_id = await store.create_proposal(db, team.abbrev, event.value, source, user.id)
         proposal = await store.get_proposal(db, proposal_id)
         assert proposal is not None  # just created
         current = await latest_gif(
@@ -319,23 +316,24 @@ class TeamGifs(commands.Cog):
         await self.supersede(channel, proposal)
         for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
             await message.add_reaction(emoji)
-        await self.reply(
-            interaction, f"Proposal #{proposal_id} sent to the server moderators for approval."
-        )
+        await self.reply(interaction, "Proposal sent to the server moderators for approval.")
 
-    async def fetch_media(self, channel: Any, url: str) -> tuple[bytes, str]:
-        """Download the GIF a proposal links to. A Klipy/Tenor/Giphy page is
-        resolved to its media through Discord's preview of it (`unfurl_media`).
-        Raises like rehost.fetch."""
-        if not rules.is_gif_page(url):
-            return await rehost.fetch(self.client, url)
-        error: Exception = rehost.NotMedia("Discord's preview of that link showed no GIF")
-        for media in await unfurl_media(channel, url):
-            try:
-                return await rehost.fetch(self.client, media)
-            except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
-                error = exc
-        raise error
+    async def load_media(
+        self, link: str | None, file: discord.Attachment | None
+    ) -> tuple[bytes, str]:
+        """The proposed GIF, verified and made postable (convert.to_postable).
+        Raises NotMedia, or httpx/Discord errors when it can't be fetched."""
+        if file is not None:
+            if file.size > rehost.MAX_INPUT_BYTES:
+                raise rehost.NotMedia("the file is larger than 25 MB")
+            data = await file.read()
+            ext = rehost.media_extension(data)
+            if ext is None:
+                raise rehost.NotMedia("it isn't a GIF, MP4, WebP or PNG file")
+        else:
+            assert link is not None  # set_gif checks one is given
+            data, ext = await rehost.fetch(self.client, link)
+        return await asyncio.to_thread(convert.to_postable, data, ext)
 
     async def supersede(self, channel: Any, newer: store.Proposal) -> None:
         """Mark older pending proposals for the same team/event superseded by `newer`."""
@@ -414,9 +412,7 @@ class TeamGifs(commands.Cog):
         await self.supersede(channel, proposal)
         for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
             await message.add_reaction(emoji)
-        await self.reply(
-            interaction, f"Reset request #{proposal_id} sent to the server moderators for approval."
-        )
+        await self.reply(interaction, "Reset request sent to the server moderators for approval.")
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -475,7 +471,7 @@ class TeamGifs(commands.Cog):
             team,
             f"<@{proposal.proposer_id}> your {rules.event_label(proposal.event)} GIF "
             f"{'reset request' if proposal.kind == rules.RESET else 'proposal'} "
-            f"#{proposal.id} was {status} by the server moderators.",
+            f"was {status} by the server moderators.",
         )
 
     async def remove_reaction(self, channel: Any, payload: Any, member: Any) -> None:

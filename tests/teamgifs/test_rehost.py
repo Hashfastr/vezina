@@ -27,29 +27,12 @@ def test_media_extension(data, ext):
 
 
 @respx.mock
-async def test_download_saves_a_copy(tmp_path):
-    respx.get(URL).mock(return_value=httpx.Response(200, content=b"GIF89a-frames"))
+async def test_fetch_rejects_pages_and_heic():
     async with httpx.AsyncClient() as http:
-        path = await rehost.download(http, URL, "TOR-goal-1", tmp_path)
-    assert path == tmp_path / "TOR-goal-1.gif"
-    assert path.read_bytes() == b"GIF89a-frames"
-
-
-@respx.mock
-async def test_download_rejects_pages(tmp_path):
-    respx.get(URL).mock(return_value=httpx.Response(200, content=b"<html>tenor page</html>"))
-    async with httpx.AsyncClient() as http:
-        with pytest.raises(rehost.NotMedia):
-            await rehost.download(http, URL, "x", tmp_path)
-    assert list(tmp_path.iterdir()) == []
-
-
-@respx.mock
-async def test_download_rejects_heic(tmp_path):
-    respx.get(URL).mock(return_value=httpx.Response(200, content=b"\x00\x00\x00\x18ftypheic"))
-    async with httpx.AsyncClient() as http:
-        with pytest.raises(rehost.NotMedia):
-            await rehost.download(http, URL, "x", tmp_path)
+        for body in (b"<html>tenor page</html>", b"\x00\x00\x00\x18ftypheic"):
+            respx.get(URL).mock(return_value=httpx.Response(200, content=body))
+            with pytest.raises(rehost.NotMedia):
+                await rehost.fetch(http, URL)
 
 
 @respx.mock
@@ -94,3 +77,8 @@ def test_remove_stored_only_touches_files_in_the_gif_dir(gif_dir, tmp_path):
     assert rehost.remove_stored("https://example.com/a.gif") is False
     assert rehost.remove_stored(str(stored)) is True
     assert not stored.exists() and outside.exists() and pending.exists()
+
+
+def test_save_stored(gif_dir):
+    path = rehost.save_stored("TOR-goal", b"GIF89a", ".gif")
+    assert path == gif_dir / "TOR-goal.gif" and path.read_bytes() == b"GIF89a"

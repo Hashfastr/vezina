@@ -9,6 +9,7 @@ dependencies = [
     "aiosqlite>=0.20",
     "feedparser>=6.0",
     "pillow>=13.0.0",
+    "av>=19.0.2",
 ]
 
 [project.optional-dependencies]
