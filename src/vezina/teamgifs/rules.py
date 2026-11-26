@@ -26,8 +26,19 @@ DECISIONS = {APPROVE_EMOJI: APPROVED, DENY_EMOJI: DENIED}
 
 MEDIA_EXTENSIONS = (".gif", ".gifv", ".mp4", ".webp")
 MEDIA_HOSTS = frozenset(
-    {"tenor.com", "media.tenor.com", "giphy.com", "media.giphy.com", "i.imgur.com"}
+    {
+        "tenor.com",
+        "media.tenor.com",
+        "giphy.com",
+        "media.giphy.com",
+        "i.imgur.com",
+        "klipy.com",
+        "static.klipy.com",
+    }
 )
+# GIF *pages* (what Discord's GIF picker shares), not files: the file is read from
+# Discord's own preview of the link (klipy.com pages also block bots outright)
+PAGE_HOSTS = frozenset({"tenor.com", "giphy.com", "klipy.com"})
 MAX_URL_LENGTH = 500
 
 EVENT_LABELS = {
@@ -40,7 +51,9 @@ EVENT_LABELS = {
 
 INVALID = "That doesn't look like a valid link."
 NOT_HTTPS = "The link must start with https://."
-NOT_MEDIA = "The link must be a .gif, .gifv, .mp4 or .webp file, or a Tenor, Giphy or Imgur link."
+NOT_MEDIA = (
+    "The link must be a .gif, .gifv, .mp4 or .webp file, or a Klipy, Tenor, Giphy or Imgur link."
+)
 
 
 def event_label(event_key: str) -> str:
@@ -69,6 +82,17 @@ def validate_gif_url(url: str) -> str | None:
     if parsed.path.lower().endswith(MEDIA_EXTENSIONS):
         return None
     return NOT_MEDIA
+
+
+def is_gif_page(url: str) -> bool:
+    """A Klipy/Tenor/Giphy page link (not a direct media file), resolved through
+    Discord's link preview."""
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return False
+    return host in PAGE_HOSTS and not parsed.path.lower().endswith(MEDIA_EXTENSIONS)
 
 
 def decision_for(emoji: str) -> str | None:

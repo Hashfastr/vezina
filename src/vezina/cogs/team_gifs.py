@@ -18,6 +18,7 @@ Rules live in vezina.teamgifs.rules; persistence in vezina.teamgifs.store.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 from typing import TYPE_CHECKING, Any
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 NO_MENTIONS = discord.AllowedMentions.none()
 USER_AGENT = "Vezina Discord bot"
+UNFURL_TRIES, UNFURL_DELAY = 10, 1.0  # wait up to ~10 s for Discord's link preview
 NOT_DOWNLOADABLE = (
     "Couldn't download a GIF/PNG/WebP/MP4 file from that link (a page link isn't enough)."
 )
@@ -107,6 +109,45 @@ def gif_status(approved: dict[str, str], key: str) -> str:
     if key in DEFAULT_GIFS:
         return f"(default: {gifs.label(DEFAULT_GIFS[key])})"
     return "(default placeholder)"
+
+
+def embed_media(embeds: Any) -> list[str]:
+    """Animated media in Discord link previews: video then image URLs, each
+    also through Discord's proxy. Thumbnails are left out: they're stills."""
+    found: list[str] = []
+    for embed in embeds or []:
+        for part in (embed.video, embed.image):
+            for url in (getattr(part, "url", None), getattr(part, "proxy_url", None)):
+                if url and url not in found:
+                    found.append(url)
+    return found
+
+
+async def unfurl_media(channel: Any, url: str) -> list[str]:
+    """Media URLs Discord's preview of `url` shows: post the link in `channel`
+    (#mod-approvals), wait up to UNFURL_TRIES x UNFURL_DELAY for Discord to add
+    its embed, then delete the message. Discord's crawler gets through the
+    bot checks some GIF sites put in front of their pages."""
+    try:
+        message = await channel.send(url, allowed_mentions=NO_MENTIONS)
+    except discord.HTTPException:
+        log.info("could not post %s to read its preview", url)
+        return []
+    try:
+        for _ in range(UNFURL_TRIES):
+            await asyncio.sleep(UNFURL_DELAY)
+            try:
+                found = embed_media((await channel.fetch_message(message.id)).embeds)
+            except discord.HTTPException:
+                return []
+            if found:
+                return found
+        return []
+    finally:
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            log.info("could not delete the preview message for %s", url)
 
 
 def approvals_channel(guild: Any) -> Any:
@@ -251,7 +292,7 @@ class TeamGifs(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         # download now: moderators review these bytes and approval stores them
         try:
-            data, ext = await rehost.fetch(self.client, url)
+            data, ext = await self.fetch_media(channel, url)
         except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
             log.info("GIF proposal link %s not downloadable: %s", url, exc)
             return await self.reply(interaction, NOT_DOWNLOADABLE)
@@ -281,6 +322,20 @@ class TeamGifs(commands.Cog):
         await self.reply(
             interaction, f"Proposal #{proposal_id} sent to the server moderators for approval."
         )
+
+    async def fetch_media(self, channel: Any, url: str) -> tuple[bytes, str]:
+        """Download the GIF a proposal links to. A Klipy/Tenor/Giphy page is
+        resolved to its media through Discord's preview of it (`unfurl_media`).
+        Raises like rehost.fetch."""
+        if not rules.is_gif_page(url):
+            return await rehost.fetch(self.client, url)
+        error: Exception = rehost.NotMedia("Discord's preview of that link showed no GIF")
+        for media in await unfurl_media(channel, url):
+            try:
+                return await rehost.fetch(self.client, media)
+            except (httpx.HTTPError, TimeoutError, rehost.NotMedia) as exc:
+                error = exc
+        raise error
 
     async def supersede(self, channel: Any, newer: store.Proposal) -> None:
         """Mark older pending proposals for the same team/event superseded by `newer`."""

@@ -44,6 +44,7 @@ class FakeMessage:
         self.embeds = [embed] if embed else []
         self.add_reaction = AsyncMock()
         self.remove_reaction = AsyncMock()
+        self.delete = AsyncMock()
         self.file: Any = None
         self.file_bytes: bytes | None = None
 
@@ -602,3 +603,85 @@ async def test_setup_sweeps_stale_pending_files(env, team_mod, fake_download):
     env.bot.get_cog = lambda name: env.cog
     await cog_mod.rehost_step(env.bot, None)
     assert pending_files(fake_download.dir) == ["1.gif"]
+
+
+# --- Klipy / Tenor / Giphy page links -------------------------------------------------
+
+KLIPY = "https://klipy.com/gifs/colorado-avalanche-avalanche-55"
+KLIPY_MP4 = "https://static.klipy.com/ii/abc/avalanche.mp4"
+
+
+def unfurls(env, monkeypatch, embed_dict, after=1):
+    """Discord adds `embed_dict` to the posted link's message after `after` checks."""
+    monkeypatch.setattr(cog_mod, "UNFURL_DELAY", 0)
+    original = env.approvals.fetch_message
+    checks = []
+
+    async def fetch_message(mid):
+        message = await original(mid)
+        checks.append(mid)
+        if len(checks) >= after and embed_dict is not None:
+            message.embeds = [discord.Embed.from_dict(embed_dict)]
+        return message
+
+    env.approvals.fetch_message = fetch_message
+    return checks
+
+
+async def test_klipy_page_link_resolved_through_discords_preview(
+    env, team_mod, fake_download, monkeypatch
+):
+    unfurls(
+        env,
+        monkeypatch,
+        {
+            "type": "gifv",
+            "url": KLIPY,
+            "video": {"url": KLIPY_MP4, "proxy_url": "https://images-ext-1.discordapp.net/x.mp4"},
+            "thumbnail": {"url": "https://static.klipy.com/ii/abc/still.png"},
+        },
+        after=2,
+    )
+    inter = await propose(env, url=KLIPY)
+    assert "Proposal #1" in reply_text(inter)
+    assert fake_download.calls == [KLIPY_MP4]  # the video, not the page or the still
+    preview = env.approvals.messages[5000]
+    preview.delete.assert_awaited_once()  # the link posted for its preview is removed
+    assert env.approvals.sent[0] == KLIPY
+    proposal_msg = env.approvals.messages[5001]
+    assert proposal_msg.file_bytes == GIF_BYTES
+    assert (await proposal(env.db, 1)).url == KLIPY
+
+
+async def test_page_link_without_a_preview_is_refused(env, team_mod, fake_download, monkeypatch):
+    unfurls(env, monkeypatch, None)
+    inter = await propose(env, url=KLIPY)
+    assert reply_text(inter) == cog_mod.NOT_DOWNLOADABLE
+    assert fake_download.calls == []
+    env.approvals.messages[5000].delete.assert_awaited_once()
+    assert await store.pending_ids(env.db) == set()
+
+
+async def test_preview_falls_back_to_discords_proxy(env, team_mod, fake_download, monkeypatch):
+    unfurls(
+        env,
+        monkeypatch,
+        {"type": "gifv", "video": {"url": KLIPY_MP4, "proxy_url": "https://proxy/x.mp4"}},
+    )
+    original = cog_mod.rehost.fetch
+
+    async def fetch(http, url):
+        if url == KLIPY_MP4:
+            raise httpx.HTTPStatusError("403", request=MagicMock(), response=MagicMock())
+        return await original(http, url)
+
+    monkeypatch.setattr(cog_mod.rehost, "fetch", fetch)
+    inter = await propose(env, url=KLIPY)
+    assert "Proposal #1" in reply_text(inter)
+    assert fake_download.calls == ["https://proxy/x.mp4"]
+
+
+async def test_direct_media_links_skip_the_preview(env, team_mod, fake_download):
+    await propose(env, url="https://static.klipy.com/ii/abc/goal.gif")
+    assert env.approvals.sent == [None]  # only the proposal itself
+    assert fake_download.calls == ["https://static.klipy.com/ii/abc/goal.gif"]

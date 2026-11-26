@@ -59,3 +59,18 @@ def test_decision_for():
 def test_every_event_has_a_label():
     assert all(rules.event_label(k) != k for k in EVENT_KEYS)
     assert rules.event_label("other") == "other"
+
+
+def test_klipy_links_accepted():
+    assert rules.validate_gif_url("https://klipy.com/gifs/colorado-avalanche-avalanche-55") is None
+    assert rules.validate_gif_url("https://static.klipy.com/ii/abc/x.mp4") is None
+    assert rules.validate_gif_url("https://klipy.com.evil.net/gifs/x") == rules.NOT_MEDIA
+
+
+def test_is_gif_page():
+    assert rules.is_gif_page("https://klipy.com/gifs/colorado-avalanche-avalanche-55")
+    assert rules.is_gif_page("https://www.tenor.com/view/goal-123")
+    assert rules.is_gif_page("https://giphy.com/gifs/hockey-abc")
+    assert not rules.is_gif_page("https://media.tenor.com/abc/goal.gif")
+    assert not rules.is_gif_page("https://klipy.com/x/goal.mp4")
+    assert not rules.is_gif_page("https://i.imgur.com/abc.gif")
