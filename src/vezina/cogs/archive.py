@@ -11,6 +11,7 @@ from discord.ext import commands, tasks
 
 from vezina.cogs.team_actions import main_guild
 from vezina.layout.spec import build_spec
+from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.archive import ArchiveIt, Relocate, archive_channel, prune_archive
 from vezina.services.loops import survive
 
@@ -40,8 +41,8 @@ class Archive(commands.Cog):
 
     @app_commands.command(name="archive", description="Archive a channel (moderators only).")
     @app_commands.describe(channel="Channel to archive", reason="Why it is being archived")
-    @app_commands.default_permissions(manage_channels=True)
-    @app_commands.checks.has_permissions(manage_channels=True)
+    @app_commands.default_permissions(MODERATOR)
+    @moderator_only()
     @app_commands.guild_only()
     async def archive(
         self, interaction: discord.Interaction, channel: discord.TextChannel, reason: str

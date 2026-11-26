@@ -285,14 +285,15 @@ async def test_button_keep_muted_extends_the_timeout(env):
     assert await report_field(env.bot.db, rid, "status") == "kept_muted"
 
 
-async def test_button_ban_requires_ban_permission(env):
+async def test_button_ban_is_for_administrators_only(env):
     rid = await create_report(env.bot.db, 42, Severity.HIGH, "x", 1)
-    interaction = fake_interaction(env, fake_member(7, roles=[env.role]))
-    await mod.handle_report_action(interaction, "ban", rid, 42)
-    env.guild.ban.assert_not_awaited()
-    assert "Ban Members" in interaction.response.send_message.await_args.args[0]
+    for clicker in (fake_member(7, roles=[env.role]), staff(9, env.role, ban_members=True)):
+        interaction = fake_interaction(env, clicker)
+        await mod.handle_report_action(interaction, "ban", rid, 42)
+        env.guild.ban.assert_not_awaited()
+        assert "administrators" in interaction.response.send_message.await_args.args[0]
 
-    banner = staff(8, env.role, ban_members=True)
+    banner = staff(8, env.role, administrator=True)
     interaction = fake_interaction(env, banner)
     await mod.handle_report_action(interaction, "ban", rid, 42)
     env.guild.ban.assert_awaited_once()
@@ -335,7 +336,7 @@ async def test_button_checks_timeout_permission_and_role_order(env):
 
     env.author.top_role = 0
     env.author.roles = [env.role]  # since promoted to moderator
-    late = fake_interaction(env, staff(7, env.role, top=10, ban_members=True))
+    late = fake_interaction(env, staff(7, env.role, top=10, administrator=True))
     await mod.handle_report_action(late, "ban", rid, 42)
     env.guild.ban.assert_not_awaited()
 
@@ -363,7 +364,7 @@ async def test_forwarded_message_content_is_scanned(env):
 async def test_report_handled_once_even_with_two_clicks(env):
     rid = await create_report(env.bot.db, 42, Severity.HIGH, "x", 1)
     first = fake_interaction(env, staff(7, env.role, moderate_members=True))
-    second = fake_interaction(env, staff(8, env.role, ban_members=True))
+    second = fake_interaction(env, staff(8, env.role, administrator=True))
     await mod.handle_report_action(first, "unmute", rid, 42)
     await mod.handle_report_action(second, "ban", rid, 42)
     assert "already handled" in second.response.send_message.await_args.args[0]

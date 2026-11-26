@@ -25,9 +25,11 @@ from vezina.layout.reconcile import (
     GuildSnapshot,
     MoveChannel,
     SyncOverwrites,
+    SyncRolePermissions,
     reconcile,
 )
 from vezina.layout.spec import Overwrites, build_spec
+from vezina.permissions import ADMIN
 from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel
 from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
 
@@ -80,13 +82,25 @@ def snapshot_guild(guild: discord.Guild, config: Any) -> GuildSnapshot:
         locations[ch.name] = parent
         if parent is not None:
             categories[parent][ch.name] = kind
-    roles = set(guild_roles(guild, config))
+    by_name = guild_roles(guild, config)
+    roles = set(by_name)
+    role_perms = {name: granted_flags(role.permissions) for name, role in by_name.items()}
     if config.roles.moderator_id and config.roles.moderator not in roles:
         # The configured role is gone: a fresh "Moderator" would get staff access
         # nobody configured, so don't create one. Fix moderator_id instead.
         log.warning("moderator_id %s not in the guild; not creating it", config.roles.moderator_id)
         roles.add(config.roles.moderator)
-    return GuildSnapshot(roles, categories, locations)
+    return GuildSnapshot(roles, categories, locations, role_perms)
+
+
+def granted_flags(perms: discord.Permissions) -> frozenset[str]:
+    return frozenset(flag for flag, on in perms if on)
+
+
+def permission_label(flag: str) -> str:
+    """'manage_guild' -> 'Manage Server' (Discord's names where they differ)."""
+    special = {"manage_guild": "Manage Server", "moderate_members": "Timeout Members"}
+    return special.get(flag, flag.replace("_", " ").title())
 
 
 class Applier:
@@ -94,6 +108,7 @@ class Applier:
 
     def __init__(self, guild: discord.Guild, config: Any) -> None:
         self.guild = guild
+        self.notes: list[str] = []  # what an admin must do by hand
         self.roles = guild_roles(guild, config)
         self.categories = {c.name: c for c in guild.categories}
         # every non-category channel is movable; the filter only narrows the type
@@ -131,6 +146,8 @@ class Applier:
                         name, category=parent, topic=topic, overwrites=self._ow(ow), reason=REASON
                     )
                 self.channels[name] = ch
+            case SyncRolePermissions(name, wanted):
+                return await self._grant(name, wanted)
             case MoveChannel(name, category, ow):
                 channel = self.channels[name]
                 await channel.edit(
@@ -146,6 +163,32 @@ class Applier:
                 await target.edit(overwrites=merged, reason=REASON)
         return True
 
+    async def _grant(self, name: str, wanted: frozenset[str]) -> bool:
+        """Add the flags of `wanted` the bot may grant (Discord only lets it grant
+        permissions it holds itself); note the rest for an admin."""
+        role = self.roles.get(name)
+        if role is None:
+            return False
+        held = granted_flags(role.permissions)
+        me = self.guild.me.guild_permissions
+        mine = granted_flags(me) if not me.administrator else wanted
+        grant = (wanted - held) & mine
+        manual = set(wanted - held - grant)
+        changed = False
+        if grant:
+            try:
+                await role.edit(
+                    permissions=discord.Permissions(**dict.fromkeys(held | grant, True)),
+                    reason=REASON,
+                )
+                changed = True
+            except discord.Forbidden:  # the role sits above the bot's
+                manual |= grant
+        if manual:
+            flags = ", ".join(sorted(permission_label(f) for f in manual))
+            self.notes.append(f"⚠️ Give the {name} role {flags} yourself (Server Settings → Roles).")
+        return changed
+
     def _merged(self, target: Any, ow: Overwrites) -> tuple[bool, PermissionOverwrites]:
         """(whether the role overwrites differ, the overwrites to set). The spec
         owns role overwrites only. Member overwrites (team-mod grants, team and
@@ -158,13 +201,18 @@ class Applier:
         return roles != wanted, {**members, **wanted}
 
 
-async def apply_actions(guild: discord.Guild, actions: list[Action], config: Any) -> Counter[str]:
-    """Apply actions in order; count the ones that changed something by type name."""
+async def apply_actions(
+    guild: discord.Guild, actions: list[Action], config: Any, notes: list[str] | None = None
+) -> Counter[str]:
+    """Apply actions in order; count the ones that changed something by type name.
+    Steps an admin must take by hand are appended to `notes`."""
     applier = Applier(guild, config)
     counts: Counter[str] = Counter()
     for action in actions:
         if await applier.apply(action):
             counts[type(action).__name__] += 1
+    if notes is not None:
+        notes.extend(applier.notes)
     return counts
 
 
@@ -176,8 +224,8 @@ def summarize(counts: Counter[str], extra: list[str]) -> str:
 async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | None = None) -> str:
     steps = collect_steps(bot) if steps is None else steps
     actions = reconcile(build_spec(bot.config), snapshot_guild(guild, bot.config))
-    counts = await apply_actions(guild, actions, bot.config)
-    extra = []
+    extra: list[str] = []
+    counts = await apply_actions(guild, actions, bot.config, extra)
     for step in steps:  # one failing step must not skip the rest (e.g. mute restores)
         try:
             line = await step(bot, guild)
@@ -196,7 +244,7 @@ class Setup(commands.Cog):
 
     @app_commands.command(name="setup", description="Create or repair the server layout")
     @app_commands.guild_only()
-    @app_commands.default_permissions(administrator=True)
+    @app_commands.default_permissions(ADMIN)
     @app_commands.checks.has_permissions(administrator=True)
     async def setup_command(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)

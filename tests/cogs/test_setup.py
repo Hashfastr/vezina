@@ -13,6 +13,7 @@ from vezina.layout.reconcile import (
     CreateRole,
     MoveChannel,
     SyncOverwrites,
+    SyncRolePermissions,
 )
 from vezina.layout.spec import EVERYONE, build_spec
 
@@ -269,3 +270,44 @@ async def test_setup_doesnt_create_moderator_when_configured_id_is_missing():
         c.kwargs for c in guild.create_category.await_args_list if c.args == ("Staff",)
     )
     assert all(r.name != "Moderator" for r in staff_kwargs["overwrites"])
+
+
+def bot_member(**perms):
+    return SimpleNamespace(guild_permissions=discord.Permissions(**perms))
+
+
+async def test_role_permissions_granted_where_the_bot_can_and_noted_otherwise():
+    mod = fake_role("Moderator")
+    mod.permissions = discord.Permissions(send_messages=True)
+    mod.edit = AsyncMock()
+    guild = fake_guild(roles=[mod])
+    guild.me = bot_member(manage_messages=True, moderate_members=True)
+    wanted = frozenset({"manage_guild", "manage_messages", "moderate_members"})
+    notes: list[str] = []
+    counts = await setup_cog.apply_actions(
+        guild, [SyncRolePermissions("Moderator", wanted)], CFG, notes
+    )
+    assert counts == {"SyncRolePermissions": 1}
+    granted = mod.edit.await_args.kwargs["permissions"]
+    assert granted.manage_messages and granted.moderate_members and granted.send_messages
+    assert not granted.manage_guild  # the bot doesn't hold it, so it can't grant it
+    assert notes == ["⚠️ Give the Moderator role Manage Server yourself (Server Settings → Roles)."]
+
+
+async def test_role_permissions_above_the_bot_are_noted():
+    mod = fake_role("Moderator")
+    mod.permissions = discord.Permissions()
+    mod.edit = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "above"))
+    guild = fake_guild(roles=[mod])
+    guild.me = bot_member(administrator=True)
+    notes: list[str] = []
+    counts = await setup_cog.apply_actions(
+        guild, [SyncRolePermissions("Moderator", frozenset({"manage_messages"}))], CFG, notes
+    )
+    assert counts == {} and "Manage Messages" in notes[0]
+
+
+def test_setup_is_admin_only():
+    from vezina import permissions
+
+    assert setup_cog.Setup.setup_command.default_permissions == permissions.ADMIN

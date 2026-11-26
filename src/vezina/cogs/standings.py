@@ -32,6 +32,7 @@ from vezina.games import standings_image
 from vezina.games.render import LOGO_DIR
 from vezina.games.standings import render_standings
 from vezina.nhl.models import StandingRow
+from vezina.permissions import MODERATOR, moderator_only
 from vezina.services import render_state
 from vezina.services.emojis import team_emoji
 from vezina.services.loops import survive
@@ -177,7 +178,7 @@ class Standings(commands.Cog):
         name="standings",
         description="League standings",
         guild_only=True,
-        default_permissions=discord.Permissions(manage_guild=True),
+        default_permissions=MODERATOR,
     )
 
     def __init__(self, bot: Vezina) -> None:
@@ -207,7 +208,7 @@ class Standings(commands.Cog):
         await self.bot.wait_until_ready()
 
     @group.command(name="refresh", description="Refresh the standings message now")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @moderator_only()
     async def refresh(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:  # guild_only group
             return

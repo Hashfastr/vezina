@@ -5,6 +5,7 @@ ordered roles -> categories -> channels, which the setup cog applies.
 
 Guarantees:
 - Never deletes or renames anything; unknown roles/channels are left alone.
+- Spec role permissions are only ever added (SyncRolePermissions), never removed.
 - Channels are matched by name only (kind is not compared).
 - Every category/channel that already exists gets a SyncOverwrites (a moved
   channel's MoveChannel carries its overwrites instead: one edit does both),
@@ -31,6 +32,7 @@ class GuildSnapshot:
     roles: set[str] = field(default_factory=set)
     categories: dict[str, dict[str, ChannelKind]] = field(default_factory=dict)
     locations: dict[str, str | None] = field(default_factory=dict)
+    role_perms: dict[str, frozenset[str]] = field(default_factory=dict)  # granted flags
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,14 @@ class CreateRole:
     color: int = 0
     hoist: bool = False
     mentionable: bool = False
+
+
+@dataclass(frozen=True)
+class SyncRolePermissions:
+    """Add `permissions` to a role (created or existing); never removes any."""
+
+    name: str
+    permissions: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -74,7 +84,9 @@ class SyncOverwrites:
     overwrites: Overwrites
 
 
-Action = CreateRole | CreateCategory | CreateChannel | MoveChannel | SyncOverwrites
+Action = (
+    CreateRole | SyncRolePermissions | CreateCategory | CreateChannel | MoveChannel | SyncOverwrites
+)
 
 
 def reconcile(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
@@ -86,11 +98,18 @@ def reconcile(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
 
 
 def _role_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
-    return [
+    created: list[Action] = [
         CreateRole(r.name, r.color, r.hoist, r.mentionable)
         for r in spec.roles
         if r.name not in snapshot.roles
     ]
+    granted: list[Action] = []
+    for r in spec.roles:
+        held = snapshot.role_perms.get(r.name, frozenset())
+        known = r.name not in snapshot.roles or r.name in snapshot.role_perms
+        if r.permissions and known and not set(r.permissions) <= held:
+            granted.append(SyncRolePermissions(r.name, frozenset(r.permissions)))
+    return [*created, *granted]
 
 
 def _category_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:

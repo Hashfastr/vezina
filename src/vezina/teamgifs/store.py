@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from vezina.db import Database, utcnow
-from vezina.teamgifs.rules import PENDING
+from vezina.teamgifs.rules import PENDING, SET
 
 
 @dataclass(frozen=True)
@@ -19,18 +19,21 @@ class Proposal:
     status: str
     approval_message_id: int | None
     created_at: str
+    kind: str = SET
 
 
 def _proposal(row: Any) -> Proposal:
     return Proposal(**{k: row[k] for k in Proposal.__dataclass_fields__})
 
 
-async def create_proposal(db: Database, team: str, event: str, url: str, proposer_id: int) -> int:
-    """Insert a pending proposal; returns its id."""
+async def create_proposal(
+    db: Database, team: str, event: str, url: str, proposer_id: int, kind: str = SET
+) -> int:
+    """Insert a pending proposal (`kind` SET, or RESET with no url); returns its id."""
     return await db.execute(
-        "INSERT INTO gif_proposals (team, event, url, proposer_id, status, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (team, event, url, proposer_id, PENDING, utcnow()),
+        "INSERT INTO gif_proposals (team, event, url, proposer_id, status, created_at, kind) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (team, event, url, proposer_id, PENDING, utcnow(), kind),
     )
 
 

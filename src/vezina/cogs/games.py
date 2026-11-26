@@ -41,6 +41,7 @@ from vezina.games.lifecycle import (
 from vezina.games.render import pregame_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay, ScheduledGame
+from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.archive import archive_channel
 from vezina.services.webhooks import DEFAULT_USERNAME, delete_webhook, send_webhook
 
@@ -62,7 +63,7 @@ class Games(commands.Cog):
     game = app_commands.Group(
         name="game",
         description="Game channel tools (moderators)",
-        default_permissions=discord.Permissions(manage_channels=True),
+        default_permissions=MODERATOR,
         guild_only=True,
     )
 
@@ -303,7 +304,7 @@ class Games(commands.Cog):
 
     @game.command(name="open", description="Force-create the channels for a game now")
     @app_commands.describe(game_id="NHL game id, e.g. 2026020373 (type a team to search)")
-    @app_commands.checks.has_permissions(manage_channels=True)
+    @moderator_only()
     async def game_open(self, interaction: discord.Interaction, game_id: int) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:

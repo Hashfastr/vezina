@@ -1,5 +1,9 @@
 """/teamgif: team moderators propose event GIFs; server moderators approve.
 
+/teamgif (set, reset) shows only to team moderators in their category and to
+server moderators; /gifs shows a team's GIFs to everyone. A team moderator's
+reset is a proposal too (kind RESET, no file): ✅ puts the default back.
+
 `/teamgif set` (run inside a team category) downloads the GIF right away and
 posts the proposal to #mod-approvals with that file attached and ✅/❌
 reactions: moderators judge the attached bytes, and ✅ stores exactly those
@@ -72,6 +76,21 @@ def proposal_embed(
     return embed.set_footer(text=f"Proposal #{proposal.id}")
 
 
+def reset_embed(team: Team, proposal: store.Proposal, current: str) -> discord.Embed:
+    """The approval embed of a team moderator's request to reset a GIF."""
+    event = rules.event_label(proposal.event)
+    embed = discord.Embed(title=f"GIF reset: {team.name} · {event}", colour=team.color)
+    embed.add_field(name="Requested by", value=f"<@{proposal.proposer_id}>")
+    embed.add_field(name="Current", value=gifs.label(current), inline=False)
+    embed.add_field(
+        name="Moderators",
+        value=f"React {rules.APPROVE_EMOJI} to put the default GIF back or "
+        f"{rules.DENY_EMOJI} to keep the current one.",
+        inline=False,
+    )
+    return embed.set_footer(text=f"Proposal #{proposal.id}")
+
+
 def outcome_embed(message: Any, status: str, by: str) -> discord.Embed:
     """The original proposal embed, recoloured and stamped with the outcome."""
     label, colour = OUTCOMES[status]
@@ -82,7 +101,7 @@ def outcome_embed(message: Any, status: str, by: str) -> discord.Embed:
 
 
 def gif_status(approved: dict[str, str], key: str) -> str:
-    """What /teamgif show prints for one event."""
+    """What /gifs prints for one event."""
     if key in approved:
         return approved[key]
     if key in DEFAULT_GIFS:
@@ -172,7 +191,10 @@ class TeamGifs(commands.Cog):
     setup_steps = ((60, rehost_step),)  # run by /setup, see cogs.setup.collect_steps
 
     group = app_commands.Group(
-        name="teamgif", description="Team GIFs for live game posts", guild_only=True
+        name="teamgif",
+        description="Team GIFs for live game posts (team moderators)",
+        guild_only=True,
+        default_permissions=permissions.TEAM_MODERATOR,
     )
 
     def __init__(self, bot: Vezina) -> None:
@@ -269,7 +291,8 @@ class TeamGifs(commands.Cog):
                     channel, old.approval_message_id, rules.SUPERSEDED, f"Proposal #{newer.id}"
                 )
 
-    @group.command(name="show", description="Show this team's current GIFs")
+    @app_commands.command(name="gifs", description="Show this team's current GIFs")
+    @app_commands.guild_only()
     @app_commands.describe(event="Only this event")
     @app_commands.choices(event=EVENT_CHOICES)
     async def show(
@@ -283,25 +306,62 @@ class TeamGifs(commands.Cog):
         lines = [f"**{rules.event_label(k)}**: {gif_status(approved, k)}" for k in keys]
         await self.reply(interaction, f"{team.name} GIFs:\n" + "\n".join(lines))
 
-    @group.command(name="reset", description="Reset a team GIF to the default (server moderators)")
+    @group.command(name="reset", description="Reset a team GIF to the default")
     @app_commands.describe(event="Which game event")
     @app_commands.choices(event=EVENT_CHOICES)
     async def reset(
         self, interaction: discord.Interaction, event: app_commands.Choice[str]
     ) -> None:
-        if not is_server_mod(interaction.user, self.bot.config):
-            return await self.reply(interaction, "Only server moderators can do that.")
+        """Server moderators reset right away; a team's moderators propose it."""
+        db, user = self.bot.db, interaction.user
         team = await self.channel_team(interaction)
         if team is None:
             return
+        server_mod = is_server_mod(user, self.bot.config)
+        if not server_mod and not await is_team_mod(db, user.id, team.abbrev):
+            return await self.reply(interaction, f"Only {team.name} moderators can reset GIFs.")
         label = rules.event_label(event.value)
-        previous = await store.delete_team_gif(self.bot.db, team.abbrev, event.value)
-        if previous is None:
+        if event.value not in await store.team_gifs(db, team.abbrev):
             return await self.reply(
                 interaction, f"{team.name} already uses the default {label} GIF."
             )
-        await drop_unused(self.bot.db, previous)
+        if not server_mod:
+            return await self.propose_reset(interaction, team, event.value)
+        previous = await store.delete_team_gif(db, team.abbrev, event.value)
+        if previous is None:  # a concurrent reset won
+            return await self.reply(
+                interaction, f"{team.name} already uses the default {label} GIF."
+            )
+        await drop_unused(db, previous)
         await self.reply(interaction, f"{team.name} {label} GIF reset to the default.")
+
+    async def propose_reset(self, interaction: discord.Interaction, team: Team, event: str) -> None:
+        """Post a reset request to #mod-approvals for a server moderator's ✅."""
+        db = self.bot.db
+        channel = approvals_channel(interaction.guild)
+        if channel is None:
+            return await self.reply(interaction, "GIF approvals aren't set up yet.")
+        proposal_id = await store.create_proposal(
+            db, team.abbrev, event, "", interaction.user.id, kind=rules.RESET
+        )
+        proposal = await store.get_proposal(db, proposal_id)
+        assert proposal is not None  # just created
+        current = await latest_gif(db, team.abbrev, event, self.bot.config.games.placeholder_gif)
+        try:
+            message = await channel.send(
+                embed=reset_embed(team, proposal, current), allowed_mentions=NO_MENTIONS
+            )
+        except discord.HTTPException:
+            log.exception("could not post GIF reset request %s", proposal_id)
+            await store.resolve(db, proposal_id, rules.FAILED)
+            return await self.reply(interaction, "Something went wrong. Please try again later.")
+        await store.set_approval_message(db, proposal_id, message.id)
+        await self.supersede(channel, proposal)
+        for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
+            await message.add_reaction(emoji)
+        await self.reply(
+            interaction, f"Reset request #{proposal_id} sent to the server moderators for approval."
+        )
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -325,7 +385,7 @@ class TeamGifs(commands.Cog):
         if proposal.status != rules.PENDING:
             return  # already handled: don't download (or touch the stored copy) again
         pending = None
-        if status == rules.APPROVED:
+        if status == rules.APPROVED and proposal.kind != rules.RESET:
             # the bytes downloaded at proposal time, attached to the approval message
             pending = rehost.pending_file(proposal.id)
             if pending is None:
@@ -343,7 +403,11 @@ class TeamGifs(commands.Cog):
         if not await store.resolve(self.bot.db, proposal.id, status):
             return  # already handled: the pending file belongs to the winner
         team = BY_ABBREV[proposal.team]
-        if pending is not None:
+        if proposal.kind == rules.RESET:
+            if status == rules.APPROVED:
+                previous = await store.delete_team_gif(self.bot.db, proposal.team, proposal.event)
+                await drop_unused(self.bot.db, previous)
+        elif pending is not None:
             # unique per proposal, so this never overwrites another stored copy
             stored = str(rehost.promote(pending, f"{proposal.team}-{proposal.event}-{proposal.id}"))
             previous = await store.set_team_gif(self.bot.db, proposal.team, proposal.event, stored)
@@ -354,7 +418,8 @@ class TeamGifs(commands.Cog):
         await notify_team(
             guild,
             team,
-            f"<@{proposal.proposer_id}> your {rules.event_label(proposal.event)} GIF proposal "
+            f"<@{proposal.proposer_id}> your {rules.event_label(proposal.event)} GIF "
+            f"{'reset request' if proposal.kind == rules.RESET else 'proposal'} "
             f"#{proposal.id} was {status} by the server moderators.",
         )
 

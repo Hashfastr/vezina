@@ -17,6 +17,9 @@ DENIED = "denied"
 SUPERSEDED = "superseded"
 FAILED = "failed"
 
+SET = "set"  # proposal kinds: a new GIF, or back to the default
+RESET = "reset"
+
 APPROVE_EMOJI = "✅"
 DENY_EMOJI = "❌"
 DECISIONS = {APPROVE_EMOJI: APPROVED, DENY_EMOJI: DENIED}

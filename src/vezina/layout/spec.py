@@ -21,6 +21,7 @@ from typing import Literal
 from vezina import names
 from vezina.config import Config, RolesConfig
 from vezina.nhl.teams import TEAMS, Team
+from vezina.permissions import MODERATOR_ROLE_PERMS
 
 EVERYONE = "@everyone"
 
@@ -60,6 +61,7 @@ class RoleSpec:
     color: int = 0
     hoist: bool = False
     mentionable: bool = False
+    permissions: tuple[str, ...] = ()  # server-wide permissions /setup adds (never removes)
 
 
 @dataclass(frozen=True)
@@ -154,7 +156,13 @@ def _text(*channel_names: str, access: Access | None = None) -> tuple[ChannelSpe
 
 def _roles(r: RolesConfig) -> tuple[RoleSpec, ...]:
     base = (
-        RoleSpec(r.moderator, color=0x2ECC71, hoist=True, mentionable=True),
+        RoleSpec(
+            r.moderator,
+            color=0x2ECC71,
+            hoist=True,
+            mentionable=True,
+            permissions=MODERATOR_ROLE_PERMS,
+        ),
         RoleSpec(r.unverified),
         RoleSpec(r.minor),  # hidden: not hoisted, not mentionable
         RoleSpec(r.male),

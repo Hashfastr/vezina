@@ -30,6 +30,7 @@ from vezina.games.live_render import event_embed
 from vezina.games.postgame import postgame_embed
 from vezina.games.render import pregame_post, season_matchup
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
+from vezina.permissions import MODERATOR
 from vezina.services import emojis
 from vezina.services.gifs import media
 from vezina.services.webhooks import channel_webhook, send_webhook
@@ -53,7 +54,10 @@ async def default_game(db: Any) -> int | None:
 
 class GameSim(commands.Cog):
     group = app_commands.Group(
-        name="gamesim", description="Moderator game simulation in #game-sim", guild_only=True
+        name="gamesim",
+        description="Moderator game simulation in #game-sim",
+        guild_only=True,
+        default_permissions=MODERATOR,
     )
 
     def __init__(self, bot: Vezina) -> None:

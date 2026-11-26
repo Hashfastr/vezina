@@ -30,6 +30,7 @@ from discord.ext import commands, tasks
 from vezina import names, permissions
 from vezina.bot import bot_of
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
+from vezina.permissions import MODERATOR
 from vezina.roles.selector import get_user_team
 from vezina.services.loops import survive
 from vezina.services.text import join_lines
@@ -439,7 +440,10 @@ async def team_autocomplete(_interaction: Any, current: str) -> list[app_command
 class TeamMods(commands.Cog):
     setup_steps = ((40, restore_overwrites_step),)  # run by /setup, see cogs.setup.collect_steps
     group = app_commands.Group(
-        name="teammod", description="Fan-elected team moderators", guild_only=True
+        name="teammod",
+        description="Manage team moderators (server moderators)",
+        guild_only=True,
+        default_permissions=MODERATOR,
     )
 
     def __init__(self, bot: Vezina) -> None:
@@ -461,7 +465,8 @@ class TeamMods(commands.Cog):
         await self.reply(interaction, "Only server moderators can do that.")
         return False
 
-    @group.command(name="nominate", description="Nominate a fellow fan as team moderator")
+    @app_commands.command(name="nominate", description="Nominate a fellow fan as team moderator")
+    @app_commands.guild_only()
     @app_commands.describe(member="The fan to nominate")
     async def nominate(self, interaction: discord.Interaction, member: discord.Member) -> None:
         db = self.bot.db
@@ -484,7 +489,7 @@ class TeamMods(commands.Cog):
             cfg.max_open_per_nominator
         ):
             error = "Your earlier nomination is still open; wait for it to close."
-        # nomination_error refuses a missing team; /teammod is guild-only
+        # nomination_error refuses a missing team; /nominate is guild-only
         if error or team is None or interaction.guild is None:
             return await self.reply(interaction, error or "Use this in the server.")
         channel_name = names.team_channel(team, "general")

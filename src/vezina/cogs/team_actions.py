@@ -21,6 +21,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.cogs.teammods import holds_team, is_server_mod, team_channels
 from vezina.nhl.teams import BY_ABBREV, Team
+from vezina.permissions import TEAM_MODERATOR
 from vezina.services.loops import survive
 from vezina.skrum import store as skrum_store
 from vezina.teammods import store
@@ -121,7 +122,10 @@ async def restore_mutes_step(bot: Any, guild: Any) -> str | None:
 class TeamActions(commands.Cog):
     setup_steps = ((50, restore_mutes_step),)  # run by /setup, see cogs.setup.collect_steps
     group = app_commands.Group(
-        name="team", description="Team moderator actions in a team category", guild_only=True
+        name="team",
+        description="Team moderator actions in a team category",
+        guild_only=True,
+        default_permissions=TEAM_MODERATOR,  # their category's overwrite (see permissions)
     )
 
     def __init__(self, bot: Vezina) -> None:

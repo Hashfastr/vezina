@@ -7,6 +7,7 @@ from vezina.layout.reconcile import (
     GuildSnapshot,
     MoveChannel,
     SyncOverwrites,
+    SyncRolePermissions,
     reconcile,
 )
 from vezina.layout.spec import ChannelKind, build_spec
@@ -33,9 +34,12 @@ def test_empty_snapshot_creates_everything_in_order():
     n_roles, n_cats = len(SPEC.roles), len(SPEC.categories)
     n_chans = sum(len(c.channels) for c in SPEC.categories)
     assert kinds(actions) == (
-        ["CreateRole"] * n_roles + ["CreateCategory"] * n_cats + ["CreateChannel"] * n_chans
+        ["CreateRole"] * n_roles
+        + ["SyncRolePermissions"]  # the moderator role's permissions, once created
+        + ["CreateCategory"] * n_cats
+        + ["CreateChannel"] * n_chans
     )
-    first_channel = actions[n_roles + n_cats]
+    first_channel = actions[n_roles + 1 + n_cats]
     assert isinstance(first_channel, CreateChannel)
     assert first_channel.name == names.WELCOME
     assert first_channel.category == names.INFORMATION
@@ -89,3 +93,14 @@ def test_never_deletes():
     for action in reconcile(SPEC, snap) + reconcile(SPEC, GuildSnapshot()):
         assert "Delete" not in type(action).__name__
         assert action.name not in {"Old", "old-chat"}
+
+
+def test_role_permissions_only_added_when_missing():
+    moderator = SPEC.roles[0]
+    assert moderator.permissions
+    snap = full_snapshot()
+    snap.role_perms[moderator.name] = frozenset({"manage_messages"})
+    [sync] = [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRolePermissions)]
+    assert sync == SyncRolePermissions(moderator.name, frozenset(moderator.permissions))
+    snap.role_perms[moderator.name] = frozenset(moderator.permissions) | {"kick_members"}
+    assert not [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRolePermissions)]

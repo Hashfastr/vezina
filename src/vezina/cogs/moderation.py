@@ -36,7 +36,7 @@ from vezina.moderation.reports import (
     set_status,
 )
 from vezina.moderation.wordlists import Wordlists
-from vezina.permissions import is_server_mod, moderator_role, outranks
+from vezina.permissions import is_admin, is_server_mod, moderator_role, outranks
 from vezina.services.loops import survive
 from vezina.services.text import REASON_MAX, clip
 
@@ -141,8 +141,8 @@ def action_refusal(action: str, clicker: Any, target: Any, config: Any) -> str |
     permission for the action, and the role order (no acting on equals, superiors
     or other moderators, as Discord itself would refuse)."""
     perms = clicker.guild_permissions
-    if action == "ban" and not perms.ban_members:
-        return "You need the Ban Members permission."
+    if action == "ban" and not is_admin(clicker):  # permanent: administrators only
+        return "Only administrators can ban."
     if action in TIMED_ACTIONS and not perms.moderate_members:
         return "You need the Timeout Members permission."
     acts = action in (*TIMED_ACTIONS, "ban")

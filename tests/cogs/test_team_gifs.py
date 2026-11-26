@@ -337,7 +337,7 @@ async def test_superseded_proposal_ignores_reactions(env, team_mod):
     assert await store.team_gifs(env.db, "TOR") == {}
 
 
-# --- /teamgif show and reset -------------------------------------------------
+# --- /gifs and /teamgif reset -------------------------------------------------
 
 
 async def test_show_all_and_one(env):
@@ -369,12 +369,61 @@ async def test_reset(env):
     assert "already uses the default" in reply_text(inter)
 
 
-async def test_reset_requires_server_mod(env, team_mod):
+async def test_reset_needs_a_team_or_server_moderator(env):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    inter = interaction(env, 11)  # a plain fan
+    await env.cog.reset.callback(env.cog, inter, GOAL)
+    assert "Only Toronto Maple Leafs moderators" in reply_text(inter)
+    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}
+
+
+async def test_team_mod_reset_waits_for_a_server_moderator(env, team_mod):
     await store.set_team_gif(env.db, "TOR", "goal", URL)
     inter = interaction(env, 10)
     await env.cog.reset.callback(env.cog, inter, GOAL)
-    assert "Only server moderators" in reply_text(inter)
+    assert "Reset request #1" in reply_text(inter)
+    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}  # not yet
+    msg = env.approvals.messages[5000]
+    assert msg.file is None and "GIF reset" in msg.embeds[0].title
+    p = await proposal(env.db, 1)
+    assert (p.kind, p.status, p.url) == (rules.RESET, rules.PENDING, "")
+    await env.cog.handle_reaction(payload(env, 10, 5000, "✅"))  # a team mod can't approve
     assert await store.team_gifs(env.db, "TOR") == {"goal": URL}
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    assert await store.team_gifs(env.db, "TOR") == {}
+    assert (await proposal(env.db, 1)).status == rules.APPROVED
+    assert "reset request #1 was approved" in env.general.sent[-1]
+
+
+async def test_denied_reset_keeps_the_gif(env, team_mod):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    await env.cog.reset.callback(env.cog, interaction(env, 10), GOAL)
+    await env.cog.handle_reaction(payload(env, 13, 5000, "❌"))
+    assert await store.team_gifs(env.db, "TOR") == {"goal": URL}
+    assert (await proposal(env.db, 1)).status == rules.DENIED
+
+
+async def test_team_mod_reset_of_a_default_gif_is_refused(env, team_mod):
+    inter = interaction(env, 10)
+    await env.cog.reset.callback(env.cog, inter, GOAL)
+    assert "already uses the default" in reply_text(inter)
+    assert env.approvals.messages == {}
+
+
+async def test_newer_proposal_supersedes_a_pending_reset(env, team_mod):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    await env.cog.reset.callback(env.cog, interaction(env, 10), GOAL)
+    await propose(env)
+    assert (await proposal(env.db, 1)).status == rules.SUPERSEDED
+
+
+def test_teamgif_is_for_team_moderators_and_gifs_for_everyone():
+    from vezina import permissions
+
+    assert cog_mod.TeamGifs.group.default_permissions == permissions.TEAM_MODERATOR
+    assert (
+        cog_mod.TeamGifs.show.name == "gifs" and cog_mod.TeamGifs.show.default_permissions is None
+    )
 
 
 async def test_reset_outside_team_category(env):

@@ -15,13 +15,32 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Standings | One message in `#standings` with one table image per division, redrawn every `[standings] refresh_minutes` (10). | `/standings refresh` |
 | Games | `away-at-home` text + voice channels `[games] open_before_minutes` (30) before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (goals default to the bundled `src/vezina/games/data/goal.gif`), archived `[games] archive_after_minutes` (30) after the final. | `/game open` (debug) |
 | Game sim | Replays a finished game (default: the latest) into the mods-only `#game-sim`: pre-game, every live post with GIFs, summary. No real channels touched; `/gamesim clear` wipes the channel. | `/gamesim start/stop/clear` |
-| Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, executables, phishing, spam. Quiet reports for milder issues. Report buttons: unmute / keep / ban. | — |
+| Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, executables, phishing, spam. Quiet reports for milder issues. Report buttons: unmute / keep / ban (ban: administrators only). | — |
 | Skrum | Moves up to 5 members' last 5 min of messages from a channel into `#skrum` (webhook as each member, no pings), mutes them in the source channel for N min, pings them in `#skrum`. Server mods. | `/skrum` |
-| Team mods | Fans nominate; the poll closes at midnight (`[teammods] poll_timezone`, Eastern) ending the day after it opens and counts only established fans of that team (see `[teammods]`). Votes are Approve/Reject buttons stored by the bot, so a team mod can't remove votes, and a deleted poll is reposted with its votes intact. Team mods can mute/purge in their category and propose GIFs, which server mods approve with ✅/❌ in `#mod-approvals`. Limitation: team mods get Discord's own Manage Messages in their category, so they can still delete anyone's message there by hand, server mods' included (only `/team purge` spares server mods); server mods can review deletions in the audit log and `/teammod remove` the mod. Server mods can `/teammod appoint` a fan without a vote. | `/teammod`, `/team`, `/teamgif` |
-| Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`. | `/feed add/remove/list` |
+| Team mods | Fans nominate; the poll closes at midnight (`[teammods] poll_timezone`, Eastern) ending the day after it opens and counts only established fans of that team (see `[teammods]`). Votes are Approve/Reject buttons stored by the bot, so a team mod can't remove votes, and a deleted poll is reposted with its votes intact. Team mods can mute/purge in their category and propose or reset their team's GIFs, which server mods approve with ✅/❌ in `#mod-approvals`. Limitation: team mods get Discord's own Manage Messages in their category, so they can still delete anyone's message there by hand, server mods' included (only `/team purge` spares server mods); server mods can review deletions in the audit log and `/teammod remove` the mod. Server mods can `/teammod appoint` a fan without a vote. | `/nominate`, `/team`, `/teamgif`, `/gifs`, `/teammod` (server mods) |
+| Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`; /setup subscribes every team to its NHL.com news. `/feed backfill` posts the last 1-7 days a channel is missing. | `/feed add/remove/list/backfill` |
 | Stocks | `Stocks` category with `#stocks-chat` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; anyone who falls under 100 total is topped back up to 100. A team can't be traded while its puck is in play (open before puck drop, in intermissions, and once the standings count the result). | `/stocks buy/sell/portfolio/leaderboard/prices/chart`, `/ticker [team]` (just for you; defaults to the channel's team) |
 | Schedule | Upcoming games, visible only to the caller: in a team's channel (or a thread there) that team's next 5 games, anywhere else every game in the next 2 days. Live games marked, times in each reader's time zone. | `/schedule` |
-| Refresh | Runs the periodic updates now instead of waiting: redraws standings and stock tickers, checks the game schedule (opens/archives channels as due), polls feeds. Reports each part. Manage Server. | `/refresh [all/standings/tickers/games/feeds]` |
+| Refresh | Runs the periodic updates now instead of waiting: redraws standings and stock tickers, checks the game schedule (opens/archives channels as due), polls feeds (or backfills them, `backfill_days`). Reports each part. | `/refresh [all/standings/tickers/games/feeds]` |
+
+## Who sees which commands
+
+Discord hides a command from members who lack its permission
+(`vezina.permissions`); every command also checks its tier when run.
+`tests/test_command_tiers.py` fails if a command is added without a tier.
+
+| Tier | Visible with | Commands |
+|---|---|---|
+| Administrator | Administrator | `/setup`; the Ban button on reports |
+| Moderator | Manage Server | `/feed`, `/refresh`, `/standings`, `/game`, `/archive`, `/gamesim`, `/skrum`, `/teammod` |
+| Team moderator | Manage Messages (their category's overwrite) | `/team`, `/teamgif` (only inside their team's category) |
+| Everyone | — | `/nominate`, `/gifs`, `/schedule`, `/period`, `/stocks`, `/ticker`, `/gender-request`, `/newsfeed`, `/women-in-hockey` |
+
+Moderators are members of the moderator role (`[roles] moderator`/`moderator_id`).
+`/setup` gives that role Manage Messages and Timeout Members; the bot can't
+grant Manage Server (it doesn't hold it), so add that to the role by hand once:
+`/setup` reports it while it's missing. Per-role overrides under Server
+Settings → Integrations take precedence over these defaults.
 
 ## Running
 
@@ -111,6 +130,7 @@ recorded NHL API responses in `tests/fixtures/nhl/`. Work is tracked with `bd`
 - [ ] Post a mild report-list word: report without ping.
 - [ ] `/game open <id>` for today's game: text + voice channel, pre-game webhook post; live events appear during the game; archived `archive_after_minutes` after final.
 - [ ] `/skrum member1:@alt` in `#general`: alt's recent messages appear in `#skrum` under its name/avatar, alt is pinged there and can't post in `#general` until the mute ends.
-- [ ] `/teammod nominate`, poll closes at midnight ET ending the next day; new team mod can `/team mute` in that category only.
+- [ ] `/nominate`, poll closes at midnight ET ending the next day; new team mod can `/team mute` in that category only.
 - [ ] `/teamgif set goal <url>` → ✅ in `#mod-approvals` → next goal uses that GIF.
+- [ ] As a plain member, only the Everyone commands show; as a team mod, `/team` and `/teamgif` show only in their category.
 - [ ] `/feed add` a team feed; new entries appear in that team's `-feed` channel.

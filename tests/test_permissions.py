@@ -32,3 +32,32 @@ def test_outranks():
     assert outranks(member(top=5), member(top=4))
     assert not outranks(member(top=5), member(top=5))
     assert outranks(member(top=0, uid=3, owner_id=3), member(top=9))
+
+
+def test_is_admin_by_permission_or_ownership():
+    from vezina.permissions import is_admin
+
+    assert is_admin(member(admin=True))
+    assert is_admin(member(uid=5, owner_id=5))
+    assert not is_admin(member(manage_guild=True))
+
+
+async def test_moderator_only_check_replies_to_non_moderators():
+    from unittest.mock import AsyncMock
+
+    from vezina.permissions import NOT_MODERATOR, moderator_only
+
+    @moderator_only()
+    async def command(interaction):  # pragma: no cover - only the check runs
+        pass
+
+    [check] = command.__discord_app_commands_checks__
+    send = AsyncMock()
+    client = SimpleNamespace(config=Config())
+    mod = SimpleNamespace(user=member(("Moderator", 9)), client=client)
+    fan = SimpleNamespace(
+        user=member(("Fan", 9)), client=client, response=SimpleNamespace(send_message=send)
+    )
+    assert await check(mod)
+    assert not await check(fan)
+    send.assert_awaited_once_with(NOT_MODERATOR, ephemeral=True)

@@ -24,6 +24,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.cogs.team_actions import NO_PINGS, log_action, main_guild, overwrite_target
 from vezina.cogs.teammods import is_server_mod
+from vezina.permissions import MODERATOR
 from vezina.services.loops import survive
 from vezina.services.webhooks import channel_webhook, send_webhook
 from vezina.skrum import logic, store
@@ -121,6 +122,7 @@ class Skrum(commands.Cog):
 
     @app_commands.command(name="skrum", description="Move members' last 5 minutes to #skrum")
     @app_commands.guild_only()
+    @app_commands.default_permissions(MODERATOR)
     @app_commands.describe(
         member1="Member to bump",
         member2="Another member",

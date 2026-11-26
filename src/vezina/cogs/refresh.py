@@ -14,6 +14,7 @@ from discord.ext import commands
 
 from vezina import names
 from vezina.cogs.standings import refresh_standings
+from vezina.permissions import MODERATOR, moderator_only
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -91,8 +92,8 @@ class Refresh(commands.Cog):
         backfill_days="Feeds: post what they miss from this many days back (1-7)",
     )
     @app_commands.guild_only()
-    @app_commands.default_permissions(manage_guild=True)
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.default_permissions(MODERATOR)
+    @moderator_only()
     async def refresh(
         self,
         interaction: discord.Interaction,

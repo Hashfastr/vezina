@@ -42,6 +42,7 @@ from vezina.feeds.store import (
 )
 from vezina.nhl import teams
 from vezina.nhl.teams import Team
+from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.loops import survive
 from vezina.services.text import join_lines
 
@@ -236,7 +237,7 @@ class Feeds(commands.Cog):
         name="feed",
         description="Manage RSS/X feeds",
         guild_only=True,
-        default_permissions=discord.Permissions(manage_guild=True),
+        default_permissions=MODERATOR,
     )
 
     def __init__(self, bot: Vezina) -> None:
@@ -313,7 +314,7 @@ class Feeds(commands.Cog):
     @group.command(name="add", description="Subscribe a channel to an RSS/Atom feed")
     @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(url="Feed URL (http/https)", team="Team abbreviation, e.g. TOR")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @moderator_only()
     async def add(
         self, interaction: discord.Interaction, url: str, team: str | None = None
     ) -> None:
@@ -349,7 +350,7 @@ class Feeds(commands.Cog):
         days=f"How many days back (default {BACKFILL_DEFAULT_DAYS})",
         team="Only this team's feeds, e.g. TOR",
     )
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @moderator_only()
     async def backfill_cmd(
         self,
         interaction: discord.Interaction,
@@ -371,7 +372,7 @@ class Feeds(commands.Cog):
 
     @group.command(name="remove", description="Remove a feed subscription")
     @app_commands.describe(feed_id="Feed to remove (type a team or site to search)")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @moderator_only()
     async def remove(self, interaction: discord.Interaction, feed_id: int) -> None:
         removed = await remove_feed(self.bot.db, feed_id)
         text = f"Feed `{feed_id}` removed." if removed else f"No feed with id `{feed_id}`."
@@ -387,7 +388,7 @@ class Feeds(commands.Cog):
     @group.command(name="list", description="List feed subscriptions")
     @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Only this team's feeds")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @moderator_only()
     async def list_cmd(self, interaction: discord.Interaction, team: str | None = None) -> None:
         await interaction.response.send_message(await self.list_text(team), ephemeral=True)
 
