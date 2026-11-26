@@ -14,6 +14,7 @@ from vezina import cogs
 from vezina.config import Config
 from vezina.db import Database
 from vezina.nhl.client import NHLClient
+from vezina.services.ratelimit import RetryAfterPacer
 
 log = logging.getLogger(__name__)
 
@@ -120,6 +121,7 @@ class Vezina(commands.Bot):
     nhl: NHLClient
 
     def __init__(self, config: Config) -> None:
+        pacer = RetryAfterPacer()
         super().__init__(
             command_prefix=commands.when_mentioned,
             intents=make_intents(),
@@ -127,7 +129,10 @@ class Vezina(commands.Bot):
             # send asks for them (report pings name the moderator role explicitly)
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True),
             tree_cls=GuildTree,
+            # hold routes a 429 hit until its Retry-After passes, and space them after
+            http_trace=pacer.trace_config(),
         )
+        self.pacer = pacer
         self.config = config
         self.guard_interactions()
 

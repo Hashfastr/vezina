@@ -169,3 +169,9 @@ async def test_setup_hook_survives_sync_403(monkeypatch, tmp_path, caplog):
         await bot.db.close()
         await bot.nhl.close()
     assert "not a member of guild 5" in caplog.text and "oauth2/authorize" in caplog.text
+
+
+def test_bot_paces_requests_by_retry_after():
+    bot = Vezina(Config())
+    trace = bot.http.http_trace
+    assert trace is not None and bot.pacer.on_request_start in trace.on_request_start
