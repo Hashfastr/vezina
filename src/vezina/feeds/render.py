@@ -24,13 +24,29 @@ def _host(url: str) -> str:
     return urlparse(url).hostname or ""
 
 
+def entry_title(entry: FeedEntry) -> str:
+    link = entry.link if is_http(entry.link) else None
+    return truncate(entry.title or link or "Untitled", TITLE_MAX)
+
+
+def entry_key(entry: FeedEntry) -> str:
+    """What identifies an entry's post in a channel: its embed's URL, or its
+    title when it has no usable link (see `embed_key`)."""
+    return entry.link if is_http(entry.link) else entry_title(entry)
+
+
+def embed_key(embed: discord.Embed) -> str | None:
+    """`entry_key` of the entry a posted embed shows."""
+    return embed.url or embed.title
+
+
 def entry_embed(entry: FeedEntry, team: Team | None, feed_url: str = "") -> discord.Embed:
     """Embed for one feed entry, coloured by `team` and footed with the source host.
 
     The footer uses `feed_url`'s host when given, else the entry link's host.
     """
     link = entry.link if is_http(entry.link) else None
-    title = truncate(entry.title or link or "Untitled", TITLE_MAX)
+    title = entry_title(entry)
     # feeds are third-party text: no masked links ("[NHL statement](https://phish)")
     # or other markdown in the description
     summary = discord.utils.escape_markdown(entry.summary or "")

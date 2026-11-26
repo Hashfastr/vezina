@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -65,6 +66,20 @@ async def list_active(db: Database) -> list[GameRow]:
     rows = await db.fetchall(
         "SELECT * FROM games WHERE state != ? ORDER BY start_utc, game_id",
         (State.ARCHIVED.value,),
+    )
+    return [GameRow.from_row(r) for r in rows]
+
+
+async def in_states(
+    db: Database, states: Iterable[str], since: datetime, until: datetime
+) -> list[GameRow]:
+    """Games in any of `states` starting between `since` and `until`."""
+    wanted = list(states)
+    marks = ", ".join("?" * len(wanted))
+    rows = await db.fetchall(
+        f"SELECT * FROM games WHERE state IN ({marks}) AND start_utc >= ? AND start_utc <= ? "
+        "ORDER BY start_utc, game_id",
+        (*wanted, since.isoformat(), until.isoformat()),
     )
     return [GameRow.from_row(r) for r in rows]
 

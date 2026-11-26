@@ -1,7 +1,7 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import httpx
@@ -185,3 +185,18 @@ async def test_sim_without_club_stats_still_posts_pregame(env, monkeypatch):
     pre = env.send.await_args_list[0].kwargs["embed"]
     assert pre.title == "Edmonton Oilers @ Carolina Hurricanes"
     assert briefs[0].leaders == []
+
+
+async def test_start_suggests_finished_games(db):
+    from datetime import UTC, datetime, timedelta
+
+    start = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    await db.execute(
+        "INSERT INTO games (game_id, away, home, start_utc, state) "
+        "VALUES (8, 'EDM', 'CGY', ?, 'final')",
+        (start,),
+    )
+    cog = cog_mod.GameSim.__new__(cog_mod.GameSim)
+    cog.bot = cast(Any, SimpleNamespace(db=db))
+    found = await cast(Any, cog).start_autocomplete(cast(Any, None), "oilers")
+    assert [c.value for c in found] == [8] and found[0].name.endswith("· final")

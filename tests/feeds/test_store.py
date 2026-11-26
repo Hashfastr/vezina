@@ -10,6 +10,7 @@ from vezina.feeds.fetch import FeedEntry
 from vezina.feeds.store import (
     add_feed,
     list_feeds,
+    mark_seen,
     poll_feed,
     remove_feed,
     select_new,
@@ -186,3 +187,10 @@ async def test_set_channel_onto_an_existing_subscription_drops_the_duplicate(db)
     assert await set_channel(db, stale, 2) is False
     assert sorted(f.id for f in await list_feeds(db) if f.url == URL) == [live]
     assert len(await list_feeds(db)) == 2
+
+
+async def test_mark_seen_keeps_polling_from_posting(db):
+    feed_id = await add_feed(db, URL, 1)
+    await select_new(db, feed_id, [entry(1)])  # first run done
+    await mark_seen(db, feed_id, [entry(3), entry(2)])
+    assert await select_new(db, feed_id, [entry(4), entry(3), entry(2)]) == [entry(4)]

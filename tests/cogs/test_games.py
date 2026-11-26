@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from itertools import count
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -287,3 +287,18 @@ async def test_archiving_drops_live_posts(env, db):
     assert await db.fetchall("SELECT * FROM live_posts") == []
     assert await db.kv_get("topic:1") is None
     m.live.forget.assert_called_once_with(1)
+
+
+async def test_game_open_suggests_games(db):
+    from datetime import UTC, datetime, timedelta
+
+    start = (datetime.now(UTC) + timedelta(hours=3)).isoformat()
+    await db.execute(
+        "INSERT INTO games (game_id, away, home, start_utc, state) "
+        "VALUES (7, 'TOR', 'MTL', ?, 'scheduled')",
+        (start,),
+    )
+    cog = cog_mod.Games.__new__(cog_mod.Games)
+    cog.bot = cast(Any, SimpleNamespace(db=db))
+    found = await cast(Any, cog).game_open_autocomplete(cast(Any, None), "leafs")
+    assert [c.value for c in found] == [7] and found[0].name.startswith("TOR @ MTL · ")

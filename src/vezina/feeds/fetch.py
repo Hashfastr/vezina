@@ -31,6 +31,7 @@ SUMMARY_MAX = 300
 NHL_STORIES_URL = "https://forge-dapi.d3.nhle.com/v2/content/en-us/stories"
 NHL_STORIES_LIMIT = 20
 NHL_IMAGE_FORMAT = "t_ratio16_9-size40"  # 16:9, large enough for an embed image
+BACKFILL_PAGES = 10  # NHL.com pages read back at most (20 stories each)
 
 
 @dataclass(frozen=True)
@@ -222,3 +223,41 @@ async def fetch_feed(
         etag=resp.headers.get("ETag"),
         last_modified=resp.headers.get("Last-Modified"),
     )
+
+
+def nhl_next_url(content: bytes) -> str | None:
+    """The next (older) page of an NHL.com stories response, if any."""
+    try:
+        data = json.loads(content)
+    except ValueError:
+        return None
+    pagination = data.get("pagination") if isinstance(data, dict) else None
+    url = pagination.get("nextUrl") if isinstance(pagination, dict) else None
+    return url if isinstance(url, str) and is_nhl_stories(url) else None
+
+
+async def fetch_since(
+    http: httpx.AsyncClient, url: str, since: datetime, max_pages: int = BACKFILL_PAGES
+) -> list[FeedEntry]:
+    """Entries of the feed at `url` published at or after `since`, newest first.
+
+    NHL.com stories are paged back until `since` (at most `max_pages` pages);
+    an RSS/Atom feed only reaches as far back as it lists. Undated entries are
+    left out: there is no telling whether they are in the window. httpx errors
+    propagate.
+    """
+    entries: dict[str, FeedEntry] = {}
+    page: str | None = url
+    for _ in range(max_pages):
+        if page is None:
+            break
+        resp = await safe_get(http, page)
+        parsed = await asyncio.to_thread(parse_content, url, resp.content)
+        for entry in parsed:
+            entries.setdefault(entry.id, entry)
+        dated = [e.published for e in parsed if e.published]
+        if not is_nhl_stories(url) or not dated or min(dated) < since:
+            break
+        page = nhl_next_url(resp.content)
+    found = [e for e in entries.values() if e.published and e.published >= since]
+    return sorted(found, key=lambda e: e.published or since, reverse=True)

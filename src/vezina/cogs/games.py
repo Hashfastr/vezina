@@ -28,6 +28,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.games import store
+from vezina.games.choices import suggest_games
 from vezina.games.lifecycle import (
     Action,
     Archive,
@@ -301,7 +302,7 @@ class Games(commands.Cog):
         return f"Opened #{names.game_channel(row.away, row.home)} for game {game_id}."
 
     @game.command(name="open", description="Force-create the channels for a game now")
-    @app_commands.describe(game_id="NHL game id, e.g. 2026020373")
+    @app_commands.describe(game_id="NHL game id, e.g. 2026020373 (type a team to search)")
     @app_commands.checks.has_permissions(manage_channels=True)
     async def game_open(self, interaction: discord.Interaction, game_id: int) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -311,6 +312,13 @@ class Games(commands.Cog):
             log.exception("/game open %s failed", game_id)
             message = f"Could not open game {game_id} ({type(exc).__name__}); see the bot log."
         await interaction.followup.send(message, ephemeral=True)
+
+    @game_open.autocomplete("game_id")
+    async def game_open_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[int]]:
+        found = await suggest_games(self.bot.db, current, datetime.now(UTC), finished=False)
+        return [app_commands.Choice(name=label, value=gid) for label, gid in found]
 
 
 def _existing(guild: discord.Guild, channel_id: int | None) -> discord.abc.GuildChannel | None:

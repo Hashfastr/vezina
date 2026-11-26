@@ -22,14 +22,17 @@ log = logging.getLogger(__name__)
 Target = Literal["all", "standings", "tickers", "games", "feeds"]
 
 
-async def refresh_parts(bot: Any, guild: discord.Guild, what: Target) -> list[str]:
+async def refresh_parts(
+    bot: Any, guild: discord.Guild, what: Target, backfill_days: int | None = None
+) -> list[str]:
     """Run the chosen refreshes in order; one status line each. A failing part
-    is reported and the others still run."""
+    is reported and the others still run. With `backfill_days`, feeds are
+    backfilled that many days instead of polled."""
     parts: dict[str, Callable[[], Awaitable[str]]] = {
         "standings": lambda: _standings(bot, guild),
         "tickers": lambda: _tickers(bot),
         "games": lambda: _games(bot),
-        "feeds": lambda: _feeds(bot),
+        "feeds": lambda: _feeds(bot, backfill_days),
     }
     lines = []
     for name, run in parts.items():
@@ -65,10 +68,12 @@ async def _games(bot: Any) -> str:
     return "✅ Game schedule checked (channels opened/closed as due)."
 
 
-async def _feeds(bot: Any) -> str:
+async def _feeds(bot: Any, backfill_days: int | None = None) -> str:
     feeds = bot.get_cog("Feeds")
     if feeds is None:
         return "⚠️ Feeds: not loaded."
+    if backfill_days:
+        return f"✅ Feeds: {await feeds.backfill_text(backfill_days, None)}"
     polled, failed = await feeds.poll_all()
     note = f", {failed} failed (see logs)" if failed else ""
     return f"✅ Feeds: {polled} polled{note}."
@@ -81,15 +86,23 @@ class Refresh(commands.Cog):
     @app_commands.command(
         name="refresh", description="Refresh standings, tickers, games and feeds now"
     )
-    @app_commands.describe(what="What to refresh (default: everything)")
+    @app_commands.describe(
+        what="What to refresh (default: everything)",
+        backfill_days="Feeds: post what they miss from this many days back (1-7)",
+    )
     @app_commands.guild_only()
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
-    async def refresh(self, interaction: discord.Interaction, what: Target = "all") -> None:
+    async def refresh(
+        self,
+        interaction: discord.Interaction,
+        what: Target = "all",
+        backfill_days: app_commands.Range[int, 1, 7] | None = None,
+    ) -> None:
         if interaction.guild is None:
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        lines = await refresh_parts(self.bot, interaction.guild, cast(Target, what))
+        lines = await refresh_parts(self.bot, interaction.guild, cast(Target, what), backfill_days)
         await interaction.followup.send("\n".join(lines), ephemeral=True)
 
 

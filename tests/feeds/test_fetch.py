@@ -1,5 +1,6 @@
 import hashlib
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -9,8 +10,10 @@ from tests.conftest import FIXTURES
 from vezina.feeds.fetch import (
     FeedEntry,
     fetch_feed,
+    fetch_since,
     is_nhl_stories,
     nhl_news_url,
+    nhl_next_url,
     parse_content,
     parse_feed,
     parse_nhl_stories,
@@ -194,3 +197,69 @@ async def test_fetch_nhl_stories():
     async with httpx.AsyncClient() as http:
         result = await fetch_feed(http, url)
     assert len(result.entries) == 3
+
+
+# --- backfill fetch ----------------------------------------------------------------
+
+
+def stories_page(day_hours, next_url=None):
+    """An NHL.com stories page with one story per hour offset back from T."""
+    items = [
+        {
+            "_entityId": f"e{h}",
+            "slug": f"s{h}",
+            "headline": f"h{h}",
+            "contentDate": (T - timedelta(hours=h)).isoformat(),
+            "context": {"slug": "nhl"},
+        }
+        for h in day_hours
+    ]
+    pagination = {"nextUrl": next_url} if next_url else {}
+    return json.dumps({"pagination": pagination, "items": items}).encode()
+
+
+T = datetime(2026, 11, 25, 12, tzinfo=UTC)
+PAGE2 = "https://forge-dapi.d3.nhle.com/v2/content/en-us/stories?tags.slug=teamid-8&$skip=20"
+
+
+def test_nhl_next_url():
+    assert nhl_next_url(stories_page([1], PAGE2)) == PAGE2
+    assert nhl_next_url(stories_page([1], "https://evil.example/x")) is None
+    assert nhl_next_url(stories_page([1])) is None
+    assert nhl_next_url(b"not json") is None
+
+
+@respx.mock
+async def test_fetch_since_pages_back_until_the_window_is_covered():
+    url = nhl_news_url(team("MTL"))
+    first = respx.get(url__regex=r".*\$limit=20$").mock(
+        return_value=httpx.Response(200, content=stories_page([1, 20], PAGE2))
+    )
+    second = respx.get(url__regex=r".*\$skip=20$").mock(
+        return_value=httpx.Response(200, content=stories_page([40, 80], PAGE2 + "0"))
+    )
+    async with httpx.AsyncClient() as http:
+        entries = await fetch_since(http, url, T - timedelta(hours=50))
+    assert [e.id for e in entries] == ["e1", "e20", "e40"]  # newest first, e80 too old
+    assert first.call_count == 1 and second.call_count == 1  # stopped once past `since`
+
+
+@respx.mock
+async def test_fetch_since_stops_at_max_pages():
+    url = nhl_news_url(team("MTL"))
+    route = respx.get(url__startswith="https://forge-dapi.d3.nhle.com/").mock(
+        return_value=httpx.Response(200, content=stories_page([1], PAGE2))
+    )
+    async with httpx.AsyncClient() as http:
+        await fetch_since(http, url, T - timedelta(days=30), max_pages=3)
+    assert route.call_count == 3
+
+
+@respx.mock
+async def test_fetch_since_rss_reads_once_and_drops_old_and_undated():
+    respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
+    async with httpx.AsyncClient() as http:
+        everything = await fetch_since(http, URL, datetime(2000, 1, 1, tzinfo=UTC))
+        none = await fetch_since(http, URL, datetime(2100, 1, 1, tzinfo=UTC))
+    assert everything and all(e.published for e in everything)
+    assert none == []

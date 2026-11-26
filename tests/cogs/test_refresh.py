@@ -10,7 +10,12 @@ from vezina.cogs import refresh as cog_mod
 def make_bot(standings=True, games=True, feeds=True):
     cogs = {
         "Games": SimpleNamespace(schedule_tick=AsyncMock()) if games else None,
-        "Feeds": SimpleNamespace(poll_all=AsyncMock(return_value=(3, 1))) if feeds else None,
+        "Feeds": SimpleNamespace(
+            poll_all=AsyncMock(return_value=(3, 1)),
+            backfill_text=AsyncMock(return_value="Backfilled 2d: 4 posts from 3 feeds."),
+        )
+        if feeds
+        else None,
         "Stocks": SimpleNamespace(
             reprice=AsyncMock(return_value=SimpleNamespace(summary=lambda: "32 tickers redrawn"))
         ),
@@ -70,3 +75,11 @@ async def test_command_replies_ephemerally(monkeypatch):
     text = inter.followup.send.await_args.args[0]
     assert "no #standings channel" in text
     assert inter.followup.send.await_args.kwargs["ephemeral"] is True
+
+
+async def test_refresh_feeds_can_backfill():
+    bot, cogs = make_bot()
+    lines = await cog_mod.refresh_parts(bot, GUILD, "feeds", backfill_days=2)
+    assert lines == ["✅ Feeds: Backfilled 2d: 4 posts from 3 feeds."]
+    cast(Any, cogs["Feeds"]).backfill_text.assert_awaited_once_with(2, None)
+    cast(Any, cogs["Feeds"]).poll_all.assert_not_awaited()

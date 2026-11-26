@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -23,6 +24,7 @@ from discord.ext import commands
 from vezina import names
 from vezina.cogs.teammods import is_server_mod
 from vezina.games import sim
+from vezina.games.choices import suggest_games
 from vezina.games.events import GIF_EVENT_KEYS, latest_gif
 from vezina.games.live_render import event_embed
 from vezina.games.postgame import postgame_embed
@@ -67,7 +69,7 @@ class GameSim(commands.Cog):
 
     @group.command(name="start", description="Replay a finished game in #game-sim")
     @app_commands.describe(
-        game_id="NHL game id (default: the latest finished game)",
+        game_id="NHL game id (default: the latest finished game; type a team to search)",
         delay="Seconds between events (default 3)",
     )
     async def start(
@@ -102,6 +104,13 @@ class GameSim(commands.Cog):
         await interaction.followup.send(
             f"Simulating {pbp.away.abbrev} at {pbp.home.abbrev} in {channel.mention}."
         )
+
+    @start.autocomplete("game_id")
+    async def start_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[int]]:
+        found = await suggest_games(self.bot.db, current, datetime.now(UTC), finished=True)
+        return [app_commands.Choice(name=label, value=gid) for label, gid in found]
 
     @group.command(name="stop", description="Stop the running simulation")
     async def stop(self, interaction: discord.Interaction) -> None:

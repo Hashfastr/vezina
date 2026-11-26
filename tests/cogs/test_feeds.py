@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -335,3 +335,124 @@ async def test_nhl_news_step_subscribes_each_team_feed_channel(db):
 
 def test_feeds_cog_declares_setup_step():
     assert (45, cog_mod.nhl_news_step) in cog_mod.Feeds.setup_steps
+
+
+# --- backfill -------------------------------------------------------------------
+
+BOT_ID = 900
+
+
+def dated(n: int, days_ago: float) -> FeedEntry:
+    at = datetime.now(UTC) - timedelta(days=days_ago)
+    return FeedEntry(f"id{n}", f"t{n}", f"https://x/{n}", at, "", None)
+
+
+def history_channel(channel_id: int, name: str, posts=()) -> MagicMock:
+    """A channel whose history holds `posts`: (author id, embed url) pairs."""
+    ch = fake_channel(channel_id, name)
+    ch.history_calls = 0
+
+    def history(limit, after):
+        ch.history_calls += 1
+
+        async def gen():
+            for author, url in posts:
+                yield SimpleNamespace(
+                    author=SimpleNamespace(id=author), embeds=[discord.Embed(url=url, title="x")]
+                )
+
+        return gen()
+
+    ch.history = history
+    return ch
+
+
+@pytest.fixture
+def backfill_env(make_cog, db, monkeypatch):
+    async def make(channels, entries):
+        cog, _ = await make_cog(channels)
+        cog.bot.user = SimpleNamespace(id=BOT_ID)
+        fetched = AsyncMock(return_value=entries)
+        monkeypatch.setattr(cog_mod, "fetch_since", fetched)
+        return cog, fetched
+
+    return make
+
+
+async def test_backfill_posts_what_the_channel_misses_oldest_first(backfill_env, db):
+    # x/2 is already posted by the bot; x/3 only by someone else
+    ch = history_channel(5, "maple-leafs-feed", [(BOT_ID, "https://x/2"), (1, "https://x/3")])
+    cog, fetched = await backfill_env([ch], [dated(3, 0.5), dated(2, 1), dated(1, 2)])
+    feed_id = await add_feed(db, URL, 5, "TOR")
+    assert await cog.backfill(3) == (2, 1, 0)
+    posted = [c.kwargs["embed"].url for c in ch.send.await_args_list]
+    assert posted == ["https://x/1", "https://x/3"]
+    since = fetched.await_args.args[2]
+    assert timedelta(days=3) - (datetime.now(UTC) - since) < timedelta(minutes=1)
+    # all of them are seen now: polling won't post them again
+    from vezina.feeds.store import select_new
+
+    assert await select_new(db, feed_id, [dated(3, 0.5), dated(2, 1), dated(1, 2)]) == []
+
+
+async def test_backfill_caps_each_feed_and_checks_history_once_per_channel(
+    backfill_env, db, monkeypatch
+):
+    monkeypatch.setattr(cog_mod, "BACKFILL_MAX_PER_FEED", 2)
+    ch = history_channel(5, "news-feed")
+    cog, _ = await backfill_env([ch], [dated(3, 0.1), dated(2, 0.2), dated(1, 0.3)])
+    await add_feed(db, URL, 5)
+    await add_feed(db, URL + "?b", 5)
+    sent, feeds, failed = await cog.backfill(1)
+    # the first feed posts its newest two; the second, same entries, only the one left
+    assert (sent, feeds, failed) == (3, 2, 0)
+    urls = [c.kwargs["embed"].url for c in ch.send.await_args_list]
+    assert urls == ["https://x/2", "https://x/3", "https://x/1"]
+    assert ch.history_calls == 1
+
+
+async def test_backfill_filters_by_team_and_survives_a_failing_feed(backfill_env, db):
+    tor, edm = history_channel(5, "maple-leafs-feed"), history_channel(6, "oilers-feed")
+    cog, fetched = await backfill_env([tor, edm], [dated(1, 0.1)])
+    await add_feed(db, URL, 5, "TOR")
+    await add_feed(db, URL + "?edm", 6, "EDM")
+    assert await cog.backfill(2, "EDM") == (1, 1, 0)
+    tor.send.assert_not_awaited()
+    fetched.side_effect = httpx.ConnectError("down")
+    assert await cog.backfill(2) == (0, 2, 2)
+
+
+async def test_backfill_text(backfill_env, db):
+    cog, _ = await backfill_env([history_channel(5, "maple-leafs-feed")], [dated(1, 0.1)])
+    await add_feed(db, URL, 5, "TOR")
+    assert await cog.backfill_text(3, "tor") == "Backfilled 3d: 1 posts from 1 feeds."
+    assert "Unknown team" in await cog.backfill_text(3, "XXX")
+
+
+def test_team_fields_autocomplete():
+    for command in (cog_mod.Feeds.add, cog_mod.Feeds.backfill_cmd, cog_mod.Feeds.list_cmd):
+        team = next(p for p in command.parameters if p.name == "team")
+        assert team.autocomplete
+
+
+def test_feed_choices_label_and_search():
+    nhl = Feed(1, cog_mod.nhl_news_url(cog_mod.teams.team("TOR")), 5, "TOR", None, None)
+    rss = Feed(2, "https://example.com/" + "a" * 120, 6, None, None, None)
+    assert cog_mod.feed_label(nhl) == "1 · Toronto Maple Leafs · NHL.com news"
+    assert len(cog_mod.feed_label(rss)) == 100 and cog_mod.feed_label(rss).endswith("…")
+    assert cog_mod.feed_choices([nhl, rss], "") == [
+        (cog_mod.feed_label(nhl), 1),
+        (cog_mod.feed_label(rss), 2),
+    ]
+    assert [fid for _, fid in cog_mod.feed_choices([nhl, rss], "leafs nhl")] == [1]
+    assert [fid for _, fid in cog_mod.feed_choices([nhl, rss], "example")] == [2]
+    assert [fid for _, fid in cog_mod.feed_choices([nhl, rss], "tor")] == [1]
+
+
+async def test_remove_autocomplete(make_cog, db):
+    cog, _ = await make_cog()
+    await add_feed(db, URL, 5, "TOR")
+    found = await cog.remove_autocomplete(cast(Any, None), "leafs")
+    assert [(c.name, c.value) for c in found] == [
+        ("1 · Toronto Maple Leafs · example.com/feed.xml", 1)
+    ]

@@ -3,6 +3,8 @@
 Team feeds post to that team's `<slug>-feed` channel; feeds without a team post
 to #news-feed. Moderators manage subscriptions with `/feed add|remove|list`;
 /setup subscribes every team's feed channel to its NHL.com news.
+`/feed backfill` (or `/refresh backfill_days:`) posts the last few days of
+entries a channel is missing; polling and backfills take turns (one lock).
 Fetching, dedupe and storage live in `vezina.feeds`; this module only does
 Discord I/O.
 """
@@ -12,7 +14,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Awaitable, Iterable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
@@ -24,10 +27,19 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.cogs.team_actions import main_guild
-from vezina.feeds.fetch import is_nhl_stories, nhl_news_url, parse_nhl_stories
-from vezina.feeds.render import entry_embed
+from vezina.cogs.teammods import team_autocomplete
+from vezina.feeds.fetch import fetch_since, is_nhl_stories, nhl_news_url, parse_nhl_stories
+from vezina.feeds.render import embed_key, entry_embed, entry_key
 from vezina.feeds.safe_http import TooLarge, UnsafeURL, safe_get
-from vezina.feeds.store import Feed, add_feed, list_feeds, poll_feed, remove_feed, set_channel
+from vezina.feeds.store import (
+    Feed,
+    add_feed,
+    list_feeds,
+    mark_seen,
+    poll_feed,
+    remove_feed,
+    set_channel,
+)
 from vezina.nhl import teams
 from vezina.nhl.teams import Team
 from vezina.services.loops import survive
@@ -42,6 +54,8 @@ USER_AGENT = "Vezina Discord bot"
 HTTP_TIMEOUT = 15.0
 MAX_POSTS_PER_FEED = 5  # per tick; older surplus entries are skipped (already marked seen)
 MESSAGE_MAX = 2000
+BACKFILL_DEFAULT_DAYS, BACKFILL_MAX_DAYS = 3, 7
+BACKFILL_MAX_PER_FEED = 50  # newest kept when a feed has more in the window
 
 
 def target_channel_name(team: Team | None) -> str:
@@ -156,6 +170,61 @@ async def post_feed(bot: Any, http: httpx.AsyncClient, feed: Feed) -> int:
     return len(entries)
 
 
+async def posted_keys(channel: Any, author_id: int, since: datetime) -> set[str]:
+    """`embed_key`s of the bot's posts in `channel` since `since`."""
+    keys: set[str] = set()
+    async for message in channel.history(limit=None, after=since):
+        if message.author.id == author_id:
+            keys.update(k for e in message.embeds if (k := embed_key(e)))
+    return keys
+
+
+async def backfill_feed(
+    bot: Any, http: httpx.AsyncClient, feed: Feed, since: datetime, posted: dict[int, set[str]]
+) -> int:
+    """Post the entries of `feed` since `since` its channel doesn't show yet,
+    oldest first (at most BACKFILL_MAX_PER_FEED), and mark them all seen so
+    polling won't post them again. `posted` caches each channel's keys across
+    feeds. Returns posts sent; httpx and Discord errors propagate."""
+    channel = await feed_channel(bot, feed)
+    if channel is None:
+        return 0
+    entries = await fetch_since(http, feed.url, since)
+    if channel.id not in posted:
+        posted[channel.id] = await posted_keys(channel, bot.user.id, since)
+    shown = posted[channel.id]
+    todo = [e for e in reversed(entries) if entry_key(e) not in shown][-BACKFILL_MAX_PER_FEED:]
+    team = resolve_team(feed.team)
+    try:
+        for entry in todo:
+            await channel.send(embed=entry_embed(entry, team, feed.url))
+            shown.add(entry_key(entry))
+    finally:
+        await mark_seen(bot.db, feed.id, entries)
+    return len(todo)
+
+
+def feed_label(feed: Feed) -> str:
+    """'12 · Toronto Maple Leafs · NHL.com news' (at most 100 chars, Discord's limit)."""
+    team = teams.BY_ABBREV.get(feed.team or "")
+    who = team.name if team else "News feed"
+    parsed = urlparse(feed.url)
+    source = "NHL.com news" if is_nhl_stories(feed.url) else f"{parsed.hostname}{parsed.path}"
+    label = f"{feed.id} · {who} · {source}"
+    return label if len(label) <= 100 else label[:99] + "…"
+
+
+def feed_choices(feeds: Iterable[Feed], text: str) -> list[tuple[str, int]]:
+    """(label, feed id) for feeds whose label, team or URL contain every word typed."""
+    words = text.lower().split()
+    hits = []
+    for feed in feeds:
+        hay = f"{feed_label(feed)} {feed.team or ''} {feed.url}".lower()
+        if all(w in hay for w in words):
+            hits.append((feed_label(feed), feed.id))
+    return hits[:25]
+
+
 def feed_line(feed: Feed) -> str:
     team = f" [{feed.team}]" if feed.team else ""
     return f"`{feed.id}` <#{feed.channel_id}>{team} {feed.url}"
@@ -173,6 +242,7 @@ class Feeds(commands.Cog):
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.http: httpx.AsyncClient | None = None
+        self.lock = asyncio.Lock()  # a poll and a backfill must not both post an entry
 
     async def cog_load(self) -> None:
         self.http = httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT)
@@ -199,24 +269,49 @@ class Feeds(commands.Cog):
     async def poll_all(self) -> tuple[int, int]:
         """Poll every feed once; returns (feeds polled, feeds that failed)."""
         http = self.client
-        feeds = await list_feeds(self.bot.db)
-        failed = 0
-        for feed in feeds:
-            try:
-                await post_feed(self.bot, http, feed)
-            except (httpx.HTTPError, discord.HTTPException) as exc:
-                failed += 1
-                log.warning("feed %s (%s) failed: %s", feed.id, feed.url, exc)
-            except Exception:  # one broken feed must not stop the others
-                failed += 1
-                log.exception("feed %s (%s) failed", feed.id, feed.url)
+        async with self.lock:
+            feeds = await list_feeds(self.bot.db)
+            failed = 0
+            for feed in feeds:
+                if not await self._each(feed, post_feed(self.bot, http, feed)):
+                    failed += 1
         return len(feeds), failed
+
+    async def backfill(self, days: int, abbrev: str | None = None) -> tuple[int, int, int]:
+        """Post the last `days` days of entries each feed's channel is missing
+        (only `abbrev`'s feeds if given). Returns (posts, feeds, feeds failed)."""
+        http = self.client
+        since = datetime.now(UTC) - timedelta(days=days)
+        posted: dict[int, set[str]] = {}
+        sent = failed = 0
+        async with self.lock:
+            feeds = [f for f in await list_feeds(self.bot.db) if not abbrev or f.team == abbrev]
+            for feed in feeds:
+                count = await self._each(feed, backfill_feed(self.bot, http, feed, since, posted))
+                if count is None:
+                    failed += 1
+                else:
+                    sent += count
+        return sent, len(feeds), failed
+
+    @staticmethod
+    async def _each(feed: Feed, work: Awaitable[int]) -> int | None:
+        """Run one feed's work; None (logged) if it failed: one broken feed
+        must not stop the others."""
+        try:
+            return await work
+        except (httpx.HTTPError, discord.HTTPException) as exc:
+            log.warning("feed %s (%s) failed: %s", feed.id, feed.url, exc)
+        except Exception:
+            log.exception("feed %s (%s) failed", feed.id, feed.url)
+        return None
 
     @poll_loop.before_loop
     async def _wait_ready(self) -> None:
         await self.bot.wait_until_ready()
 
     @group.command(name="add", description="Subscribe a channel to an RSS/Atom feed")
+    @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(url="Feed URL (http/https)", team="Team abbreviation, e.g. TOR")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def add(
@@ -248,15 +343,49 @@ class Feeds(commands.Cog):
             return f"{channel.mention} is already subscribed to that feed."
         return f"Feed `{feed_id}` added: {url} → {channel.mention}."
 
+    @group.command(name="backfill", description="Post the last few days of feed entries")
+    @app_commands.autocomplete(team=team_autocomplete)
+    @app_commands.describe(
+        days=f"How many days back (default {BACKFILL_DEFAULT_DAYS})",
+        team="Only this team's feeds, e.g. TOR",
+    )
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def backfill_cmd(
+        self,
+        interaction: discord.Interaction,
+        days: app_commands.Range[int, 1, BACKFILL_MAX_DAYS] = BACKFILL_DEFAULT_DAYS,
+        team: str | None = None,
+    ) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.followup.send(await self.backfill_text(days, team), ephemeral=True)
+
+    async def backfill_text(self, days: int, abbrev: str | None) -> str:
+        """Run a backfill; the reply for the moderator."""
+        try:
+            team = resolve_team(abbrev)
+        except KeyError:
+            return f"Unknown team `{abbrev}`."
+        sent, feeds, failed = await self.backfill(days, team.abbrev if team else None)
+        note = f", {failed} failed (see logs)" if failed else ""
+        return f"Backfilled {days}d: {sent} posts from {feeds} feeds{note}."
+
     @group.command(name="remove", description="Remove a feed subscription")
-    @app_commands.describe(feed_id="Feed id from /feed list")
+    @app_commands.describe(feed_id="Feed to remove (type a team or site to search)")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def remove(self, interaction: discord.Interaction, feed_id: int) -> None:
         removed = await remove_feed(self.bot.db, feed_id)
         text = f"Feed `{feed_id}` removed." if removed else f"No feed with id `{feed_id}`."
         await interaction.response.send_message(text, ephemeral=True)
 
+    @remove.autocomplete("feed_id")
+    async def remove_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[int]]:
+        found = feed_choices(await list_feeds(self.bot.db), current)
+        return [app_commands.Choice(name=label, value=fid) for label, fid in found]
+
     @group.command(name="list", description="List feed subscriptions")
+    @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Only this team's feeds")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def list_cmd(self, interaction: discord.Interaction, team: str | None = None) -> None:

@@ -87,6 +87,30 @@ async def update_cache(
 SEEN_KEEP = 1000  # remembered entry ids per feed
 
 
+async def _insert_seen(db: Database, feed_id: int, entries: Sequence[FeedEntry]) -> None:
+    """Record `entries` (newest first) as seen, keeping the newest SEEN_KEEP ids."""
+    # insert oldest first so the newest entry gets the highest rowid: the trim
+    # below keeps the highest rowids
+    await db.executemany(
+        "INSERT OR IGNORE INTO feed_seen (feed_id, entry_id) VALUES (?, ?)",
+        [(feed_id, e.id) for e in reversed(entries)],
+    )
+    # keep the newest SEEN_KEEP ids: far more than any feed lists at once, so an
+    # entry still in the feed is never forgotten (and reposted)
+    await db.execute(
+        "DELETE FROM feed_seen WHERE feed_id = ? AND rowid NOT IN ("
+        "SELECT rowid FROM feed_seen WHERE feed_id = ? ORDER BY rowid DESC LIMIT ?)",
+        (feed_id, feed_id, SEEN_KEEP),
+    )
+
+
+async def mark_seen(db: Database, feed_id: int, entries: Sequence[FeedEntry]) -> None:
+    """Record `entries` (newest first) as seen so polling won't post them."""
+    if entries:
+        async with db.transaction():
+            await _insert_seen(db, feed_id, entries)
+
+
 async def select_new(
     db: Database, feed_id: int, entries: Sequence[FeedEntry], first_run_limit: int = 1
 ) -> list[FeedEntry]:
@@ -109,19 +133,7 @@ async def select_new(
                 unseen.append(entry)
         if not unseen:
             return []
-        # insert oldest first so the newest entry gets the highest rowid: the trim
-        # below keeps the highest rowids
-        await db.executemany(
-            "INSERT OR IGNORE INTO feed_seen (feed_id, entry_id) VALUES (?, ?)",
-            [(feed_id, e.id) for e in reversed(unseen)],
-        )
-        # keep the newest SEEN_KEEP ids: far more than any feed lists at once, so an
-        # entry still in the feed is never forgotten (and reposted)
-        await db.execute(
-            "DELETE FROM feed_seen WHERE feed_id = ? AND rowid NOT IN ("
-            "SELECT rowid FROM feed_seen WHERE feed_id = ? ORDER BY rowid DESC LIMIT ?)",
-            (feed_id, feed_id, SEEN_KEEP),
-        )
+        await _insert_seen(db, feed_id, unseen)
     if first_run:
         unseen = unseen[:first_run_limit]
     return list(reversed(unseen))
