@@ -283,3 +283,172 @@ async def test_backfill_failure_does_not_block_repricing(env):
     result = await env.cog.reprice(env.rows)
     assert result.backfilled == 0 and len(result.changed) == 32
     assert await env.db.kv_get(cog_mod.BACKFILLED) is None  # retried next time
+
+
+T0 = datetime(2026, 11, 24, tzinfo=UTC)
+START = T0 + timedelta(hours=1)
+
+
+def played(rows, *teams):
+    """The standings once `teams` each played one more game (and won it)."""
+    return [
+        dataclasses.replace(r, games_played=r.games_played + 1, points=r.points + 2)
+        if r.abbrev in teams
+        else r
+        for r in rows
+    ]
+
+
+async def chi_min_game(env):
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
+    await games.upsert(env.db, ScheduledGame(9, "CHI", "MIN", START, "FUT"))
+
+
+async def test_after_a_final_trading_waits_until_the_standings_count_it(env):
+    await chi_min_game(env)
+    await env.cog.reprice(env.rows, T0)  # before puck drop
+    await env.cog.reprice(env.rows, START + timedelta(minutes=5))  # in progress
+    final_at = START + timedelta(hours=2, minutes=30)
+    await games.update(env.db, 9, state="final", final_at=final_at)
+    after = final_at + timedelta(minutes=10)
+    # prices followed the standings after the final, but they don't count it yet
+    await env.cog.reprice(env.rows, after)
+    assert "standings count it" in (await env.cog.closed("CHI", after) or "")
+    assert await env.cog.closed("TOR", after) is None  # other teams trade
+    # 30 min after the final the game is archived: still closed
+    await games.mark_archived(env.db, 9)
+    later = final_at + timedelta(minutes=40)
+    await env.cog.reprice(env.rows, later)
+    assert "standings count it" in (await env.cog.closed("MIN", later) or "")
+    # the standings count it: open
+    await env.cog.reprice(played(env.rows, "CHI", "MIN"), later + timedelta(minutes=10))
+    assert await env.cog.closed("CHI", later + timedelta(minutes=10)) is None
+    assert await env.cog.closed("MIN", later + timedelta(minutes=10)) is None
+    env.bot.nhl.play_by_play.assert_not_awaited()  # the bot saw the final: no feed needed
+
+
+async def test_a_game_that_ended_while_the_bot_was_offline_stays_closed(env):
+    await chi_min_game(env)
+    await env.cog.reprice(env.rows, T0)  # last standings before going offline
+    # back after the game: it was archived at once, without a final_at
+    back = START + timedelta(hours=4)
+    await games.update(env.db, 9, state="archived")
+    assert "standings count it" in (await env.cog.closed("CHI", back) or "")
+    await env.cog.reprice(env.rows, back)  # the standings lag the final
+    assert "standings count it" in (await env.cog.closed("CHI", back) or "")
+    await env.cog.reprice(played(env.rows, "CHI", "MIN"), back + timedelta(minutes=10))
+    assert await env.cog.closed("CHI", back + timedelta(minutes=10)) is None
+
+
+async def test_back_online_with_the_result_counted_already_trades(env):
+    await chi_min_game(env)
+    await env.cog.reprice(env.rows, T0)
+    back = START + timedelta(hours=4)
+    await games.update(env.db, 9, state="archived")
+    await env.cog.reprice(played(env.rows, "CHI", "MIN"), back)  # first look counts it
+    assert await env.cog.closed("CHI", back) is None
+
+
+async def test_an_archived_unplayed_game_does_not_close_trading(env):
+    await chi_min_game(env)
+    await env.cog.reprice(env.rows, T0)
+    await env.cog.reprice(env.rows, START + timedelta(minutes=5))
+    await games.update(env.db, 9, state="archived")  # postponed
+    env.bot.nhl.play_by_play.return_value = dataclasses.replace(env.feed, state="PPD")
+    assert await env.cog.closed("CHI", START + timedelta(hours=1)) is None
+
+
+async def test_old_games_are_forgotten(env):
+    await chi_min_game(env)
+    await env.cog.reprice(env.rows, START + timedelta(minutes=5))
+    assert "9" in cog_mod._json(await env.db.kv_get(cog_mod.PREGAME_GP))
+    await games.update(env.db, 9, state="archived", final_at=START + timedelta(hours=3))
+    await env.cog.reprice(env.rows, START + cog_mod.ENDED_WINDOW + timedelta(minutes=1))
+    assert cog_mod._json(await env.db.kv_get(cog_mod.PREGAME_GP)) == {}
+
+
+async def test_floor_is_applied_only_when_a_price_moves(env, monkeypatch):
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
+    floor = AsyncMock(return_value=0)
+    monkeypatch.setattr(cog_mod.stocks, "apply_floor_all", floor)
+    await env.cog.reprice(env.rows, T0)
+    await env.cog.reprice(env.rows, T0 + timedelta(minutes=10))
+    assert floor.await_count == 1
+    await env.cog.reprice(played(env.rows, "CHI"), T0 + timedelta(minutes=20))
+    assert floor.await_count == 2
+
+
+async def test_concurrent_reprices_backfill_once(env):
+    import asyncio
+
+    asked = []
+
+    async def standings(day=None):
+        asked.append(day)
+        await asyncio.sleep(0)
+        return env.rows
+
+    env.bot.nhl.standings = standings
+    await asyncio.gather(env.cog.reprice(env.rows), env.cog.reprice(env.rows, force=True))
+    assert len([d for d in asked if d is not None]) == cog_mod.BACKFILL_DAYS
+
+
+def status_error(code):
+    import httpx
+
+    request = httpx.Request("GET", "https://example.invalid/standings")
+    return httpx.HTTPStatusError("x", request=request, response=httpx.Response(code))
+
+
+async def test_backfill_skips_a_day_the_api_refuses(env):
+    from datetime import date
+
+    today = date(2026, 11, 24)
+    missing = today - timedelta(days=3)
+
+    async def standings(day=None):
+        if day == missing:
+            raise status_error(404)
+        return env.rows
+
+    env.bot.nhl.standings = standings
+    assert await env.cog.backfill_once(today) == 32  # one point per team, the oldest day
+    assert await env.db.kv_get(cog_mod.BACKFILLED) == today.isoformat()
+
+
+async def test_backfill_retries_after_a_server_error(env):
+    import httpx
+
+    async def standings(day=None):
+        raise status_error(503)
+
+    env.bot.nhl.standings = standings
+    with pytest.raises(httpx.HTTPStatusError):
+        await env.cog.backfill_once()
+    assert await env.db.kv_get(cog_mod.BACKFILLED) is None
+
+
+async def test_setup_step_only_verifies_once_prices_exist(env):
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
+    await env.cog.reprice(env.rows)  # the standings step's repricing
+    env.bot.nhl.standings = AsyncMock(side_effect=AssertionError("no refetch"))
+    env.bot.get_cog = lambda name: env.cog
+
+    async def history(limit, after):
+        for i in range(1001, 1033):
+            yield SimpleNamespace(id=i)
+
+    env.channel.history = history
+    text = await cog_mod.tickers_step(env.bot, cast(Any, env.bot.get_guild(1)))
+    assert text == "Stock tickers: 0 tickers redrawn."
+    assert env.channel.send.await_count == 32
+
+
+async def test_leaderboard_leaves_out_departed_members(env):
+    await onboard(env.db, 5)
+    await onboard(env.db, 6)
+    price = await env.cog.current_prices()
+    await stocks.account(env.db, 5, price)
+    await stocks.account(env.db, 6, price)
+    await env.db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 6", ("2026-11-01",))
+    assert [u for u, _ in await stocks.leaderboard(env.db, price)] == [5]

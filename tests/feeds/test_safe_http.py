@@ -179,3 +179,76 @@ async def test_embedded_private_ipv4_refused_end_to_end(monkeypatch):
     monkeypatch.setattr(safe_http, "resolve_host", resolve)
     with pytest.raises(UnsafeURL):
         await check_public("https://feeds.example/")
+
+
+OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+
+@pytest.fixture
+def keepalive_sockets(monkeypatch):
+    """Like `sockets`, but each connection can answer several requests."""
+    log: dict = {"connects": []}
+
+    class Backend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self, host, port, timeout=None, local_address=None, socket_options=None
+        ):
+            log["connects"].append((host, port))
+            return FakeStream(log, reply=OK * 3)
+
+    monkeypatch.setattr(safe_http, "_inner_backend", Backend)
+    return log
+
+
+async def test_reuse_connections_shares_one_connection(dns, keepalive_sockets):
+    async with httpx.AsyncClient() as http, safe_http.reuse_connections():
+        for _ in range(3):
+            assert (await safe_get(http, "https://feeds.example/rss")).content == b"ok"
+    assert keepalive_sockets["connects"] == [("93.184.215.14", 443)]
+    assert keepalive_sockets["sent"].count(b"Host: feeds.example\r\n") == 3
+
+
+async def test_without_reuse_each_call_connects(dns, keepalive_sockets):
+    async with httpx.AsyncClient() as http:
+        for _ in range(2):
+            await safe_get(http, "https://feeds.example/rss")
+    assert len(keepalive_sockets["connects"]) == 2
+
+
+async def test_reused_pool_still_checks_every_request(dns, keepalive_sockets):
+    async with httpx.AsyncClient() as http, safe_http.reuse_connections():
+        await safe_get(http, "https://feeds.example/rss")
+        with pytest.raises(UnsafeURL):
+            await safe_get(http, "http://internal.example/feed")
+        with pytest.raises(UnsafeURL):
+            await safe_get(http, "http://127.0.0.1/")
+    assert keepalive_sockets["connects"] == [("93.184.215.14", 443)]
+
+
+async def test_reused_pool_refuses_a_redirect_into_the_lan(dns, keepalive_sockets):
+    redirect = b"HTTP/1.1 302 Found\r\nLocation: http://10.0.0.5/x\r\nContent-Length: 0\r\n\r\n"
+
+    class Backend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self, host, port, timeout=None, local_address=None, socket_options=None
+        ):
+            keepalive_sockets["connects"].append((host, port))
+            return FakeStream(keepalive_sockets, reply=OK + redirect)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(safe_http, "_inner_backend", Backend)
+        async with httpx.AsyncClient() as http, safe_http.reuse_connections():
+            await safe_get(http, "https://feeds.example/rss")
+            with pytest.raises(UnsafeURL):
+                await safe_get(http, "https://feeds.example/moved")
+    assert keepalive_sockets["connects"] == [("93.184.215.14", 443)]
+
+
+async def test_reuse_connections_nests_and_closes():
+    async with safe_http.reuse_connections():
+        outer = safe_http._shared.get()
+        async with safe_http.reuse_connections():
+            assert safe_http._shared.get() is outer
+        assert safe_http._shared.get() is outer
+    assert safe_http._shared.get() is None
+    assert outer is not None and outer.client.is_closed

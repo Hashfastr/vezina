@@ -20,15 +20,17 @@ async def test_lookup_by_message(db):
     assert await store.proposal_for_message(db, 556) is None
 
 
-async def test_pending_for_filters_team_event_status_and_excluded(db):
+async def test_pending_before_filters_team_event_status_and_newer(db):
     a = await store.create_proposal(db, "TOR", "goal", URL, 1)
     b = await store.create_proposal(db, "TOR", "goal", URL, 1)
     await store.create_proposal(db, "TOR", "win", URL, 1)
     await store.create_proposal(db, "EDM", "goal", URL, 1)
     c = await store.create_proposal(db, "TOR", "goal", URL, 1)
+    d = await store.create_proposal(db, "TOR", "goal", "", 1, kind=rules.RESET)
     await store.resolve(db, b, rules.DENIED)
-    assert [p.id for p in await store.pending_for(db, "TOR", "goal")] == [a, c]
-    assert [p.id for p in await store.pending_for(db, "TOR", "goal", c)] == [a]
+    assert [p.id for p in await store.pending_before(db, "TOR", "goal", d + 1)] == [a, c, d]
+    assert [p.id for p in await store.pending_before(db, "TOR", "goal", c)] == [a]
+    assert await store.pending_before(db, "TOR", "goal", a) == []  # nothing older
 
 
 async def test_resolve_only_once(db):

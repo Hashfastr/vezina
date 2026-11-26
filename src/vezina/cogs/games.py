@@ -28,7 +28,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.games import store
-from vezina.games.choices import suggest_games
+from vezina.games.choices import game_choices_for
 from vezina.games.lifecycle import (
     Action,
     Archive,
@@ -318,8 +318,7 @@ class Games(commands.Cog):
     async def game_open_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[int]]:
-        found = await suggest_games(self.bot.db, current, datetime.now(UTC), finished=False)
-        return [app_commands.Choice(name=label, value=gid) for label, gid in found]
+        return await game_choices_for(self.bot.db, current, finished=False)
 
 
 def _existing(guild: discord.Guild, channel_id: int | None) -> discord.abc.GuildChannel | None:

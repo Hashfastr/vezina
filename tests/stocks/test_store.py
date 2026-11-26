@@ -34,6 +34,8 @@ async def test_refused_trades(db):
         await stocks.sell(db, 1, "TOR", 3, PRICE)
     with pytest.raises(TradeError, match="no price"):
         await stocks.buy(db, 1, "XXX", 1, PRICE)
+    with pytest.raises(TradeError, match="no price"):
+        await stocks.sell(db, 1, "TOR", 1, {"CHI": 10})
 
 
 async def test_floor_tops_up_after_a_crash(db):
@@ -46,12 +48,25 @@ async def test_floor_tops_up_after_a_crash(db):
     assert [(r["team"], r["price"]) for r in rows] == [(None, 80)]  # the top-up is logged
 
 
+async def test_floor_tops_up_only_the_accounts_under_it(db):
+    await stocks.buy(db, 1, "CHI", 10, PRICE)  # cash 0
+    await stocks.buy(db, 2, "CHI", 5, PRICE)  # cash 50
+    await stocks.account(db, 3, PRICE)  # cash 100, no shares
+    crashed = {**PRICE, "CHI": 2}  # worth 20, 60 and 100
+    assert await stocks.apply_floor_all(db, crashed) == 2
+    rows = await db.fetchall("SELECT user_id, cash FROM stock_accounts ORDER BY user_id")
+    assert [(r["user_id"], r["cash"]) for r in rows] == [(1, 80), (2, 90), (3, 100)]
+    assert await stocks.apply_floor_all(db, crashed) == 0  # all at the floor now
+
+
 async def test_prices_are_recorded_only_when_they_change(db):
     assert await stocks.record_prices(db, PRICE, T0) == ["CHI", "TOR"]
     assert await stocks.record_prices(db, PRICE, T0 + timedelta(hours=1)) == []
     assert await stocks.record_prices(db, {"CHI": 11, "TOR": 3}, T0 + timedelta(hours=2)) == ["CHI"]
     assert await stocks.latest_prices(db) == {"CHI": 11, "TOR": 3}
     assert [p for _, p in await stocks.history(db, "CHI")] == [10, 11]
+    everyone = await stocks.histories(db)
+    assert everyone == {t: await stocks.history(db, t) for t in ("CHI", "TOR")}
 
 
 async def test_leaderboard_by_net_worth(db):

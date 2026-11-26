@@ -28,10 +28,11 @@ COLOUR = 0x4B5260
 
 
 def channel_team(channel: Any) -> Team | None:
-    """The team whose category `channel` (or a thread's parent) sits in."""
-    parent = getattr(channel, "parent", None)
-    home = parent if isinstance(channel, discord.Thread) and parent is not None else channel
-    category = getattr(home, "category", None)
+    """The team whose category `channel` (or a thread's parent) sits in. None
+    for a thread whose parent isn't cached (Thread.category would raise)."""
+    if isinstance(channel, discord.Thread):
+        channel = channel.parent
+    category = getattr(channel, "category", None)
     return team_for_category_name(getattr(category, "name", None))
 
 

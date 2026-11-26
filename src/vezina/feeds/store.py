@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import httpx
 
 from vezina.db import Database, Row
-from vezina.feeds.fetch import FeedEntry, fetch_feed
+from vezina.feeds.fetch import FeedEntry, fetch_feed, poll_url
 
 
 @dataclass(frozen=True)
@@ -140,8 +140,9 @@ async def select_new(
 
 
 async def poll_feed(db: Database, http: httpx.AsyncClient, feed: Feed) -> list[FeedEntry]:
-    """Fetch `feed`, persist its cache validators and return new entries to post."""
-    result = await fetch_feed(http, feed.url, feed.etag, feed.last_modified)
+    """Fetch `feed` (at its `poll_url`), persist its cache validators and return
+    new entries to post."""
+    result = await fetch_feed(http, poll_url(feed.url), feed.etag, feed.last_modified)
     if result.status == 304:
         return []
     if (result.etag, result.last_modified) != (feed.etag, feed.last_modified):

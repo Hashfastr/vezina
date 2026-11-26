@@ -3,6 +3,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import discord
+import httpx
 
 from vezina.cogs import refresh as cog_mod
 
@@ -32,7 +33,11 @@ async def test_refresh_all_runs_every_part(monkeypatch):
     monkeypatch.setattr(cog_mod, "refresh_standings", standings)
     bot, cogs = make_bot()
     lines = await cog_mod.refresh_parts(bot, GUILD, "all")
-    standings.assert_awaited_once_with(bot, GUILD, force=True)
+    # one fetch for both parts; the forced reprice replaces the background one
+    bot.nhl.standings.assert_awaited_once()
+    rows = bot.nhl.standings.return_value
+    standings.assert_awaited_once_with(bot, GUILD, force=True, rows=rows, notify=False)
+    cast(Any, cogs["Stocks"]).reprice.assert_awaited_once_with(rows, force=True)
     cast(Any, cogs["Games"]).schedule_tick.assert_awaited_once()
     cast(Any, cogs["Feeds"]).poll_all.assert_awaited_once()
     assert lines == [
@@ -49,6 +54,27 @@ async def test_refresh_one_part_only(monkeypatch):
     bot, cogs = make_bot()
     assert await cog_mod.refresh_parts(bot, GUILD, "standings") == ["✅ Standings redrawn."]
     cast(Any, cogs["Games"]).schedule_tick.assert_not_awaited()
+    cast(Any, cogs["Stocks"]).reprice.assert_not_awaited()
+    # standings alone: the stocks still follow them in the background
+    assert standings.await_args is not None and standings.await_args.kwargs["notify"] is True
+
+
+async def test_parts_not_needing_standings_do_not_fetch_them():
+    bot, _ = make_bot()
+    await cog_mod.refresh_parts(bot, GUILD, "games")
+    bot.nhl.standings.assert_not_awaited()
+
+
+async def test_a_failed_standings_fetch_fails_both_parts_once(monkeypatch):
+    standings = AsyncMock(return_value=True)
+    monkeypatch.setattr(cog_mod, "refresh_standings", standings)
+    bot, cogs = make_bot()
+    bot.nhl.standings.side_effect = httpx.HTTPError("down")
+    lines = await cog_mod.refresh_parts(bot, GUILD, "all")
+    assert lines[:2] == ["❌ Standings: HTTPError: down", "❌ Tickers: HTTPError: down"]
+    bot.nhl.standings.assert_awaited_once()
+    standings.assert_not_awaited()
+    cast(Any, cogs["Stocks"]).reprice.assert_not_awaited()
 
 
 async def test_a_failing_part_does_not_stop_the_others(monkeypatch):

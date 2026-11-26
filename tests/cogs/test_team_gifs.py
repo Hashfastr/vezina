@@ -1,4 +1,7 @@
+import asyncio
 import io
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -330,6 +333,20 @@ async def test_new_proposal_supersedes_pending(env, team_mod):
     assert {f.name: f.value for f in stamped.fields}["Superseded by"] == "Proposal #3"
 
 
+async def test_concurrent_proposals_only_supersede_older_ones(env, team_mod):
+    """Two proposals made at once: whichever supersede runs first, only the
+    older one is superseded (a reset request is a proposal too)."""
+    ids = [
+        await store.create_proposal(env.db, "TOR", "goal", URL, 10),
+        await store.create_proposal(env.db, "TOR", "goal", "", 10, kind=rules.RESET),
+        await store.create_proposal(env.db, "TOR", "goal", URL, 10),
+    ]
+    for pid in reversed(ids):  # the newest proposal's supersede finishing last
+        await env.cog.supersede(env.approvals, await proposal(env.db, pid))
+    statuses = [(await proposal(env.db, pid)).status for pid in ids]
+    assert statuses == [rules.SUPERSEDED, rules.SUPERSEDED, rules.PENDING]
+
+
 async def test_supersede_tolerates_deleted_message(env, team_mod):
     await propose(env)
     del env.approvals.messages[5000]
@@ -417,6 +434,17 @@ async def test_show_all_and_one(env):
     inter = interaction(env, 11)
     await env.cog.show.callback(env.cog, inter, WIN)
     assert "Goal" not in reply_text(inter)
+
+
+async def test_show_names_stored_copies_without_their_path(env, fake_download):
+    path = str(fake_download.dir / "TOR-goal-1.gif")
+    await store.set_team_gif(env.db, "TOR", "goal", path)
+    inter = interaction(env, 11)
+    await env.cog.show.callback(env.cog, inter, GOAL)
+    assert (
+        reply_text(inter) == "Toronto Maple Leafs GIFs:\n**Goal**: TOR-goal-1.gif (approved copy)"
+    )
+    assert str(fake_download.dir) not in reply_text(inter)
 
 
 async def test_show_outside_team_category(env):
@@ -607,6 +635,77 @@ async def test_approval_without_pending_file_stays_pending(env, team_mod, fake_d
     assert await store.team_gifs(env.db, "TOR") == {}
     assert "can't be approved" in env.approvals.sent[-1]
     env.approvals.messages[5000].remove_reaction.assert_awaited_once()
+
+
+async def test_approval_whose_file_vanishes_is_reported(env, team_mod, fake_download, monkeypatch):
+    """The file goes between the approval resolving and moving it: no crash,
+    nothing stored, and #mod-approvals is told to have it proposed again."""
+    await propose(env)
+    real_resolve = store.resolve
+
+    async def resolve_then_lose_file(db, pid, status):
+        result = await real_resolve(db, pid, status)
+        (fake_download.dir / "pending" / f"{pid}.gif").unlink()
+        return result
+
+    monkeypatch.setattr(cog_mod.store, "resolve", resolve_then_lose_file)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    assert await store.team_gifs(env.db, "TOR") == {}
+    assert "file is gone" in env.approvals.sent[-1] and "propose" in env.approvals.sent[-1]
+    assert env.general.sent == []  # the team isn't told it was approved
+
+
+async def test_setup_sweep_waits_for_a_running_approval(env, team_mod, fake_download, monkeypatch):
+    """/setup's sweep starting while an approval is between resolving (no longer
+    pending) and moving the file must not delete that file."""
+    await propose(env)
+    setup_env(env)
+    real_resolve = store.resolve
+    sweeps = []
+
+    async def resolve_then_sweep(db, pid, status):
+        result = await real_resolve(db, pid, status)
+        sweeps.append(asyncio.create_task(cog_mod.rehost_step(env.bot, None)))
+        await asyncio.sleep(0.05)  # time enough for an unguarded sweep to delete it
+        return result
+
+    monkeypatch.setattr(cog_mod.store, "resolve", resolve_then_sweep)
+    await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))
+    await asyncio.gather(*sweeps)
+    (stored,) = (await store.team_gifs(env.db, "TOR")).values()
+    assert Path(stored).read_bytes() == GIF_BYTES
+    assert pending_files(fake_download.dir) == []
+
+
+async def test_conversions_run_one_at_a_time(env, monkeypatch):
+    running, most = [], []
+
+    def slow_convert(data, ext):
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.pop()
+        return data, ext
+
+    monkeypatch.setattr(cog_mod.convert, "to_postable", slow_convert)
+    await asyncio.gather(*(env.cog.postable(GIF_BYTES, ".gif") for _ in range(3)))
+    assert most == [1, 1, 1]
+
+
+async def test_pending_file_is_written_off_the_event_loop(
+    env, team_mod, fake_download, monkeypatch
+):
+    threads = []
+    save = rehost.save_pending
+
+    def recording_save(*args):
+        threads.append(threading.current_thread())
+        return save(*args)
+
+    monkeypatch.setattr(cog_mod.rehost, "save_pending", recording_save)
+    await propose(env)
+    assert threads and threads[0] is not threading.main_thread()
+    assert pending_files(fake_download.dir) == ["1.gif"]
 
 
 async def test_denied_proposal_pending_file_deleted(env, team_mod, fake_download):

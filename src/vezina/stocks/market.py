@@ -8,19 +8,18 @@ Every member starts with STARTING points of cash and can never be worth less:
 whenever cash + holdings fall below FLOOR, cash is topped up to make it FLOOR.
 
 A team's stock trades at any time except while its puck is in play: before
-puck drop, during intermissions, and once the standings count the result.
+puck drop, during intermissions, and once the standings count the result (the
+team's standings games_played went past its count before the game).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 
-from vezina.nhl.models import FINAL_STATES, PlayByPlay, StandingRow
+from vezina.nhl.models import FINAL_STATES, PRE_GAME_STATES, PlayByPlay, StandingRow
 
 STARTING = 100
-PREGAME_STATES = frozenset({"FUT", "PRE"})
 FLOOR = 100
 
 
@@ -50,27 +49,28 @@ def top_up(cash: int, holdings: Mapping[str, int], price: Mapping[str, int]) -> 
 
 @dataclass(frozen=True)
 class GameNow:
-    """What the market needs to know about a team's current game."""
+    """What the market needs to know about a team's game that has started
+    (puck-drop time passed)."""
 
-    started: bool  # puck-drop time has passed
-    final_at: datetime | None  # when the bot saw it end
-    pbp: PlayByPlay | None  # the live feed, when started and not yet final
+    ended: bool  # the bot saw it end (final or archived after a final)
+    counted: bool  # the standings include it (games_played went up since puck drop)
+    pbp: PlayByPlay | None  # the live feed, when not yet seen ended
 
 
-def closed_reason(game: GameNow | None, prices_at: datetime | None) -> str | None:
+def closed_reason(game: GameNow | None) -> str | None:
     """Why a team's stock can't trade right now, or None when it can.
 
     Closed while the puck is in play, and after the final until the standings
     (and so the price) include the result: otherwise anyone watching the game
     could trade on a known result before the price moves.
     """
-    if game is None or not game.started:
+    if game is None:
         return None
-    if game.final_at is not None or (game.pbp is not None and game.pbp.state in FINAL_STATES):
-        if game.final_at is None or prices_at is None or prices_at <= game.final_at:
+    if game.ended or (game.pbp is not None and game.pbp.state in FINAL_STATES):
+        if not game.counted:
             return "the game just ended; trading reopens once the standings count it"
         return None
-    if game.pbp is None or game.pbp.state in PREGAME_STATES:
+    if game.pbp is None or game.pbp.state in PRE_GAME_STATES:
         return None  # puck not dropped yet
     clock = game.pbp.clock
     if clock is None:

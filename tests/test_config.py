@@ -61,3 +61,25 @@ def test_example_config_lists_every_setting_with_its_default():
     example = tomllib.loads((Path(__file__).parents[1] / "config.example.toml").read_text())
     defaults = {k: v for k, v in asdict(Config()).items() if k != "token"}
     assert example == defaults
+
+
+def test_removed_keys_are_ignored_with_a_warning(tmp_path, caplog):
+    """A config.toml copied from an older example still boots."""
+    p = tmp_path / "c.toml"
+    p.write_text("[teammods]\npoll_hours = 48\nmin_turnout = 3\n")
+    with caplog.at_level("WARNING", logger="vezina.config"):
+        cfg = load_config(p, env={})
+    assert cfg.teammods.min_turnout == 3
+    assert "poll_hours" in caplog.text
+    p.write_text("[games]\npoll_hours = 48\n")  # only where it was removed from
+    with pytest.raises(ValueError, match="poll_hours"):
+        load_config(p, env={})
+
+
+def test_bad_poll_timezone_fails_at_load(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[teammods]\npoll_timezone = "America/New_Yrok"\n')
+    with pytest.raises(ValueError, match="poll_timezone"):
+        load_config(p, env={})
+    p.write_text('[teammods]\npoll_timezone = "Europe/Helsinki"\n')
+    assert load_config(p, env={}).teammods.poll_timezone == "Europe/Helsinki"

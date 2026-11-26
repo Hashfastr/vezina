@@ -1,10 +1,7 @@
 import dataclasses
-from datetime import UTC, datetime, timedelta
 
 from vezina.nhl.models import GameClock, PlayByPlay, parse_standings
 from vezina.stocks import market
-
-NOW = datetime(2026, 11, 24, 1, tzinfo=UTC)
 
 
 def test_price_is_points_over_average_shifted_to_one(nhl_fixture):
@@ -35,20 +32,18 @@ def pbp(nhl_fixture, state="LIVE", **clock):
 
 def test_trading_pauses_only_while_the_puck_is_in_play(nhl_fixture):
     closed = market.closed_reason
-    assert closed(None, NOW) is None  # no game
-    assert closed(market.GameNow(False, None, None), NOW) is None  # before puck drop
+    assert closed(None) is None  # no game
+    assert closed(market.GameNow(False, False, None)) is None  # no feed yet
     pre = dataclasses.replace(pbp(nhl_fixture), state="PRE")
-    assert closed(market.GameNow(True, None, pre), NOW) is None
-    assert "in play" in (closed(market.GameNow(True, None, pbp(nhl_fixture)), NOW) or "")
+    assert closed(market.GameNow(False, False, pre)) is None  # before puck drop
+    assert "in play" in (closed(market.GameNow(False, False, pbp(nhl_fixture))) or "")
     intermission = pbp(nhl_fixture, in_intermission=True)
-    assert closed(market.GameNow(True, None, intermission), NOW) is None
+    assert closed(market.GameNow(False, False, intermission)) is None
 
 
 def test_after_the_final_trading_waits_for_the_standings(nhl_fixture):
-    final_at = NOW - timedelta(minutes=5)
-    over = market.GameNow(True, final_at, None)
-    assert "standings" in (market.closed_reason(over, NOW - timedelta(minutes=10)) or "")
-    assert market.closed_reason(over, None) is not None
-    assert market.closed_reason(over, NOW) is None  # prices followed the standings since
-    just_ended = market.GameNow(True, None, pbp(nhl_fixture, state="OFF"))
-    assert market.closed_reason(just_ended, NOW) is not None
+    assert "standings" in (market.closed_reason(market.GameNow(True, False, None)) or "")
+    assert market.closed_reason(market.GameNow(True, True, None)) is None  # counted
+    just_ended = pbp(nhl_fixture, state="OFF")  # the feed says final before the bot does
+    assert market.closed_reason(market.GameNow(False, False, just_ended)) is not None
+    assert market.closed_reason(market.GameNow(False, True, just_ended)) is None

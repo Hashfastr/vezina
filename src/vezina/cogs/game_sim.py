@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -23,8 +22,8 @@ from discord.ext import commands
 
 from vezina import names
 from vezina.cogs.teammods import is_server_mod
-from vezina.games import sim
-from vezina.games.choices import suggest_games
+from vezina.games import sim, store
+from vezina.games.choices import game_choices_for
 from vezina.games.events import GIF_EVENT_KEYS, latest_gif
 from vezina.games.live_render import event_embed
 from vezina.games.postgame import postgame_embed
@@ -45,11 +44,8 @@ REASON = "Vezina /gamesim"
 
 async def default_game(db: Any) -> int | None:
     """The most recently started game the bot has seen finish."""
-    row = await db.fetchone(
-        "SELECT game_id FROM games WHERE state IN ('final', 'archived') "
-        "ORDER BY start_utc DESC LIMIT 1"
-    )
-    return row["game_id"] if row else None
+    row = await store.latest_in_states(db, store.FINISHED)
+    return row.game_id if row else None
 
 
 class GameSim(commands.Cog):
@@ -113,8 +109,7 @@ class GameSim(commands.Cog):
     async def start_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[int]]:
-        found = await suggest_games(self.bot.db, current, datetime.now(UTC), finished=True)
-        return [app_commands.Choice(name=label, value=gid) for label, gid in found]
+        return await game_choices_for(self.bot.db, current, finished=True)
 
     @group.command(name="stop", description="Stop the running simulation")
     async def stop(self, interaction: discord.Interaction) -> None:

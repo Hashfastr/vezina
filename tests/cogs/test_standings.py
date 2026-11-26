@@ -1,6 +1,6 @@
 import dataclasses
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -190,10 +190,61 @@ async def test_refresh_reposts_when_channel_changed(make_bot, db):
     assert await db.kv_get(cog_mod.KV_KEY) == "11:99"
 
 
-async def test_refresh_without_channel(make_bot):
+async def test_refresh_without_channel_still_notifies(make_bot):
     bot, guild = make_bot([fake_channel(name="general")])
-    assert not await cog_mod.refresh_standings(bot, guild)
+    bot.dispatch = MagicMock()
+    assert await cog_mod.refresh_standings(bot, guild) is None
+    # the stock prices keep following the standings without a #standings channel
+    bot.dispatch.assert_called_once_with("standings_updated", bot.nhl.standings.return_value)
+    bot.dispatch.reset_mock()
+    assert await cog_mod.refresh_standings(bot, guild, notify=False) is None
+    bot.dispatch.assert_not_called()
+    bot.nhl.standings.assert_awaited_once()  # nothing to do without notify: no fetch
+
+
+async def test_given_rows_are_used_and_notify_can_be_skipped(make_bot, monkeypatch):
+    drawn = fake_render(monkeypatch)
+    bot, guild = make_bot([fake_channel()])
+    bot.dispatch = MagicMock()
+    rows = bot.nhl.standings.return_value[:16]
+    assert await cog_mod.refresh_standings(bot, guild, rows=rows, notify=False) == "drawn"
     bot.nhl.standings.assert_not_awaited()
+    bot.dispatch.assert_not_called()
+    assert drawn == [16]
+    await cog_mod.refresh_standings(bot, guild, rows=rows)
+    bot.dispatch.assert_called_once_with("standings_updated", rows)
+
+
+async def test_unchanged_standings_are_posted_to_a_recreated_channel(make_bot, db, monkeypatch):
+    drawn = fake_render(monkeypatch)
+    old = fake_channel()
+    bot, guild = make_bot([old])
+    await db.kv_set(cog_mod.KV_KEY, "10:55")
+    await cog_mod.refresh_standings(bot, guild)
+    new = fake_channel(channel_id=11)  # #standings recreated outside /setup
+    guild.text_channels = [new]
+    assert await cog_mod.refresh_standings(bot, guild) == "drawn"
+    new.send.assert_awaited_once()
+    assert await db.kv_get(cog_mod.KV_KEY) == "11:99"
+    assert drawn == [32, 32]
+
+
+async def test_concurrent_refreshes_post_one_message(make_bot, db, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(cog_mod, "_lock", asyncio.Lock())
+    fake_render(monkeypatch)
+    ch = fake_channel()
+    bot, guild = make_bot([ch])
+    await asyncio.gather(*(cog_mod.refresh_standings(bot, guild) for _ in range(3)))
+    ch.send.assert_awaited_once()  # the others edit (or skip) the message it posted
+    assert await db.kv_get(cog_mod.KV_KEY) == "10:99"
+
+
+def test_footer_dates_the_drawing():
+    when = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
+    *_, last = cog_mod.image_embeds([("Atlantic", b""), ("Central", b"")], when)
+    assert last.footer.text == "Standings as of" and last.timestamp == when
 
 
 async def test_loop_survives_httpx_error(make_bot):

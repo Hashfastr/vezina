@@ -17,6 +17,18 @@ def test_fit_size_never_exceeds_the_width():
     assert (size < 46 and brief.text_width(long, BOLD, size) <= 600) or size == brief.MIN_SIZE
 
 
+def test_largest_size_shrinks_to_the_first_fit_or_the_minimum():
+    tried = []
+
+    def fits(size):
+        tried.append(size)
+        return size <= 20
+
+    assert brief.largest_size(23, fits) == 20 and tried == [23, 22, 21, 20]
+    assert brief.largest_size(30, lambda s: False) == brief.MIN_SIZE
+    assert brief.largest_size(30, lambda s: True) == 30
+
+
 def test_clip_cuts_with_an_ellipsis():
     text = "X" * 200
     clipped = brief.clip(text, FONT, brief.MIN_SIZE, 300)

@@ -55,12 +55,13 @@ async def set_approval_message(db: Database, proposal_id: int, message_id: int) 
     )
 
 
-async def pending_for(db: Database, team: str, event: str, exclude_id: int = 0) -> list[Proposal]:
-    """Pending proposals for (team, event), oldest first, skipping `exclude_id`."""
+async def pending_before(db: Database, team: str, event: str, before_id: int) -> list[Proposal]:
+    """Pending proposals for (team, event) older than `before_id`, oldest first.
+    Only older ones: two proposals made at once must not supersede each other."""
     rows = await db.fetchall(
-        "SELECT * FROM gif_proposals WHERE team = ? AND event = ? AND status = ? AND id != ? "
+        "SELECT * FROM gif_proposals WHERE team = ? AND event = ? AND status = ? AND id < ? "
         "ORDER BY id",
-        (team, event, PENDING, exclude_id),
+        (team, event, PENDING, before_id),
     )
     return [_proposal(r) for r in rows]
 

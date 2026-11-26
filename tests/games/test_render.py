@@ -45,6 +45,10 @@ def test_pregame_embed_without_matchup_or_standings(nhl_fixture):
     assert fields(embed)["CAR"] == "No standings yet"
     bare = render.pregame_embed("CAR", "NYR", START, {}, None)
     assert fields(bare)["📺 Where to watch"] == render.STREAMING_NOTE
+    assert render.STREAMING_NOTE == (
+        "Out-of-market streams: ESPN+ (US), Sportsnet+ (Canada), NHL.TV (elsewhere). "
+        "Local blackouts apply."
+    )
 
 
 def test_partial_matchup_is_tolerated():

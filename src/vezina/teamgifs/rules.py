@@ -24,7 +24,7 @@ APPROVE_EMOJI = "✅"
 DENY_EMOJI = "❌"
 DECISIONS = {APPROVE_EMOJI: APPROVED, DENY_EMOJI: DENIED}
 
-MEDIA_EXTENSIONS = (".gif", ".gifv", ".mp4", ".webp", ".png")
+MEDIA_EXTENSIONS = (".gif", ".mp4", ".webp", ".png")
 # GIF *pages* (what Discord's GIF picker shares) on these sites, not files: refused
 PAGE_HOSTS = frozenset({"tenor.com", "giphy.com", "klipy.com"})
 MAX_URL_LENGTH = 500

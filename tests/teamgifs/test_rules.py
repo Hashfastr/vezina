@@ -61,3 +61,4 @@ def test_is_gif_page():
     assert not rules.is_gif_page("https://media.tenor.com/abc/goal.gif")
     assert not rules.is_gif_page("https://klipy.com/x/goal.mp4")
     assert not rules.is_gif_page("https://i.imgur.com/abc.gif")
+    assert rules.is_gif_page("https://tenor.com/view/goal-123.gifv")  # .gifv is a page

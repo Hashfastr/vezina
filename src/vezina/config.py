@@ -1,16 +1,27 @@
 """Configuration: secrets from the environment, tunables from config.toml.
 
 Every tunable has a default so the bot runs with an empty config file.
-Unknown keys are rejected to catch typos early.
+Unknown keys are rejected to catch typos early, except settings that were
+removed (DEPRECATED): those are dropped with a warning, so an old config.toml
+still boots.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+log = logging.getLogger(__name__)
+
+# {section: {removed key}}: ignored (with a warning) instead of rejected
+DEPRECATED: dict[str, frozenset[str]] = {
+    "teammods": frozenset({"poll_hours"}),  # polls now close at midnight (poll_timezone)
+}
 
 PLACEHOLDER_GIF = (
     "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fmedia.tenor.com"
@@ -75,6 +86,14 @@ class TeamModsConfig:
     minors_can_moderate: bool = False
     max_open_per_nominator: int = 1
 
+    def __post_init__(self) -> None:
+        try:
+            ZoneInfo(self.poll_timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(
+                f"[teammods] poll_timezone: unknown timezone {self.poll_timezone!r}"
+            ) from exc
+
 
 @dataclass(frozen=True)
 class FeedsConfig:
@@ -107,6 +126,10 @@ class Config:
 
 def _build(cls: type, data: dict[str, Any], where: str) -> Any:
     known = {f.name: f for f in fields(cls)}
+    old = set(data) & (DEPRECATED.get(where, frozenset()) - set(known))
+    if old:
+        log.warning("ignoring removed config keys in [%s]: %s", where, sorted(old))
+        data = {k: v for k, v in data.items() if k not in old}
     unknown = set(data) - set(known)
     if unknown:
         raise ValueError(f"unknown config keys in [{where}]: {sorted(unknown)}")

@@ -2,9 +2,12 @@
 
 X/Twitter accounts are consumed through any RSS bridge, so most feeds are RSS
 or Atom. NHL.com publishes no RSS; its team news comes from the JSON content
-API behind nhl.com (`nhl_news_url`), parsed by `parse_nhl_stories`. Parsing is
-pure; `fetch_feed` is the only network call and uses conditional GET so
-unchanged feeds cost a 304.
+API behind nhl.com (`nhl_news_url`), parsed by `parse_nhl_stories`.
+
+Parsing is pure. The network calls (all through `safe_http.safe_get`) are
+`fetch_feed`, one poll of a feed (a conditional GET, so an unchanged RSS/Atom
+feed costs a 304; the NHL.com API never answers 304), and `fetch_since`, which
+reads a feed back over a time window for a backfill (paging NHL.com stories).
 """
 
 from __future__ import annotations
@@ -29,9 +32,12 @@ from vezina.nhl.teams import BY_NHL_ID, Team
 SUMMARY_MAX = 300
 
 NHL_STORIES_URL = "https://forge-dapi.d3.nhle.com/v2/content/en-us/stories"
-NHL_STORIES_LIMIT = 20
+NHL_STORIES_LIMIT = 20  # per page; part of every stored NHL feed URL, so keep it
+NHL_POLL_LIMIT = 10  # stories asked for per poll: a tick posts at most 5 anyway
 NHL_IMAGE_FORMAT = "t_ratio16_9-size40"  # 16:9, large enough for an embed image
-BACKFILL_PAGES = 10  # NHL.com pages read back at most (20 stories each)
+# NHL.com pages read back at most: the API lists only 100 stories
+# (`pagination.maxItems`), i.e. 5 pages of NHL_STORIES_LIMIT
+BACKFILL_PAGES = 5
 
 
 @dataclass(frozen=True)
@@ -42,6 +48,15 @@ class FeedEntry:
     published: datetime | None
     summary: str
     image_url: str | None
+
+
+@dataclass(frozen=True)
+class Window:
+    """What `fetch_since` read: the entries inside the window and every entry
+    parsed on the way (in or out of it, dated or not), both newest first."""
+
+    in_window: list[FeedEntry]
+    all_entries: list[FeedEntry]
 
 
 @dataclass(frozen=True)
@@ -125,11 +140,22 @@ def _to_entry(raw: Any) -> FeedEntry:
     )
 
 
-def parse_feed(content: bytes) -> list[FeedEntry]:
-    """Parse RSS/Atom bytes into entries, newest first (undated entries last)."""
-    entries = [_to_entry(raw) for raw in feedparser.parse(content).entries]
+def _newest_first(entries: list[FeedEntry]) -> list[FeedEntry]:
+    """`entries` newest first, undated ones last."""
     oldest = datetime.min.replace(tzinfo=UTC)
     return sorted(entries, key=lambda e: e.published or oldest, reverse=True)
+
+
+def parse_feed(content: bytes, strict: bool = False) -> list[FeedEntry]:
+    """Parse RSS/Atom bytes into entries, newest first (undated entries last).
+
+    With `strict`, raises ValueError if `content` isn't an RSS/Atom feed at all
+    (an empty feed is fine); otherwise that just yields no entries.
+    """
+    parsed = feedparser.parse(content)
+    if strict and not parsed.entries and not parsed.version:
+        raise ValueError("not an RSS or Atom feed")
+    return _newest_first([_to_entry(raw) for raw in parsed.entries])
 
 
 def nhl_news_url(team: Team) -> str:
@@ -139,6 +165,19 @@ def nhl_news_url(team: Team) -> str:
 
 def is_nhl_stories(url: str) -> bool:
     return urlparse(url).hostname == urlparse(NHL_STORIES_URL).hostname
+
+
+def poll_url(url: str) -> str:
+    """The URL to poll the feed stored as `url`: NHL.com stories are asked for
+    only NHL_POLL_LIMIT at a time (the stored URL, which identifies the feed,
+    keeps its page size for backfills). Other feeds are polled as stored."""
+    if not is_nhl_stories(url):
+        return url
+
+    def lower(match: re.Match[str]) -> str:
+        return f"{match[1]}{min(int(match[2]), NHL_POLL_LIMIT)}"
+
+    return re.sub(r"([?&]\$limit=)(\d+)(?=&|$)", lower, url)
 
 
 def _story_link(item: dict[str, Any]) -> str:
@@ -185,18 +224,27 @@ def parse_nhl_stories(content: bytes) -> list[FeedEntry]:
 
     Raises ValueError if `content` isn't one.
     """
-    data = json.loads(content)
+    entries = [e for e in map(_story_entry, _nhl_items(json.loads(content))) if e is not None]
+    return _newest_first(entries)
+
+
+def _nhl_items(data: Any) -> list[Any]:
+    """The `items` of a decoded NHL.com stories response; ValueError if none."""
     items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise ValueError("not an NHL.com stories response")
-    entries = [e for e in map(_story_entry, items) if e is not None]
-    oldest = datetime.min.replace(tzinfo=UTC)
-    return sorted(entries, key=lambda e: e.published or oldest, reverse=True)
+    return items
 
 
-def parse_content(url: str, content: bytes) -> list[FeedEntry]:
-    """Entries of the feed at `url`: NHL.com stories JSON or RSS/Atom."""
-    return parse_nhl_stories(content) if is_nhl_stories(url) else parse_feed(content)
+def parse_content(url: str, content: bytes, strict: bool = False) -> list[FeedEntry]:
+    """Entries of the feed at `url`: NHL.com stories JSON or RSS/Atom.
+
+    Raises ValueError for content that isn't an NHL.com stories response (for
+    an NHL.com URL), or with `strict` isn't an RSS/Atom feed.
+    """
+    if is_nhl_stories(url):
+        return parse_nhl_stories(content)
+    return parse_feed(content, strict=strict)
 
 
 async def fetch_feed(
@@ -225,26 +273,53 @@ async def fetch_feed(
     )
 
 
-def nhl_next_url(content: bytes) -> str | None:
-    """The next (older) page of an NHL.com stories response, if any."""
+def _json(content: bytes) -> Any:
     try:
-        data = json.loads(content)
+        return json.loads(content)
     except ValueError:
         return None
+
+
+def nhl_next_url(content: bytes) -> str | None:
+    """The next (older) page of an NHL.com stories response, if any."""
+    data = _json(content)
     pagination = data.get("pagination") if isinstance(data, dict) else None
     url = pagination.get("nextUrl") if isinstance(pagination, dict) else None
     return url if isinstance(url, str) and is_nhl_stories(url) else None
 
 
+def nhl_oldest_listed(content: bytes) -> datetime | None:
+    """Date of the oldest story an NHL.com stories page lists in date order,
+    None if it lists none (or isn't one).
+
+    Featured stories are left out: NHL.com pins them at the top of page 1
+    whatever their age (one can be months old), so they say nothing about how
+    far back the page reaches.
+    """
+    try:
+        items = _nhl_items(_json(content))
+    except ValueError:
+        return None
+    dates = [
+        date
+        for item in items
+        if isinstance(item, dict) and not item.get("featured")
+        if (date := _story_date(item.get("contentDate"))) is not None
+    ]
+    return min(dates, default=None)
+
+
 async def fetch_since(
     http: httpx.AsyncClient, url: str, since: datetime, max_pages: int = BACKFILL_PAGES
-) -> list[FeedEntry]:
-    """Entries of the feed at `url` published at or after `since`, newest first.
+) -> Window:
+    """Read the feed at `url` back to `since`.
 
-    NHL.com stories are paged back until `since` (at most `max_pages` pages);
-    an RSS/Atom feed only reaches as far back as it lists. Undated entries are
-    left out: there is no telling whether they are in the window. httpx errors
-    propagate.
+    `in_window` holds the entries published at or after `since`; undated ones
+    are left out (there is no telling whether they are in the window).
+    `all_entries` holds everything read, so the caller can mark it all seen.
+    NHL.com stories are paged back until a page's dated (non-featured) stories
+    reach past `since`, at most `max_pages` pages; an RSS/Atom feed only
+    reaches as far back as it lists. httpx errors propagate.
     """
     entries: dict[str, FeedEntry] = {}
     page: str | None = url
@@ -252,12 +327,14 @@ async def fetch_since(
         if page is None:
             break
         resp = await safe_get(http, page)
-        parsed = await asyncio.to_thread(parse_content, url, resp.content)
-        for entry in parsed:
+        for entry in await asyncio.to_thread(parse_content, url, resp.content):
             entries.setdefault(entry.id, entry)
-        dated = [e.published for e in parsed if e.published]
-        if not is_nhl_stories(url) or not dated or min(dated) < since:
+        if not is_nhl_stories(url):
+            break
+        oldest = nhl_oldest_listed(resp.content)
+        if oldest is None or oldest < since:
             break
         page = nhl_next_url(resp.content)
-    found = [e for e in entries.values() if e.published and e.published >= since]
-    return sorted(found, key=lambda e: e.published or since, reverse=True)
+    everything = _newest_first(list(entries.values()))
+    found = [e for e in everything if e.published and e.published >= since]
+    return Window(in_window=found, all_entries=everything)

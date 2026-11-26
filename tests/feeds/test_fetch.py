@@ -8,15 +8,20 @@ import respx
 
 from tests.conftest import FIXTURES
 from vezina.feeds.fetch import (
+    BACKFILL_PAGES,
+    NHL_POLL_LIMIT,
+    NHL_STORIES_LIMIT,
     FeedEntry,
     fetch_feed,
     fetch_since,
     is_nhl_stories,
     nhl_news_url,
     nhl_next_url,
+    nhl_oldest_listed,
     parse_content,
     parse_feed,
     parse_nhl_stories,
+    poll_url,
     strip_html,
     truncate,
 )
@@ -188,6 +193,28 @@ def test_parse_content_dispatches_on_url():
     assert len(parse_content(URL, RSS)) == 4
 
 
+def test_parse_content_strict_rejects_what_is_not_a_feed():
+    page = b"<html><body>not a feed</body></html>"
+    assert parse_content(URL, page) == []
+    with pytest.raises(ValueError):
+        parse_content(URL, page, strict=True)
+    empty = b'<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>'
+    assert parse_content(URL, empty, strict=True) == []  # an empty feed is still a feed
+    with pytest.raises(ValueError):
+        parse_content(nhl_news_url(team("MTL")), b"{}")
+
+
+def test_poll_url_asks_nhl_for_fewer_stories():
+    url = nhl_news_url(team("MTL"))
+    assert url.endswith("$limit=20")  # stored URLs identify feeds: unchanged
+    assert poll_url(url) == url.replace("$limit=20", f"$limit={NHL_POLL_LIMIT}")
+    small = url.replace("$limit=20", "$limit=3")
+    assert poll_url(small) == small  # never raised
+    reordered = "https://forge-dapi.d3.nhle.com/v2/content/en-us/stories?$limit=50&tags.slug=x"
+    assert poll_url(reordered) == reordered.replace("50", str(NHL_POLL_LIMIT))
+    assert poll_url(URL + "?$limit=50") == URL + "?$limit=50"  # not NHL.com
+
+
 @respx.mock
 async def test_fetch_nhl_stories():
     url = nhl_news_url(team("MTL"))
@@ -202,8 +229,9 @@ async def test_fetch_nhl_stories():
 # --- backfill fetch ----------------------------------------------------------------
 
 
-def stories_page(day_hours, next_url=None):
-    """An NHL.com stories page with one story per hour offset back from T."""
+def stories_page(day_hours, next_url=None, featured=()):
+    """An NHL.com stories page with one story per hour offset back from T
+    (those in `featured` flagged featured, as NHL.com pins them first)."""
     items = [
         {
             "_entityId": f"e{h}",
@@ -211,6 +239,7 @@ def stories_page(day_hours, next_url=None):
             "headline": f"h{h}",
             "contentDate": (T - timedelta(hours=h)).isoformat(),
             "context": {"slug": "nhl"},
+            "featured": 1 if h in featured else 0,
         }
         for h in day_hours
     ]
@@ -229,6 +258,21 @@ def test_nhl_next_url():
     assert nhl_next_url(b"not json") is None
 
 
+def test_nhl_oldest_listed_ignores_featured_stories():
+    assert nhl_oldest_listed(stories_page([2000, 1, 20], featured=[2000])) == T - timedelta(
+        hours=20
+    )
+    assert nhl_oldest_listed(stories_page([2000], featured=[2000])) is None
+    assert nhl_oldest_listed(stories_page([])) is None
+    assert nhl_oldest_listed(b"not json") is None
+    assert nhl_oldest_listed(b"{}") is None
+
+
+def test_backfill_pages_fit_nhl_max_items():
+    max_items = json.loads(NHL_STORIES)["pagination"]["maxItems"]
+    assert max_items == BACKFILL_PAGES * NHL_STORIES_LIMIT
+
+
 @respx.mock
 async def test_fetch_since_pages_back_until_the_window_is_covered():
     url = nhl_news_url(team("MTL"))
@@ -239,9 +283,40 @@ async def test_fetch_since_pages_back_until_the_window_is_covered():
         return_value=httpx.Response(200, content=stories_page([40, 80], PAGE2 + "0"))
     )
     async with httpx.AsyncClient() as http:
-        entries = await fetch_since(http, url, T - timedelta(hours=50))
-    assert [e.id for e in entries] == ["e1", "e20", "e40"]  # newest first, e80 too old
+        window = await fetch_since(http, url, T - timedelta(hours=50))
+    assert [e.id for e in window.in_window] == ["e1", "e20", "e40"]  # newest first
+    assert [e.id for e in window.all_entries] == ["e1", "e20", "e40", "e80"]  # e80: too old
     assert first.call_count == 1 and second.call_count == 1  # stopped once past `since`
+
+
+@respx.mock
+async def test_fetch_since_pages_past_an_old_featured_story():
+    url = nhl_news_url(team("MTL"))
+    # page 1 opens with a months-old featured story, as NHL.com pins them
+    first = respx.get(url__regex=r".*\$limit=20$").mock(
+        return_value=httpx.Response(
+            200, content=stories_page([3000, 1, 20], PAGE2, featured=[3000])
+        )
+    )
+    second = respx.get(url__regex=r".*\$skip=20$").mock(
+        return_value=httpx.Response(200, content=stories_page([40, 80]))
+    )
+    async with httpx.AsyncClient() as http:
+        window = await fetch_since(http, url, T - timedelta(hours=50))
+    assert first.call_count == 1 and second.call_count == 1
+    assert [e.id for e in window.in_window] == ["e1", "e20", "e40"]
+    assert "e3000" in {e.id for e in window.all_entries}
+
+
+@respx.mock
+async def test_fetch_since_keeps_a_featured_story_inside_the_window():
+    url = nhl_news_url(team("MTL"))
+    respx.get(url__startswith="https://forge-dapi.d3.nhle.com/").mock(
+        return_value=httpx.Response(200, content=stories_page([2, 1, 90], PAGE2, featured=[2]))
+    )
+    async with httpx.AsyncClient() as http:
+        window = await fetch_since(http, url, T - timedelta(hours=50))
+    assert [e.id for e in window.in_window] == ["e1", "e2"]
 
 
 @respx.mock
@@ -261,5 +336,7 @@ async def test_fetch_since_rss_reads_once_and_drops_old_and_undated():
     async with httpx.AsyncClient() as http:
         everything = await fetch_since(http, URL, datetime(2000, 1, 1, tzinfo=UTC))
         none = await fetch_since(http, URL, datetime(2100, 1, 1, tzinfo=UTC))
-    assert everything and all(e.published for e in everything)
-    assert none == []
+    assert everything.in_window and all(e.published for e in everything.in_window)
+    assert none.in_window == []
+    # everything listed is still handed back (undated too), to be marked seen
+    assert len(none.all_entries) == len(parse_feed(RSS)) > len(everything.in_window)

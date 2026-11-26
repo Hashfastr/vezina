@@ -74,6 +74,21 @@ def test_threads_use_their_parent_channels_team():
     assert cog_mod.channel_team(SimpleNamespace(category=None)) is None
 
 
+async def test_thread_with_uncached_parent_falls_back_to_the_league(env):
+    from unittest.mock import MagicMock, PropertyMock
+
+    cog, nhl = env
+    thread = MagicMock(spec=discord.Thread)
+    thread.parent = None
+    # like discord.py: Thread.category raises when the parent isn't cached
+    type(thread).category = PropertyMock(side_effect=discord.ClientException("no parent"))
+    inter = interaction(None)
+    inter.channel = thread
+    embed = (await run(cog, inter)).kwargs["embed"]
+    assert embed.title == "NHL games in the next 2 days"
+    nhl.club_schedule.assert_not_awaited()
+
+
 async def test_api_error_gets_a_polite_reply(env):
     cog, nhl = env
     nhl.schedule.side_effect = httpx.HTTPError("down")

@@ -14,11 +14,19 @@ def gif(frames=3, size=(40, 30)) -> bytes:
     return out.getvalue()
 
 
-def webp(frames=4) -> bytes:
-    images = [Image.new("RGBA", (50, 50), (200, i * 50, 0, 128)) for i in range(frames)]
+def webp(frames=4, size=(50, 50), duration=100) -> bytes:
+    images = [Image.new("RGBA", size, (200, i * 50 % 256, 0, 128)) for i in range(frames)]
     out = io.BytesIO()
-    images[0].save(out, "WEBP", save_all=True, append_images=images[1:], duration=50)
+    images[0].save(out, "WEBP", save_all=True, append_images=images[1:], duration=duration)
     return out.getvalue()
+
+
+def durations(image: Image.Image) -> list[int]:
+    result = []
+    for i in range(frames(image)):
+        image.seek(i)
+        result.append(image.info["duration"])
+    return result
 
 
 def mp4(seconds=1.0, fps=30, size=(640, 360)) -> bytes:
@@ -73,6 +81,51 @@ def test_webp_becomes_a_gif():
     out, ext = convert.to_postable(webp(), ".webp")
     image = decoded(out)
     assert ext == ".gif" and frames(image) == 4
+
+
+def test_fast_animation_is_sampled_at_max_fps_keeping_its_length():
+    # 30 frames of 20 ms (50 fps, 600 ms): at most one frame per 1/MAX_FPS s
+    out, _ = convert.to_postable(webp(frames=30, duration=20), ".webp")
+    image = decoded(out)
+    assert frames(image) <= round(0.6 * convert.MAX_FPS) + 1
+    assert sum(durations(image)) == 600  # skipped frames' time goes to the kept ones
+
+
+def test_long_animation_is_cut_at_max_seconds(monkeypatch):
+    monkeypatch.setattr(convert, "MAX_SECONDS", 1)
+    out, _ = convert.to_postable(webp(frames=20, duration=100), ".webp")
+    image = decoded(out)
+    assert frames(image) == 10 and sum(durations(image)) == 1000
+
+
+def test_frames_are_scaled_as_they_are_decoded(monkeypatch):
+    seen = []
+    fit = convert._fit
+    monkeypatch.setattr(convert, "_fit", lambda f, side: seen.append(f.size) or fit(f, side))
+    out, _ = convert.to_postable(webp(frames=3, size=(1200, 600)), ".webp")
+    assert decoded(out).size == (480, 240)
+    # decoding scales each frame once; encoding then only sees small frames
+    assert seen[:3] == [(1200, 600)] * 3 and set(seen[3:]) == {(480, 240)}
+
+
+def test_animation_over_the_pixel_budget_is_refused_before_decoding(monkeypatch):
+    monkeypatch.setattr(convert, "MAX_TOTAL_PIXELS", 50 * 50 * 3)
+    monkeypatch.setattr(convert, "_frames", lambda image: pytest.fail("decoded"))
+    for data, ext in ((webp(frames=4), ".webp"), (gif(frames=4, size=(50, 50)), ".gif")):
+        with pytest.raises(rehost.NotMedia, match="too large"):
+            convert.to_postable(data, ext)
+
+
+def test_kept_gif_with_a_truncated_last_frame_is_refused():
+    data = gif(frames=5, size=(64, 64))
+    with pytest.raises(rehost.NotMedia):
+        convert.to_postable(data[:-30], ".gif")
+
+
+def test_video_stops_after_the_decoded_pixel_budget(monkeypatch):
+    monkeypatch.setattr(convert, "MAX_VIDEO_PIXELS", 64 * 48 * 5)
+    out, _ = convert.to_postable(mp4(seconds=2.0, size=(64, 48)), ".mp4")
+    assert frames(decoded(out)) <= 3  # 5 frames decoded at 30 fps, sampled at 15
 
 
 def test_oversized_gif_is_scaled_down(monkeypatch):

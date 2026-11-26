@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import discord
-import feedparser
 import httpx
 from discord import app_commands
 from discord.ext import commands, tasks
@@ -28,9 +27,9 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.cogs.team_actions import main_guild
 from vezina.cogs.teammods import team_autocomplete
-from vezina.feeds.fetch import fetch_since, is_nhl_stories, nhl_news_url, parse_nhl_stories
+from vezina.feeds.fetch import fetch_since, is_nhl_stories, nhl_news_url, parse_content
 from vezina.feeds.render import embed_key, entry_embed, entry_key
-from vezina.feeds.safe_http import TooLarge, UnsafeURL, safe_get
+from vezina.feeds.safe_http import TooLarge, UnsafeURL, reuse_connections, safe_get
 from vezina.feeds.store import (
     Feed,
     add_feed,
@@ -84,15 +83,11 @@ async def check_feed(http: httpx.AsyncClient, url: str) -> str | None:
         return f"Could not fetch feed: HTTP {exc.response.status_code}."
     except (httpx.HTTPError, TimeoutError):
         return "Could not fetch feed: the site didn't answer."
-    if is_nhl_stories(url):
-        try:
-            await asyncio.to_thread(parse_nhl_stories, resp.content)
-        except ValueError:
-            return "That URL does not look like an NHL.com stories feed."
-        return None
-    parsed = await asyncio.to_thread(feedparser.parse, resp.content)
-    if not parsed.entries and not parsed.version:
-        return "That URL does not look like an RSS or Atom feed."
+    try:
+        await asyncio.to_thread(parse_content, url, resp.content, strict=True)
+    except ValueError:
+        kind = "an NHL.com stories" if is_nhl_stories(url) else "an RSS or Atom"
+        return f"That URL does not look like {kind} feed."
     return None
 
 
@@ -115,8 +110,11 @@ async def subscribe_nhl_news(db: Any, channels: Iterable[Any]) -> tuple[int, lis
 
 
 async def nhl_news_step(bot: Any, guild: discord.Guild) -> str | None:
-    """/setup step: every team's feed channel follows that team's NHL.com news."""
+    """/setup step: every team's feed channel follows that team's NHL.com news.
+    Says nothing (None) when every team already does."""
     added, missing = await subscribe_nhl_news(bot.db, guild.text_channels)
+    if not added and not missing:
+        return None
     text = f"NHL.com news feeds: {added} added."
     if missing:
         text += f" No feed channel for {', '.join(missing)}."
@@ -186,11 +184,14 @@ async def backfill_feed(
     """Post the entries of `feed` since `since` its channel doesn't show yet,
     oldest first (at most BACKFILL_MAX_PER_FEED), and mark them all seen so
     polling won't post them again. `posted` caches each channel's keys across
-    feeds. Returns posts sent; httpx and Discord errors propagate."""
+    feeds. Every entry read (also those older than `since`) is marked seen: a
+    feed backfilled before its first poll would otherwise post them then.
+    Returns posts sent; httpx and Discord errors propagate."""
     channel = await feed_channel(bot, feed)
     if channel is None:
         return 0
-    entries = await fetch_since(http, feed.url, since)
+    window = await fetch_since(http, feed.url, since)
+    entries = window.in_window
     if channel.id not in posted:
         posted[channel.id] = await posted_keys(channel, bot.user.id, since)
     shown = posted[channel.id]
@@ -201,8 +202,21 @@ async def backfill_feed(
             await channel.send(embed=entry_embed(entry, team, feed.url))
             shown.add(entry_key(entry))
     finally:
-        await mark_seen(bot.db, feed.id, entries)
+        await mark_seen(bot.db, feed.id, window.all_entries)
     return len(todo)
+
+
+async def reply_late(interaction: discord.Interaction, text: str) -> None:
+    """Follow up a deferred interaction with `text`. A long backfill can outlive
+    the 15-minute interaction token; then the reply goes to the channel instead
+    (mentioning no one)."""
+    try:
+        await interaction.followup.send(text, ephemeral=True)
+    except discord.HTTPException:
+        channel = interaction.channel
+        if not isinstance(channel, discord.abc.Messageable):
+            raise
+        await channel.send(text, allowed_mentions=discord.AllowedMentions.none())
 
 
 def feed_label(feed: Feed) -> str:
@@ -270,7 +284,7 @@ class Feeds(commands.Cog):
     async def poll_all(self) -> tuple[int, int]:
         """Poll every feed once; returns (feeds polled, feeds that failed)."""
         http = self.client
-        async with self.lock:
+        async with self.lock, reuse_connections():
             feeds = await list_feeds(self.bot.db)
             failed = 0
             for feed in feeds:
@@ -285,7 +299,7 @@ class Feeds(commands.Cog):
         since = datetime.now(UTC) - timedelta(days=days)
         posted: dict[int, set[str]] = {}
         sent = failed = 0
-        async with self.lock:
+        async with self.lock, reuse_connections():
             feeds = [f for f in await list_feeds(self.bot.db) if not abbrev or f.team == abbrev]
             for feed in feeds:
                 count = await self._each(feed, backfill_feed(self.bot, http, feed, since, posted))
@@ -358,7 +372,7 @@ class Feeds(commands.Cog):
         team: str | None = None,
     ) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await interaction.followup.send(await self.backfill_text(days, team), ephemeral=True)
+        await reply_late(interaction, await self.backfill_text(days, team))
 
     async def backfill_text(self, days: int, abbrev: str | None) -> str:
         """Run a backfill; the reply for the moderator."""

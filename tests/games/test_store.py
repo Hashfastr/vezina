@@ -129,3 +129,16 @@ async def test_reset_for_reopen_drops_last_topic(db):
     await db.kv_set(store.topic_key(1), '{"text": "Final", "at": null}')
     await store.reset_for_reopen(db, 1)
     assert await db.kv_get("topic:1") is None
+
+
+async def test_latest_in_states(db):
+    assert await store.latest_in_states(db, store.FINISHED) is None
+    await store.upsert(db, game(1, START.replace(day=20)))
+    await store.upsert(db, game(2, START.replace(day=21)))
+    await store.upsert(db, game(3, START.replace(day=23)))  # later, but not finished
+    await store.update(db, 1, state=State.FINAL)
+    await store.update(db, 2, state=State.ARCHIVED)
+    latest = await store.latest_in_states(db, store.FINISHED)
+    assert latest is not None and latest.game_id == 2
+    only_final = await store.latest_in_states(db, [State.FINAL.value])
+    assert only_final is not None and only_final.game_id == 1

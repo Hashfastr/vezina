@@ -14,6 +14,7 @@ from discord.ext import commands
 
 from vezina import names
 from vezina.cogs.standings import refresh_standings
+from vezina.nhl.models import StandingRow
 from vezina.permissions import MODERATOR, moderator_only
 
 if TYPE_CHECKING:
@@ -27,11 +28,29 @@ async def refresh_parts(
     bot: Any, guild: discord.Guild, what: Target, backfill_days: int | None = None
 ) -> list[str]:
     """Run the chosen refreshes in order; one status line each. A failing part
-    is reported and the others still run. With `backfill_days`, feeds are
-    backfilled that many days instead of polled."""
+    is reported and the others still run. Standings and tickers share one fetch
+    of the standings. With `backfill_days`, feeds are backfilled that many days
+    instead of polled."""
+    fetched: list[StandingRow] | Exception | None = None
+
+    async def rows() -> list[StandingRow]:  # fetched on first use, failure included
+        nonlocal fetched
+        if fetched is None:
+            try:
+                result: list[StandingRow] = await bot.nhl.standings()
+            except Exception as exc:
+                fetched = exc
+                raise
+            fetched = result
+        if isinstance(fetched, Exception):
+            raise fetched
+        return fetched
+
+    # with the tickers also forced, the standings don't trigger a background reprice
+    notify = what != "all"
     parts: dict[str, Callable[[], Awaitable[str]]] = {
-        "standings": lambda: _standings(bot, guild),
-        "tickers": lambda: _tickers(bot),
+        "standings": lambda: _standings(bot, guild, rows, notify),
+        "tickers": lambda: _tickers(bot, rows),
         "games": lambda: _games(bot),
         "feeds": lambda: _feeds(bot, backfill_days),
     }
@@ -47,17 +66,20 @@ async def refresh_parts(
     return lines
 
 
-async def _standings(bot: Any, guild: discord.Guild) -> str:
-    if await refresh_standings(bot, guild, force=True):
+Rows = Callable[[], Awaitable[list[StandingRow]]]
+
+
+async def _standings(bot: Any, guild: discord.Guild, rows: Rows, notify: bool = True) -> str:
+    if await refresh_standings(bot, guild, force=True, rows=await rows(), notify=notify):
         return "✅ Standings redrawn."
     return f"⚠️ Standings: no #{names.STANDINGS} channel."
 
 
-async def _tickers(bot: Any) -> str:
+async def _tickers(bot: Any, rows: Rows) -> str:
     stocks = bot.get_cog("Stocks")
     if stocks is None:
         return "⚠️ Tickers: not loaded."
-    result = await stocks.reprice(await bot.nhl.standings(), force=True)
+    result = await stocks.reprice(await rows(), force=True)
     return f"✅ Tickers: {result.summary()}."
 
 

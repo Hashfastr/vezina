@@ -15,6 +15,7 @@ from vezina.nhl.models import ScheduledGame
 UPDATABLE = frozenset(
     {"state", "text_channel_id", "voice_channel_id", "webhook_url", "final_at", "start_utc"}
 )
+FINISHED = (State.FINAL.value, State.ARCHIVED.value)  # games that are over (replayable)
 
 
 @dataclass(frozen=True)
@@ -74,14 +75,29 @@ async def in_states(
     db: Database, states: Iterable[str], since: datetime, until: datetime
 ) -> list[GameRow]:
     """Games in any of `states` starting between `since` and `until`."""
-    wanted = list(states)
-    marks = ", ".join("?" * len(wanted))
+    clause, wanted = _state_in(states)
     rows = await db.fetchall(
-        f"SELECT * FROM games WHERE state IN ({marks}) AND start_utc >= ? AND start_utc <= ? "
+        f"SELECT * FROM games WHERE {clause} AND start_utc >= ? AND start_utc <= ? "
         "ORDER BY start_utc, game_id",
         (*wanted, since.isoformat(), until.isoformat()),
     )
     return [GameRow.from_row(r) for r in rows]
+
+
+async def latest_in_states(db: Database, states: Iterable[str]) -> GameRow | None:
+    """The most recently started game in any of `states`."""
+    clause, wanted = _state_in(states)
+    row = await db.fetchone(
+        f"SELECT * FROM games WHERE {clause} ORDER BY start_utc DESC, game_id DESC LIMIT 1",
+        tuple(wanted),
+    )
+    return GameRow.from_row(row) if row else None
+
+
+def _state_in(states: Iterable[str]) -> tuple[str, list[str]]:
+    """'state IN (?, ?)' and its parameters."""
+    wanted = list(states)
+    return f"state IN ({', '.join('?' * len(wanted))})", wanted
 
 
 def topic_key(game_id: int) -> str:

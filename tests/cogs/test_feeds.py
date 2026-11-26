@@ -11,8 +11,9 @@ import respx
 from tests.conftest import FIXTURES
 from vezina.cogs import feeds as cog_mod
 from vezina.config import Config
-from vezina.feeds.fetch import FeedEntry
-from vezina.feeds.store import Feed, add_feed, list_feeds
+from vezina.feeds import safe_http
+from vezina.feeds.fetch import FeedEntry, Window
+from vezina.feeds.store import Feed, add_feed, list_feeds, select_new
 
 URL = "https://example.com/feed.xml"
 RSS = (FIXTURES / "feeds" / "rss.xml").read_bytes()
@@ -122,7 +123,7 @@ async def test_add_duplicate(make_cog, db):
 async def test_add_rejects_not_a_feed(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=b"<html><body>hi</body></html>"))
     cog, guild = await make_cog([fake_channel(6, "news-feed")])
-    assert "does not look like" in await cog.add_feed(guild, URL, None)
+    assert "does not look like an RSS or Atom feed" in await cog.add_feed(guild, URL, None)
     assert await list_feeds(db) == []
 
 
@@ -307,7 +308,7 @@ async def test_add_rejects_bad_nhl_stories(make_cog, db):
     respx.get(url__startswith=FORGE).mock(return_value=httpx.Response(200, content=b"{}"))
     cog, guild = await make_cog([fake_channel(5, "canadiens-feed")])
     url = cog_mod.nhl_news_url(cog_mod.teams.team("MTL"))
-    assert "NHL.com" in await cog.add_feed(guild, url, "MTL")
+    assert "does not look like an NHL.com stories feed" in await cog.add_feed(guild, url, "MTL")
     assert await list_feeds(db) == []
 
 
@@ -327,10 +328,21 @@ async def test_nhl_news_step_subscribes_each_team_feed_channel(db):
     mtl = by_team["MTL"]
     assert mtl.url == cog_mod.nhl_news_url(cog_mod.teams.team("MTL"))
     assert next(c for c in channels if c.id == mtl.channel_id).name == "canadiens-feed"
-    # rerunning /setup adds nothing
+    # rerunning /setup adds nothing, but still reports the missing channel
     again = await cog_mod.nhl_news_step(bot, cast(Any, guild))
-    assert again is not None and again.startswith("NHL.com news feeds: 0 added.")
+    assert again == "NHL.com news feeds: 0 added. No feed channel for TOR."
     assert len(await list_feeds(db)) == 31
+
+
+async def test_nhl_news_step_is_quiet_when_nothing_changes(db):
+    channels = [
+        fake_channel(i, cog_mod.target_channel_name(t))
+        for i, t in enumerate(cog_mod.teams.TEAMS, start=1)
+    ]
+    bot = SimpleNamespace(db=db)
+    guild = SimpleNamespace(text_channels=channels)
+    assert await cog_mod.nhl_news_step(bot, cast(Any, guild)) == "NHL.com news feeds: 32 added."
+    assert await cog_mod.nhl_news_step(bot, cast(Any, guild)) is None
 
 
 def test_feeds_cog_declares_setup_step():
@@ -369,10 +381,11 @@ def history_channel(channel_id: int, name: str, posts=()) -> MagicMock:
 
 @pytest.fixture
 def backfill_env(make_cog, db, monkeypatch):
-    async def make(channels, entries):
+    async def make(channels, entries, older=()):
+        """`entries`: what is in the window; `older`: also read, but older."""
         cog, _ = await make_cog(channels)
         cog.bot.user = SimpleNamespace(id=BOT_ID)
-        fetched = AsyncMock(return_value=entries)
+        fetched = AsyncMock(return_value=Window(list(entries), [*entries, *older]))
         monkeypatch.setattr(cog_mod, "fetch_since", fetched)
         return cog, fetched
 
@@ -390,9 +403,17 @@ async def test_backfill_posts_what_the_channel_misses_oldest_first(backfill_env,
     since = fetched.await_args.args[2]
     assert timedelta(days=3) - (datetime.now(UTC) - since) < timedelta(minutes=1)
     # all of them are seen now: polling won't post them again
-    from vezina.feeds.store import select_new
-
     assert await select_new(db, feed_id, [dated(3, 0.5), dated(2, 1), dated(1, 2)]) == []
+
+
+async def test_backfill_before_the_first_poll_marks_older_entries_seen(backfill_env, db):
+    ch = history_channel(5, "maple-leafs-feed")
+    older = [dated(n, 10 + n) for n in range(10, 20)]
+    cog, _ = await backfill_env([ch], [dated(1, 0.5)], older)
+    feed_id = await add_feed(db, URL, 5, "TOR")
+    assert await cog.backfill(3) == (1, 1, 0)
+    # the first poll then finds nothing new: the older entries aren't posted
+    assert await select_new(db, feed_id, [dated(1, 0.5), *older]) == []
 
 
 async def test_backfill_caps_each_feed_and_checks_history_once_per_channel(
@@ -427,6 +448,52 @@ async def test_backfill_text(backfill_env, db):
     await add_feed(db, URL, 5, "TOR")
     assert await cog.backfill_text(3, "tor") == "Backfilled 3d: 1 posts from 1 feeds."
     assert "Unknown team" in await cog.backfill_text(3, "XXX")
+
+
+def backfill_interaction(followup_error=None):
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.send = AsyncMock()
+    return SimpleNamespace(
+        response=SimpleNamespace(defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock(side_effect=followup_error)),
+        channel=channel,
+    )
+
+
+async def test_backfill_command_replies_ephemerally(backfill_env, db):
+    cog, _ = await backfill_env([history_channel(5, "maple-leafs-feed")], [dated(1, 0.1)])
+    interaction = backfill_interaction()
+    await cog.backfill_cmd.callback(cog, cast(Any, interaction), 3, None)
+    interaction.followup.send.assert_awaited_once_with(
+        "Backfilled 3d: 0 posts from 0 feeds.", ephemeral=True
+    )
+    interaction.channel.send.assert_not_awaited()
+
+
+async def test_backfill_command_falls_back_to_the_channel_when_the_token_expired(backfill_env, db):
+    cog, _ = await backfill_env([history_channel(5, "maple-leafs-feed")], [dated(1, 0.1)])
+    expired = discord.NotFound(MagicMock(status=404), "Unknown Webhook")
+    interaction = backfill_interaction(expired)
+    await cog.backfill_cmd.callback(cog, cast(Any, interaction), 3, None)
+    interaction.channel.send.assert_awaited_once()
+    call = interaction.channel.send.await_args
+    assert call.args == ("Backfilled 3d: 0 posts from 0 feeds.",)
+    mentions = call.kwargs["allowed_mentions"]
+    assert not (mentions.everyone or mentions.users or mentions.roles)
+
+
+async def test_poll_and_backfill_share_connections(make_cog, monkeypatch):
+    cog, _ = await make_cog([])
+    shared = []
+
+    async def no_feeds(db):
+        shared.append(safe_http._shared.get())
+        return []
+
+    monkeypatch.setattr(cog_mod, "list_feeds", no_feeds)
+    await cog.poll_all()
+    await cog.backfill(1)
+    assert all(pool is not None for pool in shared) and len(shared) == 2
 
 
 def test_team_fields_autocomplete():

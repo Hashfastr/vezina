@@ -93,6 +93,14 @@ async def history(db: Database, team: str) -> list[tuple[datetime, int]]:
     return [(datetime.fromisoformat(r["at"]), r["price"]) for r in rows]
 
 
+async def histories(db: Database) -> dict[str, list[tuple[datetime, int]]]:
+    """Every team's price history ({team: [(at, price)], oldest first}), in one query."""
+    out: dict[str, list[tuple[datetime, int]]] = {}
+    for r in await db.fetchall("SELECT team, at, price FROM stock_prices ORDER BY team, at"):
+        out.setdefault(r["team"], []).append((datetime.fromisoformat(r["at"]), r["price"]))
+    return out
+
+
 # ---- accounts ---------------------------------------------------------------
 
 
@@ -136,14 +144,42 @@ async def _apply_floor(db: Database, user_id: int, price: Mapping[str, int]) -> 
     return add
 
 
+async def _accounts(db: Database, *, skip_departed: bool = False) -> list[Account]:
+    """Every account with its holdings, in two queries. With `skip_departed`,
+    members who left the server (user_profile.left_at set) are left out."""
+    departed = (
+        " WHERE user_id NOT IN (SELECT user_id FROM user_profile WHERE left_at IS NOT NULL)"
+        if skip_departed
+        else ""
+    )
+    holdings: dict[int, dict[str, int]] = {}
+    for r in await db.fetchall(f"SELECT user_id, team, shares FROM stock_holdings{departed}"):
+        holdings.setdefault(r["user_id"], {})[r["team"]] = r["shares"]
+    return [
+        Account(r["user_id"], r["cash"], holdings.get(r["user_id"], {}))
+        for r in await db.fetchall(f"SELECT user_id, cash FROM stock_accounts{departed}")
+    ]
+
+
 async def apply_floor_all(db: Database, price: Mapping[str, int]) -> int:
     """Top up every account worth less than FLOOR; returns how many were."""
-    topped = 0
     async with db.transaction():
-        for row in await db.fetchall("SELECT user_id FROM stock_accounts"):
-            if await _apply_floor(db, row["user_id"], price):
-                topped += 1
-    return topped
+        now = utcnow()
+        adds = [
+            (add, acct.user_id)
+            for acct in await _accounts(db)
+            if (add := market.top_up(acct.cash, acct.holdings, price))
+        ]
+        if adds:
+            await db.executemany(
+                "UPDATE stock_accounts SET cash = cash + ? WHERE user_id = ?", adds
+            )
+            await db.executemany(
+                "INSERT INTO stock_trades (user_id, team, shares, price, at) "
+                "VALUES (?, NULL, 0, ?, ?)",
+                [(user_id, add, now) for add, user_id in adds],
+            )
+    return len(adds)
 
 
 async def buy(
@@ -180,6 +216,8 @@ async def sell(
     db: Database, user_id: int, team: str, shares: int | None, price: Mapping[str, int]
 ) -> tuple[int, Account]:
     """Sell `shares` (all when None); returns (shares sold, account)."""
+    if team not in price:
+        raise TradeError(f"{team} has no price yet.")
     acct = await account(db, user_id, price)
     held = acct.holdings.get(team, 0)
     if not held:
@@ -216,12 +254,6 @@ async def sell(
 async def leaderboard(
     db: Database, price: Mapping[str, int], limit: int = 10
 ) -> list[tuple[int, int]]:
-    """[(user_id, net worth)] best first."""
-    worth: dict[int, int] = {
-        r["user_id"]: r["cash"]
-        for r in await db.fetchall("SELECT user_id, cash FROM stock_accounts")
-    }
-    for r in await db.fetchall("SELECT user_id, team, shares FROM stock_holdings"):
-        if r["user_id"] in worth:
-            worth[r["user_id"]] += r["shares"] * price.get(r["team"], 1)
+    """[(user_id, net worth)] best first, members who left the server left out."""
+    worth = {a.user_id: a.worth(price) for a in await _accounts(db, skip_departed=True)}
     return sorted(worth.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]

@@ -17,7 +17,7 @@ at the minimum size is cut with an ellipsis. The image is as tall as its content
 from __future__ import annotations
 
 import io
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -75,11 +75,19 @@ def text_width(text: str, path: Path, size: int) -> float:
     return font(path, size).getlength(text)
 
 
-def fit_size(texts: Sequence[str], path: Path, size: int, width: float) -> int:
-    """Largest size <= `size` (>= MIN_SIZE) at which every text fits `width`."""
-    while size > MIN_SIZE and max((text_width(t, path, size) for t in texts), default=0) > width:
+def largest_size(start: int, fits: Callable[[int], bool]) -> int:
+    """Largest size <= `start` at which `fits(size)`; MIN_SIZE if none does."""
+    size = start
+    while size > MIN_SIZE and not fits(size):
         size -= 1
     return size
+
+
+def fit_size(texts: Sequence[str], path: Path, size: int, width: float) -> int:
+    """Largest size <= `size` (>= MIN_SIZE) at which every text fits `width`."""
+    return largest_size(
+        size, lambda s: max((text_width(t, path, s) for t in texts), default=0) <= width
+    )
 
 
 def clip(text: str, path: Path, size: int, width: float) -> str:
@@ -130,8 +138,7 @@ def _table(
             for c in range(cols)
         ]
 
-    while size > MIN_SIZE and sum(widths(size)) + gap * (cols - 1) > width:
-        size -= 1
+    size = largest_size(size, lambda s: sum(widths(s)) + gap * (cols - 1) <= width)
     col_w = widths(size)
     spare = max(0.0, width - sum(col_w) - gap * (cols - 1))
     extra = min(spare / max(cols - 1, 1), size * 1.5)  # some air, not a spread-out table
@@ -197,9 +204,8 @@ def _watch(draw: ImageDraw.ImageDraw, brief: Brief, y: float) -> float:
             for lines in columns
         ]
 
-    size = 28  # one size for both columns, shrunk until they fit side by side
-    while size > MIN_SIZE and sum(natural(size)) > avail:
-        size -= 1
+    # one size for both columns, shrunk until they fit side by side
+    size = largest_size(28, lambda s: sum(natural(s)) <= avail)
     widths = natural(size)
     if sum(widths) > avail:  # still too wide at MIN_SIZE: split the room evenly
         widths = [avail / len(columns)] * len(columns)

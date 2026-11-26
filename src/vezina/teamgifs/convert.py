@@ -9,12 +9,20 @@ are unless over rehost.MAX_BYTES. Converted GIFs are scaled to fit MAX_SIDE,
 sampled at MAX_FPS and cut at MAX_SECONDS, and scaled down further if they'd
 still be over rehost.MAX_BYTES.
 
-Pure and CPU-bound: run it in a thread.
+Memory and CPU stay bounded whatever the file: each frame is scaled to
+MAX_SIDE as soon as it is decoded (only small frames are kept), images whose
+width x height x frames exceeds MAX_TOTAL_PIXELS are refused before any frame
+is decoded, and a video stops being decoded after MAX_VIDEO_PIXELS. A GIF/PNG
+that is kept as it is still has every frame decoded, so a truncated or corrupt
+last frame is refused too.
+
+Pure and CPU-bound: run it in a thread (one at a time, see cogs.team_gifs).
 """
 
 from __future__ import annotations
 
 import io
+import math
 from collections.abc import Iterator
 
 import av
@@ -24,11 +32,13 @@ from PIL import Image, ImageSequence
 from vezina.teamgifs.rehost import MAX_BYTES, NotMedia
 
 MAX_SIDE = 480  # px, longest side of a converted GIF
-SMALLER_SIDES = (480, 360, 270, 200)  # tried in turn until the GIF fits MAX_BYTES
+SMALLER_SIDES = (MAX_SIDE, 360, 270, 200)  # tried in turn until the GIF fits MAX_BYTES
 MAX_FPS = 15
 MAX_SECONDS = 12
 MAX_FRAMES = 1000  # in a kept GIF/PNG or a WebP: more is refused, not truncated
 MAX_PIXELS = 4096 * 4096  # per frame, before decoding (decompression bombs)
+MAX_TOTAL_PIXELS = 300_000_000  # width x height x frames of an image, before decoding
+MAX_VIDEO_PIXELS = 1_600_000_000  # decoded from a video (~12 s of 1080p at 60 fps)
 MIN_FRAME_MS = 20  # browsers slow anything shorter down to 100 ms
 
 
@@ -38,12 +48,14 @@ def to_postable(data: bytes, ext: str) -> tuple[bytes, str]:
     WebP and MP4 converted to GIF.
     Raises NotMedia if the file doesn't decode or can't be made small enough."""
     if ext in (".gif", ".png"):
-        _verify_image(data)
+        image = _open_image(data)
         if len(data) <= MAX_BYTES:
+            for _ in _frames(image):  # every frame must decode: we keep all of them
+                pass
             return data, ext
-        frames, durations = _image_frames(data)  # too big to post: scale it down
+        frames, durations = _image_frames(image)  # too big to post: scale it down
     elif ext == ".webp":
-        frames, durations = _image_frames(data)
+        frames, durations = _image_frames(_open_image(data))
     elif ext == ".mp4":
         frames, durations = _video_frames(data)
     else:
@@ -52,15 +64,19 @@ def to_postable(data: bytes, ext: str) -> tuple[bytes, str]:
 
 
 def _open_image(data: bytes) -> Image.Image:
+    """The image, its size and frame count checked (nothing decoded yet)."""
     try:
         image = Image.open(io.BytesIO(data))
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        width, height = image.size
+        count = getattr(image, "n_frames", 1)  # read from headers, not decoded
+    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError) as exc:
         raise NotMedia("that file doesn't open as an image") from exc
-    width, height = image.size
     if width < 1 or height < 1 or width * height > MAX_PIXELS:
         raise NotMedia("that image is too large")
-    if getattr(image, "n_frames", 1) > MAX_FRAMES:
+    if count > MAX_FRAMES:
         raise NotMedia("that animation has too many frames")
+    if width * height * count > MAX_TOTAL_PIXELS:
+        raise NotMedia("that animation is too large")
     return image
 
 
@@ -74,40 +90,69 @@ def _frames(image: Image.Image) -> Iterator[Image.Image]:
         raise NotMedia("that file is damaged") from exc
 
 
-def _verify_image(data: bytes) -> None:
-    for _ in _frames(_open_image(data)):
-        pass
+def _next_due(at: float, step: float) -> float:
+    """The first sampling time after `at` on a grid of `step`: at most one
+    frame is kept per step, however short or uneven the source frames are."""
+    return (math.floor(at / step + 1e-6) + 1) * step
 
 
-def _image_frames(data: bytes) -> tuple[list[Image.Image], list[int]]:
-    """RGBA frames and their durations (ms) of a still or animated image."""
-    image = _open_image(data)
-    frames, durations = [], []
+def _image_frames(image: Image.Image) -> tuple[list[Image.Image], list[int]]:
+    """Frames (scaled to MAX_SIDE as they are decoded) and their durations (ms)
+    of a still or animated image, sampled at MAX_FPS and cut at MAX_SECONDS.
+    A skipped frame's time is added to the kept frame before it."""
+    step, limit = 1000 / MAX_FPS, MAX_SECONDS * 1000
+    frames: list[Image.Image] = []
+    durations: list[int] = []
+    at = due = 0.0
     for frame in _frames(image):
-        frames.append(frame.convert("RGBA"))
-        durations.append(max(MIN_FRAME_MS, int(frame.info.get("duration") or 100)))
+        if at >= limit:
+            break
+        duration = max(MIN_FRAME_MS, int(frame.info.get("duration") or 100))
+        if frames and at + 1e-6 < due:
+            durations[-1] += duration
+        else:
+            frames.append(_fit(frame.convert("RGBA"), MAX_SIDE))
+            durations.append(duration)
+            due = _next_due(at, step)
+        at += duration
     return frames, durations
 
 
+def _scaled_size(width: int, height: int, side: int) -> tuple[int, int]:
+    """(width, height) fitting `side`, aspect kept, never enlarged."""
+    scale = min(1.0, side / max(width, height))
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
 def _video_frames(data: bytes) -> tuple[list[Image.Image], list[int]]:
-    """Frames of a video sampled at MAX_FPS, up to MAX_SECONDS."""
+    """Frames of a video sampled at MAX_FPS, up to MAX_SECONDS (or until
+    MAX_VIDEO_PIXELS were decoded), each scaled to MAX_SIDE as it is decoded."""
     step = 1 / MAX_FPS
     frames: list[Image.Image] = []
     try:
-        with av.open(io.BytesIO(data), mode="r") as container:
+        # only the MP4 demuxer: never let FFmpeg probe for another format
+        with av.open(io.BytesIO(data), mode="r", format="mp4") as container:
             if not container.streams.video:
                 raise NotMedia("that video has no picture")
             stream = container.streams.video[0]
             if stream.width * stream.height > MAX_PIXELS:
                 raise NotMedia("that video is too large")
             due = 0.0
+            decoded = 0
             for index, frame in enumerate(container.decode(stream)):
+                pixels = frame.width * frame.height
+                if pixels > MAX_PIXELS:
+                    raise NotMedia("that video is too large")
                 at = frame.time if frame.time is not None else index * step
-                if at > MAX_SECONDS:
+                decoded += pixels
+                if at > MAX_SECONDS or decoded > MAX_VIDEO_PIXELS:
                     break
                 if at + 1e-6 >= due:
-                    frames.append(frame.to_image())
-                    due += step
+                    width, height = _scaled_size(frame.width, frame.height, MAX_SIDE)
+                    frames.append(
+                        frame.reformat(width=width, height=height, format="rgb24").to_image()
+                    )
+                    due = _next_due(at, step)
     except FFmpegError as exc:
         raise NotMedia("that video doesn't play") from exc
     if not frames:
@@ -116,11 +161,10 @@ def _video_frames(data: bytes) -> tuple[list[Image.Image], list[int]]:
 
 
 def _fit(frame: Image.Image, side: int) -> Image.Image:
-    scale = min(1.0, side / max(frame.size))
-    if scale >= 1.0:
+    size = _scaled_size(frame.width, frame.height, side)
+    if size == frame.size:
         return frame
-    size = (max(1, round(frame.width * scale)), max(1, round(frame.height * scale)))
-    return frame.resize(size, Image.Resampling.LANCZOS)
+    return frame.resize(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
 
 
 def _palette(frame: Image.Image) -> Image.Image:
@@ -135,7 +179,7 @@ def _palette(frame: Image.Image) -> Image.Image:
 
 def _encode_gif(frames: list[Image.Image], durations: list[int]) -> bytes:
     for side in SMALLER_SIDES:
-        sized = [_palette(_fit(f, min(side, MAX_SIDE))) for f in frames]
+        sized = [_palette(_fit(f, side)) for f in frames]
         out = io.BytesIO()
         sized[0].save(
             out,

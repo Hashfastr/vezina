@@ -9,16 +9,24 @@ DNS rebinding: each hop's host is resolved and checked once, and the TCP
 connection is made to exactly that checked address (`_PinnedBackend`). The URL
 is left alone, so the Host header, TLS SNI and certificate verification all
 still use the hostname.
+
+Connection reuse: inside `async with reuse_connections():` the `safe_get`
+calls of that task share one pinned pool, so a run of fetches to one host (32
+NHL.com feeds) pays for DNS checks but not a TCP + TLS handshake each. Every
+hop is still checked and pinned before its request; a pooled connection was
+itself made to a checked address, with the certificate verified for the host.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import ipaddress
 import socket
 import ssl
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -153,6 +161,31 @@ def _pinned_client(backend: _PinnedBackend) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=transport, trust_env=False)
 
 
+@dataclass(frozen=True)
+class _Pool:
+    backend: _PinnedBackend
+    client: httpx.AsyncClient
+
+
+_shared: ContextVar[_Pool | None] = ContextVar("safe_http_pool", default=None)
+
+
+@contextlib.asynccontextmanager
+async def reuse_connections() -> AsyncIterator[None]:
+    """`safe_get` calls inside this block (in this task) share one pinned
+    connection pool, closed on exit. Nested blocks use the outer pool."""
+    if _shared.get() is not None:
+        yield
+        return
+    backend = _PinnedBackend()
+    async with _pinned_client(backend) as client:
+        token = _shared.set(_Pool(backend, client))
+        try:
+            yield
+        finally:
+            _shared.reset(token)
+
+
 async def safe_get(
     http: httpx.AsyncClient, url: str, headers: dict | None = None, max_bytes: int | None = None
 ) -> Fetched:
@@ -161,26 +194,35 @@ async def safe_get(
     errors (UnsafeURL, TooLarge) or TimeoutError.
 
     `http` supplies request defaults (headers, timeout); the request itself goes
-    through a private transport that connects only to the checked addresses."""
-    limit = max_bytes or MAX_BYTES
-    backend = _PinnedBackend()
-    async with asyncio.timeout(DEADLINE_SECONDS), _pinned_client(backend) as pinned:
-        for _ in range(MAX_REDIRECTS + 1):
-            backend.pins[_origin(url)] = await check_public(url)
-            request = http.build_request("GET", url, headers=headers)
-            resp = await pinned.send(request, stream=True)
-            try:
-                if resp.is_redirect and "location" in resp.headers:
-                    url = str(resp.url.join(resp.headers["location"]))
-                    continue
-                body = bytearray()
-                async for chunk in resp.aiter_bytes():
-                    body += chunk
-                    if len(body) > limit:
-                        raise TooLarge(f"larger than {limit // (1024 * 1024)} MB")
-                if resp.status_code != 304:
-                    resp.raise_for_status()
-                return Fetched(resp.status_code, resp.headers, bytes(body))
-            finally:
-                await resp.aclose()
+    through a private transport that connects only to the checked addresses
+    (shared within `reuse_connections`, else one per call)."""
+    async with asyncio.timeout(DEADLINE_SECONDS):
+        if (pool := _shared.get()) is not None:
+            return await _get(pool, http, url, headers, max_bytes or MAX_BYTES)
+        backend = _PinnedBackend()
+        async with _pinned_client(backend) as client:
+            return await _get(_Pool(backend, client), http, url, headers, max_bytes or MAX_BYTES)
+
+
+async def _get(
+    pool: _Pool, http: httpx.AsyncClient, url: str, headers: dict | None, limit: int
+) -> Fetched:
+    for _ in range(MAX_REDIRECTS + 1):
+        pool.backend.pins[_origin(url)] = await check_public(url)
+        request = http.build_request("GET", url, headers=headers)
+        resp = await pool.client.send(request, stream=True)
+        try:
+            if resp.is_redirect and "location" in resp.headers:
+                url = str(resp.url.join(resp.headers["location"]))
+                continue
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > limit:
+                    raise TooLarge(f"larger than {limit // (1024 * 1024)} MB")
+            if resp.status_code != 304:
+                resp.raise_for_status()
+            return Fetched(resp.status_code, resp.headers, bytes(body))
+        finally:
+            await resp.aclose()
     raise UnsafeURL("too many redirects")

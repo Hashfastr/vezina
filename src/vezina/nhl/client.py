@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import date
-from typing import Any
+from collections.abc import Callable, Sequence
+from datetime import UTC, date, datetime, timedelta
+from typing import Any, TypeVar
 
 import httpx
 
@@ -22,6 +23,12 @@ log = logging.getLogger(__name__)
 
 BASE_URL = "https://api-web.nhle.com/v1"
 PBP_CACHE_SECONDS = 4.0  # under the 5 s live poll, so live posts stay current
+# How long parsed responses are reused (seconds, from the request's start).
+STANDINGS_TTL = 60.0
+PAST_STANDINGS_TTL = 24 * 3600.0  # standings as of a past day never change
+SCHEDULE_TTL = 60.0
+CLUB_SCHEDULE_TTL = 300.0
+T = TypeVar("T")
 
 
 class NHLClient:
@@ -39,6 +46,9 @@ class NHLClient:
         # game_id -> (fetched at, play-by-play): /period and the live loop share it,
         # so members spamming /period can't multiply calls to the NHL API
         self._pbp: dict[int, tuple[float, PlayByPlay]] = {}
+        # path -> (expires at, request): the standings/schedule loops, /refresh and
+        # the slash commands share one request per path while it is fresh
+        self._cache: dict[str, tuple[float, asyncio.Future[Any]]] = {}
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -58,14 +68,46 @@ class NHLClient:
                 await asyncio.sleep(self.backoff * (attempt + 1))
         raise httpx.HTTPError(f"NHL API {path} failed after {self.retries + 1} attempts")
 
+    async def _cached(
+        self, path: str, ttl: float, parse: Callable[[dict[str, Any]], Sequence[T]]
+    ) -> list[T]:
+        """GET and parse `path`, reusing the parsed result for `ttl` seconds.
+        Concurrent callers share one in-flight request; a failed request is not
+        cached. Each caller gets its own list of the (frozen) parsed items."""
+        now = time.monotonic()
+        entry = self._cache.get(path)
+        if entry is None or (entry[1].done() and now >= entry[0]):
+            self._cache = {p: e for p, e in self._cache.items() if not e[1].done() or now < e[0]}
+            future = asyncio.ensure_future(self._load(path, parse))
+            # an error nobody awaits any more (all callers cancelled) is not logged as lost
+            future.add_done_callback(lambda f: f.cancelled() or f.exception())
+            entry = self._cache[path] = (now + ttl, future)
+        # shielded: one caller giving up doesn't cancel the request the others wait on
+        return list(await asyncio.shield(entry[1]))
+
+    async def _load(
+        self, path: str, parse: Callable[[dict[str, Any]], Sequence[T]]
+    ) -> tuple[T, ...]:
+        try:
+            return tuple(parse(await self.get_json(path)))
+        except BaseException:
+            entry = self._cache.get(path)
+            if entry is not None and entry[1] is asyncio.current_task():
+                del self._cache[path]  # don't cache failures
+            raise
+
     async def schedule(self, day: date | None = None) -> list[ScheduledGame]:
         path = f"/schedule/{day.isoformat()}" if day else "/schedule/now"
-        return parse_schedule(await self.get_json(path))
+        return await self._cached(path, SCHEDULE_TTL, parse_schedule)
 
     async def standings(self, day: date | None = None) -> list[StandingRow]:
         """Current standings, or the standings as of `day`."""
-        path = f"/standings/{day.isoformat()}" if day else "/standings/now"
-        return parse_standings(await self.get_json(path))
+        if day is None:
+            return await self._cached("/standings/now", STANDINGS_TTL, parse_standings)
+        # "past" leaves a day's margin: the NHL's today may be behind UTC's
+        past = day < datetime.now(UTC).date() - timedelta(days=1)
+        ttl = PAST_STANDINGS_TTL if past else STANDINGS_TTL
+        return await self._cached(f"/standings/{day.isoformat()}", ttl, parse_standings)
 
     async def landing(self, game_id: int) -> dict[str, Any]:
         """Raw gamecenter landing (pre-game matchup, leaders, goalie comparison)."""
@@ -73,8 +115,9 @@ class NHLClient:
 
     async def club_schedule(self, abbrev: str) -> list[ScheduledGame]:
         """One team's games for the current season."""
-        data = await self.get_json(f"/club-schedule-season/{abbrev}/now")
-        return [ScheduledGame.from_api(g) for g in data.get("games", [])]
+        return await self._cached(
+            f"/club-schedule-season/{abbrev}/now", CLUB_SCHEDULE_TTL, _parse_club_schedule
+        )
 
     async def club_stats(self, abbrev: str) -> dict[str, Any]:
         """Raw current-season skater and goalie stats for one team."""
@@ -92,3 +135,7 @@ class NHLClient:
         self._pbp = {g: v for g, v in self._pbp.items() if time.monotonic() - v[0] < 60}
         self._pbp[game_id] = (time.monotonic(), pbp)
         return pbp
+
+
+def _parse_club_schedule(data: dict[str, Any]) -> list[ScheduledGame]:
+    return [ScheduledGame.from_api(g) for g in data.get("games", [])]

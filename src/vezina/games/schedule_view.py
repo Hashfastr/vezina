@@ -9,11 +9,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
-from vezina.nhl.models import FINAL_STATES, ScheduledGame
+from vezina.nhl.models import FINAL_STATES, LIVE_STATES, ScheduledGame
 
 TEAM_GAMES = 5
 LEAGUE_WINDOW = timedelta(days=2)
-LIVE_STATES = frozenset({"LIVE", "CRIT"})
 # a game that started up to this long ago may still be on (not final yet)
 STARTED_GRACE = timedelta(hours=4)
 

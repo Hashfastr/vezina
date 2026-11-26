@@ -36,10 +36,16 @@ def _name(player: Mapping[str, Any]) -> str:
     return player.get("name", {}).get("default", "?")
 
 
+def _record(row: StandingRow) -> str:
+    return f"{row.record} · {row.points} pts"
+
+
+def _form(row: StandingRow) -> str:
+    return f"L10 {row.l10} · Streak {row.streak or '-'}"
+
+
 def team_line(row: StandingRow | None) -> str:
-    if row is None:
-        return "No standings yet"
-    return f"{row.record} · {row.points} pts\nL10 {row.l10} · Streak {row.streak or '-'}"
+    return f"{_record(row)}\n{_form(row)}" if row else "No standings yet"
 
 
 CELL_MAX = 20  # keeps a three-column row narrow enough for mobile
@@ -120,8 +126,9 @@ def _goalie_leaders(stats: Mapping[str, Any], limit: int = 2) -> list[dict[str, 
 def season_matchup(away_stats: Mapping[str, Any], home_stats: Mapping[str, Any]) -> dict[str, Any]:
     """A landing-style `matchup` built from both teams' club stats (season leaders).
 
-    The landing drops `matchup` once a game is final, so a replay (/gamesim) uses
-    this instead; it has the same shape, so `pregame_embed` renders it unchanged.
+    The landing drops `matchup` once a game is final, so a replay (/gamesim) puts
+    this in its place; it has the same shape, so the pre-game post (pregame_post:
+    image or text fallback) renders it unchanged.
     """
     leaders = []
     for category in LEADER_CATEGORIES:
@@ -169,14 +176,12 @@ def _context(section: Mapping[str, Any]) -> str:
 
 
 COUNTRY_FLAGS = {"US": "🇺🇸", "CA": "🇨🇦"}
-# Official streaming the API doesn't list per game. Regional blackouts apply.
+# Official streaming the API doesn't list per game, one per line for the
+# out-of-market column of the pre-game image; the last line is the caveat.
 # Keep in sync with current NHL rights deals when they change.
-# the same, one per line, for the out-of-market column of the pre-game image
 OUT_OF_MARKET = ("ESPN+ (US)", "Sportsnet+ (Canada)", "NHL.TV (elsewhere)", "Local blackouts apply")
-STREAMING_NOTE = (
-    "Out-of-market streams: ESPN+ (US), Sportsnet+ (Canada), NHL.TV (elsewhere). "
-    "Local blackouts apply."
-)
+# the same as one sentence for the text embed
+STREAMING_NOTE = f"Out-of-market streams: {', '.join(OUT_OF_MARKET[:-1])}. {OUT_OF_MARKET[-1]}."
 
 
 def broadcast_rows(
@@ -215,6 +220,17 @@ def broadcast_lines(broadcasts: list[Mapping[str, Any]], away: str, home: str) -
     ]
 
 
+def _pregame_header(away: str, home: str, start_utc: datetime) -> discord.Embed:
+    """Title, puck drop (a Discord timestamp: each reader's own time zone) and
+    the home team's colour."""
+    home_team = BY_ABBREV.get(home)
+    return discord.Embed(
+        title=f"{_team_name(away)} @ {_team_name(home)}",
+        description=f"Puck drop <t:{int(start_utc.timestamp())}:t>",
+        colour=discord.Colour(home_team.color) if home_team else discord.Colour.default(),
+    )
+
+
 def pregame_embed(
     away: str,
     home: str,
@@ -223,12 +239,7 @@ def pregame_embed(
     landing: Mapping[str, Any] | None,
 ) -> discord.Embed:
     """Pre-game stats: both teams' records, plus landing matchup leaders if present."""
-    home_team = BY_ABBREV.get(home)
-    embed = discord.Embed(
-        title=f"{_team_name(away)} @ {_team_name(home)}",
-        description=f"Puck drop <t:{int(start_utc.timestamp())}:t>",
-        colour=discord.Colour(home_team.color) if home_team else discord.Colour.default(),
-    )
+    embed = _pregame_header(away, home, start_utc)
     embed.add_field(name=away, value=team_line(standings.get(away)))
     embed.add_field(name=home, value=team_line(standings.get(home)))
 
@@ -253,8 +264,8 @@ def _team_brief(abbrev: str, row: StandingRow | None, goalies: Mapping[str, Any]
         abbrev=abbrev,
         name=_team_name(abbrev),
         color=((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF),
-        record=f"{row.record} · {row.points} pts" if row else "No standings yet",
-        form=f"L10 {row.l10} · Streak {row.streak or '-'}" if row else "",
+        record=_record(row) if row else "No standings yet",
+        form=_form(row) if row else "",
         goalies=goalie_rows(goalies),
         logo=LOGO_DIR / f"{abbrev}.png",
     )
@@ -296,11 +307,6 @@ def pregame_post(
     except Exception:
         log.exception("pre-game image for %s @ %s failed; posting text", away, home)
         return pregame_embed(away, home, start_utc, standings, landing), None
-    home_team = BY_ABBREV.get(home)
-    embed = discord.Embed(
-        title=f"{_team_name(away)} @ {_team_name(home)}",
-        description=f"Puck drop <t:{int(start_utc.timestamp())}:t>",
-        colour=discord.Colour(home_team.color) if home_team else discord.Colour.default(),
-    )
+    embed = _pregame_header(away, home, start_utc)
     embed.set_image(url=f"attachment://{BRIEF_FILENAME}")
     return embed, discord.File(io.BytesIO(png), filename=BRIEF_FILENAME)

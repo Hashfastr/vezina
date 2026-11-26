@@ -6,7 +6,7 @@ import pytest
 import respx
 
 from tests.conftest import FIXTURES
-from vezina.feeds.fetch import FeedEntry
+from vezina.feeds.fetch import FeedEntry, nhl_news_url
 from vezina.feeds.store import (
     add_feed,
     list_feeds,
@@ -17,9 +17,11 @@ from vezina.feeds.store import (
     set_channel,
     update_cache,
 )
+from vezina.nhl.teams import team
 
 URL = "https://example.com/feed.xml"
 RSS = (FIXTURES / "feeds" / "rss.xml").read_bytes()
+NHL_STORIES = (FIXTURES / "feeds" / "nhl_stories.json").read_bytes()
 
 
 def entry(n: int) -> FeedEntry:
@@ -194,3 +196,17 @@ async def test_mark_seen_keeps_polling_from_posting(db):
     await select_new(db, feed_id, [entry(1)])  # first run done
     await mark_seen(db, feed_id, [entry(3), entry(2)])
     assert await select_new(db, feed_id, [entry(4), entry(3), entry(2)]) == [entry(4)]
+
+
+@respx.mock
+async def test_poll_feed_asks_nhl_for_a_short_page(db):
+    url = nhl_news_url(team("MTL"))
+    route = respx.get(url__startswith="https://forge-dapi.d3.nhle.com/").mock(
+        return_value=httpx.Response(200, content=NHL_STORIES)
+    )
+    await add_feed(db, url, 1)
+    async with httpx.AsyncClient() as http:
+        (feed,) = await list_feeds(db)
+        assert len(await poll_feed(db, http, feed)) == 1  # first run: newest only
+    assert route.calls.last.request.url.params["$limit"] == "10"
+    assert (await list_feeds(db))[0].url == url  # the stored URL is unchanged

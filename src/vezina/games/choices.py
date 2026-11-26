@@ -1,10 +1,13 @@
-"""Autocomplete suggestions for game ids: pure, given the games the bot knows."""
+"""Autocomplete suggestions for game ids: pure, given the games the bot knows
+(plus the games-table lookup and Choice wrapping the cogs share)."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+from discord import app_commands
 
 from vezina.db import Database
 from vezina.games import store
@@ -56,12 +59,17 @@ async def suggest_games(
     """Suggestions from the games table: finished games to replay, or games
     /game open can open (scheduled, or archived to reopen)."""
     if finished:
-        states, since, until = (State.FINAL, State.ARCHIVED), now - FINISHED_WINDOW, now
+        states, since, until = store.FINISHED, now - FINISHED_WINDOW, now
     else:
-        states, since, until = (
-            (State.SCHEDULED, State.ARCHIVED),
-            now - OPEN_WINDOW,
-            now + OPEN_WINDOW,
-        )
-    games = await store.in_states(db, [s.value for s in states], since, until)
+        states = (State.SCHEDULED.value, State.ARCHIVED.value)
+        since, until = now - OPEN_WINDOW, now + OPEN_WINDOW
+    games = await store.in_states(db, states, since, until)
     return game_choices(games, text, now, finished)
+
+
+async def game_choices_for(
+    db: Database, text: str, finished: bool
+) -> list[app_commands.Choice[int]]:
+    """suggest_games as of now, as autocomplete choices (/game open, /gamesim start)."""
+    found = await suggest_games(db, text, datetime.now(UTC), finished)
+    return [app_commands.Choice(name=label, value=gid) for label, gid in found]

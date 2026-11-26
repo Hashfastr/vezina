@@ -74,3 +74,103 @@ async def test_play_by_play_is_cached_briefly(client, nhl_fixture, monkeypatch):
     clock[0] += client_mod.PBP_CACHE_SECONDS
     await client.play_by_play(7)
     assert route.call_count == 2
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from vezina.nhl import client as client_mod
+
+    now = [100.0]
+    monkeypatch.setattr(client_mod.time, "monotonic", lambda: now[0])
+    return now
+
+
+@respx.mock
+async def test_standings_are_cached_for_a_minute(client, nhl_fixture, clock):
+    from vezina.nhl import client as client_mod
+
+    route = respx.get(f"{BASE_URL}/standings/now").respond(json=nhl_fixture("standings"))
+    first = await client.standings()
+    first.clear()  # callers get their own list: the cache is unharmed
+    assert len(await client.standings()) == 32
+    assert route.call_count == 1
+    clock[0] += client_mod.STANDINGS_TTL
+    await client.standings()
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_concurrent_callers_share_one_request(client, nhl_fixture):
+    import asyncio
+
+    route = respx.get(f"{BASE_URL}/schedule/now").respond(json=nhl_fixture("schedule"))
+    a, b = await asyncio.gather(client.schedule(), client.schedule())
+    assert a == b and a is not b
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_failures_are_not_cached(client, nhl_fixture):
+    import asyncio
+
+    route = respx.get(f"{BASE_URL}/standings/now").mock(
+        side_effect=[httpx.Response(404), httpx.Response(200, json=nhl_fixture("standings"))]
+    )
+    results = await asyncio.gather(client.standings(), client.standings(), return_exceptions=True)
+    assert all(isinstance(r, httpx.HTTPStatusError) for r in results)  # shared failure
+    assert len(await client.standings()) == 32
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_a_cancelled_caller_does_not_cancel_the_shared_request(client, nhl_fixture):
+    import asyncio
+
+    respx.get(f"{BASE_URL}/standings/now").respond(json=nhl_fixture("standings"))
+    first = asyncio.ensure_future(client.standings())
+    second = asyncio.ensure_future(client.standings())
+    await asyncio.sleep(0)
+    first.cancel()
+    assert len(await second) == 32
+
+
+@respx.mock
+async def test_club_schedule(client, nhl_fixture, clock):
+    from vezina.nhl import client as client_mod
+
+    route = respx.get(f"{BASE_URL}/club-schedule-season/CHI/now").respond(
+        json=nhl_fixture("club_schedule_CHI")
+    )
+    games = await client.club_schedule("CHI")
+    assert games and all("CHI" in (g.away, g.home) for g in games)
+    clock[0] += client_mod.CLUB_SCHEDULE_TTL - 1
+    assert await client.club_schedule("CHI") == games
+    assert route.call_count == 1
+    clock[0] += 1
+    await client.club_schedule("CHI")
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_standings_by_day(client, nhl_fixture, clock):
+    from datetime import UTC, datetime, timedelta
+
+    from vezina.nhl import client as client_mod
+
+    today = datetime.now(UTC).date()
+    past = today - timedelta(days=30)
+    old = respx.get(f"{BASE_URL}/standings/{past.isoformat()}").respond(
+        json=nhl_fixture("standings")
+    )
+    now = respx.get(f"{BASE_URL}/standings/{today.isoformat()}").respond(
+        json=nhl_fixture("standings")
+    )
+    assert len(await client.standings(past)) == 32
+    await client.standings(today)
+    clock[0] += client_mod.STANDINGS_TTL
+    await client.standings(past)  # a past day's standings don't change: still cached
+    await client.standings(today)  # today's do
+    assert (old.call_count, now.call_count) == (1, 2)
+    clock[0] += client_mod.PAST_STANDINGS_TTL
+    await client.standings(past)
+    assert old.call_count == 2

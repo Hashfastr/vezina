@@ -8,7 +8,8 @@ per-division text embeds are posted instead.
 Each refresh fingerprints the standings (services.render_state, kv
 `standings:drawn`) and only re-uploads the images when they changed, or when
 the drawing is older than REDRAW_AFTER. /setup checks the message still exists
-instead of redrawing it; /refresh and /standings refresh always redraw.
+instead of redrawing it; /refresh and /standings refresh always redraw. The
+footer timestamp is when the images were drawn: unchanged standings keep it.
 """
 
 from __future__ import annotations
@@ -46,17 +47,26 @@ STATE_KEY = "standings:drawn"  # render_state of the message's images
 REDRAW_AFTER = timedelta(hours=6)  # redraw unchanged standings this often anyway
 Outcome = Literal["drawn", "unchanged"]
 Images = list[tuple[str, bytes]]  # (division, png)
+FOOTER = "Standings as of"  # + the drawing's timestamp
+# the loop, /standings refresh, /refresh and /setup refresh one at a time, so
+# two of them can't both post a new message
+_lock = asyncio.Lock()
+
+
+def _stored_message_id(channel: Any, stored: str | None) -> int | None:
+    """The stored message's id if it was posted in `channel`, else None."""
+    if not stored:
+        return None
+    channel_id, message_id = (int(x) for x in stored.split(":"))
+    return message_id if channel_id == channel.id else None
 
 
 async def _edit_stored(
-    channel: Any, stored: str | None, embeds: list[discord.Embed], images: Images
+    channel: Any, message_id: int | None, embeds: list[discord.Embed], images: Images
 ) -> bool:
-    """Edit the stored message if it is in `channel` and still exists; the
-    images replace the message's attachments."""
-    if not stored:
-        return False
-    channel_id, message_id = (int(x) for x in stored.split(":"))
-    if channel_id != channel.id:
+    """Edit message `message_id` in `channel` if it still exists; the images
+    replace the message's attachments."""
+    if message_id is None:
         return False
     try:
         await channel.get_partial_message(message_id).edit(
@@ -75,7 +85,7 @@ def _files(images: Images) -> list[discord.File]:
 
 def image_embeds(images: Images, updated: datetime) -> list[discord.Embed]:
     """One embed per division image (a message carries up to 10); the last one
-    carries the update time."""
+    carries the time the standings were drawn."""
     embeds = []
     for division, _png in images:
         embed = discord.Embed(colour=0x4B5260)
@@ -83,7 +93,7 @@ def image_embeds(images: Images, updated: datetime) -> list[discord.Embed]:
         embeds.append(embed)
     if embeds:
         embeds[-1].timestamp = updated
-        embeds[-1].set_footer(text="Updated")
+        embeds[-1].set_footer(text=FOOTER)
     return embeds
 
 
@@ -100,13 +110,8 @@ def standings_fingerprint(rows: list[StandingRow]) -> str:
     return render_state.fingerprint([dataclasses.asdict(r) for r in rows])
 
 
-async def _stored_exists(channel: Any, stored: str | None) -> bool:
-    """True if the stored standings message is in `channel` and still exists."""
-    if not stored:
-        return False
-    channel_id, message_id = (int(x) for x in stored.split(":"))
-    if channel_id != channel.id:
-        return False
+async def _stored_exists(channel: Any, message_id: int) -> bool:
+    """True if message `message_id` in `channel` still exists."""
     try:
         await channel.fetch_message(message_id)
     except discord.NotFound:
@@ -115,10 +120,18 @@ async def _stored_exists(channel: Any, stored: str | None) -> bool:
 
 
 async def refresh_standings(
-    bot: Any, guild: discord.Guild, force: bool = False, verify: bool = False
+    bot: Any,
+    guild: discord.Guild,
+    force: bool = False,
+    verify: bool = False,
+    rows: list[StandingRow] | None = None,
+    notify: bool = True,
 ) -> Outcome | None:
-    """Fetch standings and update (or post) the guild's standings message.
+    """Update (or post) the guild's standings message from `rows` (fetched if
+    not given).
 
+    With `notify`, `standings_updated` is dispatched first (the stocks game
+    reprices teams from these rows), even if there is no #standings channel.
     The images are redrawn only when the standings changed since the last
     drawing or it is older than REDRAW_AFTER, unless `force`. With `verify`
     (/setup), an unchanged message is checked to still exist and reposted if
@@ -126,20 +139,31 @@ async def refresh_standings(
     the message was "drawn" or left "unchanged". httpx errors propagate.
     """
     channel = discord.utils.get(guild.text_channels, name=names.STANDINGS)
+    if channel is None and not notify:
+        return None
+    if rows is None:
+        fetched: list[StandingRow] = await bot.nhl.standings()
+        rows = fetched
+    dispatch = getattr(bot, "dispatch", None)
+    if notify and dispatch is not None:
+        dispatch("standings_updated", rows)
     if channel is None:
         return None
-    rows = await bot.nhl.standings()
-    dispatch = getattr(bot, "dispatch", None)
-    if dispatch is not None:  # the stocks game reprices teams from these rows
-        dispatch("standings_updated", rows)
+    async with _lock:
+        return await _update(bot, guild, channel, rows, force, verify)
+
+
+async def _update(
+    bot: Any, guild: discord.Guild, channel: Any, rows: list[StandingRow], force: bool, verify: bool
+) -> Outcome:
     updated = datetime.now(UTC)
-    stored = await bot.db.kv_get(KV_KEY)
+    message_id = _stored_message_id(channel, await bot.db.kv_get(KV_KEY))
     fp = standings_fingerprint(rows)
     if (
         not force
-        and stored
+        and message_id is not None
         and await render_state.is_current(bot.db, STATE_KEY, fp, updated, REDRAW_AFTER)
-        and (not verify or await _stored_exists(channel, stored))
+        and (not verify or await _stored_exists(channel, message_id))
     ):
         return "unchanged"
     images = await draw(rows)
@@ -150,7 +174,7 @@ async def refresh_standings(
         embeds = render_standings(rows, partial(team_emoji, guild), updated=updated) or [
             discord.Embed(title="NHL Standings", description="No standings yet.")
         ]
-    if not await _edit_stored(channel, stored, embeds, images):
+    if not await _edit_stored(channel, message_id, embeds, images):
         if images:
             message = await channel.send(embeds=embeds, files=_files(images))
         else:

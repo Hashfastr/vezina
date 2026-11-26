@@ -46,19 +46,47 @@ async def test_command_logged_with_options(cog, logged):
     assert logged() == ["/feed backfill days=3 by fan (7) in #maple-leafs-general"]
 
 
-async def test_private_command_options_left_out(cog, logged):
-    data = {"options": [{"name": "gender", "value": "female"}]}
-    command = SimpleNamespace(qualified_name="gender-request")
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("gender-request", {"options": [{"name": "gender", "value": "female"}]}),
+        ("women-in-hockey join", {"options": [{"type": 1, "name": "join"}]}),
+        ("women-in-hockey leave", {"options": [{"type": 1, "name": "leave"}]}),
+    ],
+)
+async def test_private_commands_not_logged(cog, logged, name, data):
+    command = SimpleNamespace(qualified_name=name)
     await cog.on_app_command_completion(cast(Any, interaction(data)), cast(Any, command))
-    assert logged() == ["/gender-request by fan (7) in #maple-leafs-general"]
+    assert logged() == []
+
+
+def press(custom_id):
+    return cast(Any, interaction({"custom_id": custom_id}, discord.InteractionType.component))
 
 
 async def test_buttons_logged_commands_not_twice(cog, logged):
-    await cog.on_interaction(
-        cast(Any, interaction({"custom_id": "mod:ban:3:42"}, discord.InteractionType.component))
-    )
+    await cog.on_interaction(press("mod:ban:3:42"))
     await cog.on_interaction(cast(Any, interaction({"name": "feed"})))
     assert logged() == ["pressed mod:ban:3:42 by fan (7) in #maple-leafs-general"]
+
+
+@pytest.mark.parametrize(
+    ("custom_id", "shown"),
+    [
+        ("onboarding:age:minor", "onboarding:age button"),
+        ("onboarding:age:adult", "onboarding:age button"),
+        ("onboarding:gender:female", "onboarding:gender button"),
+        ("onboarding:gender:male", "onboarding:gender button"),
+        ("onboarding:gender:unspecified", "onboarding:gender button"),
+        ("teammod:vote:yes:12", "teammod:vote button"),
+        ("teammod:vote:no:12", "teammod:vote button"),
+        ("onboarding:start", "onboarding:start"),  # carries no answer
+    ],
+)
+async def test_buttons_carrying_an_answer_are_redacted(cog, logged, custom_id, shown):
+    await cog.on_interaction(press(custom_id))
+    assert logged() == [f"pressed {shown} by fan (7) in #maple-leafs-general"]
+    assert cog_mod.button_label(custom_id) == shown
 
 
 async def test_role_changes_leave_out_age_and_gender(cog, logged):
@@ -95,17 +123,36 @@ async def test_only_the_bots_own_messages(cog, logged):
     channel = SimpleNamespace(name="standings")
     mine = SimpleNamespace(
         author=SimpleNamespace(id=1),
+        guild=object(),
         channel=channel,
         content="",
         embeds=[discord.Embed(title="NHL Standings")],
         attachments=[],
     )
     theirs = SimpleNamespace(
-        author=SimpleNamespace(id=7), channel=channel, content="hi", embeds=[], attachments=[]
+        author=SimpleNamespace(id=7),
+        guild=object(),
+        channel=channel,
+        content="hi",
+        embeds=[],
+        attachments=[],
     )
     await cog.on_message(cast(Any, mine))
     await cog.on_message(cast(Any, theirs))
     assert logged() == ["bot posted in #standings: [embed] NHL Standings"]
+
+
+async def test_bot_dms_logged_without_recipient_or_text(cog, logged):
+    dm = SimpleNamespace(
+        author=SimpleNamespace(id=1),
+        guild=None,
+        channel=SimpleNamespace(recipient=user(7, "fan")),
+        content="Your gender change request was approved: Female.",
+        embeds=[],
+        attachments=[],
+    )
+    await cog.on_message(cast(Any, dm))
+    assert logged() == ["bot sent a DM"]
 
 
 def test_message_preview_is_clipped():

@@ -28,6 +28,7 @@ from vezina.games.brief import (
     WIDTH,
     clip,
     font,
+    largest_size,
     text_width,
 )
 from vezina.games.standings import format_pct, group_by_division
@@ -59,6 +60,10 @@ def cells(row: StandingRow) -> tuple[str, ...]:
     )
 
 
+def _logo_size(size: int) -> int:
+    return round(size * 1.15)
+
+
 def _widths(rows: Sequence[Sequence[str]], size: int, logo: int) -> list[float]:
     widths = [
         max(text_width(r[c], BOLD if i == 0 else FONT, size) for i, r in enumerate(rows))
@@ -70,13 +75,12 @@ def _widths(rows: Sequence[Sequence[str]], size: int, logo: int) -> list[float]:
 
 def table_size(divisions: Sequence[Sequence[Sequence[str]]], width: float) -> int:
     """Largest size <= TABLE_SIZE at which every division table fits `width`."""
-    size = TABLE_SIZE
-    while size > MIN_SIZE:
-        logo = round(size * 1.15)
-        if all(sum(_widths(d, size, logo)) + GAP * (len(HEADERS) - 1) <= width for d in divisions):
-            break
-        size -= 1
-    return size
+
+    def fits(size: int) -> bool:
+        gaps = GAP * (len(HEADERS) - 1)
+        return all(sum(_widths(d, size, _logo_size(size))) + gaps <= width for d in divisions)
+
+    return largest_size(TABLE_SIZE, fits)
 
 
 def _division(
@@ -95,7 +99,7 @@ def _division(
     )
     y += title_size * 1.6
     table = [HEADERS, *(cells(r) for r in rows)]
-    logo = round(size * 1.15)
+    logo = _logo_size(size)
     widths = _widths(table, size, logo)
     step = size * 1.5
     for i, row in enumerate(table):
@@ -103,15 +107,13 @@ def _division(
         x = left
         for c, text in enumerate(row):
             w = widths[c]
-            cx = x
+            # the team column's text follows the logo (the header lines up with it too)
+            cx = x + logo + LOGO_GAP if c == 1 else x
             if c == 1 and i > 0:
                 image = logos / f"{text}.png" if logos is not None else None
                 if image is not None and image.is_file():
                     mark = Image.open(image).convert("RGBA").resize((logo, logo))
                     layer.alpha_composite(mark, (int(x), int(y + (size - logo) / 2 + size * 0.1)))
-                cx = x + logo + LOGO_GAP
-            elif c == 1:
-                cx = x + logo + LOGO_GAP  # header lines up with the abbreviations
             if c in RIGHT:
                 cx = x + w - text_width(text, path, size)
             draw.text((cx, y), text, font=font(path, size), fill=MUTED if i == 0 else INK)

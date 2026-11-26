@@ -2,12 +2,21 @@
 
 Logged: slash commands and buttons/selects used (who, where, which options),
 members joining, leaving and being banned, their role changes, channels
-created and deleted, and the messages the bot itself sends. Web requests
-(NHL API, feeds) are kept out of the INFO log instead (vezina.logs).
+created and deleted, and the messages the bot itself posts in the server.
+Web requests (NHL API, feeds) are kept out of the INFO log instead
+(vezina.logs). Members are named as `name (id)`.
 
-Private details stay out: role changes leave out the age and gender roles,
-/gender-request's options aren't logged, and other members' messages aren't
-logged at all. Members are named as `name (id)`.
+Private details stay out:
+- role changes leave out the age and gender roles;
+- PRIVATE_COMMANDS (/gender-request, /women-in-hockey: using them says
+  something about the member's gender) aren't logged at all;
+- buttons whose custom_id carries an answer (REDACTED_BUTTONS: the onboarding
+  age and gender choices, team moderator ballots, which the bot clears when
+  a vote closes) are logged by their generic part only, e.g. "pressed
+  onboarding:age button";
+- the bot's DMs are logged as "bot sent a DM", without recipient or text (they
+  answer private requests, e.g. a gender change);
+- other members' messages aren't logged at all.
 """
 
 from __future__ import annotations
@@ -25,7 +34,10 @@ if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger("vezina.activity")
-PRIVATE_COMMANDS = frozenset({"gender-request"})  # options name the member's gender
+# commands whose use alone implies the member's gender: not logged at all
+PRIVATE_COMMANDS = frozenset({"gender-request", "women-in-hockey"})
+# custom_id prefixes whose rest is the member's answer: logged as the prefix only
+REDACTED_BUTTONS = ("onboarding:age:", "onboarding:gender:", "teammod:vote:")
 PREVIEW = 80  # characters of a bot message shown
 
 
@@ -38,10 +50,22 @@ def where(channel: Any) -> str:
     return f"#{name}" if name else "a DM"
 
 
-def command_options(interaction: Any, name: str) -> str:
-    """' key=value ...' of a command's options ('' for private commands)."""
-    if name.split(" ")[0] in PRIVATE_COMMANDS:
-        return ""
+def is_private_command(name: str) -> bool:
+    """Whether `name` (a qualified name, e.g. "women-in-hockey join") is private."""
+    return name.split(" ")[0] in PRIVATE_COMMANDS
+
+
+def button_label(custom_id: str) -> str:
+    """How a pressed component is logged: its custom_id, or for REDACTED_BUTTONS
+    just the generic part ("onboarding:age button")."""
+    for prefix in REDACTED_BUTTONS:
+        if custom_id.startswith(prefix):
+            return f"{prefix.rstrip(':')} button"
+    return custom_id
+
+
+def command_options(interaction: Any) -> str:
+    """' key=value ...' of a command's options."""
     data = getattr(interaction, "data", None) or {}
     options = data.get("options") or []
     while options and options[0].get("type") in (1, 2):  # subcommand (group): go inside
@@ -86,10 +110,12 @@ class Activity(commands.Cog):
         command: app_commands.Command[Any, ..., Any] | app_commands.ContextMenu,
     ) -> None:
         name = command.qualified_name
+        if is_private_command(name):
+            return
         log.info(
             "/%s%s by %s in %s",
             name,
-            command_options(interaction, name),
+            command_options(interaction),
             who(interaction.user),
             where(interaction.channel),
         )
@@ -100,7 +126,10 @@ class Activity(commands.Cog):
             return
         custom_id = (interaction.data or {}).get("custom_id", "?")
         log.info(
-            "pressed %s by %s in %s", custom_id, who(interaction.user), where(interaction.channel)
+            "pressed %s by %s in %s",
+            button_label(str(custom_id)),
+            who(interaction.user),
+            where(interaction.channel),
         )
 
     @commands.Cog.listener()
@@ -137,6 +166,9 @@ class Activity(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         if self.bot.user is None or message.author.id != self.bot.user.id:
+            return
+        if getattr(message, "guild", None) is None:  # a DM: who and what stay private
+            log.info("bot sent a DM")
             return
         log.info("bot posted in %s: %s", where(message.channel), message_preview(message))
 
