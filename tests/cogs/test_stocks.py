@@ -367,17 +367,6 @@ async def test_old_games_are_forgotten(env):
     assert cog_mod._json(await env.db.kv_get(cog_mod.PREGAME_GP)) == {}
 
 
-async def test_floor_is_applied_only_when_a_price_moves(env, monkeypatch):
-    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
-    floor = AsyncMock(return_value=0)
-    monkeypatch.setattr(cog_mod.stocks, "apply_floor_all", floor)
-    await env.cog.reprice(env.rows, T0)
-    await env.cog.reprice(env.rows, T0 + timedelta(minutes=10))
-    assert floor.await_count == 1
-    await env.cog.reprice(played(env.rows, "CHI"), T0 + timedelta(minutes=20))
-    assert floor.await_count == 2
-
-
 async def test_concurrent_reprices_backfill_once(env):
     import asyncio
 

@@ -115,24 +115,24 @@ async def _load(db: Database, user_id: int) -> Account | None:
 
 
 async def account(db: Database, user_id: int, price: Mapping[str, int]) -> Account:
-    """The member's account (opened with STARTING cash on first use), with the
-    FLOOR applied."""
+    """The member's account (opened with STARTING cash on first use), topped up
+    to FLOOR if it holds no shares (market.top_up)."""
     async with db.transaction():
         await db.execute(
             "INSERT OR IGNORE INTO stock_accounts (user_id, cash, created_at) VALUES (?, ?, ?)",
             (user_id, market.STARTING, utcnow()),
         )
-        await _apply_floor(db, user_id, price)
+        await _apply_floor(db, user_id)
         acct = await _load(db, user_id)
     assert acct is not None
     return acct
 
 
-async def _apply_floor(db: Database, user_id: int, price: Mapping[str, int]) -> int:
+async def _apply_floor(db: Database, user_id: int) -> int:
     acct = await _load(db, user_id)
     if acct is None:
         return 0
-    add = market.top_up(acct.cash, acct.holdings, price)
+    add = market.top_up(acct.cash, acct.holdings)
     if add:
         await db.execute(
             "UPDATE stock_accounts SET cash = cash + ? WHERE user_id = ?", (add, user_id)
@@ -159,27 +159,6 @@ async def _accounts(db: Database, *, skip_departed: bool = False) -> list[Accoun
         Account(r["user_id"], r["cash"], holdings.get(r["user_id"], {}))
         for r in await db.fetchall(f"SELECT user_id, cash FROM stock_accounts{departed}")
     ]
-
-
-async def apply_floor_all(db: Database, price: Mapping[str, int]) -> int:
-    """Top up every account worth less than FLOOR; returns how many were."""
-    async with db.transaction():
-        now = utcnow()
-        adds = [
-            (add, acct.user_id)
-            for acct in await _accounts(db)
-            if (add := market.top_up(acct.cash, acct.holdings, price))
-        ]
-        if adds:
-            await db.executemany(
-                "UPDATE stock_accounts SET cash = cash + ? WHERE user_id = ?", adds
-            )
-            await db.executemany(
-                "INSERT INTO stock_trades (user_id, team, shares, price, at) "
-                "VALUES (?, NULL, 0, ?, ?)",
-                [(user_id, add, now) for add, user_id in adds],
-            )
-    return len(adds)
 
 
 async def buy(

@@ -38,25 +38,30 @@ async def test_refused_trades(db):
         await stocks.sell(db, 1, "TOR", 1, {"CHI": 10})
 
 
-async def test_floor_tops_up_after_a_crash(db):
+async def test_a_crash_is_not_covered_while_shares_are_held(db):
     await stocks.buy(db, 1, "CHI", 10, PRICE)  # all-in: cash 0, worth 100
     crashed = {**PRICE, "CHI": 2}  # worth 20
-    assert await stocks.apply_floor_all(db, crashed) == 1
     acct = await stocks.account(db, 1, crashed)
-    assert acct.cash == 80 and acct.worth(crashed) == market.FLOOR
+    assert acct.cash == 0 and acct.worth(crashed) == 20
+    recovered = await stocks.account(db, 1, PRICE)
+    assert recovered.worth(PRICE) == 100  # no top-up kept on the way back up
+
+
+async def test_selling_out_under_the_floor_tops_up(db):
+    await stocks.buy(db, 1, "CHI", 10, PRICE)  # cash 0
+    crashed = {**PRICE, "CHI": 2}
+    sold, acct = await stocks.sell(db, 1, "CHI", None, crashed)  # back to 20 cash
+    assert sold == 10 and acct.cash == market.FLOOR and acct.holdings == {}
     rows = await db.fetchall("SELECT team, price FROM stock_trades WHERE shares = 0")
     assert [(r["team"], r["price"]) for r in rows] == [(None, 80)]  # the top-up is logged
+    assert (await stocks.account(db, 1, crashed)).cash == market.FLOOR  # only once
 
 
-async def test_floor_tops_up_only_the_accounts_under_it(db):
-    await stocks.buy(db, 1, "CHI", 10, PRICE)  # cash 0
-    await stocks.buy(db, 2, "CHI", 5, PRICE)  # cash 50
-    await stocks.account(db, 3, PRICE)  # cash 100, no shares
-    crashed = {**PRICE, "CHI": 2}  # worth 20, 60 and 100
-    assert await stocks.apply_floor_all(db, crashed) == 2
-    rows = await db.fetchall("SELECT user_id, cash FROM stock_accounts ORDER BY user_id")
-    assert [(r["user_id"], r["cash"]) for r in rows] == [(1, 80), (2, 90), (3, 100)]
-    assert await stocks.apply_floor_all(db, crashed) == 0  # all at the floor now
+async def test_partial_sell_is_not_topped_up(db):
+    await stocks.buy(db, 1, "CHI", 10, PRICE)
+    crashed = {**PRICE, "CHI": 2}
+    _, acct = await stocks.sell(db, 1, "CHI", 5, crashed)
+    assert acct.cash == 10 and acct.holdings == {"CHI": 5}
 
 
 async def test_prices_are_recorded_only_when_they_change(db):

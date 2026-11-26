@@ -4,8 +4,10 @@ Price of a team: its standings points over the league average, shifted so the
 lowest team is worth exactly 1 (so no price is ever below 1). The average
 cancels out of that shift, so it equals `points - lowest points + 1`.
 
-Every member starts with STARTING points of cash and can never be worth less:
-whenever cash + holdings fall below FLOOR, cash is topped up to make it FLOOR.
+Every member starts with STARTING points of cash. A member who holds no shares
+and has less than FLOOR cash (they sold out at a loss) is topped back up to
+FLOOR. Shares held are never covered: an account rides its stocks down and up
+like anyone else's, so the top-up is a fresh start, not insurance.
 
 A team's stock trades at any time except while its puck is in play: before
 puck drop, during intermissions, and once the standings count the result (the
@@ -42,9 +44,12 @@ def net_worth(cash: int, holdings: Mapping[str, int], price: Mapping[str, int]) 
     return cash + holdings_value(holdings, price)
 
 
-def top_up(cash: int, holdings: Mapping[str, int], price: Mapping[str, int]) -> int:
-    """Cash to add so the account is worth at least FLOOR (0 if it already is)."""
-    return max(0, FLOOR - net_worth(cash, holdings, price))
+def top_up(cash: int, holdings: Mapping[str, int]) -> int:
+    """Cash to add to an account holding no shares so it has FLOOR cash; 0 while
+    any shares are held (their value is the member's risk) or cash is enough."""
+    if any(shares > 0 for shares in holdings.values()):
+        return 0
+    return max(0, FLOOR - cash)
 
 
 @dataclass(frozen=True)

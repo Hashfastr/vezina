@@ -14,12 +14,14 @@ def test_price_is_points_over_average_shifted_to_one(nhl_fixture):
     assert market.prices([]) == {}
 
 
-def test_floor_tops_up_to_one_hundred():
+def test_floor_tops_up_only_accounts_without_shares():
     price = {"CHI": 5, "TOR": 2}
     assert market.net_worth(10, {"CHI": 3, "TOR": 4}, price) == 33
-    assert market.top_up(10, {"CHI": 3, "TOR": 4}, price) == 67
-    assert market.top_up(100, {}, price) == 0
-    assert market.top_up(0, {"CHI": 30}, price) == 0  # worth 150
+    assert market.top_up(10, {"CHI": 3, "TOR": 4}) == 0  # holding shares: their risk
+    assert market.top_up(10, {}) == 90  # sold out at a loss: back to 100
+    assert market.top_up(10, {"CHI": 0}) == 90
+    assert market.top_up(100, {}) == 0
+    assert market.top_up(250, {}) == 0
 
 
 def pbp(nhl_fixture, state="LIVE", **clock):

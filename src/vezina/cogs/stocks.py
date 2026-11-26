@@ -2,7 +2,8 @@
 
 Prices follow the standings (stocks.market.prices): every standings refresh
 (cogs.standings dispatches `standings_updated`) reprices the teams, records
-the ones that changed and tops up accounts that fell under the floor.
+the ones that changed (members who sold out under the floor are topped up by
+stocks.store.account).
 Each team has one message in #tickers, stored in kv `stocks:ticker:<TEAM>` as
 "channel_id:message_id" and edited in place. A ticker is redrawn only when its
 price history changed since it was drawn (services.render_state, kv
@@ -202,9 +203,8 @@ class Stocks(commands.Cog):
     ) -> Repriced:
         """Follow the standings: load the past prices if that never happened
         (backfill_once), note the games_played (see closed), record changed
-        prices, apply the floor when a price moved (trades at the current
-        prices don't change anyone's worth), and update the tickers (see
-        update_tickers for `force` and `verify`)."""
+        prices, and update the tickers (see update_tickers for `force` and
+        `verify`)."""
         price = market.prices(rows)
         if not price:
             return Repriced([], 0, 0)
@@ -217,10 +217,7 @@ class Stocks(commands.Cog):
         await self.games_played(now, {r.abbrev: r.games_played for r in rows})
         async with self.lock:
             db = self.bot.db
-            async with db.transaction():  # a failed top-up retries with the prices
-                changed = await stocks.record_prices(db, price, now)
-                if changed:
-                    await stocks.apply_floor_all(db, price)
+            changed = await stocks.record_prices(db, price, now)
             guild = main_guild(self.bot)
             drawn = 0
             if guild is not None:
@@ -463,7 +460,8 @@ class Stocks(commands.Cog):
         embed.add_field(name="Net worth", value=str(acct.worth(price)))
         embed.add_field(name="Shares", value="\n".join(lines)[:1024], inline=False)
         embed.set_footer(
-            text=f"Never worth less than {market.FLOOR}: you're topped up if you fall under."
+            text=f"Sold out with under {market.FLOOR} cash? You're topped back up to "
+            f"{market.FLOOR}."
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
