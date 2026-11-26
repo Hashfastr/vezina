@@ -7,6 +7,7 @@ from vezina.layout.reconcile import (
     GuildSnapshot,
     MoveChannel,
     SyncOverwrites,
+    SyncRoleColour,
     SyncRolePermissions,
     reconcile,
 )
@@ -104,3 +105,16 @@ def test_role_permissions_only_added_when_missing():
     assert sync == SyncRolePermissions(moderator.name, frozenset(moderator.permissions))
     snap.role_perms[moderator.name] = frozenset(moderator.permissions) | {"kick_members"}
     assert not [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRolePermissions)]
+
+
+def test_role_colours_synced_only_for_roles_the_spec_colours():
+    by_name = {r.name: r for r in SPEC.roles}
+    tor = by_name["Toronto Maple Leafs"]
+    plain = next(r for r in SPEC.roles if not r.color)
+    snap = full_snapshot()
+    snap.role_colours.update({r.name: r.color for r in SPEC.roles})
+    assert not [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRoleColour)]
+    snap.role_colours[tor.name] = 0xFFFFFF  # recoloured by hand
+    snap.role_colours[plain.name] = 0x123456  # no spec colour: left alone
+    recolours = [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRoleColour)]
+    assert recolours == [SyncRoleColour(tor.name, tor.color)]

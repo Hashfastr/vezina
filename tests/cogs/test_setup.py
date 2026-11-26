@@ -13,6 +13,7 @@ from vezina.layout.reconcile import (
     CreateRole,
     MoveChannel,
     SyncOverwrites,
+    SyncRoleColour,
     SyncRolePermissions,
 )
 from vezina.layout.spec import EVERYONE, build_spec
@@ -311,3 +312,36 @@ def test_setup_is_admin_only():
     from vezina import permissions
 
     assert setup_cog.Setup.setup_command.default_permissions == permissions.ADMIN
+
+
+async def test_role_recoloured_and_a_role_above_the_bot_noted():
+    tm = fake_role("Team Moderator")
+    tm.edit = AsyncMock()
+    high = fake_role("Moderator")
+    high.edit = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "above"))
+    guild = fake_guild(roles=[tm, high])
+    notes: list[str] = []
+    counts = await setup_cog.apply_actions(
+        guild,
+        [SyncRoleColour("Team Moderator", 0x95A5A6), SyncRoleColour("Moderator", 0x2ECC71)],
+        CFG,
+        notes,
+    )
+    assert counts == {"SyncRoleColour": 1}
+    assert tm.edit.await_args.kwargs["colour"].value == 0x95A5A6
+    assert notes == [
+        "⚠️ Set the Moderator role's colour to #2ECC71 yourself (Server Settings → Roles)."
+    ]
+
+
+def test_snapshot_records_colours_but_not_a_configured_staff_role():
+    from vezina.config import Config, RolesConfig
+
+    tm = fake_role("Team Moderator")
+    tm.colour = discord.Colour(0xF1C40F)
+    staff = fake_role("Staff", 77)
+    staff.colour = discord.Colour(0x123456)
+    guild = fake_guild(roles=[tm, staff])
+    snap = setup_cog.snapshot_guild(guild, Config(roles=RolesConfig(moderator_id=77)))
+    assert snap.role_colours["Team Moderator"] == 0xF1C40F
+    assert CFG.roles.moderator not in snap.role_colours  # the spec's name for the staff role

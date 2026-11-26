@@ -6,6 +6,8 @@ ordered roles -> categories -> channels, which the setup cog applies.
 Guarantees:
 - Never deletes or renames anything; unknown roles/channels are left alone.
 - Spec role permissions are only ever added (SyncRolePermissions), never removed.
+- Roles the spec gives a colour are recoloured to it (SyncRoleColour); a role
+  without a spec colour keeps the server's.
 - Channels are matched by name only (kind is not compared).
 - Every category/channel that already exists gets a SyncOverwrites (a moved
   channel's MoveChannel carries its overwrites instead: one edit does both),
@@ -33,6 +35,7 @@ class GuildSnapshot:
     categories: dict[str, dict[str, ChannelKind]] = field(default_factory=dict)
     locations: dict[str, str | None] = field(default_factory=dict)
     role_perms: dict[str, frozenset[str]] = field(default_factory=dict)  # granted flags
+    role_colours: dict[str, int] = field(default_factory=dict)  # roles whose colour /setup owns
 
 
 @dataclass(frozen=True)
@@ -41,6 +44,14 @@ class CreateRole:
     color: int = 0
     hoist: bool = False
     mentionable: bool = False
+
+
+@dataclass(frozen=True)
+class SyncRoleColour:
+    """Recolour an existing role to its spec colour."""
+
+    name: str
+    color: int
 
 
 @dataclass(frozen=True)
@@ -85,7 +96,13 @@ class SyncOverwrites:
 
 
 Action = (
-    CreateRole | SyncRolePermissions | CreateCategory | CreateChannel | MoveChannel | SyncOverwrites
+    CreateRole
+    | SyncRoleColour
+    | SyncRolePermissions
+    | CreateCategory
+    | CreateChannel
+    | MoveChannel
+    | SyncOverwrites
 )
 
 
@@ -109,7 +126,13 @@ def _role_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
         known = r.name not in snapshot.roles or r.name in snapshot.role_perms
         if r.permissions and known and not set(r.permissions) <= held:
             granted.append(SyncRolePermissions(r.name, frozenset(r.permissions)))
-    return [*created, *granted]
+    # a colourless spec role (colour 0) leaves whatever colour the server gave it
+    recoloured: list[Action] = [
+        SyncRoleColour(r.name, r.color)
+        for r in spec.roles
+        if r.color and r.name in snapshot.role_colours and snapshot.role_colours[r.name] != r.color
+    ]
+    return [*created, *recoloured, *granted]
 
 
 def _category_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:

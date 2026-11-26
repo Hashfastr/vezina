@@ -25,6 +25,7 @@ from vezina.layout.reconcile import (
     GuildSnapshot,
     MoveChannel,
     SyncOverwrites,
+    SyncRoleColour,
     SyncRolePermissions,
     reconcile,
 )
@@ -85,12 +86,16 @@ def snapshot_guild(guild: discord.Guild, config: Any) -> GuildSnapshot:
     by_name = guild_roles(guild, config)
     roles = set(by_name)
     role_perms = {name: granted_flags(role.permissions) for name, role in by_name.items()}
+    role_colours = {name: role.colour.value for name, role in by_name.items()}
+    if config.roles.moderator_id:
+        # the configured staff role is the server's own: keep its colour
+        role_colours.pop(config.roles.moderator, None)
     if config.roles.moderator_id and config.roles.moderator not in roles:
         # The configured role is gone: a fresh "Moderator" would get staff access
         # nobody configured, so don't create one. Fix moderator_id instead.
         log.warning("moderator_id %s not in the guild; not creating it", config.roles.moderator_id)
         roles.add(config.roles.moderator)
-    return GuildSnapshot(roles, categories, locations, role_perms)
+    return GuildSnapshot(roles, categories, locations, role_perms, role_colours)
 
 
 def granted_flags(perms: discord.Permissions) -> frozenset[str]:
@@ -146,6 +151,8 @@ class Applier:
                         name, category=parent, topic=topic, overwrites=self._ow(ow), reason=REASON
                     )
                 self.channels[name] = ch
+            case SyncRoleColour(name, color):
+                return await self._recolour(name, color)
             case SyncRolePermissions(name, wanted):
                 return await self._grant(name, wanted)
             case MoveChannel(name, category, ow):
@@ -161,6 +168,20 @@ class Applier:
                 if not changed:
                     return False
                 await target.edit(overwrites=merged, reason=REASON)
+        return True
+
+    async def _recolour(self, name: str, color: int) -> bool:
+        role = self.roles.get(name)
+        if role is None:
+            return False
+        try:
+            await role.edit(colour=discord.Colour(color), reason=REASON)
+        except discord.Forbidden:  # the role sits above the bot's
+            self.notes.append(
+                f"⚠️ Set the {name} role's colour to #{color:06X} yourself "
+                "(Server Settings → Roles)."
+            )
+            return False
         return True
 
     async def _grant(self, name: str, wanted: frozenset[str]) -> bool:
