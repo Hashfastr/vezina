@@ -69,7 +69,7 @@ async def test_registers_later_when_games_missing(env):
 
 
 async def test_handler_posts_and_persists(env, pbp):
-    await env.db.execute("INSERT INTO team_gifs VALUES ('CAR', 'win', 'https://gif/car-win')")
+    await env.db.execute("INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'win', 'https://gif/car-win')")
     await env.cog.handle(await resume_from(env.db, 700), pbp)
     # 713, 773, 783 power plays; 804 goal; 835 period end; 839 game end
     assert env.send.await_count == 6

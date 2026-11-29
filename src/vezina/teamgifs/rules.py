@@ -19,6 +19,9 @@ FAILED = "failed"
 
 SET = "set"  # proposal kinds: a new GIF, or back to the default
 RESET = "reset"
+# a stored GIF that was copied from a link and never reviewed as bytes (see
+# cogs.team_gifs.review_step): approving keeps it, denying resets the default
+REVIEW = "review"
 
 APPROVE_EMOJI = "✅"
 DENY_EMOJI = "❌"

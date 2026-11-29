@@ -17,6 +17,17 @@ deletes the copy it replaced; ❌ discards it. A newer proposal for the
 same team and event supersedes the older pending ones. Each proposal is
 resolved at most once (store.resolve only moves pending rows).
 
+team_gifs.reviewed marks GIFs whose exact stored bytes moderators approved.
+GIFs from before that (links copied by /setup's rehost_step, or files the bot
+downloaded itself at approval time) are re-reviewed: review_step posts each to
+#mod-approvals as a REVIEW proposal with the stored bytes attached and kept as
+its pending file. ✅ stores exactly those bytes as reviewed; ❌ resets the GIF
+to the default. A team's own proposals don't supersede a re-review; if the GIF
+changed meanwhile (a newer approval, a reset), the decision leaves it alone and
+the next /setup closes the stale review. Proposals pending from before bytes
+were kept have no file: they can only be denied and re-proposed. A proposal
+whose approval message is deleted can't be decided any more: it is FAILED.
+
 Conversions run one at a time (TeamGifs.converting) and file I/O runs in a
 thread, so a big upload can't stall the bot. TeamGifs.files keeps the /setup
 sweep of stale pending files from deleting a file an approval is moving.
@@ -95,6 +106,26 @@ def reset_embed(team: Team, proposal: store.Proposal, current: str) -> discord.E
         f"{rules.DENY_EMOJI} to keep the current one.",
         inline=False,
     )
+    return embed.set_footer(text=f"Proposal #{proposal.id}")
+
+
+def review_embed(team: Team, proposal: store.Proposal, filename: str) -> discord.Embed:
+    """The approval embed asking moderators to re-review a stored GIF."""
+    event = rules.event_label(proposal.event)
+    embed = discord.Embed(title=f"GIF re-review: {team.name} · {event}", colour=team.color)
+    embed.add_field(
+        name="Why",
+        value="This GIF was copied from a link that was approved by its preview, so the "
+        "copy itself was never reviewed (the host could have served something else).",
+        inline=False,
+    )
+    embed.add_field(
+        name="Moderators",
+        value=f"Review the attached file `{filename}`. React {rules.APPROVE_EMOJI} to keep "
+        f"exactly that file or {rules.DENY_EMOJI} to reset the GIF to the default.",
+        inline=False,
+    )
+    embed.set_image(url=f"attachment://{filename}")
     return embed.set_footer(text=f"Proposal #{proposal.id}")
 
 
@@ -222,8 +253,92 @@ async def rehost_step(bot: Any, guild: Any) -> str | None:
     return f"Team GIFs: {', '.join(parts)}." if parts else None
 
 
+async def close_stale_reviews(db: Any, channel: Any) -> set[tuple[str, str, str]]:
+    """Close re-reviews that can't be decided any more: never posted (no
+    approval message: a crash or failure mid-post) or about a GIF no longer in
+    use. Returns (team, event, url) of the ones still open."""
+    current = {(t, e): url for t, e, url in await store.all_team_gifs(db)}
+    still_open = set()
+    for review in await store.pending_reviews(db):
+        if review.approval_message_id is None:
+            status = rules.FAILED
+        elif current.get((review.team, review.event)) != review.url:
+            status = rules.SUPERSEDED
+        else:
+            still_open.add((review.team, review.event, review.url))
+            continue
+        if await store.resolve(db, review.id, status):
+            rehost.discard_pending(review.id)
+            if status == rules.SUPERSEDED:
+                await stamp_message(
+                    channel, review.approval_message_id, status, "a newer GIF (or a reset)"
+                )
+    return still_open
+
+
+async def review_step(bot: Any, guild: Any) -> str | None:
+    """/setup step (after rehost_step): post every stored GIF not reviewed as
+    bytes to #mod-approvals, with those bytes kept as the proposal's pending
+    file (what ✅ stores). One open re-review per GIF. Links are left to
+    rehost_step (a link it couldn't copy is retried there)."""
+    cog = bot.get_cog("TeamGifs")
+    if cog is None:
+        return None
+    db = bot.db
+    channel = approvals_channel(guild)
+    open_reviews = await close_stale_reviews(db, channel)
+    todo = [
+        row
+        for row in await store.unreviewed_gifs(db)
+        if row not in open_reviews and rehost.is_stored(row[2])
+    ]
+    if not todo:
+        return None
+    if channel is None:
+        return f"Team GIFs: {len(todo)} need a re-review, but #{names.MOD_APPROVALS} is missing."
+    proposer = bot.user.id if bot.user is not None else 0
+    posted = failed = 0
+    for team_abbrev, event, gif in todo:
+        team = BY_ABBREV.get(team_abbrev)
+        if team is None:
+            continue
+        proposal_id = await store.create_proposal(
+            db, team_abbrev, event, gif, proposer, kind=rules.REVIEW
+        )
+        proposal = await store.get_proposal(db, proposal_id)
+        assert proposal is not None  # just created
+        ext = Path(gif).suffix.lower()
+        filename = f"review-{proposal_id}{ext}"
+        try:
+            data = await asyncio.to_thread(Path(gif).read_bytes)
+            await asyncio.to_thread(rehost.save_pending, proposal_id, data, ext)
+            message = await channel.send(
+                embed=review_embed(team, proposal, filename),
+                file=discord.File(io.BytesIO(data), filename=filename),
+                allowed_mentions=NO_MENTIONS,
+            )
+        except (OSError, discord.HTTPException) as exc:
+            log.warning("could not post re-review of %s/%s: %s", team_abbrev, event, exc)
+            if await store.resolve(db, proposal_id, rules.FAILED):
+                rehost.discard_pending(proposal_id)
+            failed += 1
+            continue
+        await store.set_approval_message(db, proposal_id, message.id)
+        posted += 1
+        try:  # posted: moderators can still react by hand if this fails
+            for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
+                await message.add_reaction(emoji)
+        except discord.HTTPException as exc:
+            log.info("could not add reactions to re-review #%s: %s", proposal_id, exc)
+    parts = [f"{posted} sent to #{names.MOD_APPROVALS} for a re-review"] if posted else []
+    if failed:
+        parts.append(f"{failed} re-review{'s' if failed > 1 else ''} not posted")
+    return f"Team GIFs: {', '.join(parts)}." if parts else None
+
+
 class TeamGifs(commands.Cog):
-    setup_steps = ((60, rehost_step),)  # run by /setup, see cogs.setup.collect_steps
+    # run by /setup, see cogs.setup.collect_steps
+    setup_steps = ((60, rehost_step), (61, review_step))
 
     group = app_commands.Group(
         name="teamgif",
@@ -434,6 +549,17 @@ class TeamGifs(commands.Cog):
         await self.reply(interaction, "Reset request sent to the server moderators for approval.")
 
     @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        """A pending proposal whose approval message was deleted can never be
+        decided: close it (FAILED) so it holds no file and, for a re-review,
+        the next /setup asks again."""
+        proposal = await store.proposal_for_message(self.bot.db, payload.message_id)
+        if proposal is None or proposal.status != rules.PENDING:
+            return
+        if await store.resolve(self.bot.db, proposal.id, rules.FAILED):
+            rehost.discard_pending(proposal.id)
+
+    @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         await self.handle_reaction(payload)
 
@@ -464,6 +590,16 @@ class TeamGifs(commands.Cog):
                 await drop_unused(self.bot.db, previous)
         else:
             rehost.discard_pending(proposal.id)
+        if proposal.kind == rules.REVIEW and not await store.delete_team_gif_if(
+            self.bot.db, proposal.team, proposal.event, proposal.url
+        ):
+            # the GIF changed since the re-review was posted: leave the new one
+            await stamp_message(channel, proposal.approval_message_id, status, member.mention)
+            return await tell(
+                channel, f"Proposal #{proposal.id}: that GIF was already replaced; nothing reset."
+            )
+        if proposal.kind == rules.REVIEW:
+            await drop_unused(self.bot.db, proposal.url)
         await self.announce(channel, guild, proposal, status, member)
 
     async def approve(
@@ -499,7 +635,22 @@ class TeamGifs(commands.Cog):
                 f"Proposal #{proposal.id} was approved, but its downloaded file is gone, so "
                 "nothing was stored. Ask the team to propose the GIF again.",
             )
-        previous = await store.set_team_gif(self.bot.db, proposal.team, proposal.event, stored)
+        if proposal.kind == rules.REVIEW:
+            # keep the reviewed copy only if the GIF is still the one reviewed
+            db = self.bot.db
+            if not await store.replace_team_gif(
+                db, proposal.team, proposal.event, proposal.url, stored, reviewed=True
+            ):
+                await drop_unused(db, stored)
+                await stamp_message(
+                    channel, proposal.approval_message_id, rules.APPROVED, member.mention
+                )
+                return await tell(
+                    channel, f"Proposal #{proposal.id}: that GIF was already replaced; kept that."
+                )
+            previous: str | None = proposal.url
+        else:
+            previous = await store.set_team_gif(self.bot.db, proposal.team, proposal.event, stored)
         await drop_unused(self.bot.db, previous, keep=stored)
         await self.announce(channel, guild, proposal, rules.APPROVED, member)
 
@@ -508,6 +659,15 @@ class TeamGifs(commands.Cog):
     ) -> None:
         """Stamp the approval message and tell the team how it was decided."""
         await stamp_message(channel, proposal.approval_message_id, status, member.mention)
+        if proposal.kind == rules.REVIEW:  # no proposer: the bot asked
+            if status == rules.DENIED:
+                await notify_team(
+                    guild,
+                    BY_ABBREV[proposal.team],
+                    f"The {rules.event_label(proposal.event)} GIF was reset to the default "
+                    "after a moderator review.",
+                )
+            return
         await notify_team(
             guild,
             BY_ABBREV[proposal.team],

@@ -112,14 +112,19 @@ def promote(pending: Path, stem: str) -> Path:
     return pending.replace(gif_dir() / f"{stem}{pending.suffix}")
 
 
-def remove_stored(gif: str) -> bool:
-    """Delete a stored copy that is no longer used. Only files directly in
-    GIF_DIR are touched (never links, built-in GIFs or pending files)."""
+def is_stored(gif: str) -> bool:
+    """A stored copy: a file directly in GIF_DIR (not a link, a built-in GIF or
+    a pending file)."""
     path = Path(gif)
     try:
-        if path.resolve().parent != gif_dir().resolve() or not path.is_file():
-            return False
+        return path.resolve().parent == gif_dir().resolve() and path.is_file()
     except (OSError, ValueError):
         return False
-    path.unlink(missing_ok=True)
+
+
+def remove_stored(gif: str) -> bool:
+    """Delete a stored copy that is no longer used (only `is_stored` files)."""
+    if not is_stored(gif):
+        return False
+    Path(gif).unlink(missing_ok=True)
     return True
