@@ -48,6 +48,11 @@ max_open_per_nominator = 1
 [feeds]
 poll_minutes = 10
 
+[links]                   # fix links members post: embed proxies + tracking parameters removed
+enabled = false           # x.com -> fxtwitter.com, instagram.com -> kkinstagram.com, tiktok, bsky; utm_*, si, fbclid ...
+mode = "repost"           # "repost": delete and re-send through a webhook as the member (falls back to reply); "reply": answer with the fixed links
+twitter_proxy = "fxtwitter.com"  # or "fixupx.com", "vxtwitter.com"
+
 [archive]
 retain_days = 14          # archived channels are deleted after this (50 per category max)
 

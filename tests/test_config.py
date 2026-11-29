@@ -83,3 +83,17 @@ def test_bad_poll_timezone_fails_at_load(tmp_path):
         load_config(p, env={})
     p.write_text('[teammods]\npoll_timezone = "Europe/Helsinki"\n')
     assert load_config(p, env={}).teammods.poll_timezone == "Europe/Helsinki"
+
+
+def test_links_off_by_default_and_choices_checked(tmp_path):
+    assert load_config(tmp_path / "missing.toml", env={}).links.enabled is False
+    p = tmp_path / "c.toml"
+    p.write_text('[links]\nenabled = true\nmode = "reply"\ntwitter_proxy = "fixupx.com"\n')
+    links = load_config(p, env={}).links
+    assert (links.enabled, links.mode, links.twitter_proxy) == (True, "reply", "fixupx.com")
+    p.write_text('[links]\nmode = "dm"\n')
+    with pytest.raises(ValueError, match="mode"):
+        load_config(p, env={})
+    p.write_text('[links]\ntwitter_proxy = "nitter.net"\n')
+    with pytest.raises(ValueError, match="twitter_proxy"):
+        load_config(p, env={})

@@ -9,6 +9,7 @@ from vezina import privacy
 from vezina.cogs.privacy import Privacy
 from vezina.config import Config
 from vezina.db import utcnow
+from vezina.linkfix import store as linkfix_store
 from vezina.onboarding import store as profiles
 
 
@@ -27,8 +28,12 @@ async def test_departed_members_are_purged_after_the_retention(db):
     old = (datetime.now(UTC) - timedelta(days=100)).isoformat()
     await db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 1", (old,))
     await privacy.mark_left(db, 2)
+    await linkfix_store.add(db, 100, 10, 7, 1)
+    await linkfix_store.add(db, 200, 20, 7, 2)
 
     assert await privacy.purge_departed(db, datetime.now(UTC) - timedelta(days=90)) == 1
+    assert await linkfix_store.author_of(db, 100) is None
+    assert await linkfix_store.author_of(db, 200) == 2
     assert await profiles.get_profile(db, 1) is None
     assert await db.fetchall("SELECT * FROM mod_reports") == []
     assert await db.fetchall("SELECT * FROM gender_requests") == []

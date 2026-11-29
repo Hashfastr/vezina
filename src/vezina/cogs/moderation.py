@@ -17,6 +17,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.bot import bot_of
+from vezina.linkfix import store as linkfix_store
 from vezina.moderation.actions import IncidentThrottle, MessageIndex, Response, plan_response
 from vezina.moderation.detectors import (
     MessageInfo,
@@ -45,6 +46,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 COG_NAME = "Moderation"
+# Dispatched (on_clean_message) for each member message the detectors passed;
+# features that act on messages (the link fixer) listen to it, not on_message.
+CLEAN_MESSAGE = "clean_message"
 
 # action -> (label, style); custom_id is "mod:<action>:<report_id>:<user_id>".
 BUTTONS = {
@@ -225,12 +229,14 @@ class Moderation(commands.Cog, name=COG_NAME):
         if getattr(message, "type", discord.MessageType.default) not in USER_MESSAGE_TYPES:
             return  # pins, thread notices, boosts: not something the member wrote
         if is_server_mod(author, self.bot.config):
+            self.bot.dispatch(CLEAN_MESSAGE, message)
             return
         self.index.add(message.id, message.channel.id)
         info = to_message_info(message)
         self.first_scan(info)
         verdicts = evaluate(self.detectors, info, self.history)
         if not verdicts:
+            self.bot.dispatch(CLEAN_MESSAGE, message)
             return
         planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
         response = self.throttle.admit(author.id, planned, discord.utils.utcnow())
@@ -277,10 +283,13 @@ class Moderation(commands.Cog, name=COG_NAME):
             await self.post_report(message, verdicts, response, problems)
 
     async def delete_messages(self, message: discord.Message, ids: tuple[int, ...]) -> None:
+        """Delete these messages and the link fixer's reposts/replies of them (an
+        earlier message of a burst may already have been reposted)."""
         if message.guild is None:
             return
-        for message_id in ids:
-            channel_id = self.index.channel_of(message_id) or message.channel.id
+        targets = [(i, self.index.channel_of(i) or message.channel.id) for i in ids]
+        targets += await linkfix_store.posts_for(self.bot.db, ids)
+        for message_id, channel_id in targets:
             channel = message.guild.get_channel_or_thread(channel_id)
             if not isinstance(channel, discord.abc.Messageable):
                 continue

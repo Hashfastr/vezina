@@ -24,3 +24,5 @@ config.toml
 
 # Approved team GIF copies (runtime)
 data/team_gifs/
+
+grapes

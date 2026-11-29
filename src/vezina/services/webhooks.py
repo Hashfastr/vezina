@@ -33,6 +33,23 @@ async def channel_webhook(db: Any, key: str, channel: Any, reason: str) -> str:
     return url
 
 
+_RESERVED = ("discord", "clyde")  # Discord rejects webhook names containing these
+
+
+def member_webhook_name(display_name: str, suffix: str) -> str:
+    """A webhook username Discord accepts that still reads as the member, marked
+    with `suffix` as a repost so a member nicknamed "Vezina" or "Moderator" can't
+    pass for staff."""
+    name = (display_name.strip()[: 80 - len(suffix)] or "member") + suffix
+    for word in _RESERVED:
+        lowered = name.lower()
+        while word in lowered:
+            i = lowered.index(word)
+            name = name[:i] + name[i] + "\u200b" + name[i + 1 :]
+            lowered = name.lower()
+    return name[:80]
+
+
 def _webhook(session_or_client: Any, url: str) -> discord.Webhook:
     if isinstance(session_or_client, discord.Client):
         return discord.Webhook.from_url(url, client=session_or_client)
@@ -48,10 +65,13 @@ async def send_webhook(
     username: str = DEFAULT_USERNAME,
     avatar_url: str | None = None,
     file: discord.File | None = None,
+    files: list[discord.File] | None = None,
+    thread: discord.abc.Snowflake | None = None,
     allowed_mentions: discord.AllowedMentions | None = None,
     wait: bool = False,
 ) -> discord.WebhookMessage | None:
-    """Post a message through the webhook at `url`; with `wait`, return the message."""
+    """Post a message through the webhook at `url` (into `thread`, a thread of the
+    webhook's channel, if given); with `wait`, return the message."""
     kwargs: dict[str, Any] = {"username": username}
     if embed is not None:
         kwargs["embed"] = embed
@@ -61,6 +81,10 @@ async def send_webhook(
         kwargs["avatar_url"] = avatar_url
     if file is not None:
         kwargs["file"] = file
+    if files:
+        kwargs["files"] = files
+    if thread is not None:
+        kwargs["thread"] = thread
     if allowed_mentions is not None:
         kwargs["allowed_mentions"] = allowed_mentions
     if wait:

@@ -8,6 +8,7 @@ import pytest
 
 from vezina.cogs import moderation as mod
 from vezina.config import Config
+from vezina.linkfix import store as linkfix_store
 from vezina.moderation.detectors import Severity
 from vezina.moderation.reports import create_report
 from vezina.moderation.wordlists import Wordlists
@@ -87,7 +88,9 @@ def env(db):
     general = fake_text_channel(10)
     author = fake_member()
     guild = fake_guild([reports, general], roles=[moderator_role], members=[author])
-    bot: Any = SimpleNamespace(config=Config(), db=db, add_dynamic_items=MagicMock())
+    bot: Any = SimpleNamespace(
+        config=Config(), db=db, add_dynamic_items=MagicMock(), dispatch=MagicMock()
+    )
     cog = mod.Moderation(bot, WORDS)
     bot.get_cog = lambda name: cog if name == mod.COG_NAME else None
     return SimpleNamespace(
@@ -153,6 +156,38 @@ async def test_deletes_across_channels_using_index(env):
     ]
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, "again"))
     other.get_partial_message.assert_called_once_with(first.id)
+
+
+async def test_only_passed_messages_reach_clean_message_listeners(env):
+    """The link fixer listens to on_clean_message: a flagged message never gets there."""
+    clean = fake_message(env.author, env.guild, env.general, "https://x.com/a/status/1")
+    await env.cog.on_message(clean)
+    env.bot.dispatch.assert_called_once_with(mod.CLEAN_MESSAGE, clean)
+    env.bot.dispatch.reset_mock()
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword"))
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "meh"))
+    env.bot.dispatch.assert_not_called()
+    moderator = fake_member(7, roles=[env.role])  # not scanned, but passed on
+    from_mod = fake_message(moderator, env.guild, env.general, "badword")
+    await env.cog.on_message(from_mod)
+    env.bot.dispatch.assert_called_once_with(mod.CLEAN_MESSAGE, from_mod)
+
+
+async def test_deleting_an_original_deletes_its_fixed_link_post(env):
+    other = fake_text_channel(11)
+    env.guild.get_channel_or_thread.side_effect = {10: env.general, 11: other, 900: env.reports}.get
+    first = fake_message(env.author, env.guild, env.general, "https://x.com/a/status/1")
+    await env.cog.on_message(first)
+    await linkfix_store.add(env.bot.db, 777, first.id, 11, env.author.id)  # reposted in 11
+    env.cog.detectors = [  # a burst: the HIGH verdict names the earlier message too
+        SimpleNamespace(
+            name="x",
+            check=lambda m, h: mod.Verdict(Severity.HIGH, "x", "x", (first.id, m.message_id)),
+        )
+    ]
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "again"))
+    other.get_partial_message.assert_called_once_with(777)
+    other.get_partial_message.return_value.delete.assert_awaited_once()
 
 
 async def test_delete_ignores_not_found(env):

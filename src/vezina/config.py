@@ -100,6 +100,29 @@ class FeedsConfig:
     poll_minutes: int = 10
 
 
+LINK_MODES = ("repost", "reply")
+TWITTER_PROXIES = ("fxtwitter.com", "fixupx.com", "vxtwitter.com")
+
+
+@dataclass(frozen=True)
+class LinksConfig:
+    # Fix links members post: embed proxies (x.com -> fxtwitter.com, instagram.com
+    # -> kkinstagram.com, ...) and tracking parameters removed (utm_*, si, fbclid).
+    enabled: bool = False
+    # repost: delete the message and re-send it fixed through a webhook as the
+    # member (falls back to reply when it can't); reply: answer with the fixed links
+    mode: str = "repost"
+    twitter_proxy: str = "fxtwitter.com"
+
+    def __post_init__(self) -> None:
+        if self.mode not in LINK_MODES:
+            raise ValueError(f"[links] mode: {self.mode!r} is not one of {LINK_MODES}")
+        if self.twitter_proxy not in TWITTER_PROXIES:
+            raise ValueError(
+                f"[links] twitter_proxy: {self.twitter_proxy!r} is not one of {TWITTER_PROXIES}"
+            )
+
+
 @dataclass(frozen=True)
 class ArchiveConfig:
     retain_days: int = 14
@@ -120,6 +143,7 @@ class Config:
     moderation: ModerationConfig = field(default_factory=ModerationConfig)
     teammods: TeamModsConfig = field(default_factory=TeamModsConfig)
     feeds: FeedsConfig = field(default_factory=FeedsConfig)
+    links: LinksConfig = field(default_factory=LinksConfig)
     archive: ArchiveConfig = field(default_factory=ArchiveConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
 

@@ -8,6 +8,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from vezina.services.webhooks import member_webhook_name
+
 WINDOW = timedelta(minutes=5)
 MAX_MEMBERS = 5
 MAX_CONTENT = 2000  # Discord message limit
@@ -78,20 +80,9 @@ def due(expiries: Iterable[tuple[int, int, str]], now: datetime) -> list[tuple[i
     return [(c, u) for c, u, at in expiries if datetime.fromisoformat(at) <= now]
 
 
-_RESERVED = ("discord", "clyde")  # Discord rejects webhook names containing these
-
-
 MOVED_SUFFIX = " (moved)"
 
 
 def webhook_name(display_name: str) -> str:
-    """A webhook username Discord accepts that still reads as the member, marked
-    as a repost so a member nicknamed "Vezina" or "Moderator" can't pass for staff."""
-    name = (display_name.strip()[: 80 - len(MOVED_SUFFIX)] or "member") + MOVED_SUFFIX
-    for word in _RESERVED:
-        lowered = name.lower()
-        while word in lowered:
-            i = lowered.index(word)
-            name = name[:i] + name[i] + "​" + name[i + 1 :]
-            lowered = name.lower()
-    return name[:80]
+    """The member's name for a #skrum repost, marked "(moved)"."""
+    return member_webhook_name(display_name, MOVED_SUFFIX)
