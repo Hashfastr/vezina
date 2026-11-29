@@ -197,12 +197,15 @@ def _build(cls: type, data: Any, where: str) -> Any:
 
 
 def read_env_file(path: str | Path) -> dict[str, str]:
-    """Parse a .env file: KEY=VALUE lines, `#` comments, optional `export ` and quotes."""
-    path = Path(path)
-    if not path.exists():
+    """Parse a .env file: KEY=VALUE lines, `#` comments, optional `export ` and quotes.
+    A missing or unreadable file gives nothing: under systemd the file is
+    root-only and the unit's EnvironmentFile already put it in the environment."""
+    try:
+        text = Path(path).read_text()
+    except (FileNotFoundError, PermissionError):
         return {}
     values = {}
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         line = line.strip().removeprefix("export ").strip()
         if not line or line.startswith("#") or "=" not in line:
             continue

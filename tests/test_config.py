@@ -40,6 +40,22 @@ def test_read_env_file(tmp_path):
     assert read_env_file(tmp_path / "missing") == {}
 
 
+def test_unreadable_env_file_is_skipped(tmp_path, monkeypatch):
+    # production: .env is root-only and systemd's EnvironmentFile supplies it
+    from vezina import config
+
+    p = tmp_path / ".env"
+    p.write_text("DISCORD_TOKEN=abc\n")
+
+    def denied(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(config.Path, "read_text", denied)
+    assert config.read_env_file(p) == {}
+    monkeypatch.setenv("DISCORD_TOKEN", "from-systemd")
+    assert config.load_config(tmp_path / "none.toml", env_file=p).token == "from-systemd"
+
+
 def test_env_file_used_and_environment_wins(tmp_path, monkeypatch):
     p = tmp_path / ".env"
     p.write_text("DISCORD_TOKEN=fromfile\nVEZINA_GUILD_ID=5\n")

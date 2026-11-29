@@ -62,12 +62,21 @@ Production: copy the repo to `/opt/vezina`, create a `vezina` user, then install
 `deploy/vezina.service` (instructions in the file):
 
 ```bash
+sudo useradd --system --home-dir /opt/vezina --no-create-home --shell /usr/sbin/nologin vezina
+sudo git clone /path/to/vezina /opt/vezina && cd /opt/vezina
+# Python inside /opt/vezina: uv's default (~/.local/share) is unreadable by vezina
+sudo UV_PYTHON_INSTALL_DIR=/opt/vezina/.python uv python install 3.12 --no-bin
+sudo UV_PYTHON_INSTALL_DIR=/opt/vezina/.python uv sync --frozen --no-dev
+sudo mkdir -p var data/team_gifs   # the only writable paths
+printf '[bot]\ndb_path = "/opt/vezina/var/vezina.sqlite3"\n' | sudo tee config.toml
 sudo chown -R vezina:vezina /opt/vezina
-sudo -u vezina ~/.local/bin/uv sync --frozen --no-dev   # as vezina: .venv must be runnable by it
-sudo chown root:root /opt/vezina/.env && sudo chmod 600 /opt/vezina/.env   # systemd reads it as root
-sudo -u vezina mkdir -p /opt/vezina/var /opt/vezina/data/team_gifs   # the only writable paths
-# config.toml: [bot] db_path = "/opt/vezina/var/vezina.sqlite3"
+sudo chown root:root .env && sudo chmod 600 .env   # systemd reads it as root (EnvironmentFile)
 ```
+
+Updating: `cd /opt/vezina && sudo git -c safe.directory=/opt/vezina pull`, then
+`sudo UV_PYTHON_INSTALL_DIR=/opt/vezina/.python uv sync --frozen --no-dev` if
+dependencies changed, the two `chown` lines above, and `sudo systemctl restart
+vezina`. Logs: `journalctl -u vezina`.
 
 The unit sandboxes the bot (read-only code, no home directories, no extra
 privileges); only `var/` (the database) and `data/team_gifs/` are writable.
