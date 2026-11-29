@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from urllib.parse import urlparse
 
 import discord
@@ -38,6 +39,24 @@ def entry_key(entry: FeedEntry) -> str:
 def embed_key(embed: discord.Embed) -> str | None:
     """`entry_key` of the entry a posted embed shows."""
     return embed.url or embed.title
+
+
+_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
+
+
+def title_key(title: str | None) -> str | None:
+    """A headline compared loosely (case, curly quotes, spacing, trailing
+    punctuation): two copies of one story under different ids and links, such
+    as NHL.com's team and league recaps, share it. None for no headline."""
+    text = unicodedata.normalize("NFKC", title or "").translate(_QUOTES).casefold()
+    text = " ".join(text.split()).rstrip(" .!?…")
+    return text or None
+
+
+def entry_title_key(entry: FeedEntry) -> str | None:
+    """`title_key` of the headline an entry's embed shows; None without one (an
+    untitled entry's embed falls back to its link, which `entry_key` covers)."""
+    return title_key(truncate(entry.title, TITLE_MAX)) if entry.title else None
 
 
 def entry_embed(entry: FeedEntry, team: Team | None, feed_url: str = "") -> discord.Embed:

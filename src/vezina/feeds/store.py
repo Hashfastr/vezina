@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 import httpx
 
@@ -137,6 +138,35 @@ async def select_new(
     if first_run:
         unseen = unseen[:first_run_limit]
     return list(reversed(unseen))
+
+
+# how long a channel remembers a posted headline: NHL.com's second copy of a
+# recap follows within hours; the same headline for a different story (a
+# matchup's "projected lineups") comes weeks later
+TITLE_WINDOW = timedelta(hours=48)
+
+
+async def recent_titles(db: Database, channel_id: int, now: datetime) -> set[str]:
+    """Headline keys (see render.title_key) `channel_id` showed within TITLE_WINDOW."""
+    rows = await db.fetchall(
+        "SELECT title_key, posted_at FROM feed_posted WHERE channel_id = ?", (channel_id,)
+    )
+    since = now - TITLE_WINDOW
+    return {r["title_key"] for r in rows if datetime.fromisoformat(r["posted_at"]) > since}
+
+
+async def record_title(db: Database, channel_id: int, key: str, now: datetime) -> None:
+    """Remember that `channel_id` showed headline `key` at `now`; forget expired ones."""
+    async with db.transaction():
+        await db.execute(
+            "INSERT INTO feed_posted (channel_id, title_key, posted_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (channel_id, title_key) DO UPDATE SET posted_at = excluded.posted_at",
+            (channel_id, key, now.isoformat()),
+        )
+        await db.execute(
+            "DELETE FROM feed_posted WHERE julianday(posted_at) < julianday(?)",
+            ((now - TITLE_WINDOW).isoformat(),),
+        )
 
 
 async def poll_feed(db: Database, http: httpx.AsyncClient, feed: Feed) -> list[FeedEntry]:

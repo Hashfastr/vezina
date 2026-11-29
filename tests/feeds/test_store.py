@@ -1,5 +1,6 @@
 import asyncio
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -8,10 +9,13 @@ import respx
 from tests.conftest import FIXTURES
 from vezina.feeds.fetch import FeedEntry, nhl_news_url
 from vezina.feeds.store import (
+    TITLE_WINDOW,
     add_feed,
     list_feeds,
     mark_seen,
     poll_feed,
+    recent_titles,
+    record_title,
     remove_feed,
     select_new,
     set_channel,
@@ -210,3 +214,22 @@ async def test_poll_feed_asks_nhl_for_a_short_page(db):
         assert len(await poll_feed(db, http, feed)) == 1  # first run: newest only
     assert route.calls.last.request.url.params["$limit"] == "10"
     assert (await list_feeds(db))[0].url == url  # the stored URL is unchanged
+
+
+async def test_recent_titles_remember_a_channel_for_the_window(db):
+    now = datetime(2026, 11, 29, 6, 0, tzinfo=UTC)
+    await record_title(db, 1, "recap", now)
+    assert await recent_titles(db, 1, now + TITLE_WINDOW - timedelta(minutes=1)) == {"recap"}
+    assert await recent_titles(db, 2, now) == set()  # per channel
+    assert await recent_titles(db, 1, now + TITLE_WINDOW + timedelta(minutes=1)) == set()
+
+
+async def test_record_title_refreshes_and_prunes(db):
+    t0 = datetime(2026, 11, 1, tzinfo=UTC)
+    await record_title(db, 1, "old", t0)
+    later = t0 + TITLE_WINDOW + timedelta(hours=1)
+    await record_title(db, 1, "new", later)
+    rows = await db.fetchall("SELECT title_key FROM feed_posted")
+    assert [r["title_key"] for r in rows] == ["new"]  # the expired row is gone
+    await record_title(db, 1, "new", later + timedelta(hours=1))
+    assert await recent_titles(db, 1, later + TITLE_WINDOW + timedelta(minutes=30)) == {"new"}

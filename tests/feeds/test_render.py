@@ -1,7 +1,9 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from vezina.feeds.fetch import FeedEntry
-from vezina.feeds.render import NEUTRAL_COLOUR, TITLE_MAX, entry_embed
+from vezina.feeds.render import NEUTRAL_COLOUR, TITLE_MAX, entry_embed, title_key
 from vezina.nhl.teams import team
 
 WHEN = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
@@ -72,3 +74,22 @@ def test_unsafe_links_and_markdown_are_dropped():
     assert embed.description is not None
     assert embed.description.startswith("\\[NHL statement]")  # no masked link
     assert "\\*\\*now" in embed.description
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("Nelson has hat trick, Avalanche stay hot", "nelson has hat trick,  Avalanche stay hot."),
+        ("McDavid\u2019s streak hits 21", "McDavid's streak hits 21"),
+        ("Celebrini scores!", "celebrini scores"),
+    ],
+)
+def test_title_key_treats_copies_of_a_headline_alike(a, b):
+    assert title_key(a) == title_key(b) is not None
+
+
+def test_title_key_keeps_different_headlines_apart():
+    assert title_key("Flames at Sharks projected lineups") != title_key(
+        "Sharks at Flames projected lineups"
+    )
+    assert title_key("") is None and title_key("  ...  ") is None and title_key(None) is None

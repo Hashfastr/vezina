@@ -25,8 +25,8 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.feeds.fetch import fetch_since, is_nhl_stories, nhl_news_url, parse_content
-from vezina.feeds.render import embed_key, entry_embed, entry_key
+from vezina.feeds.fetch import FeedEntry, fetch_since, is_nhl_stories, nhl_news_url, parse_content
+from vezina.feeds.render import embed_key, entry_embed, entry_key, entry_title_key, title_key
 from vezina.feeds.safe_http import TooLarge, UnsafeURL, reuse_connections, safe_get
 from vezina.feeds.store import (
     Feed,
@@ -34,6 +34,8 @@ from vezina.feeds.store import (
     list_feeds,
     mark_seen,
     poll_feed,
+    recent_titles,
+    record_title,
     remove_feed,
     set_channel,
 )
@@ -182,17 +184,45 @@ async def post_feed(bot: Any, http: httpx.AsyncClient, feed: Feed) -> int:
         log.warning("feed %s: channel %s is gone, skipping", feed.id, feed.channel_id)
         return 0
     entries = (await poll_feed(bot.db, http, feed))[-MAX_POSTS_PER_FEED:]
+    shown = await recent_titles(bot.db, channel.id, datetime.now(UTC))
+    sent = 0
     for entry in entries:
-        await channel.send(embed=entry_embed(entry, team, feed.url))
-    return len(entries)
+        if await post_entry(bot, channel, entry, team, feed.url, shown):
+            sent += 1
+    return sent
+
+
+async def post_entry(
+    bot: Any, channel: Any, entry: FeedEntry, team: Team | None, feed_url: str, shown: set[str]
+) -> bool:
+    """Post `entry` unless `channel` showed its headline lately (`shown`: title
+    keys, updated here). NHL.com publishes most recaps twice, on the team's site
+    and league-wide, under different ids and links. False if skipped."""
+    key = entry_title_key(entry)
+    if key is not None and key in shown:
+        log.info("feed entry %s not posted: #%s already showed %r", entry.id, channel, entry.title)
+        return False
+    await channel.send(embed=entry_embed(entry, team, feed_url))
+    if key is not None:
+        shown.add(key)
+        await record_title(bot.db, channel.id, key, datetime.now(UTC))
+    return True
+
+
+TITLE_PREFIX = "title:"  # posted_keys' headline keys, apart from its link keys
 
 
 async def posted_keys(channel: Any, author_id: int, since: datetime) -> set[str]:
-    """`embed_key`s of the bot's posts in `channel` since `since`."""
+    """`embed_key`s of the bot's posts in `channel` since `since`, plus their
+    headlines' `title_key`s prefixed with TITLE_PREFIX."""
     keys: set[str] = set()
     async for message in channel.history(limit=None, after=since):
         if message.author.id == author_id:
-            keys.update(k for e in message.embeds if (k := embed_key(e)))
+            for embed in message.embeds:
+                if key := embed_key(embed):
+                    keys.add(key)
+                if key := title_key(embed.title):
+                    keys.add(TITLE_PREFIX + key)
     return keys
 
 
@@ -214,16 +244,23 @@ async def backfill_feed(
     window = await fetch_since(http, feed.url, since)
     entries = window.in_window
     if channel.id not in posted:
-        posted[channel.id] = await posted_keys(channel, bot.user.id, since)
+        keys = await posted_keys(channel, bot.user.id, since)
+        recent = await recent_titles(bot.db, channel.id, datetime.now(UTC))
+        posted[channel.id] = keys | {TITLE_PREFIX + k for k in recent}
     shown = posted[channel.id]
     todo = [e for e in reversed(entries) if entry_key(e) not in shown][-BACKFILL_MAX_PER_FEED:]
+    titles = {k.removeprefix(TITLE_PREFIX) for k in shown if k.startswith(TITLE_PREFIX)}
+    sent = 0
     try:
         for entry in todo:
-            await channel.send(embed=entry_embed(entry, team, feed.url))
-            shown.add(entry_key(entry))
+            if await post_entry(bot, channel, entry, team, feed.url, titles):
+                sent += 1
+                shown.add(entry_key(entry))
+            if key := entry_title_key(entry):
+                shown.add(TITLE_PREFIX + key)
     finally:
         await mark_seen(bot.db, feed.id, window.all_entries)
-    return len(todo)
+    return sent
 
 
 def feed_label(feed: Feed) -> str:

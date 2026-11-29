@@ -15,7 +15,7 @@ from vezina.cogs import feeds as cog_mod
 from vezina.config import Config
 from vezina.feeds import safe_http
 from vezina.feeds.fetch import FeedEntry, Window
-from vezina.feeds.store import Feed, add_feed, list_feeds, select_new
+from vezina.feeds.store import TITLE_WINDOW, Feed, add_feed, list_feeds, select_new
 from vezina.services.text import MESSAGE_MAX
 
 URL = "https://example.com/feed.xml"
@@ -559,3 +559,110 @@ async def test_remove_autocomplete(make_cog, db):
     assert [(c.name, c.value) for c in found] == [
         ("1 · Toronto Maple Leafs · example.com/feed.xml", 1)
     ]
+
+
+# --- the same story twice under different ids (NHL.com team + league recap) ---------
+
+RECAP = "Nelson has hat trick, Avalanche stay hot against Sharks"
+
+
+def copy(eid: str, link: str, title: str = RECAP) -> FeedEntry:
+    return FeedEntry(eid, title, link, datetime(2026, 11, 29, 5, 14, tzinfo=UTC), "", None)
+
+
+TEAM_COPY = copy("6db15388", "https://www.nhl.com/sharks/news/recap-november-28-2026-x6114")
+LEAGUE_COPY = copy("054776b3", "https://www.nhl.com/news/recap-november-28-2026")
+
+
+async def test_a_story_published_twice_is_posted_once_across_polls(make_cog):
+    ch = fake_channel(channel_id=1)
+    cog, _ = await make_cog([ch])
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[TEAM_COPY])):
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(1, 1, "COL")) == 1
+    # 1h16m later the league copy arrives with its own id and link
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[LEAGUE_COPY])):
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(1, 1, "COL")) == 0
+    assert [c.kwargs["embed"].url for c in ch.send.await_args_list] == [TEAM_COPY.link]
+
+
+async def test_both_copies_in_one_poll_post_once(make_cog):
+    ch = fake_channel(channel_id=1)
+    cog, _ = await make_cog([ch])
+    # curly quotes, case and spacing don't make a different headline
+    league = copy(
+        "b",
+        "https://www.nhl.com/news/b",
+        "  NELSON has hat trick,  Avalanche stay hot against Sharks.",
+    )
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[TEAM_COPY, league])):
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(1, 1, "COL")) == 1
+
+
+async def test_another_feed_into_the_same_channel_does_not_repost_the_headline(make_cog):
+    ch = fake_channel(channel_id=1)
+    cog, _ = await make_cog([ch])
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[TEAM_COPY])):
+        await cog_mod.post_feed(cog.bot, cog.http, feed(1, 1, "COL"))
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[LEAGUE_COPY])):
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(2, 1)) == 0
+
+
+async def test_each_channel_gets_its_own_copy(make_cog):
+    col, sjs = fake_channel(channel_id=1), fake_channel(channel_id=2)
+    cog, _ = await make_cog([col, sjs])
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[TEAM_COPY])):
+        await cog_mod.post_feed(cog.bot, cog.http, feed(1, 1, "COL"))
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(2, 2, "SJS")) == 1
+    col.send.assert_awaited_once()
+    sjs.send.assert_awaited_once()
+
+
+async def test_a_headline_is_posted_again_after_the_window(make_cog, db):
+    # a matchup's "projected lineups" recurs weeks later for a different game
+    ch = fake_channel(channel_id=1)
+    cog, _ = await make_cog([ch])
+    lineups = "Flames at Sharks projected lineups"
+    old = datetime.now(UTC) - TITLE_WINDOW - timedelta(minutes=1)
+    await db.execute(
+        "INSERT INTO feed_posted (channel_id, title_key, posted_at) VALUES (1, ?, ?)",
+        (lineups.casefold(), old.isoformat()),
+    )
+    again = copy("c", "https://www.nhl.com/sharks/news/lineups-2", lineups)
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[again])):
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(1, 1, "SJS")) == 1
+
+
+async def test_untitled_entries_are_not_deduped_by_headline(make_cog):
+    ch = fake_channel(channel_id=1)
+    cog, _ = await make_cog([ch])
+    untitled = [copy("a", "https://x/a", ""), copy("b", "https://x/b", "")]
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=untitled)):
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(1, 1)) == 2
+
+
+async def test_backfill_skips_a_second_copy_the_channel_shows(backfill_env, db):
+    # the team copy is in the channel; backfill finds both copies in the window
+    ch = history_channel(5, "avalanche-feed")
+    posted = discord.Embed(url=TEAM_COPY.link, title=RECAP)
+
+    def history(limit, after):
+        async def gen():
+            yield SimpleNamespace(author=SimpleNamespace(id=BOT_ID), embeds=[posted])
+
+        return gen()
+
+    ch.history = history
+    cog, _ = await backfill_env([ch], [LEAGUE_COPY, TEAM_COPY])
+    await add_feed(db, URL, 5, "COL")
+    assert await cog.backfill(3) == (0, 1, 0)
+    ch.send.assert_not_awaited()
+
+
+async def test_backfill_posts_one_of_two_copies_and_polling_then_skips_the_other(backfill_env, db):
+    ch = history_channel(5, "avalanche-feed")
+    cog, _ = await backfill_env([ch], [LEAGUE_COPY, TEAM_COPY])
+    await add_feed(db, URL, 5, "COL")
+    assert await cog.backfill(3) == (1, 1, 0)
+    other = copy("d", "https://www.nhl.com/avalanche/news/recap-x6115")
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[other])):
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(9, 5, "COL")) == 0
