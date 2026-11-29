@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -96,3 +97,26 @@ async def test_backfill_goes_before_recorded_history(db):
     assert await stocks.history(db, "TOR") == [(T0, 3)]
     assert added == 3
     assert await stocks.latest_prices(db) == {"CHI": 12, "TOR": 3}
+
+
+async def test_concurrent_buys_never_spend_more_than_the_cash(db):
+    results = await asyncio.gather(
+        *(stocks.buy(db, 1, "CHI", 6, PRICE) for _ in range(3)), return_exceptions=True
+    )
+    assert sum(isinstance(r, TradeError) for r in results) == 2
+    acct = await stocks.account(db, 1, PRICE)
+    assert acct.cash == 40 and acct.holdings == {"CHI": 6}
+
+
+async def test_concurrent_sells_sell_each_share_once(db):
+    await stocks.buy(db, 1, "CHI", 4, PRICE)  # cash 60
+    results = await asyncio.gather(
+        *(stocks.sell(db, 1, "CHI", None, PRICE) for _ in range(3)), return_exceptions=True
+    )
+    sold = [r for r in results if not isinstance(r, BaseException)]
+    assert len(sold) == 1 and sold[0][0] == 4
+    assert all(isinstance(r, TradeError) for r in results if r not in sold)
+    acct = await stocks.account(db, 1, PRICE)
+    assert acct.cash == 100 and acct.holdings == {}
+    rows = await db.fetchall("SELECT shares FROM stock_trades WHERE user_id = 1 ORDER BY id")
+    assert [r["shares"] for r in rows] == [4, -4]  # no top-up: the sale covered it

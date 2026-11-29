@@ -15,13 +15,6 @@ async def test_get_profile_missing_and_ensure(db):
     assert await store.get_profile(db, 1) == Profile(1)
 
 
-async def test_set_minor_upserts(db):
-    await store.set_minor(db, 1, True)
-    assert (await profile_of(db, 1)).is_minor is True
-    await store.set_minor(db, 1, False)
-    assert (await profile_of(db, 1)).is_minor is False
-
-
 async def test_set_gender_locks_unless_forced(db):
     assert await store.set_gender(db, 1, "male")
     assert not await store.set_gender(db, 1, "female")

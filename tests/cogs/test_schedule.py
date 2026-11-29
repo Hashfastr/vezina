@@ -6,6 +6,7 @@ import discord
 import httpx
 import pytest
 
+from tests.fakes import fake_interaction
 from vezina import names
 from vezina.cogs import schedule as cog_mod
 from vezina.nhl.models import ScheduledGame, parse_schedule
@@ -28,12 +29,7 @@ def env(nhl_fixture):
 
 def interaction(category_name):
     channel = SimpleNamespace(category=SimpleNamespace(name=category_name))
-    return SimpleNamespace(
-        channel=channel,
-        guild=SimpleNamespace(emojis=[]),
-        response=SimpleNamespace(defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
+    return fake_interaction(channel=channel, guild=SimpleNamespace(emojis=[]))
 
 
 async def run(cog, inter):

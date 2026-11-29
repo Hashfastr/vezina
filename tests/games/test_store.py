@@ -142,3 +142,73 @@ async def test_latest_in_states(db):
     assert latest is not None and latest.game_id == 2
     only_final = await store.latest_in_states(db, [State.FINAL.value])
     assert only_final is not None and only_final.game_id == 1
+
+
+async def test_postponed_game_archived_unplayed_is_revived_when_rescheduled(db):
+    await store.upsert(db, game())
+    await store.update(db, 1, state=State.OPEN, text_channel_id=10, voice_channel_id=11)
+    await store.mark_archived(db, 1)  # postponed after its channels opened
+    await store.upsert(db, game())  # same date: still the postponed game
+    assert (await get_row(db, 1)).state == "archived"
+    later = datetime(2027, 1, 5, tzinfo=UTC)
+    await store.upsert(db, game(start=later))
+    row = await get_row(db, 1)
+    assert (row.state, row.start_utc, row.text_channel_id, row.voice_channel_id) == (
+        "scheduled",
+        later,
+        None,
+        None,
+    )
+
+
+async def test_played_or_missed_games_stay_archived(db):
+    await store.upsert(db, game(1))
+    await store.update(db, 1, state=State.ARCHIVED, final_at=START)  # played
+    await store.upsert(db, game(1, start=START.replace(day=25)))
+    assert (await get_row(db, 1)).state == "archived"
+    await store.upsert(db, game(2))
+    await store.update(db, 2, state=State.ARCHIVED)  # first seen final: missed
+    await store.upsert(db, ScheduledGame(2, "EDM", "CAR", START.replace(day=25), "OFF"))
+    assert (await get_row(db, 2)).state == "archived"
+
+
+async def test_times_are_stored_in_utc_so_text_comparison_holds(db):
+    from datetime import timedelta, timezone
+
+    eastern = timezone(timedelta(hours=-5))
+    await store.upsert(db, game(1, start=datetime(2026, 11, 21, 23, 0, tzinfo=eastern)))
+    await store.upsert(db, game(2, start=datetime(2026, 11, 22, 3, 0, tzinfo=UTC)))
+    raw = await db.fetchone("SELECT start_utc FROM games WHERE game_id = 1")
+    assert raw["start_utc"] == "2026-11-22T04:00:00+00:00"
+    # 03:30 UTC written as 22:30 Eastern: only game 2 started before it
+    until = datetime(2026, 11, 21, 22, 30, tzinfo=eastern)
+    found = await store.in_states(db, ["scheduled"], START, until)
+    assert [r.game_id for r in found] == [2]
+
+
+async def test_game_for_channel(db):
+    await store.upsert(db, game(1))
+    await store.update(db, 1, text_channel_id=555)
+    assert await store.game_for_channel(db, 555) == 1
+    assert await store.game_for_channel(db, 556) is None
+
+
+async def test_summary_pending(db):
+    final_at = datetime(2026, 11, 22, 3, 0, tzinfo=UTC)
+    for game_id, webhook in ((7, "https://hook/7"), (8, None)):
+        await store.upsert(db, game(game_id))
+        await store.update(db, game_id, state=State.FINAL, webhook_url=webhook, final_at=final_at)
+    await store.upsert(db, game(9))  # not final yet
+    await store.update(db, 9, webhook_url="https://hook/9")
+    assert await store.summary_pending(db) == [7]
+    await store.mark_summary_posted(db, 7)
+    assert await store.summary_pending(db) == []
+
+
+async def test_cursor_never_moves_backwards_unless_rewound(db):
+    await store.upsert(db, game(1))
+    await store.save_sort_order(db, 1, 500)
+    await store.save_sort_order(db, 1, 299)  # a recovered late period end
+    assert (await get_row(db, 1)).last_sort_order == 500
+    await store.rewind_sort_order(db, 1, 299)  # the feed was renumbered
+    assert (await get_row(db, 1)).last_sort_order == 299

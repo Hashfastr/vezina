@@ -1,6 +1,6 @@
 import pytest
 
-from vezina.games.events import EVENT_KEYS
+from vezina.games.events import GIF_EVENT_KEYS
 from vezina.teamgifs import rules
 
 
@@ -33,6 +33,8 @@ def test_valid_urls(url):
         ("https://example.com/fun gif.gif", rules.INVALID),
         ("https://example.com/" + "a" * 500 + ".gif", rules.INVALID),
         ("https://[::1/fun.gif", rules.INVALID),
+        ("https://example.com:99999/fun.gif", rules.INVALID),  # port out of range
+        ("https://example..com/fun.gif", rules.INVALID),  # empty label: can't resolve
         ("https://klipy.com/gifs/colorado-avalanche-avalanche-55", rules.NOT_A_FILE),
         ("https://tenor.com/view/hockey-goal-123", rules.NOT_A_FILE),
         ("https://www.tenor.com/view/hockey-goal-123", rules.NOT_A_FILE),
@@ -50,7 +52,7 @@ def test_decision_for():
 
 
 def test_every_event_has_a_label():
-    assert all(rules.event_label(k) != k for k in EVENT_KEYS)
+    assert all(rules.event_label(k) != k for k in GIF_EVENT_KEYS)
     assert rules.event_label("other") == "other"
 
 

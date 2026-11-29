@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import discord
 import httpx
 
+from tests.fakes import fake_interaction
 from vezina.cogs import refresh as cog_mod
 
 
@@ -91,11 +92,7 @@ async def test_command_replies_ephemerally(monkeypatch):
     monkeypatch.setattr(cog_mod, "refresh_standings", AsyncMock(return_value=False))
     bot, _ = make_bot()
     cog = cog_mod.Refresh(cast(Any, bot))
-    inter = SimpleNamespace(
-        guild=GUILD,
-        response=SimpleNamespace(defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
+    inter = fake_interaction(guild=GUILD)
     await cast(Any, cog.refresh.callback)(cog, inter, "standings")
     inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
     text = inter.followup.send.await_args.args[0]

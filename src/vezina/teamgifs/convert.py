@@ -12,9 +12,10 @@ still be over rehost.MAX_BYTES.
 Memory and CPU stay bounded whatever the file: each frame is scaled to
 MAX_SIDE as soon as it is decoded (only small frames are kept), images whose
 width x height x frames exceeds MAX_TOTAL_PIXELS are refused before any frame
-is decoded, and a video stops being decoded after MAX_VIDEO_PIXELS. A GIF/PNG
-that is kept as it is still has every frame decoded, so a truncated or corrupt
-last frame is refused too.
+is decoded (and each frame's size is checked again before it is decoded: a GIF
+frame can grow the canvas past the header's size), and a video stops being
+decoded after MAX_VIDEO_PIXELS. A GIF/PNG that is kept as it is still has
+every frame decoded, so a truncated or corrupt last frame is refused too.
 
 Pure and CPU-bound: run it in a thread (one at a time, see cogs.team_gifs).
 """
@@ -81,11 +82,24 @@ def _open_image(data: bytes) -> Image.Image:
 
 
 def _frames(image: Image.Image) -> Iterator[Image.Image]:
-    """Every frame, fully decoded (a truncated or corrupt file raises NotMedia)."""
+    """Every frame, fully decoded (a truncated or corrupt file raises NotMedia).
+
+    A GIF frame may extend past the size in the header, and Pillow then grows
+    the canvas when it seeks to that frame: so each frame's size is checked
+    again (MAX_PIXELS, and MAX_TOTAL_PIXELS across frames) before it is decoded."""
+    total = 0
     try:
         for frame in ImageSequence.Iterator(image):
+            pixels = frame.width * frame.height
+            total += pixels
+            if pixels > MAX_PIXELS:
+                raise NotMedia("that image is too large")
+            if total > MAX_TOTAL_PIXELS:
+                raise NotMedia("that animation is too large")
             frame.load()
             yield frame
+    except Image.DecompressionBombError as exc:
+        raise NotMedia("that image is too large") from exc
     except (OSError, ValueError, SyntaxError, EOFError) as exc:
         raise NotMedia("that file is damaged") from exc
 

@@ -115,7 +115,10 @@ def _published(raw: Any) -> datetime | None:
     parsed = raw.get("published_parsed") or raw.get("updated_parsed")
     if not parsed:
         return None
-    return datetime.fromtimestamp(calendar.timegm(parsed), UTC)
+    try:
+        return datetime.fromtimestamp(calendar.timegm(parsed), UTC)
+    except (ValueError, OverflowError, OSError):  # e.g. year 0: undated, not a broken feed
+        return None
 
 
 def _image_url(raw: Any) -> str | None:
@@ -182,7 +185,8 @@ def poll_url(url: str) -> str:
 
 def _story_link(item: dict[str, Any]) -> str:
     """nhl.com URL of a story: team stories live under the team's site."""
-    context = item.get("context") or {}
+    context = item.get("context")
+    context = context if isinstance(context, dict) else {}
     team_id = str(context.get("slug", "")).removeprefix("teamid-")
     team = BY_NHL_ID.get(int(team_id)) if team_id.isdigit() else None
     section = f"{team.site}/news" if team else "news"
@@ -198,7 +202,9 @@ def _story_date(value: Any) -> datetime | None:
 
 
 def _story_image(item: dict[str, Any]) -> str | None:
-    thumb = item.get("thumbnail") or {}
+    thumb = item.get("thumbnail")
+    if not isinstance(thumb, dict):
+        return None
     template = thumb.get("templateUrl")
     if isinstance(template, str) and "{formatInstructions}" in template:
         return template.replace("{formatInstructions}", NHL_IMAGE_FORMAT)

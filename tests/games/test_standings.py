@@ -26,7 +26,10 @@ def test_group_by_division_order_and_ranks(nhl_fixture):
 
 def test_format_pct():
     assert format_pct(0.65) == ".650"
+    assert format_pct(0.912345) == ".912"
     assert format_pct(1.0) == "1.000"
+    assert format_pct(0.0) == ".000"
+    assert format_pct(None) == "-"
 
 
 def test_render_division_content(nhl_fixture):

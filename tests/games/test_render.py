@@ -165,3 +165,52 @@ def test_pregame_post_falls_back_to_text_when_drawing_fails(nhl_fixture, monkeyp
     embed, image = render.pregame_post("CAR", "NYR", START, {}, nhl_fixture("landing_pre"))
     assert image is None
     assert "Skater leaders (last 5 games)" in [f.name for f in embed.fields]
+
+
+JUNK_LANDING = {
+    "matchup": {
+        "skaterComparison": {"contextLabel": 5, "leaders": [None, {"category": 7}]},
+        "goalieComparison": {
+            "awayTeam": None,
+            "homeTeam": {
+                "leaders": [{"name": None, "record": None, "gaa": "2.1", "savePctg": True}]
+            },
+        },
+    },
+    "tvBroadcasts": [
+        None,
+        {"countryCode": None, "market": "N", "network": "X", "sequenceNumber": None},
+        {"countryCode": "US", "market": "N", "network": "TNT", "sequenceNumber": 2},
+    ],
+}
+
+
+def test_nulls_and_junk_in_the_landing_are_left_out():
+    """The landing is undocumented: nulls and odd types must not break the post."""
+    embed = render.pregame_embed("CAR", "NYR", START, {}, JUNK_LANDING)
+    f = fields(embed)
+    assert f["NYR goalies"] == "?"  # no name, record, GAA or SV% worth showing
+    assert f["📺 Where to watch"].startswith("🇺🇸 TNT\n")  # unknown country listed after
+    assert not any("Skater leaders" in (name or "") for name in f)
+    brief = render.pregame_brief("CAR", "NYR", {}, JUNK_LANDING)
+    assert brief.home.goalies == [("?", "-", "-", "-")] and brief.away.goalies == []
+    assert brief.leaders == [] and brief.leaders_title == "Skater leaders"
+    for landing in ({"matchup": None, "tvBroadcasts": None}, {"matchup": "x"}, None):
+        assert render.pregame_brief("CAR", "NYR", {}, landing).leaders == []
+        assert list(fields(render.pregame_embed("CAR", "NYR", START, {}, landing))) == [
+            "CAR",
+            "NYR",
+            "📺 Where to watch",
+        ]
+
+
+def test_pregame_post_never_raises(monkeypatch):
+    def boom(*_args):
+        raise ValueError("odd landing")
+
+    monkeypatch.setattr(render, "render_brief", boom)
+    monkeypatch.setattr(render, "pregame_embed", boom)
+    embed, image = render.pregame_post("CAR", "NYR", START, {}, {})
+    assert image is None and not embed.fields
+    assert embed.title == "Carolina Hurricanes @ New York Rangers"
+    assert str(int(START.timestamp())) in (embed.description or "")

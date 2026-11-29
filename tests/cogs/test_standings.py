@@ -9,6 +9,7 @@ import discord
 import httpx
 import pytest
 
+from tests.fakes import fake_interaction
 from vezina.cogs import standings as cog_mod
 from vezina.config import Config
 from vezina.nhl.models import parse_standings
@@ -59,6 +60,17 @@ async def test_refresh_posts_when_no_kv(make_bot, db):
     assert [e.image.url for e in embeds] == [f"attachment://standings-{n}.png" for n in names]
     assert embeds[-1].timestamp is not None and embeds[0].timestamp is None
     assert await db.kv_get(cog_mod.KV_KEY) == "10:99"
+
+
+async def test_malformed_kv_value_reposts_instead_of_raising(make_bot, db, monkeypatch):
+    fake_render(monkeypatch)
+    ch = fake_channel()
+    bot, guild = make_bot([ch])
+    for bad in ("garbage", "10:", "10:55:1"):
+        await db.kv_set(cog_mod.KV_KEY, bad)
+        assert await cog_mod.refresh_standings(bot, guild, force=True) == "drawn"
+        assert await db.kv_get(cog_mod.KV_KEY) == "10:99"  # replaced by the new post
+    assert ch.send.await_count == 3
 
 
 def fake_render(monkeypatch):
@@ -261,11 +273,7 @@ async def test_loop_survives_httpx_error(make_bot):
 async def test_refresh_command(make_bot):
     bot, guild = make_bot([fake_channel()])
     cog = cog_mod.Standings(bot)
-    interaction = SimpleNamespace(
-        guild=guild,
-        response=SimpleNamespace(defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
+    interaction = fake_interaction(guild=guild)
     await cast(Any, cog.refresh.callback)(cog, interaction)
     assert "refreshed" in interaction.followup.send.await_args.args[0]
 

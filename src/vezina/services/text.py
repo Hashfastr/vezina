@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import discord
+
+NO_PINGS = discord.AllowedMentions.none()  # post text that mentions no one
 MESSAGE_MAX = 2000
 REASON_MAX = 500  # audit-log reasons are capped at 512; leave room
 

@@ -7,19 +7,12 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from tests.fakes import fake_interaction, invoke_checked, member
 from vezina.bot import Vezina
 from vezina.cogs import game_sim as cog_mod
 from vezina.config import Config
 from vezina.games import store
 from vezina.nhl.models import PlayByPlay, ScheduledGame
-
-
-def member(uid, *roles):
-    return SimpleNamespace(
-        id=uid,
-        roles=[SimpleNamespace(name=r) for r in roles],
-        guild_permissions=SimpleNamespace(manage_guild=False),
-    )
 
 
 @pytest.fixture
@@ -57,10 +50,14 @@ async def env(db, nhl_fixture, monkeypatch):
 
 
 def interaction(env, user=None):
-    inter = SimpleNamespace(user=user or member(1, "Moderator"), guild=env.guild)
-    inter.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
-    inter.followup = SimpleNamespace(send=AsyncMock())
-    return inter
+    return fake_interaction(
+        user=user or member(1, "Moderator"), guild=env.guild, client=env.cog.bot
+    )
+
+
+async def invoke(command, cog, inter, **kwargs):
+    """Run a /gamesim command as Discord would: its checks (moderators only) first."""
+    await invoke_checked(command, cog, inter, **kwargs)
 
 
 async def test_full_simulation(env, monkeypatch):
@@ -104,9 +101,16 @@ async def test_defaults_to_latest_finished_game(env):
 
 
 async def test_refusals(env):
-    inter = interaction(env, member(2))
-    await env.cog.start.callback(env.cog, inter, game_id=1, delay=0)
-    assert "Only server moderators" in inter.response.send_message.await_args.args[0]
+    for command, kwargs in (
+        (env.cog.start, {"game_id": 1, "delay": 0}),
+        (env.cog.stop, {}),
+        (env.cog.clear, {}),
+    ):
+        inter = interaction(env, member(2))
+        await invoke(command, env.cog, inter, **kwargs)
+        assert "Only server moderators" in inter.response.send_message.await_args.args[0]
+    assert env.cog.task is None
+    env.channel.purge.assert_not_awaited()
 
     inter = interaction(env)
     await env.cog.start.callback(env.cog, inter, game_id=None, delay=0)
@@ -154,10 +158,6 @@ async def test_clear(env):
 
 
 async def test_clear_refusals(env):
-    inter = interaction(env, member(2))
-    await env.cog.clear.callback(env.cog, inter)
-    assert "Only server moderators" in inter.response.send_message.await_args.args[0]
-
     await env.cog.start.callback(env.cog, interaction(env), game_id=1, delay=30)
     await asyncio.sleep(0)
     busy = interaction(env)
@@ -200,3 +200,18 @@ async def test_start_suggests_finished_games(db):
     cog.bot = cast(Any, SimpleNamespace(db=db))
     found = await cast(Any, cog).start_autocomplete(cast(Any, None), "oilers")
     assert [c.value for c in found] == [8] and found[0].name.endswith("· final")
+
+
+async def test_deleted_webhook_is_forgotten_so_the_next_run_makes_one(env):
+    import discord
+
+    env.send.side_effect = discord.NotFound(
+        cast(Any, SimpleNamespace(status=404, reason="x")), "gone"
+    )
+    await env.cog.run(env.channel, env.pbp, 0)  # logged, not raised
+    assert await env.db.kv_get(cog_mod.WEBHOOK_KEY) is None
+    env.send.side_effect = None
+    env.send.reset_mock()
+    await env.cog.run(env.channel, env.pbp, 0)
+    assert env.channel.create_webhook.await_count == 2
+    assert env.send.await_count == 1 + 29 + 1

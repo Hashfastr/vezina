@@ -102,11 +102,3 @@ def find_team(text: str | None) -> Team | None:
     low = text.lower()
     matches = [t for t in TEAMS if low in t.name.lower() or low in t.common_name.lower()]
     return matches[0] if len(matches) == 1 else None
-
-
-def by_division(division: str) -> list[Team]:
-    return [t for t in TEAMS if t.division == division]
-
-
-def by_conference(conference: str) -> list[Team]:
-    return [t for t in TEAMS if t.conference == conference]

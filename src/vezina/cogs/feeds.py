@@ -40,11 +40,11 @@ from vezina.feeds.store import (
 from vezina.nhl import teams
 from vezina.nhl.teams import Team, find_team
 from vezina.permissions import MODERATOR, moderator_only
-from vezina.services.choices import team_autocomplete
+from vezina.services.choices import MAX_CHOICES, team_autocomplete
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.replies import reply_late
-from vezina.services.text import join_lines
+from vezina.services.text import clip, join_lines
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -54,7 +54,6 @@ log = logging.getLogger(__name__)
 USER_AGENT = "Vezina Discord bot"
 HTTP_TIMEOUT = 15.0
 MAX_POSTS_PER_FEED = 5  # per tick; older surplus entries are skipped (already marked seen)
-MESSAGE_MAX = 2000
 BACKFILL_DEFAULT_DAYS, BACKFILL_MAX_DAYS = 3, 7
 BACKFILL_MAX_PER_FEED = 50  # newest kept when a feed has more in the window
 
@@ -140,15 +139,26 @@ def live_feed_channel(channels: Iterable[Any], team: Team | None) -> Any:
     )
 
 
-async def feed_channel(bot: Any, feed: Feed) -> Any:
-    """The channel a feed posts to. If the stored one was archived (or deleted)
-    and /setup made a new one under the same name, the feed moves to it rather
-    than posting into the mods-only archived copy."""
+def feed_team(feed: Feed) -> tuple[bool, Team | None]:
+    """(usable, team) for a stored feed. Not usable (logged) when its stored
+    abbreviation no longer names a team (retired or relocated): the feed is
+    skipped instead of failing every poll."""
+    try:
+        return True, resolve_team(feed.team)
+    except KeyError:
+        log.warning("feed %s: team %r no longer exists, skipping", feed.id, feed.team)
+        return False, None
+
+
+async def feed_channel(bot: Any, feed: Feed, team: Team | None) -> Any:
+    """The channel a feed (of `team`) posts to. If the stored one was archived
+    (or deleted) and /setup made a new one under the same name, the feed moves
+    to it rather than posting into the mods-only archived copy."""
     channel = bot.get_channel(feed.channel_id)
     if channel is not None and getattr(channel.category, "name", None) != names.ARCHIVE:
         return channel
     guild = main_guild(bot)
-    current = guild and live_feed_channel(guild.text_channels, resolve_team(feed.team))
+    current = guild and live_feed_channel(guild.text_channels, team)
     if current is None:
         return None
     if not await set_channel(bot.db, feed.id, current.id):
@@ -161,15 +171,17 @@ async def feed_channel(bot: Any, feed: Feed) -> Any:
 async def post_feed(bot: Any, http: httpx.AsyncClient, feed: Feed) -> int:
     """Poll one feed and post its new entries oldest first. Returns posts sent.
 
-    Feeds whose channel no longer exists are skipped without fetching.
+    Feeds whose channel or team no longer exists are skipped without fetching.
     httpx and Discord errors propagate; the loop logs them per feed.
     """
-    channel = await feed_channel(bot, feed)
+    usable, team = feed_team(feed)
+    if not usable:
+        return 0
+    channel = await feed_channel(bot, feed, team)
     if channel is None:
         log.warning("feed %s: channel %s is gone, skipping", feed.id, feed.channel_id)
         return 0
     entries = (await poll_feed(bot.db, http, feed))[-MAX_POSTS_PER_FEED:]
-    team = resolve_team(feed.team)
     for entry in entries:
         await channel.send(embed=entry_embed(entry, team, feed.url))
     return len(entries)
@@ -193,7 +205,10 @@ async def backfill_feed(
     feeds. Every entry read (also those older than `since`) is marked seen: a
     feed backfilled before its first poll would otherwise post them then.
     Returns posts sent; httpx and Discord errors propagate."""
-    channel = await feed_channel(bot, feed)
+    usable, team = feed_team(feed)
+    if not usable:
+        return 0
+    channel = await feed_channel(bot, feed, team)
     if channel is None:
         return 0
     window = await fetch_since(http, feed.url, since)
@@ -202,7 +217,6 @@ async def backfill_feed(
         posted[channel.id] = await posted_keys(channel, bot.user.id, since)
     shown = posted[channel.id]
     todo = [e for e in reversed(entries) if entry_key(e) not in shown][-BACKFILL_MAX_PER_FEED:]
-    team = resolve_team(feed.team)
     try:
         for entry in todo:
             await channel.send(embed=entry_embed(entry, team, feed.url))
@@ -219,7 +233,7 @@ def feed_label(feed: Feed) -> str:
     parsed = urlparse(feed.url)
     source = "NHL.com news" if is_nhl_stories(feed.url) else f"{parsed.hostname}{parsed.path}"
     label = f"{feed.id} · {who} · {source}"
-    return label if len(label) <= 100 else label[:99] + "…"
+    return clip(label, 100)
 
 
 def feed_choices(feeds: Iterable[Feed], text: str) -> list[tuple[str, int]]:
@@ -230,7 +244,7 @@ def feed_choices(feeds: Iterable[Feed], text: str) -> list[tuple[str, int]]:
         hay = f"{feed_label(feed)} {feed.team or ''} {feed.url}".lower()
         if all(w in hay for w in words):
             hits.append((feed_label(feed), feed.id))
-    return hits[:25]
+    return hits[:MAX_CHOICES]
 
 
 def feed_line(feed: Feed) -> str:
@@ -281,7 +295,7 @@ class Feeds(commands.Cog):
             feeds = await list_feeds(self.bot.db)
             failed = 0
             for feed in feeds:
-                if not await self._each(feed, post_feed(self.bot, http, feed)):
+                if await self._each(feed, post_feed(self.bot, http, feed)) is None:
                     failed += 1
         return len(feeds), failed
 
@@ -308,8 +322,11 @@ class Feeds(commands.Cog):
         must not stop the others."""
         try:
             return await work
-        except (httpx.HTTPError, discord.HTTPException) as exc:
-            log.warning("feed %s (%s) failed: %s", feed.id, feed.url, exc)
+        except (httpx.HTTPError, discord.HTTPException, TimeoutError) as exc:
+            # TimeoutError: safe_get's deadline (a slow site, not a bug to trace)
+            log.warning(
+                "feed %s (%s) failed: %s", feed.id, feed.url, str(exc) or type(exc).__name__
+            )
         except Exception:
             log.exception("feed %s (%s) failed", feed.id, feed.url)
         return None

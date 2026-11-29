@@ -1,8 +1,19 @@
-"""Replies to slash commands that may take longer than Discord waits."""
+"""Private replies to slash commands, including ones that take longer than Discord waits."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import discord
+
+
+async def reply(interaction: discord.Interaction, text: str, **kwargs: Any) -> None:
+    """Answer privately (ephemeral): the interaction's response, or a followup
+    once it was already answered or deferred."""
+    if interaction.response.is_done():
+        await interaction.followup.send(text, ephemeral=True, **kwargs)
+    else:
+        await interaction.response.send_message(text, ephemeral=True, **kwargs)
 
 
 async def reply_late(interaction: discord.Interaction, text: str) -> None:

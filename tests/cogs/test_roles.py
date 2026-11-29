@@ -1,11 +1,10 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock
 
-import discord
 import pytest
 
+from tests.fakes import FakeChannel, FakeMessage, member, role
 from vezina.cogs import roles as roles_cog
 from vezina.nhl.teams import TEAMS, team
 from vezina.onboarding import store as profiles
@@ -24,45 +23,8 @@ class FakeEmoji:
         return f"<:{self.name}:{self.id}>"
 
 
-@dataclass(frozen=True)
-class FakeRole:
-    name: str
-
-
-@dataclass
-class FakeMessage:
-    id: int
-    embeds: list = field(default_factory=list)
-    reactions: list = field(default_factory=list)
-
-    def __post_init__(self):
-        self.add_reaction = AsyncMock(
-            side_effect=lambda e: self.reactions.append(SimpleNamespace(emoji=e))
-        )
-        self.edit = AsyncMock()
-        self.remove_reaction = AsyncMock()
-
-
-class FakeChannel:
-    def __init__(self, messages=()):
-        self.id = CHANNEL_ID
-        self.name = "team-select"
-        self.messages = {m.id: m for m in messages}
-        self.next_id = 2000
-
-    async def send(self, embed):
-        msg = FakeMessage(self.next_id, embeds=[embed])
-        self.next_id += 1
-        self.messages[msg.id] = msg
-        return msg
-
-    async def fetch_message(self, message_id):
-        if message_id not in self.messages:
-            raise discord.NotFound(MagicMock(status=404), "gone")
-        return self.messages[message_id]
-
-    def get_partial_message(self, message_id):
-        return self.messages.setdefault(message_id, FakeMessage(message_id))
+def selector_channel(messages=()):
+    return FakeChannel("team-select", CHANNEL_ID, messages=messages, first_id=2000)
 
 
 def fake_guild(channel=None, members=()):
@@ -71,24 +33,15 @@ def fake_guild(channel=None, members=()):
     return SimpleNamespace(
         id=1,
         emojis=emojis,
-        roles=[FakeRole(t.name) for t in TEAMS],
+        roles=[role(t.name) for t in TEAMS],
         text_channels=channels,
         get_channel=lambda cid: next((c for c in channels if c.id == cid), None),
         get_member=lambda uid: next((m for m in members if m.id == uid), None),
     )
 
 
-def fake_member(uid=7, bot=False, roles=()):
-    member = SimpleNamespace(
-        id=uid,
-        bot=bot,
-        roles=list(roles),
-        guild=SimpleNamespace(default_role=FakeRole("@everyone")),
-        add_roles=AsyncMock(),
-        remove_roles=AsyncMock(),
-        edit=AsyncMock(),
-    )
-    return member
+def fake_member(uid=7, bot=False):
+    return member(uid, bot=bot, guild=SimpleNamespace(default_role=role("@everyone")))
 
 
 def emoji(guild, abbrev):
@@ -100,7 +53,7 @@ def test_registered_as_setup_step_after_emojis():
 
 
 async def test_ensure_posts_and_persists(db):
-    channel = FakeChannel()
+    channel = selector_channel()
     guild = fake_guild(channel)
     bot = SimpleNamespace(db=db)
     assert await roles_cog.ensure_selector_messages(bot, guild) == (
@@ -120,7 +73,7 @@ async def test_ensure_posts_and_persists(db):
 
 
 async def test_ensure_reposts_deleted_message(db):
-    channel = FakeChannel()
+    channel = selector_channel()
     guild = fake_guild(channel)
     bot = SimpleNamespace(db=db)
     await roles_cog.ensure_selector_messages(bot, guild)
@@ -140,7 +93,7 @@ async def test_ensure_without_channel(db):
 @pytest.fixture
 async def env(db):
     east, west = FakeMessage(EAST_ID), FakeMessage(WEST_ID)
-    channel = FakeChannel([east, west])
+    channel = selector_channel([east, west])
     member = fake_member()
     guild = fake_guild(channel, [member])
     await db.kv_set("team_select:east", f"{CHANNEL_ID}:{EAST_ID}")
@@ -165,7 +118,7 @@ def payload(message_id, emoji, user_id=7, member=None):
 async def test_first_pick_adds_role_and_profile(env):
     await env.cog.on_raw_reaction_add(payload(EAST_ID, emoji(env.guild, "TOR")))
     env.member.add_roles.assert_awaited_once_with(
-        FakeRole("Toronto Maple Leafs"), reason=roles_cog.REASON
+        role("Toronto Maple Leafs"), reason=roles_cog.REASON
     )
     env.member.remove_roles.assert_not_awaited()
     assert await get_user_team(env.db, 7) == "TOR"
@@ -173,11 +126,11 @@ async def test_first_pick_adds_role_and_profile(env):
 
 async def test_switch_removes_old_role_and_reaction(env):
     await set_user_team(env.db, 7, "TOR")
-    env.member.roles = [FakeRole("@everyone"), FakeRole("Fan"), FakeRole("Toronto Maple Leafs")]
+    env.member.roles = [role("@everyone"), role("Fan"), role("Toronto Maple Leafs")]
     await env.cog.on_raw_reaction_add(payload(WEST_ID, emoji(env.guild, "EDM")))
     # one request for the swap, @everyone left out
     env.member.edit.assert_awaited_once_with(
-        roles=[FakeRole("Fan"), FakeRole("Edmonton Oilers")], reason=roles_cog.REASON
+        roles=[role("Fan"), role("Edmonton Oilers")], reason=roles_cog.REASON
     )
     env.member.remove_roles.assert_not_awaited()
     env.member.add_roles.assert_not_awaited()
@@ -187,10 +140,10 @@ async def test_switch_removes_old_role_and_reaction(env):
 
 async def test_unreact_current_clears_team(env):
     await set_user_team(env.db, 7, "TOR")
-    env.member.roles = [FakeRole("Toronto Maple Leafs")]
+    env.member.roles = [role("Toronto Maple Leafs")]
     await env.cog.on_raw_reaction_remove(payload(EAST_ID, emoji(env.guild, "TOR")))
     env.member.remove_roles.assert_awaited_once_with(
-        FakeRole("Toronto Maple Leafs"), reason=roles_cog.REASON
+        role("Toronto Maple Leafs"), reason=roles_cog.REASON
     )
     assert await get_user_team(env.db, 7) is None
 
@@ -302,3 +255,41 @@ def test_stale_team_picks_are_forgotten(monkeypatch):
     clock[0] += roles_cog.PICK_WINDOW
     cog.too_fast(500)
     assert set(cog.picks) == {500}
+
+
+def foreign(guild, abbrev):
+    """The same-named logo emoji from another server (usable with Nitro)."""
+    return FakeEmoji(team(abbrev).emoji_name, id=10_000 + emoji(guild, abbrev).id)
+
+
+async def test_same_named_emoji_from_another_server_is_not_a_pick(env):
+    fake_tor = foreign(env.guild, "TOR")
+    await env.cog.on_raw_reaction_add(payload(EAST_ID, fake_tor))
+    env.east.remove_reaction.assert_awaited_once_with(fake_tor, env.member)
+    env.member.add_roles.assert_not_awaited()
+    assert await get_user_team(env.db, 7) is None
+
+
+async def test_removing_a_foreign_emoji_keeps_the_team(env):
+    await set_user_team(env.db, 7, "TOR")
+    env.member.roles = [role("Toronto Maple Leafs")]
+    await env.cog.on_raw_reaction_remove(payload(EAST_ID, foreign(env.guild, "TOR")))
+    env.member.remove_roles.assert_not_awaited()
+    env.member.edit.assert_not_awaited()
+    assert await get_user_team(env.db, 7) == "TOR"
+
+
+async def test_ensure_clears_same_named_reactions_of_other_emojis(db):
+    channel = selector_channel()
+    guild = fake_guild(channel)
+    bot = SimpleNamespace(db=db)
+    await roles_cog.ensure_selector_messages(bot, guild)
+    east = channel.messages[int((await db.kv_get("team_select:east")).split(":")[1])]
+    stale = foreign(guild, "TOR")  # e.g. the logo before it was re-uploaded
+    real_tor = emoji(guild, "TOR")
+    east.reactions = [r for r in east.reactions if r.emoji != real_tor]
+    east.reactions += [SimpleNamespace(emoji=stale), SimpleNamespace(emoji="🏒")]
+    east.add_reaction.reset_mock()
+    await roles_cog.ensure_selector_messages(bot, guild)
+    east.clear_reaction.assert_awaited_once_with(stale)
+    east.add_reaction.assert_awaited_once_with(real_tor)

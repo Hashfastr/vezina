@@ -1,9 +1,19 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from vezina.config import GamesConfig
-from vezina.games.lifecycle import Archive, MarkFinal, MarkLive, OpenChannels, next_action
+from vezina.games.lifecycle import (
+    Archive,
+    MarkFinal,
+    MarkLive,
+    OpenChannels,
+    merge_schedules,
+    next_action,
+    previous_schedule_day,
+)
+from vezina.nhl.models import ScheduledGame
 
 CFG = GamesConfig()  # open 30 min before, archive 30 min after
 START = datetime(2026, 11, 22, 0, 0, tzinfo=UTC)
@@ -23,7 +33,7 @@ def at(minutes: float) -> datetime:
         # offline recovery: already live when first seen
         ("scheduled", "LIVE", None, at(40), OpenChannels()),
         ("scheduled", "CRIT", None, at(170), OpenChannels()),
-        # already final: open only if it finished recently
+        # already final when first seen: archived quietly, never opened
         ("scheduled", "OFF", at(150), at(170), Archive()),  # missed: no channels
         ("scheduled", "FINAL", at(150), at(180), Archive()),
         ("scheduled", "OFF", None, at(170), Archive()),
@@ -66,3 +76,64 @@ def test_respects_config():
 def test_unknown_state_raises():
     with pytest.raises(ValueError):
         next_action("bogus", "FUT", START, None, at(0), CFG)
+
+
+# ---- yesterday's schedule (late games past midnight Eastern) --------------------
+
+
+def stored(state="scheduled", start=START, game_id=1):
+    return SimpleNamespace(game_id=game_id, state=state, start_utc=start)
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        # EST (UTC-5): 05:59 ET is early, 06:00 is not
+        (datetime(2026, 11, 22, 10, 59, tzinfo=UTC), date(2026, 11, 21)),
+        (datetime(2026, 11, 22, 11, 0, tzinfo=UTC), None),
+        # EDT (UTC-4): the same UTC times are an hour later in Eastern
+        (datetime(2026, 7, 2, 9, 59, tzinfo=UTC), date(2026, 7, 1)),
+        (datetime(2026, 7, 2, 10, 0, tzinfo=UTC), None),
+        # the night DST ends (Sun Nov 1 2026, 02:00 EDT -> 01:00 EST)
+        (datetime(2026, 11, 1, 4, 30, tzinfo=UTC), date(2026, 10, 31)),  # 00:30 EDT
+        (datetime(2026, 11, 1, 10, 30, tzinfo=UTC), date(2026, 10, 31)),  # 05:30 EST
+        (datetime(2026, 11, 1, 11, 0, tzinfo=UTC), None),  # 06:00 EST
+        # before midnight Eastern it is still "today" even though UTC has rolled over
+        (datetime(2026, 11, 22, 3, 0, tzinfo=UTC), None),  # 22:00 ET
+    ],
+)
+def test_previous_schedule_day_in_the_early_eastern_hours(now, expected):
+    assert previous_schedule_day(now, [], set()) == expected
+
+
+NOON_SUN = datetime(2026, 11, 22, 17, 0, tzinfo=UTC)  # 12:00 ET Sun Nov 22
+LATE_SAT = datetime(2026, 11, 22, 3, 0, tzinfo=UTC)  # 22:00 ET Sat Nov 21
+
+
+@pytest.mark.parametrize(
+    ("game", "listed", "expected"),
+    [
+        (stored("scheduled", LATE_SAT), set(), date(2026, 11, 21)),
+        (stored("live", LATE_SAT), set(), date(2026, 11, 21)),
+        (stored("open", LATE_SAT), set(), date(2026, 11, 21)),
+        (stored("scheduled", LATE_SAT), {1}, None),  # today's schedule still lists it
+        (stored("final", LATE_SAT), set(), None),  # only the archive timer is left
+        (stored("archived", LATE_SAT), set(), None),
+        # started before yesterday's Eastern midnight (23:59 ET Fri)
+        (stored("scheduled", datetime(2026, 11, 21, 4, 59, tzinfo=UTC)), set(), None),
+        (stored("scheduled", datetime(2026, 11, 21, 5, 0, tzinfo=UTC)), set(), date(2026, 11, 21)),
+        # not started yet: e.g. a game beyond the schedule's week
+        (stored("scheduled", NOON_SUN + timedelta(days=8)), set(), None),
+    ],
+)
+def test_previous_schedule_day_for_stored_games_today_does_not_list(game, listed, expected):
+    assert previous_schedule_day(NOON_SUN, [game], listed) == expected
+
+
+def test_merge_schedules_dedupes_and_the_later_schedule_wins():
+    old = ScheduledGame(1, "EDM", "CAR", START, "FUT")
+    new = ScheduledGame(1, "EDM", "CAR", START, "LIVE")
+    other = ScheduledGame(2, "TOR", "MTL", START, "FUT")
+    merged = merge_schedules([old, other], [new])
+    assert merged == {1: new, 2: other}
+    assert merge_schedules([], []) == {}

@@ -148,7 +148,41 @@ class Config:
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
 
 
-def _build(cls: type, data: dict[str, Any], where: str) -> Any:
+# intervals a loop sleeps between runs: 0 would poll Discord/the NHL non-stop
+POSITIVE = frozenset(
+    {
+        "games.live_poll_seconds",
+        "games.schedule_poll_seconds",
+        "standings.refresh_minutes",
+        "feeds.poll_minutes",
+    }
+)
+
+
+def _check_value(where: str, key: str, value: Any, default: Any) -> None:
+    """Reject a value of the wrong TOML type (e.g. a quoted guild_id, which would
+    match no guild and silently drop every event) and negative numbers."""
+    expected = type(default)
+    if expected is float:
+        ok = isinstance(value, int | float) and not isinstance(value, bool)
+    elif expected is int:
+        ok = isinstance(value, int) and not isinstance(value, bool)
+    else:
+        ok = isinstance(value, expected)
+    if not ok:
+        raise ValueError(
+            f"[{where}] {key}: expected {expected.__name__}, got {type(value).__name__} {value!r}"
+        )
+    if expected in (int, float):
+        positive = f"{where}.{key}" in POSITIVE
+        if value < 0 or (positive and value == 0):
+            least = "greater than 0" if positive else "0 or more"
+            raise ValueError(f"[{where}] {key}: must be {least}, got {value!r}")
+
+
+def _build(cls: type, data: Any, where: str) -> Any:
+    if not isinstance(data, dict):
+        raise ValueError(f"[{where}] must be a table, got {type(data).__name__}")
     known = {f.name: f for f in fields(cls)}
     old = set(data) & (DEPRECATED.get(where, frozenset()) - set(known))
     if old:
@@ -157,6 +191,8 @@ def _build(cls: type, data: dict[str, Any], where: str) -> Any:
     unknown = set(data) - set(known)
     if unknown:
         raise ValueError(f"unknown config keys in [{where}]: {sorted(unknown)}")
+    for key, value in data.items():
+        _check_value(where, key, value, known[key].default)
     return cls(**data)
 
 
@@ -202,6 +238,8 @@ def load_config(
         raise ValueError(f"unknown config sections: {sorted(unknown)}")
 
     built = {name: _build(cls, raw.get(name, {}), name) for name, cls in sections.items()}
-    if gid := env.get("VEZINA_GUILD_ID"):
+    if gid := env.get("VEZINA_GUILD_ID", "").strip():
+        if not gid.isdigit():
+            raise ValueError(f"VEZINA_GUILD_ID: expected a server ID (digits), got {gid!r}")
         built["bot"] = BotConfig(**{**built["bot"].__dict__, "guild_id": int(gid)})
     return Config(token=env.get("DISCORD_TOKEN", ""), **built)

@@ -14,9 +14,9 @@ from vezina.onboarding import store as profiles
 
 
 async def test_departed_members_are_purged_after_the_retention(db):
-    await profiles.set_minor(db, 1, True)  # left long ago
-    await profiles.set_minor(db, 2, False)  # left recently
-    await profiles.set_minor(db, 3, False)  # still here
+    await profiles.claim_minor(db, 1, True)  # left long ago
+    await profiles.claim_minor(db, 2, False)  # left recently
+    await profiles.claim_minor(db, 3, False)  # still here
     await db.execute(
         "INSERT INTO mod_reports (user_id, severity, reason, created_at) VALUES (1, 'low', 'x', ?)",
         (utcnow(),),
@@ -44,9 +44,9 @@ async def test_departed_members_are_purged_after_the_retention(db):
 async def test_rejoining_cancels_the_purge(db):
     member: Any = SimpleNamespace(id=1, bot=False)  # duck-typed discord.Member
     guild = SimpleNamespace(chunked=True, members=[member])
-    bot: Any = SimpleNamespace(db=db, config=Config(), get_guild=lambda _id: guild)
+    bot: Any = SimpleNamespace(db=db, config=Config(), guilds=[guild])  # guild_id 0: first guild
     cog = Privacy(bot)
-    await profiles.set_minor(db, 1, True)
+    await profiles.claim_minor(db, 1, True)
     await _departed(db, 2)  # left long ago: purged, so the loop really ran the purge
     await cog.on_member_remove(member)
     assert (await db.fetchone("SELECT left_at FROM user_profile WHERE user_id = 1"))["left_at"]
@@ -61,7 +61,7 @@ async def test_rejoining_cancels_the_purge(db):
 
 
 async def _departed(db, user_id, days_ago=100):
-    await profiles.set_minor(db, user_id, False)
+    await profiles.claim_minor(db, user_id, False)
     left = (datetime.now(UTC) - timedelta(days=days_ago)).isoformat()
     await db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = ?", (left, user_id))
 
@@ -84,7 +84,7 @@ async def _proposal(db, proposer, status):
 
 async def test_purge_covers_nominations_proposals_and_handlers(db):
     await _departed(db, 1)
-    await profiles.set_minor(db, 2, False)  # still here
+    await profiles.claim_minor(db, 2, False)  # still here
     await _nomination(db, 1, 2, "passed")  # departed nominee, closed: deleted
     await _nomination(db, 2, 1, "failed")  # departed nominator, closed: deleted
     await _nomination(db, 3, 1, "open")  # still running: kept
@@ -123,6 +123,6 @@ async def test_purge_is_atomic(db):
 
 
 async def test_purge_with_nobody_departed(db):
-    await profiles.set_minor(db, 1, False)
+    await profiles.claim_minor(db, 1, False)
     assert await privacy.purge_departed(db, datetime.now(UTC)) == 0
     assert await profiles.get_profile(db, 1) is not None

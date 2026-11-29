@@ -182,6 +182,24 @@ def test_parse_nhl_story_fallbacks():
     assert entry.image_url == "https://i/x"
 
 
+def test_parse_nhl_story_with_malformed_fields_keeps_the_rest():
+    content = b'{"items": [{"slug": "s", "context": "teamid-8", "thumbnail": "https://i/x"}]}'
+    [entry] = parse_nhl_stories(content)
+    assert entry.link == "https://www.nhl.com/news/s" and entry.image_url is None
+
+
+def test_an_impossible_date_leaves_the_entry_undated_not_the_feed_broken():
+    rss = (
+        b'<rss version="2.0"><channel>'
+        b"<item><title>bad</title><guid>1</guid><pubDate>0000-01-01T00:00:00Z</pubDate></item>"
+        b"<item><title>good</title><guid>2</guid>"
+        b"<pubDate>Tue, 24 Nov 2026 10:00:00 GMT</pubDate></item>"
+        b"</channel></rss>"
+    )
+    good, bad = parse_feed(rss)
+    assert (good.title, bad.title, bad.published) == ("good", "bad", None)
+
+
 @pytest.mark.parametrize("content", [b"[]", b'{"error": 1}', b"<rss/>"])
 def test_parse_nhl_stories_rejects_other_content(content):
     with pytest.raises(ValueError):

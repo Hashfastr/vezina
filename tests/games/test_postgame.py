@@ -2,23 +2,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from vezina.games.postgame import (
-    format_pct,
-    goalie_line,
-    postgame_embed,
-    should_post,
-    star_line,
-)
+from vezina.games.postgame import goalie_line, postgame_embed, should_post, star_line
 from vezina.nhl.models import GoalieLine, Star, parse_goalies, parse_three_stars
 
 FINAL = datetime(2026, 11, 21, 21, 0, tzinfo=UTC)
 ARCHIVE = timedelta(minutes=30)
-
-
-def test_format_pct():
-    assert format_pct(0.912345) == ".912"
-    assert format_pct(1.0) == "1.000"
-    assert format_pct(None) == "-"
 
 
 def test_star_lines():

@@ -68,3 +68,87 @@ def test_parse_goalies_only_those_who_played(nhl_fixture):
     assert (levi.saves, levi.shots_against, levi.goals_against) == (29, 36, 7)
     assert levi.save_pct is not None and round(levi.save_pct, 3) == 0.806
     assert parse_goalies({}) == []
+
+
+def test_schedule_skips_malformed_games_and_tolerates_missing_days(nhl_fixture, caplog):
+    data = nhl_fixture("schedule")
+    good = len(parse_schedule(data))
+    day = data["gameWeek"][0]
+    day["games"].append({"id": 1, "awayTeam": None, "homeTeam": {"abbrev": "CAR"}})
+    day["games"].append({"id": 2})
+    data["gameWeek"].append({"date": "2026-11-30", "games": None})
+    assert len(parse_schedule(data)) == good
+    assert "malformed NHL game" in caplog.text
+    assert parse_schedule({}) == []
+    assert parse_schedule({"gameWeek": None}) == []
+
+
+def test_schedule_times_are_utc_and_null_schedule_state_is_ok(nhl_fixture):
+    from datetime import UTC, datetime
+
+    raw = nhl_fixture("schedule")["gameWeek"][0]["games"][0]
+    game = ScheduledGame.from_api(
+        {**raw, "startTimeUTC": "2026-11-21T19:00:00-05:00", "gameScheduleState": None}
+    )
+    assert game.start_utc == datetime(2026, 11, 22, 0, 0, tzinfo=UTC)
+    assert game.start_utc.isoformat() == "2026-11-22T00:00:00+00:00"  # stored as text
+    assert not game.postponed
+
+
+def test_play_by_play_before_puck_drop_and_with_junk(nhl_fixture, caplog):
+    d = nhl_fixture("pbp_final")
+    fut = {**d, "gameState": "FUT", "plays": None, "rosterSpots": None}
+    fut["awayTeam"] = {**d["awayTeam"], "score": None, "sog": None}
+    pbp = PlayByPlay.from_api({k: v for k, v in fut.items() if k != "clock"})
+    assert pbp.plays == () and pbp.players == {} and pbp.clock is None
+    assert (pbp.away.score, pbp.away.sog) == (0, 0)
+    assert PlayByPlay.from_api({k: v for k, v in d.items() if k != "plays"}).plays == ()
+
+    good = len(d["plays"])
+    d["plays"].append({"sortOrder": 9999, "typeDescKey": "goal"})  # no periodDescriptor
+    d["plays"].append({**d["plays"][0], "sortOrder": None})  # can't be ordered
+    d["plays"].append({**d["plays"][0], "sortOrder": 10000, "details": None})
+    d["rosterSpots"].append({"playerId": 1, "firstName": None, "lastName": {"default": "Solo"}})
+    d["rosterSpots"].append({"firstName": {"default": "No id"}})
+    pbp = PlayByPlay.from_api(d)
+    assert len(pbp.plays) == good + 1 and pbp.plays[-1].details == {}
+    assert pbp.players[1] == "Solo"
+    # the goal's sort order is kept so the live cursor waits for its fix; the play
+    # with no readable sortOrder can't be placed, so it is only logged
+    assert pbp.skipped == (9999,)
+    assert "malformed NHL play" in caplog.text and "no readable sortOrder" in caplog.text
+
+
+def test_skipped_sort_orders_are_sorted_and_unique(nhl_fixture):
+    d = nhl_fixture("pbp_final")
+    for order in (50, "7", 50, "x"):
+        d["plays"].append({"sortOrder": order, "typeDescKey": "goal"})
+    assert PlayByPlay.from_api(d).skipped == (7, 50)
+    assert PlayByPlay.from_api(nhl_fixture("pbp_final")).skipped == ()
+
+
+def test_three_stars_and_goalies_tolerate_nulls():
+    from vezina.nhl.models import parse_goalies, parse_three_stars
+
+    assert parse_three_stars({"summary": None}) == []
+    stars = parse_three_stars(
+        {
+            "summary": {
+                "threeStars": [
+                    {"star": 2, "name": None, "goals": None},
+                    {"name": {"default": "No star number"}},
+                    {"star": 1, "name": {"default": "A"}},
+                ]
+            }
+        }
+    )
+    assert [(s.star, s.name, s.goals) for s in stars] == [(1, "A", 0), (2, "", 0)]
+    assert parse_goalies({"playerByGameStats": None, "awayTeam": None}) == []
+    box = {
+        "awayTeam": {"abbrev": "EDM"},
+        "playerByGameStats": {
+            "awayTeam": {"goalies": [{"name": {"default": "G"}, "toi": None, "saves": None}]},
+            "homeTeam": {"goalies": None},
+        },
+    }
+    assert parse_goalies(box) == []  # no time on ice: did not play

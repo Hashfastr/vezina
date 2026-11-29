@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 # gameState values from the API, in lifecycle order.
 PRE_GAME_STATES = frozenset({"FUT", "PRE"})
@@ -13,7 +17,33 @@ FINAL_STATES = frozenset({"FINAL", "OFF"})
 
 
 def _dt(s: str) -> datetime:
-    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    """An API timestamp, as aware UTC (stored and compared as UTC ISO strings)."""
+    return datetime.fromisoformat(s.replace("Z", "+00:00")).astimezone(UTC)
+
+
+def _parse_each[T](
+    items: Iterable[Any],
+    parse: Callable[[Any], T],
+    what: str,
+    skipped: Callable[[Any], None] | None = None,
+) -> list[T]:
+    """`parse` applied to each item; one the API sent malformed (a missing key, a
+    null) is logged and skipped (and handed to `skipped`) instead of failing the
+    whole response."""
+    parsed = []
+    for item in items:
+        try:
+            parsed.append(parse(item))
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            log.warning("skipping malformed NHL %s: %r", what, exc)
+            if skipped is not None:
+                skipped(item)
+    return parsed
+
+
+def _default(d: Any, fallback: str = "") -> str:
+    """The 'default' text of a localised API name ({"default": "Aho"})."""
+    return d.get("default", fallback) if isinstance(d, dict) else fallback
 
 
 @dataclass(frozen=True)
@@ -37,13 +67,18 @@ class ScheduledGame:
             home=g["homeTeam"]["abbrev"],
             start_utc=_dt(g["startTimeUTC"]),
             state=g["gameState"],
-            schedule_state=g.get("gameScheduleState", "OK"),
+            schedule_state=g.get("gameScheduleState") or "OK",
         )
+
+
+def parse_games(games: Iterable[dict[str, Any]] | None) -> list[ScheduledGame]:
+    """Games from a schedule's game list; malformed ones are skipped."""
+    return _parse_each(games or (), ScheduledGame.from_api, "game")
 
 
 def parse_schedule(data: dict[str, Any]) -> list[ScheduledGame]:
     """Flatten a /schedule response into games (all days in the week)."""
-    return [ScheduledGame.from_api(g) for day in data["gameWeek"] for g in day["games"]]
+    return parse_games(g for day in data.get("gameWeek") or () for g in day.get("games") or ())
 
 
 @dataclass(frozen=True)
@@ -101,9 +136,9 @@ class Play:
 
     @classmethod
     def from_api(cls, p: dict[str, Any]) -> Play:
-        details = p.get("details", {})
+        details = p.get("details") or {}
         return cls(
-            sort_order=p["sortOrder"],
+            sort_order=int(p["sortOrder"]),  # a null one is malformed: skipped
             type=p["typeDescKey"],
             period=p["periodDescriptor"]["number"],
             time_in_period=p.get("timeInPeriod", ""),
@@ -115,6 +150,14 @@ class Play:
         )
 
 
+def _sort_order(p: Any) -> int | None:
+    """A raw play's sortOrder, or None when it can't be read."""
+    try:
+        return int(p["sortOrder"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 @dataclass(frozen=True)
 class GameTeam:
     id: int
@@ -124,7 +167,7 @@ class GameTeam:
 
     @classmethod
     def from_api(cls, t: dict[str, Any]) -> GameTeam:
-        return cls(t["id"], t["abbrev"], t.get("score", 0), t.get("sog", 0))
+        return cls(t["id"], t["abbrev"], t.get("score") or 0, t.get("sog") or 0)
 
 
 @dataclass(frozen=True)
@@ -161,22 +204,39 @@ class PlayByPlay:
     players: dict[int, str]  # playerId -> "First Last"
     clock: GameClock | None = None
     start_utc: datetime | None = None
+    # sort orders of plays skipped as malformed (only those whose sortOrder could
+    # be read): the live cursor holds below them until the NHL fixes the play
+    # (see games.events.plan)
+    skipped: tuple[int, ...] = ()
 
     @classmethod
     def from_api(cls, d: dict[str, Any]) -> PlayByPlay:
         players = {
-            r["playerId"]: f"{r['firstName']['default']} {r['lastName']['default']}"
-            for r in d.get("rosterSpots", [])
+            r["playerId"]: f"{_default(r.get('firstName'))} {_default(r.get('lastName'))}".strip()
+            for r in d.get("rosterSpots") or ()
+            if isinstance(r, dict) and "playerId" in r
         }
+        # before puck drop "plays" is empty; a malformed play is skipped, not fatal
+        skipped: list[int] = []
+
+        def skip(p: Any) -> None:
+            order = _sort_order(p)
+            if order is None:
+                log.warning("malformed NHL play has no readable sortOrder; dropped")
+            else:
+                skipped.append(order)
+
+        plays = _parse_each(d.get("plays") or (), Play.from_api, "play", skip)
         return cls(
             game_id=d["id"],
             state=d["gameState"],
             away=GameTeam.from_api(d["awayTeam"]),
             home=GameTeam.from_api(d["homeTeam"]),
-            plays=tuple(sorted((Play.from_api(p) for p in d["plays"]), key=lambda p: p.sort_order)),
+            plays=tuple(sorted(plays, key=lambda p: p.sort_order)),
             players=players,
             clock=GameClock.from_api(d),
             start_utc=_dt(d["startTimeUTC"]) if d.get("startTimeUTC") else None,
+            skipped=tuple(sorted(set(skipped))),
         )
 
     def team_abbrev(self, team_id: int | None) -> str | None:
@@ -186,7 +246,7 @@ class PlayByPlay:
 
 
 def _name(d: dict[str, Any]) -> str:
-    return d.get("name", {}).get("default", "")
+    return _default(d.get("name"))
 
 
 @dataclass(frozen=True)
@@ -208,16 +268,16 @@ class Star:
             name=_name(s),
             team=s.get("teamAbbrev", ""),
             position=s.get("position", ""),
-            goals=s.get("goals", 0),
-            assists=s.get("assists", 0),
+            goals=s.get("goals") or 0,
+            assists=s.get("assists") or 0,
             save_pct=s.get("savePctg"),
         )
 
 
 def parse_three_stars(landing: dict[str, Any]) -> list[Star]:
     """Three stars in order; empty until the NHL publishes them after the game."""
-    stars = landing.get("summary", {}).get("threeStars") or []
-    return sorted((Star.from_api(s) for s in stars), key=lambda s: s.star)
+    stars = (landing.get("summary") or {}).get("threeStars") or ()
+    return sorted(_parse_each(stars, Star.from_api, "star"), key=lambda s: s.star)
 
 
 @dataclass(frozen=True)
@@ -240,19 +300,19 @@ class GoalieLine:
 
 def parse_goalies(boxscore: dict[str, Any]) -> list[GoalieLine]:
     """Goalies who played, away team first."""
-    stats = boxscore.get("playerByGameStats", {})
+    stats = boxscore.get("playerByGameStats") or {}
     lines = []
     for side in ("awayTeam", "homeTeam"):
-        team = boxscore.get(side, {}).get("abbrev", "")
-        for g in stats.get(side, {}).get("goalies", []):
+        team = (boxscore.get(side) or {}).get("abbrev", "")
+        for g in (stats.get(side) or {}).get("goalies") or ():
             line = GoalieLine(
                 team=team,
                 name=_name(g),
-                saves=g.get("saves", 0),
-                shots_against=g.get("shotsAgainst", 0),
+                saves=g.get("saves") or 0,
+                shots_against=g.get("shotsAgainst") or 0,
                 save_pct=g.get("savePctg"),
-                goals_against=g.get("goalsAgainst", 0),
-                toi=g.get("toi", ""),
+                goals_against=g.get("goalsAgainst") or 0,
+                toi=g.get("toi") or "",
                 decision=g.get("decision"),
             )
             if line.played:

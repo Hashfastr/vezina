@@ -32,9 +32,8 @@ def of(kind, evs):
 
 
 def test_event_keys():
-    assert events.EVENT_KEYS == ("goal", "powerplay", "period_start", "period_end", "win")
     keys = {Goal.key, PowerPlay.key, events.PeriodStart.key, PeriodEnd.key, GameEnd.key}
-    assert keys == set(events.EVENT_KEYS)
+    assert keys == {"goal", "powerplay", "period_start", "period_end", "win"}
     assert events.GIF_EVENT_KEYS == ("goal", "powerplay", "win")
 
 
@@ -54,6 +53,33 @@ def test_goals(pbp):
     ]  # fmt: skip
     assert goals[-1].scorer == "Alexander Nikishin"
     assert str(goals[-1].score) == "EDM 4 - 7 CAR"
+
+
+@pytest.mark.parametrize(
+    ("code", "away", "home"),
+    [
+        ("1551", "EV", "EV"),
+        ("1541", "PP", "SH"),  # home penalty
+        ("0651", "EV", "EV"),  # away goalie pulled for an extra attacker / empty net
+        ("1560", "EV", "EV"),
+        ("0541", "EV", "EV"),  # 4-on-4 plus an away extra attacker (COL@MIN 707)
+        ("0641", "PP", "SH"),  # away power play with its goalie pulled
+        ("0551", "SH", "PP"),  # away short-handed with its goalie pulled
+        ("0101", "EV", "EV"),  # penalty shot
+        ("", "EV", "EV"),
+    ],
+)
+def test_strength_counts_goalies(pbp, code, away, home):
+    """The NHL scores extra-attacker and empty-net goals at even strength."""
+    goal = next(p for p in pbp.plays if p.type == "goal")
+    as_away = replace(goal, situation_code=code, team_id=pbp.away.id)
+    as_home = replace(goal, situation_code=code, team_id=pbp.home.id)
+    assert (events.strength(as_away, pbp), events.strength(as_home, pbp)) == (away, home)
+
+
+def test_shootout_fixture_extra_attacker_goals_are_even_strength(shootout_pbp):
+    goals = of(Goal, all_events(shootout_pbp))
+    assert [g.strength for g in goals[-3:]] == ["EV", "EV", "EV"]  # COL, goalie pulled
 
 
 def test_powerplays_skip_coincidental(pbp):
@@ -204,7 +230,9 @@ async def test_latest_gif(db):
     assert await latest_gif(db, "CAR", "goal", "ph") == default
     assert await latest_gif(db, None, "goal", "ph") == default
     assert await latest_gif(db, None, "win", "ph") == "ph"
-    await db.execute("INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'goal', 'https://gif/car')")
+    await db.execute(
+        "INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'goal', 'https://gif/car')"
+    )
     assert await latest_gif(db, "CAR", "goal", "ph") == "https://gif/car"
     assert await latest_gif(db, "CAR", "win", "ph") == "ph"
 
@@ -378,6 +406,82 @@ def test_plan_resume_counts_only_later_events(pbp):
     p = plan(pbp, -1, resume_through=mid)
     assert p.catch_up is not None  # the newer half is itself a big backlog
     assert all(isinstance(e, Goal | GameEnd) for e in p.events)
+
+
+# --- a play skipped as malformed holds the cursor until it parses ---
+
+
+def _malformed(pbp, sort_order):
+    """pbp as parsed while the play at `sort_order` was malformed (skipped)."""
+    plays = tuple(p for p in pbp.plays if p.sort_order != sort_order)
+    return replace(pbp, plays=plays, skipped=(sort_order,))
+
+
+def _fingerprints(evs):
+    return [e.fingerprint for e in evs]
+
+
+def test_plan_holds_the_cursor_below_a_malformed_goal_until_it_parses(pbp):
+    goal = of(Goal, all_events(pbp, new_plays(pbp, 700)))[0]  # 804
+    broken = _malformed(pbp, goal.sort_order)
+    first = plan(broken, 700)
+    assert first.through == goal.sort_order - 1  # not past the skipped goal
+    assert first.planned == pbp.plays[-1].sort_order
+    later = [e for e in all_events(pbp, new_plays(pbp, 700)) if e != goal]
+    assert _fingerprints(first.events) == _fingerprints(later)  # they don't wait for it
+
+    # still malformed next poll: the events past the held cursor, all repeats now
+    posted = set(_fingerprints(first.events))
+    again = plan(broken, first.through, posted)
+    assert _fingerprints(again.events) == ["end:3", "game-end"]
+    assert again.through == first.through
+
+    # fixed: planned in sort order, the rest come back as repeats, cursor moves on
+    fixed = plan(pbp, first.through, posted)
+    assert _fingerprints(fixed.events) == [goal.fingerprint, "end:3", "game-end"]
+    assert [e for e in fixed.events if e.fingerprint not in posted] == [goal]
+    assert fixed.through == pbp.plays[-1].sort_order and fixed.reach is None
+
+
+def test_plan_hold_is_bounded_by_the_caller(pbp):
+    broken = _malformed(pbp, 804)
+    released = plan(broken, 700, hold=())  # given up on: the cursor passes it
+    assert released.through == pbp.plays[-1].sort_order and released.reach is None
+    assert plan(broken, 700, hold={804}).through == 803
+
+
+def test_plan_ignores_skipped_plays_outside_what_is_planned(pbp):
+    last = pbp.plays[-1].sort_order
+    below = replace(pbp, skipped=(500,))
+    assert plan(below, 700).through == last  # the cursor passed it long ago
+    after = replace(pbp, skipped=(last + 5,))
+    assert plan(after, 700).through == last  # nothing planned past it yet
+    assert plan(after, last, {"game-end"}).through == last
+
+
+def test_play_with_unreadable_sort_order_does_not_hold_the_cursor(nhl_fixture):
+    d = nhl_fixture("pbp_final")
+    d["plays"].append({"typeDescKey": "goal", "periodDescriptor": {"number": 3}})
+    feed = PlayByPlay.from_api(d)
+    assert feed.skipped == ()
+    assert plan(feed, 700).through == feed.plays[-1].sort_order
+
+
+def test_held_catch_up_keeps_its_filter_on_the_next_polls(pbp):
+    goals = of(Goal, all_events(pbp))
+    broken = _malformed(pbp, goals[4].sort_order)
+    first = plan(broken, -1)
+    assert first.catch_up is not None and first.through == goals[4].sort_order - 1
+    posted = set(_fingerprints(first.events))
+    # next poll from the held cursor, resuming the catch-up: no second summary and
+    # no flood of the power plays / periods it skipped
+    again = plan(broken, first.through, posted, resume_through=first.planned)
+    assert again.catch_up is None
+    assert again.events == tuple(e for e in first.events if e.sort_order > first.through)
+    fixed = plan(pbp, first.through, posted, resume_through=first.planned)
+    assert fixed.catch_up is None
+    assert [e for e in fixed.events if e.fingerprint not in posted] == [goals[4]]
+    assert fixed.through == pbp.plays[-1].sort_order
 
 
 @pytest.fixture

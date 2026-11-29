@@ -10,6 +10,7 @@ from vezina.onboarding.flow import (
     completion_roles,
     gender_locked,
     gender_roles,
+    is_onboarded,
     may_join_women_in_hockey,
     may_set_gender,
     next_step,
@@ -86,3 +87,15 @@ def test_completion_restores_the_team_role_after_a_rejoin():
 
     change = completion_roles(Profile(1, "TOR", False, "male", "2026-01-01"), RolesConfig())
     assert "Toronto Maple Leafs" in change.add
+
+
+@pytest.mark.parametrize(
+    ("profile", "onboarded"),
+    [
+        (None, False),
+        (Profile(1, is_minor=True, gender="female"), False),
+        (Profile(1, is_minor=True, gender="female", onboarded_at="t"), True),
+    ],
+)
+def test_is_onboarded(profile, onboarded):
+    assert is_onboarded(profile) is onboarded

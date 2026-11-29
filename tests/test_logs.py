@@ -25,3 +25,11 @@ def test_debug_keeps_them():
     logging.getLogger().setLevel(logging.DEBUG)
     logs.configure("DEBUG")
     assert logging.getLogger("httpx").isEnabledFor(logging.DEBUG)
+
+
+def test_level_names_are_case_insensitive(monkeypatch):
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", [])  # as at startup: basicConfig applies the level
+    logs.configure("debug")
+    assert root.level == logging.DEBUG
+    assert logging.getLogger("httpx").isEnabledFor(logging.DEBUG)

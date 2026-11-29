@@ -66,6 +66,37 @@ async def test_public_redirect_followed(dns):
 
 
 @respx.mock
+async def test_redirect_loop_gives_up(dns):
+    loop = respx.get("https://feeds.example/loop").mock(
+        return_value=httpx.Response(302, headers={"Location": "/loop"})
+    )
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(UnsafeURL, match="too many redirects"):
+            await safe_get(http, "https://feeds.example/loop")
+    assert loop.call_count == safe_http.MAX_REDIRECTS + 1
+
+
+@respx.mock
+async def test_redirect_to_another_scheme_refused(dns):
+    respx.get("https://feeds.example/rss").mock(
+        return_value=httpx.Response(302, headers={"Location": "file:///etc/passwd"})
+    )
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(UnsafeURL):
+            await safe_get(http, "https://feeds.example/rss")
+
+
+@respx.mock
+async def test_error_status_raises_but_not_modified_is_returned(dns):
+    respx.get("https://feeds.example/gone").mock(return_value=httpx.Response(404))
+    respx.get("https://feeds.example/same").mock(return_value=httpx.Response(304))
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(httpx.HTTPStatusError):
+            await safe_get(http, "https://feeds.example/gone")
+        assert (await safe_get(http, "https://feeds.example/same")).status_code == 304
+
+
+@respx.mock
 async def test_oversized_body_refused(dns, monkeypatch):
     monkeypatch.setattr(safe_http, "MAX_BYTES", 10)
     respx.get("https://feeds.example/big").mock(return_value=httpx.Response(200, content=b"x" * 11))
@@ -161,9 +192,20 @@ async def test_whole_exchange_has_a_deadline(dns, sockets, monkeypatch):
         "::ffff:127.0.0.1",  # IPv4-mapped
         "2002:7f00:1::",  # 6to4 of 127.0.0.1
         "2002:c0a8:101::1",  # 6to4 of 192.168.1.1
+        "::ffff:0:7f00:1",  # IPv4-translated (SIIT) -> 127.0.0.1
+        "::ffff:0:a00:1",  # IPv4-translated -> 10.0.0.1
     ],
 )
 def test_ipv6_with_embedded_private_ipv4_refused(address):
+    assert not safe_http.is_public(address)
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["fec0::1", "fe80::1%eth0", "224.0.0.1", "239.255.255.250", "ff0e::1", "::ffff:0:e000:1"],
+)
+def test_site_local_link_local_and_multicast_refused(address):
+    # fec0::/10 and global-scope multicast pass `ipaddress.is_global`
     assert not safe_http.is_public(address)
 
 
@@ -252,3 +294,17 @@ async def test_reuse_connections_nests_and_closes():
         assert safe_http._shared.get() is outer
     assert safe_http._shared.get() is None
     assert outer is not None and outer.client.is_closed
+
+
+async def test_out_of_range_port_is_unsafe_not_a_crash(dns):
+    with pytest.raises(UnsafeURL, match="port"):
+        await check_public("http://feeds.example:99999/feed")
+
+
+async def test_idna_invalid_host_is_unsafe_not_a_crash(monkeypatch):
+    async def resolve(host, port):
+        raise UnicodeError("label empty or too long")
+
+    monkeypatch.setattr(safe_http, "resolve_host", resolve)
+    with pytest.raises(UnsafeURL, match="resolve"):
+        await check_public("http://a..b/feed")

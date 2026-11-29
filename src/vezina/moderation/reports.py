@@ -16,6 +16,7 @@ import discord
 from vezina.db import Database, utcnow
 from vezina.moderation.actions import Response
 from vezina.moderation.detectors import Severity, Verdict
+from vezina.services.text import clip
 
 EXCERPT_CHARS = 200
 FIELD_CHARS = 1024
@@ -41,15 +42,11 @@ STATUS_TEXT = {
 }
 
 
-def _clip(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
 def excerpt(content: str, limit: int = EXCERPT_CHARS) -> str:
     """At most `limit` characters of `content`, inside a spoiler that can't be closed early."""
     if not content.strip():
         return "(no text)"
-    return "||" + _clip(content, limit).replace("\\", "\\\\").replace("|", "\\|") + "||"
+    return "||" + clip(content, limit).replace("\\", "\\\\").replace("|", "\\|") + "||"
 
 
 def _reason_line(verdict: Verdict) -> str:
@@ -87,7 +84,7 @@ def report_embed(
         timestamp=discord.utils.utcnow(),
     )
     reasons = "\n".join(_reason_line(v) for v in verdicts) or "-"
-    embed.add_field(name="Detected", value=_clip(reasons, FIELD_CHARS), inline=False)
+    embed.add_field(name="Detected", value=clip(reasons, FIELD_CHARS), inline=False)
     embed.add_field(name="Action", value=_action_text(response), inline=False)
     embed.add_field(name="Message", value=excerpt(content_excerpt), inline=False)
     if report_id is not None:

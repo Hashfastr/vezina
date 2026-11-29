@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+from vezina.services.text import MESSAGE_MAX
 from vezina.skrum import logic
 
 T0 = datetime(2026, 11, 22, 20, 0, tzinfo=UTC)
@@ -12,7 +13,8 @@ def test_repost_content():
     assert logic.repost_content("   ") is None
     long = logic.repost_content("x" * 3000)
     assert long is not None
-    assert len(long) == logic.MAX_CONTENT and long.endswith("…")
+    assert len(long) == MESSAGE_MAX and long.endswith("…") and long[:-1] == "x" * 1999
+    assert logic.repost_content("x" * MESSAGE_MAX) == "x" * MESSAGE_MAX  # exactly fits: kept
 
 
 def test_pick_messages_filters_sorts_and_skips_empty():

@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -9,11 +10,13 @@ import pytest
 import respx
 
 from tests.conftest import FIXTURES
+from tests.fakes import fake_channel, fake_interaction
 from vezina.cogs import feeds as cog_mod
 from vezina.config import Config
 from vezina.feeds import safe_http
 from vezina.feeds.fetch import FeedEntry, Window
 from vezina.feeds.store import Feed, add_feed, list_feeds, select_new
+from vezina.services.text import MESSAGE_MAX
 
 URL = "https://example.com/feed.xml"
 RSS = (FIXTURES / "feeds" / "rss.xml").read_bytes()
@@ -25,15 +28,6 @@ def entry(n: int) -> FeedEntry:
     return FeedEntry(
         f"id{n}", f"t{n}", f"https://x/{n}", datetime(2026, 1, n, tzinfo=UTC), "", None
     )
-
-
-def fake_channel(channel_id: int, name: str = "") -> MagicMock:
-    ch = MagicMock()
-    ch.id = channel_id
-    ch.name = name
-    ch.mention = f"<#{channel_id}>"
-    ch.send = AsyncMock()
-    return ch
 
 
 @pytest.fixture
@@ -65,11 +59,12 @@ def test_is_http_url():
     assert not cog_mod.is_http_url("https://")
 
 
-def test_join_lines_caps_length():
-    text = cog_mod.join_lines(["x" * 100] * 50)
-    assert len(text) <= cog_mod.MESSAGE_MAX
-    assert text.endswith("more")
-    assert cog_mod.join_lines(["a", "b"]) == "a\nb"
+async def test_list_text_fits_one_message(make_cog, db):
+    cog, _ = await make_cog()
+    for i in range(60):
+        await add_feed(db, f"https://example.com/{'x' * 60}/{i}", 1)
+    text = await cog.list_text(None)
+    assert len(text) <= MESSAGE_MAX and text.endswith("more")
 
 
 # --- /feed add ----------------------------------------------------------------
@@ -78,7 +73,7 @@ def test_join_lines_caps_length():
 @respx.mock
 async def test_add_team_feed(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
-    cog, guild = await make_cog([fake_channel(5, "maple-leafs-feed")])
+    cog, guild = await make_cog([fake_channel("maple-leafs-feed", channel_id=5)])
     text = await cog.add_feed(guild, URL, "tor")
     assert "added" in text
     (feed,) = await list_feeds(db)
@@ -88,20 +83,20 @@ async def test_add_team_feed(make_cog, db):
 @respx.mock
 async def test_add_general_feed(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
-    cog, guild = await make_cog([fake_channel(6, "news-feed")])
+    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
     assert "added" in await cog.add_feed(guild, URL, None)
     (feed,) = await list_feeds(db)
     assert (feed.channel_id, feed.team) == (6, None)
 
 
 async def test_add_rejects_bad_scheme(make_cog, db):
-    cog, guild = await make_cog([fake_channel(6, "news-feed")])
+    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
     assert "http" in await cog.add_feed(guild, "ftp://example.com/feed", None)
     assert await list_feeds(db) == []
 
 
 async def test_add_rejects_unknown_team(make_cog, db):
-    cog, guild = await make_cog([fake_channel(6, "news-feed")])
+    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
     assert "Unknown team" in await cog.add_feed(guild, URL, "XYZ")
 
 
@@ -113,7 +108,7 @@ async def test_add_missing_channel(make_cog):
 @respx.mock
 async def test_add_duplicate(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
-    cog, guild = await make_cog([fake_channel(6, "news-feed")])
+    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
     await cog.add_feed(guild, URL, None)
     assert "already subscribed" in await cog.add_feed(guild, URL, None)
     assert len(await list_feeds(db)) == 1
@@ -122,7 +117,7 @@ async def test_add_duplicate(make_cog, db):
 @respx.mock
 async def test_add_rejects_not_a_feed(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=b"<html><body>hi</body></html>"))
-    cog, guild = await make_cog([fake_channel(6, "news-feed")])
+    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
     assert "does not look like an RSS or Atom feed" in await cog.add_feed(guild, URL, None)
     assert await list_feeds(db) == []
 
@@ -130,18 +125,14 @@ async def test_add_rejects_not_a_feed(make_cog, db):
 @respx.mock
 async def test_add_reports_fetch_error(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(404))
-    cog, guild = await make_cog([fake_channel(6, "news-feed")])
+    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
     assert "Could not fetch" in await cog.add_feed(guild, URL, None)
     assert await list_feeds(db) == []
 
 
 async def test_add_command_replies(make_cog):
     cog, guild = await make_cog([])
-    interaction = SimpleNamespace(
-        guild=guild,
-        response=SimpleNamespace(defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
+    interaction = fake_interaction(guild=guild)
     await cog.add.callback(cog, interaction, "ftp://x", None)
     assert "http" in interaction.followup.send.await_args.args[0]
 
@@ -152,9 +143,10 @@ async def test_add_command_replies(make_cog):
 async def test_remove_command(make_cog, db):
     cog, _ = await make_cog()
     fid = await add_feed(db, URL, 1)
-    interaction = SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock()))
+    interaction = fake_interaction()
     await cog.remove.callback(cog, interaction, fid)
     assert "removed" in interaction.response.send_message.await_args.args[0]
+    interaction = fake_interaction()
     await cog.remove.callback(cog, interaction, fid)
     assert "No feed" in interaction.response.send_message.await_args.args[0]
 
@@ -178,7 +170,7 @@ def feed(fid: int, channel_id: int, team: str | None = None) -> Feed:
 
 
 async def test_post_feed_order_and_cap(make_cog):
-    ch = fake_channel(1)
+    ch = fake_channel(channel_id=1)
     cog, _ = await make_cog([ch])
     new = [entry(n) for n in range(1, 9)]  # oldest first, as poll_feed returns
     with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=new)):
@@ -197,8 +189,32 @@ async def test_post_feed_skips_missing_channel(make_cog):
     poll.assert_not_awaited()
 
 
+async def test_a_feed_of_a_retired_team_is_skipped_with_a_warning(make_cog, db, caplog):
+    ch = fake_channel(channel_id=1)
+    cog, _ = await make_cog([ch])
+    await add_feed(db, URL, 1, "ARI")  # no longer an NHL team
+    poll = AsyncMock(return_value=[entry(1)])
+    with (
+        patch.object(cog_mod, "poll_feed", poll),
+        caplog.at_level(logging.WARNING, logger=cog_mod.log.name),
+    ):
+        assert await cog.poll_all() == (1, 0)  # skipped, not a failure
+    poll.assert_not_awaited()
+    ch.send.assert_not_awaited()
+    [record] = [r for r in caplog.records if r.name == cog_mod.log.name]
+    assert record.levelno == logging.WARNING and record.exc_info is None
+    assert "'ARI'" in record.getMessage()
+
+
+async def test_a_feed_with_nothing_new_is_not_a_failure(make_cog, db):
+    cog, _ = await make_cog([fake_channel(channel_id=1)])
+    await add_feed(db, URL, 1)
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[])):
+        assert await cog.poll_all() == (1, 0)
+
+
 async def test_loop_isolates_per_feed_errors(make_cog, db):
-    channels = [fake_channel(i) for i in (1, 2, 3)]
+    channels = [fake_channel(channel_id=i) for i in (1, 2, 3)]
     cog, _ = await make_cog(channels)
     for i in (1, 2, 3):
         await add_feed(db, f"https://f{i}/rss", i)
@@ -212,10 +228,23 @@ async def test_loop_isolates_per_feed_errors(make_cog, db):
     channels[2].send.assert_awaited_once()
 
 
+async def test_a_feed_timing_out_is_a_warning_not_a_traceback(make_cog, db, caplog):
+    cog, _ = await make_cog([fake_channel(channel_id=1)])
+    await add_feed(db, URL, 1)
+    with (
+        patch.object(cog_mod, "poll_feed", AsyncMock(side_effect=TimeoutError())),
+        caplog.at_level(logging.WARNING, logger=cog_mod.log.name),
+    ):
+        assert await cog.poll_all() == (1, 1)
+    [record] = [r for r in caplog.records if r.name == cog_mod.log.name]
+    assert record.levelno == logging.WARNING and record.exc_info is None
+    assert "TimeoutError" in record.getMessage()
+
+
 @respx.mock
 async def test_loop_end_to_end_first_run_posts_newest(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
-    ch = fake_channel(1)
+    ch = fake_channel(channel_id=1)
     cog, _ = await make_cog([ch])
     await add_feed(db, URL, 1)
     await cog.poll_loop.coro(cog)
@@ -239,31 +268,31 @@ async def test_feed_follows_a_recreated_channel_after_archive(make_cog, db):
     from vezina import names
     from vezina.feeds.store import list_feeds
 
-    archived = fake_channel(1)
+    archived = fake_channel(channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
-    fresh = fake_channel(2)
+    fresh = fake_channel(channel_id=2)
     fresh.name = names.NEWS_FEED
     fresh.category = SimpleNamespace(name="News")
     cog, guild = await make_cog([archived, fresh])
     cog.bot.guilds = [guild]
     stored = feed(7, 1)
     await db.execute("INSERT INTO feeds (id, url, channel_id) VALUES (7, 'u', 1)")
-    assert await cog_mod.feed_channel(cog.bot, stored) is fresh
+    assert await cog_mod.feed_channel(cog.bot, stored, None) is fresh
     assert [f.channel_id for f in await list_feeds(db)] == [2]
 
 
 async def test_feed_repointed_onto_a_channel_already_subscribed_is_dropped(make_cog, db):
     from vezina import names
 
-    archived = fake_channel(1)
+    archived = fake_channel(channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
-    fresh = fake_channel(2, names.NEWS_FEED)
+    fresh = fake_channel(names.NEWS_FEED, channel_id=2)
     fresh.category = SimpleNamespace(name=names.NEWS)
     cog, guild = await make_cog([archived, fresh])
     cog.bot.guilds = [guild]
     await db.execute("INSERT INTO feeds (id, url, channel_id) VALUES (7, 'u', 1)")
     await db.execute("INSERT INTO feeds (id, url, channel_id) VALUES (8, 'u', 2)")
-    assert await cog_mod.feed_channel(cog.bot, feed(7, 1)) is None
+    assert await cog_mod.feed_channel(cog.bot, feed(7, 1), None) is None
     assert [(f.id, f.channel_id) for f in await list_feeds(db)] == [(8, 2)]
 
 
@@ -272,11 +301,11 @@ async def test_add_prefers_the_live_channel_over_an_archived_copy(make_cog, db):
     from vezina import names
 
     respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
-    archived = fake_channel(1, "maple-leafs-feed")
+    archived = fake_channel("maple-leafs-feed", channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
-    stray = fake_channel(2, "maple-leafs-feed")
+    stray = fake_channel("maple-leafs-feed", channel_id=2)
     stray.category = SimpleNamespace(name=names.GENERAL)
-    live = fake_channel(3, "maple-leafs-feed")
+    live = fake_channel("maple-leafs-feed", channel_id=3)
     live.category = SimpleNamespace(name="Toronto Maple Leafs")
     cog, guild = await make_cog([archived, stray, live])
     assert "added" in await cog.add_feed(guild, URL, "tor")
@@ -286,7 +315,7 @@ async def test_add_prefers_the_live_channel_over_an_archived_copy(make_cog, db):
 async def test_add_ignores_an_archived_only_channel(make_cog):
     from vezina import names
 
-    archived = fake_channel(1, names.NEWS_FEED)
+    archived = fake_channel(names.NEWS_FEED, channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
     cog, guild = await make_cog([archived])
     assert "No #news-feed" in await cog.add_feed(guild, URL, None)
@@ -298,7 +327,7 @@ async def test_add_ignores_an_archived_only_channel(make_cog):
 @respx.mock
 async def test_add_nhl_stories_feed(make_cog, db):
     respx.get(url__startswith=FORGE).mock(return_value=httpx.Response(200, content=NHL_STORIES))
-    cog, guild = await make_cog([fake_channel(5, "canadiens-feed")])
+    cog, guild = await make_cog([fake_channel("canadiens-feed", channel_id=5)])
     url = cog_mod.nhl_news_url(cog_mod.teams.team("MTL"))
     assert "added" in await cog.add_feed(guild, url, "MTL")
 
@@ -306,7 +335,7 @@ async def test_add_nhl_stories_feed(make_cog, db):
 @respx.mock
 async def test_add_rejects_bad_nhl_stories(make_cog, db):
     respx.get(url__startswith=FORGE).mock(return_value=httpx.Response(200, content=b"{}"))
-    cog, guild = await make_cog([fake_channel(5, "canadiens-feed")])
+    cog, guild = await make_cog([fake_channel("canadiens-feed", channel_id=5)])
     url = cog_mod.nhl_news_url(cog_mod.teams.team("MTL"))
     assert "does not look like an NHL.com stories feed" in await cog.add_feed(guild, url, "MTL")
     assert await list_feeds(db) == []
@@ -314,7 +343,7 @@ async def test_add_rejects_bad_nhl_stories(make_cog, db):
 
 async def test_nhl_news_step_subscribes_each_team_feed_channel(db):
     channels = [
-        fake_channel(i, cog_mod.target_channel_name(t))
+        fake_channel(cog_mod.target_channel_name(t), channel_id=i)
         for i, t in enumerate(cog_mod.teams.TEAMS, start=1)
         if t.abbrev != "TOR"
     ]
@@ -336,7 +365,7 @@ async def test_nhl_news_step_subscribes_each_team_feed_channel(db):
 
 async def test_nhl_news_step_is_quiet_when_nothing_changes(db):
     channels = [
-        fake_channel(i, cog_mod.target_channel_name(t))
+        fake_channel(cog_mod.target_channel_name(t), channel_id=i)
         for i, t in enumerate(cog_mod.teams.TEAMS, start=1)
     ]
     bot = SimpleNamespace(db=db)
@@ -361,7 +390,7 @@ def dated(n: int, days_ago: float) -> FeedEntry:
 
 def history_channel(channel_id: int, name: str, posts=()) -> MagicMock:
     """A channel whose history holds `posts`: (author id, embed url) pairs."""
-    ch = fake_channel(channel_id, name)
+    ch = fake_channel(name, channel_id=channel_id)
     ch.history_calls = 0
 
     def history(limit, after):
@@ -443,6 +472,15 @@ async def test_backfill_filters_by_team_and_survives_a_failing_feed(backfill_env
     assert await cog.backfill(2) == (0, 2, 2)
 
 
+async def test_backfill_skips_a_feed_of_a_retired_team(backfill_env, db):
+    ch = history_channel(5, "coyotes-feed")
+    cog, fetched = await backfill_env([ch], [dated(1, 0.1)])
+    await add_feed(db, URL, 5, "ARI")
+    assert await cog.backfill(2) == (0, 1, 0)
+    fetched.assert_not_awaited()
+    ch.send.assert_not_awaited()
+
+
 async def test_backfill_text(backfill_env, db):
     cog, _ = await backfill_env([history_channel(5, "maple-leafs-feed")], [dated(1, 0.1)])
     await add_feed(db, URL, 5, "TOR")
@@ -453,11 +491,9 @@ async def test_backfill_text(backfill_env, db):
 def backfill_interaction(followup_error=None):
     channel = MagicMock(spec=discord.TextChannel)
     channel.send = AsyncMock()
-    return SimpleNamespace(
-        response=SimpleNamespace(defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock(side_effect=followup_error)),
-        channel=channel,
-    )
+    interaction = fake_interaction(channel=channel)
+    interaction.followup.send.side_effect = followup_error
+    return interaction
 
 
 async def test_backfill_command_replies_ephemerally(backfill_env, db):

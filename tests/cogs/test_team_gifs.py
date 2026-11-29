@@ -14,6 +14,7 @@ import pytest
 from discord import app_commands
 from PIL import Image
 
+from tests.fakes import FakeChannel, fake_interaction, member
 from vezina import names
 from vezina.cogs import team_gifs as cog_mod
 from vezina.config import Config
@@ -79,53 +80,9 @@ async def proposal(db, proposal_id) -> store.Proposal:
     return p
 
 
-def member(uid, *roles, bot=False, manage_guild=False):
-    return SimpleNamespace(
-        id=uid,
-        bot=bot,
-        roles=[SimpleNamespace(name=r) for r in roles],
-        mention=f"<@{uid}>",
-        guild_permissions=SimpleNamespace(manage_guild=manage_guild),
-    )
-
-
-class FakeMessage:
-    def __init__(self, id, embed):
-        self.id = id
-        self.embeds = [embed] if embed else []
-        self.add_reaction = AsyncMock()
-        self.remove_reaction = AsyncMock()
-        self.delete = AsyncMock()
-        self.file: Any = None
-        self.file_bytes: bytes | None = None
-
-    async def edit(self, embed=None, allowed_mentions=None):
-        self.embeds = [embed]
-
-
-class FakeChannel:
-    def __init__(self, name, cid, category=None):
-        self.name, self.id, self.category = name, cid, category
-        self.messages = {}
-        self.sent = []
-
-    async def send(self, content=None, embed=None, file=None, allowed_mentions=None):
-        assert allowed_mentions is not None
-        assert allowed_mentions.to_dict() == discord.AllowedMentions.none().to_dict()
-        msg = FakeMessage(5000 + len(self.messages), embed)
-        msg.file = file
-        msg.file_bytes = file.fp.read() if file else None
-        self.messages[msg.id] = msg
-        self.sent.append(content)
-        return msg
-
-    async def fetch_message(self, mid):
-        if mid not in self.messages:
-            raise discord.NotFound(MagicMock(status=404), "gone")
-        return self.messages[mid]
-
-    def get_partial_message(self, mid):
-        return self.messages[mid]
+def quiet_channel(name, cid, category=None):
+    """Team GIF posts never ping."""
+    return FakeChannel(name, cid, category, first_id=5000, no_pings=True)
 
 
 @pytest.fixture(autouse=True)
@@ -157,9 +114,9 @@ def pending_files(d: Path) -> list[str]:
 @pytest.fixture
 def env(db):
     tor_cat = SimpleNamespace(name="Toronto Maple Leafs")
-    approvals = FakeChannel(names.MOD_APPROVALS, 1)
-    general = FakeChannel("maple-leafs-general", 2, tor_cat)
-    elsewhere = FakeChannel("hockey-talk", 3, SimpleNamespace(name=names.COMMUNITY))
+    approvals = quiet_channel(names.MOD_APPROVALS, 1)
+    general = quiet_channel("maple-leafs-general", 2, tor_cat)
+    elsewhere = quiet_channel("hockey-talk", 3, SimpleNamespace(name=names.COMMUNITY))
     channels = {c.id: c for c in (approvals, general, elsewhere)}
     members = {
         10: member(10),  # team mod (added in tests)
@@ -191,24 +148,14 @@ def env(db):
 
 
 def interaction(env, uid, channel=None):
-    send = AsyncMock()
-    deferred = []
-
-    async def defer(**kwargs):
-        deferred.append(kwargs)
-
-    return SimpleNamespace(
-        user=env.members[uid],
-        guild=env.guild,
-        channel=channel or env.general,
-        response=SimpleNamespace(send_message=send, defer=defer, is_done=lambda: bool(deferred)),
-        followup=SimpleNamespace(send=send),  # same mock: reply_text reads either
-    )
+    return fake_interaction(user=env.members[uid], guild=env.guild, channel=channel or env.general)
 
 
 def reply_text(inter):
-    assert inter.response.send_message.await_args.kwargs["ephemeral"] is True
-    return inter.response.send_message.await_args.args[0]
+    """The last private answer, as a response or a followup."""
+    text, kwargs = inter.sent[-1]
+    assert kwargs["ephemeral"] is True
+    return text
 
 
 async def propose(env, uid=10, event=GOAL, link: str | None = URL, file=None, channel=None):
@@ -321,6 +268,33 @@ async def test_set_send_failure_marks_failed(env, team_mod):
     inter = await propose(env)
     assert "went wrong" in reply_text(inter)
     assert (await proposal(env.db, 1)).status == rules.FAILED
+
+
+def fail_reactions(channel):
+    """Posting works, but adding the ✅/❌ reactions is refused."""
+    send = channel.send
+
+    async def send_without_reactions(*args, **kwargs):
+        msg = await send(*args, **kwargs)
+        msg.add_reaction.side_effect = discord.HTTPException(MagicMock(status=500), "x")
+        return msg
+
+    channel.send = send_without_reactions
+
+
+async def test_set_reaction_failure_still_answers(env, team_mod):
+    fail_reactions(env.approvals)
+    inter = await propose(env)
+    assert reply_text(inter) == PROPOSED  # the proposal is posted: say so
+    assert (await proposal(env.db, 1)).status == rules.PENDING
+
+
+async def test_reset_request_reaction_failure_still_answers(env, team_mod):
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    fail_reactions(env.approvals)
+    inter = interaction(env, 10)
+    await env.cog.reset.callback(env.cog, inter, GOAL)
+    assert reply_text(inter) == "Reset request sent to the server moderators for approval."
 
 
 async def test_new_proposal_supersedes_pending(env, team_mod):
@@ -1063,14 +1037,7 @@ async def test_review_never_posted_is_asked_again(env, fake_download):
 async def test_review_reaction_failure_still_counts_as_posted(env, fake_download):
     await legacy(env, fake_download)
     setup_env(env)
-    send = env.approvals.send
-
-    async def send_without_reactions(*args, **kwargs):
-        msg = await send(*args, **kwargs)
-        msg.add_reaction.side_effect = discord.HTTPException(MagicMock(status=500), "x")
-        return msg
-
-    env.approvals.send = send_without_reactions
+    fail_reactions(env.approvals)
     assert await cog_mod.review_step(env.bot, env.guild) == SENT_ONE
     assert (await review_proposal(env)).status == rules.PENDING
     await env.cog.handle_reaction(payload(env, 12, 5000, "✅"))  # reacted by hand

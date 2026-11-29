@@ -31,6 +31,12 @@ Rules (kept deliberately simple):
   the cursor above every later play. `rebase` moves the cursor back to the
   last announced play when the feed falls that far below it; fingerprints keep
   what was already posted from being posted again.
+- A play the NHL publishes malformed (a goal with no periodDescriptor) is
+  skipped by the parser (`PlayByPlay.skipped`). `plan` keeps the cursor below
+  it (`hold`), so once a later poll's republish parses, the play is planned
+  and posted; events after it are posted meanwhile and come back as repeats
+  (fingerprints: edited if changed, never reposted). The caller bounds how long
+  a play that stays malformed holds the cursor (cogs.live.SKIPPED_HOLD_POLLS).
 - Catch-up: when more than `MAX_EVENTS_PER_TICK` events are pending at once
   (bot restarted mid-game, or first poll of a finished game), `plan` keeps only
   goals and the game end and adds one `CatchingUp` summary in front.
@@ -51,7 +57,6 @@ POWERPLAY = "powerplay"
 PERIOD_START = "period_start"
 PERIOD_END = "period_end"
 WIN = "win"
-EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, PERIOD_START, PERIOD_END, WIN)
 # Events posted with a GIF; these are the keys team_gifs.event may hold.
 GIF_EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, WIN)
 
@@ -229,6 +234,14 @@ class Plan:
     catch_up: CatchingUp | None
     events: tuple[GameEvent, ...]
     through: int  # last_sort_order to persist once everything is posted
+    # sort order of the last planned play when `through` is held below a skipped
+    # (malformed) play; None when it is `through`
+    reach: int | None = None
+
+    @property
+    def planned(self) -> int:
+        """The last sort order this plan covers (a catch-up's filter reaches it)."""
+        return self.through if self.reach is None else self.reach
 
 
 def new_plays(pbp: PlayByPlay, last_sort_order: int) -> list[Play]:
@@ -280,11 +293,14 @@ def score_at(pbp: PlayByPlay, sort_order: int) -> Score:
 
 
 def strength(play: Play, pbp: PlayByPlay) -> str:
-    """PP/SH/EV for the play's team from situationCode (skaters are digits 2 and 3)."""
+    """PP/SH/EV for the play's team from situationCode (away goalie, away skaters,
+    home skaters, home goalie). Goalies count: a pulled goalie's extra attacker
+    (0651) or an empty-net goal against it is even strength, as the NHL scores
+    it; only penalties make the players on the ice differ."""
     code = play.situation_code
     if len(code) != 4 or not code.isdigit():
         return "EV"
-    away, home = int(code[1]), int(code[2])
+    away, home = int(code[0]) + int(code[1]), int(code[2]) + int(code[3])
     ours, theirs = (away, home) if play.team_id == pbp.away.id else (home, away)
     if ours > theirs:
         return "PP"
@@ -551,6 +567,7 @@ def plan(
     last_sort_order: int,
     posted: Collection[str] = (),
     resume_through: int | None = None,
+    hold: Collection[int] | None = None,
 ) -> Plan:
     """Events to post since `last_sort_order`, applying the catch-up rule.
 
@@ -562,13 +579,25 @@ def plan(
     `resume_through` is the `through` of a catch-up whose posting failed part
     way: events up to it stay filtered as that catch-up decided (goals, the game
     end and repeats), with no second summary; only later events are counted anew.
+    It is also how a catch-up planned past a held cursor (below) keeps its filter
+    on the next polls: pass the previous `Plan.planned`.
+
+    `hold` holds sort orders of plays skipped as malformed (default: all of
+    `pbp.skipped`): `through` stays below the first one after the cursor, so the
+    play is planned again once it parses. Events after it are still planned now;
+    later polls plan them again as repeats.
     """
     late = missed(pbp, last_sort_order, posted)
     plays = new_plays(pbp, last_sort_order)
     if not plays:
         return Plan(None, tuple(late), last_sort_order)
     events = [e for p in plays if (e := classify(p, pbp)) is not None]
-    through = plays[-1].sort_order
+    reach = through = plays[-1].sort_order
+    held = [s for s in (pbp.skipped if hold is None else hold) if s > last_sort_order]
+    if held and min(held) <= through:
+        through = min(held) - 1  # >= last_sort_order
+    else:
+        reach = None
 
     def repeat(e: GameEvent) -> bool:
         return getattr(e, "fingerprint", None) in posted
@@ -582,11 +611,11 @@ def plan(
         events = [e for e in events if e.sort_order > resume_through]
     fresh = [e for e in events if not repeat(e)]
     if len(fresh) <= MAX_EVENTS_PER_TICK:
-        return Plan(None, (*late, *resumed, *events), through)
+        return Plan(None, (*late, *resumed, *events), through, reach)
     kept = tuple(e for e in events if keep(e))
     skipped = sum(1 for e in fresh if not isinstance(e, Goal | GameEnd))
-    summary = CatchingUp(skipped, score_at(pbp, through))
-    return Plan(summary, (*late, *resumed, *kept), through)
+    summary = CatchingUp(skipped, score_at(pbp, plays[-1].sort_order))
+    return Plan(summary, (*late, *resumed, *kept), through, reach)
 
 
 async def latest_gif(db: Database, team: str | None, event_key: str, placeholder: str) -> str:

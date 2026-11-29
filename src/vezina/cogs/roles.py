@@ -21,10 +21,8 @@ from vezina.onboarding.store import get_profile
 from vezina.roles.selector import (
     SelectionChange,
     SelectorMessage,
-    format_ref,
     get_user_team,
     message_for_team,
-    parse_ref,
     resolve_selection,
     selector_messages,
     selector_refs,
@@ -32,6 +30,7 @@ from vezina.roles.selector import (
 )
 from vezina.services.emojis import team_emoji, team_from_emoji
 from vezina.services.members import change_roles
+from vezina.services.refs import format_ref, parse_ref
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -43,6 +42,21 @@ EMBED_COLOR = 0x0B1F3A
 
 def guild_emoji(guild: Any, team: Team) -> Any | None:
     return discord.utils.get(guild.emojis, name=team.emoji_name)
+
+
+def named_team(guild: Any, emoji: Any) -> tuple[Team | None, Any | None]:
+    """The team `emoji`'s name says, and that team's own logo emoji in `guild`."""
+    team = team_from_emoji(emoji)
+    return team, guild_emoji(guild, team) if team is not None else None
+
+
+def selector_team(guild: Any, emoji: Any) -> Team | None:
+    """The team whose logo emoji in `guild` this reaction is. Matched by ID: a
+    same-named emoji from another server (Nitro) is not the selector's."""
+    team, own = named_team(guild, emoji)
+    if own is None or getattr(emoji, "id", None) != own.id:
+        return None
+    return team
 
 
 def build_embed(msg: SelectorMessage, guild: Any) -> discord.Embed:
@@ -61,10 +75,20 @@ async def fetch_selector(channel: Any, ref: tuple[int, int] | None) -> Any | Non
 
 
 async def add_missing_reactions(message: Any, msg: SelectorMessage, guild: Any) -> None:
-    present = {getattr(r.emoji, "name", r.emoji) for r in message.reactions}
+    """Add each team's guild emoji as a reaction, matched by ID (see selector_team).
+    A same-named reaction of another emoji (a foreign one, or a logo re-uploaded
+    since) no longer picks a team, so it is cleared: it would hold one of the
+    message's 20 reaction slots for nothing."""
+    present = set()
+    for reaction in message.reactions:
+        _, own = named_team(guild, reaction.emoji)
+        if own is not None and getattr(reaction.emoji, "id", None) != own.id:
+            await message.clear_reaction(reaction.emoji)
+        else:
+            present.add(getattr(reaction.emoji, "id", None))
     for team in msg.teams:
         emoji = guild_emoji(guild, team)
-        if emoji is not None and emoji.name not in present:
+        if emoji is not None and emoji.id not in present:
             await message.add_reaction(emoji)
 
 
@@ -152,7 +176,7 @@ class Roles(commands.Cog):
         member = payload.member or guild.get_member(payload.user_id)
         if member is None or member.bot:
             return
-        team = team_from_emoji(payload.emoji)
+        team = selector_team(guild, payload.emoji)
         if team is None or team not in msg.teams:
             if added:
                 await self.remove_reaction(

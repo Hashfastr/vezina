@@ -112,23 +112,32 @@ async def test_button_votes(db):
     nid = await store.create_nomination(db, "TOR", 2, 1, NOW + timedelta(hours=48), now=NOW)
     nom = await store.get_nomination(db, nid)
     assert nom is not None and nom.vote_buttons
-    assert await store.cast_vote(db, nid, 10, True)
-    assert await store.cast_vote(db, nid, 11, True)
-    assert await store.cast_vote(db, nid, 11, False)  # changed their mind
+    assert await store.cast_vote(db, nid, 10, True, now=NOW)
+    assert await store.cast_vote(db, nid, 11, True, now=NOW)
+    assert await store.cast_vote(db, nid, 11, False, now=NOW)  # changed their mind
     assert await store.votes(db, nid) == ({10}, {11})
-    assert not await store.cast_vote(db, 999, 10, True)  # no such nomination
+    assert not await store.cast_vote(db, 999, 10, True, now=NOW)  # no such nomination
     await store.set_poll_message(db, nid, 10, 20)
     found = await store.open_nomination_for_message(db, 20)
     assert found is not None and found.id == nid
     assert await store.set_status(db, nid, "failed")
-    assert not await store.cast_vote(db, nid, 12, True)  # closed
+    assert not await store.cast_vote(db, nid, 12, True, now=NOW)  # closed
     assert await store.open_nomination_for_message(db, 20) is None
     await store.clear_votes(db, nid)
     assert await store.votes(db, nid) == (set(), set())
 
 
+async def test_no_votes_after_the_poll_closes_even_before_the_loop_runs(db):
+    closes = NOW + timedelta(hours=48)
+    nid = await store.create_nomination(db, "TOR", 2, 1, closes, now=NOW)
+    assert await store.cast_vote(db, nid, 10, True, now=closes - timedelta(microseconds=1))
+    assert not await store.cast_vote(db, nid, 11, True, now=closes)
+    assert not await store.cast_vote(db, nid, 10, False, now=closes + timedelta(minutes=3))
+    assert await store.votes(db, nid) == ({10}, set())  # the early vote stands, unchanged
+
+
 async def test_votes_go_with_their_nomination(db):
     nid = await store.create_nomination(db, "TOR", 2, 1, NOW + timedelta(hours=48), now=NOW)
-    await store.cast_vote(db, nid, 10, True)
+    await store.cast_vote(db, nid, 10, True, now=NOW)
     await db.execute("DELETE FROM nominations WHERE id = ?", (nid,))  # privacy purge
     assert await db.fetchall("SELECT * FROM nomination_votes") == []

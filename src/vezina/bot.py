@@ -15,6 +15,7 @@ from vezina.config import Config
 from vezina.db import Database
 from vezina.nhl.client import NHLClient
 from vezina.services.ratelimit import RetryAfterPacer
+from vezina.services.replies import reply
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +108,35 @@ class GuildTree(app_commands.CommandTree):
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         return interaction_allowed(_home_guild(self.client), interaction.guild_id)
+
+    async def on_error(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError, /
+    ) -> None:
+        """Answer a command that failed, so the member isn't left with "thinking…"
+        or "The application did not respond". A failed check is not logged:
+        `moderator_only` has already said why; other checks get a short refusal.
+        A command with its own error handler (or its cog's) answers for itself."""
+        command = interaction.command
+        if command is not None and command._has_any_error_handlers():
+            return
+        if isinstance(error, app_commands.CheckFailure):
+            if not interaction.response.is_done():
+                await _tell(interaction, CHECK_FAILED)
+            return
+        await super().on_error(interaction, error)  # logs the traceback
+        await _tell(interaction, COMMAND_FAILED)
+
+
+CHECK_FAILED = "You can't use that command here."
+COMMAND_FAILED = "Something went wrong running that command; it has been logged."
+
+
+async def _tell(interaction: discord.Interaction, text: str) -> None:
+    """`reply`, quietly giving up if the interaction is gone."""
+    try:
+        await reply(interaction, text)
+    except discord.HTTPException:  # token expired, interaction gone
+        log.debug("could not tell the member a command failed", exc_info=True)
 
 
 def _home_guild(client: Any) -> int:

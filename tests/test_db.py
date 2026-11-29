@@ -204,3 +204,40 @@ def test_duplicate_migration_versions_raise(tmp_path):
 def test_shipped_migrations_have_unique_versions():
     versions = [v for v, _ in _migrations()]
     assert len(versions) == len(set(versions)) and versions == sorted(versions)
+
+
+async def test_failed_migration_on_open_closes_the_connection(tmp_path, monkeypatch):
+    """aiosqlite's worker thread is not a daemon: a connection left open after a
+    failed migration would keep the process alive instead of letting it exit."""
+    import sqlite3
+
+    import aiosqlite
+
+    import vezina.db as dbmod
+
+    opened: list[aiosqlite.Connection] = []
+    real_connect = aiosqlite.connect
+
+    def connect(path):
+        conn = real_connect(path)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(dbmod.aiosqlite, "connect", connect)
+    monkeypatch.setattr(dbmod, "_migrations", lambda: [(1, "ALTER TABLE nope ADD COLUMN x;")])
+    with pytest.raises(sqlite3.OperationalError):
+        await Database.open(str(tmp_path / "x.sqlite3"))
+    [conn] = opened
+    conn._thread.join(timeout=5)
+    assert not conn._thread.is_alive()
+
+
+def test_shipped_migrations_leave_transactions_to_the_runner():
+    """migrate() wraps each file in BEGIN/COMMIT with its version row; a file
+    committing on its own would break that, and PRAGMA foreign_keys is a no-op
+    inside a transaction."""
+    import re
+
+    pattern = re.compile(r"^\s*(BEGIN|COMMIT|END|ROLLBACK|PRAGMA)\b", re.I | re.M)
+    offenders = [v for v, sql in _migrations() if pattern.search(sql)]
+    assert offenders == []

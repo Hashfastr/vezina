@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import UTC, datetime, time, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -7,6 +8,15 @@ from zoneinfo import ZoneInfo
 import discord
 import pytest
 
+from tests.fakes import (
+    LONG_AGO,
+    FakeChannel,
+    FakeTarget,
+    fake_interaction,
+    invoke_checked,
+    member,
+    role,
+)
 from vezina.cogs import teammods as cog_mod
 from vezina.config import Config, TeamModsConfig
 from vezina.nhl.teams import BY_ABBREV
@@ -17,31 +27,7 @@ TOR = "Toronto Maple Leafs"
 GENERAL_ID = 300
 
 
-def role(name):
-    return SimpleNamespace(name=name, id=hash(name))
-
-
 TEAM_MOD_ROLE = role("Team Moderator")
-
-
-LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
-
-
-def member(uid, *roles, bot=False, manage_guild=False):
-    m = SimpleNamespace(
-        id=uid,
-        bot=bot,
-        roles=[role(r) for r in roles],
-        mention=f"<@{uid}>",
-        guild_permissions=SimpleNamespace(manage_guild=manage_guild),
-        created_at=LONG_AGO,
-        joined_at=LONG_AGO,
-        add_roles=None,
-        remove_roles=None,
-    )
-    m.add_roles = AsyncMock(side_effect=lambda r, reason: m.roles.append(r))
-    m.remove_roles = AsyncMock(side_effect=lambda r, reason: m.roles.remove(r))
-    return m
 
 
 async def established(db, uid, team="TOR"):
@@ -55,24 +41,6 @@ async def established(db, uid, team="TOR"):
     )
 
 
-class FakeTarget:
-    """A category or channel that stores member permission overwrites."""
-
-    def __init__(self, name, channels=()):
-        self.name = name
-        self.channels = list(channels)
-        self.overwrites = {}
-
-    def overwrites_for(self, obj):
-        return self.overwrites.get(obj.id, discord.PermissionOverwrite())
-
-    async def set_permissions(self, obj, overwrite, reason):
-        if overwrite is None:
-            self.overwrites.pop(obj.id, None)
-        else:
-            self.overwrites[obj.id] = overwrite
-
-
 class FakeReaction:
     def __init__(self, emoji, users):
         self.emoji = emoji
@@ -83,31 +51,9 @@ class FakeReaction:
             yield u
 
 
-class FakeChannel:
-    def __init__(self):
-        self.id = GENERAL_ID
-        self.name = "maple-leafs-general"
-        self.mention = "#maple-leafs-general"
-        self.messages = {}
-        self.sent = []
-        self.guild: Any = None
-
-    async def send(self, content=None, embed=None, view=None):
-        msg = SimpleNamespace(id=900 + len(self.sent), embed=embed, view=view, reactions=[])
-        msg.edit = AsyncMock()
-        self.messages[msg.id] = msg
-        self.sent.append(content)
-        return msg
-
-    async def fetch_message(self, message_id):
-        if message_id not in self.messages:
-            raise discord.NotFound(MagicMock(status=404), "gone")
-        return self.messages[message_id]
-
-
 @pytest.fixture
 async def env(db):
-    general = FakeChannel()
+    general = FakeChannel("maple-leafs-general", GENERAL_ID, first_id=900)
     category = FakeTarget(TOR, [FakeTarget("maple-leafs-general"), FakeTarget("maple-leafs-feed")])
     members = {
         1: member(1, TOR),
@@ -144,11 +90,13 @@ async def env(db):
 
 
 def interaction(env, user):
-    return SimpleNamespace(
-        user=user,
-        guild=env.guild,
-        response=SimpleNamespace(send_message=AsyncMock()),
-    )
+    return fake_interaction(user=user, guild=env.guild, client=env.bot)
+
+
+async def invoke(command, cog, inter, *args):
+    """Run a command as Discord would on a fresh interaction: checks first."""
+    inter.response.reset()
+    await invoke_checked(command, cog, inter, *args)
 
 
 async def nomination(db, nomination_id) -> store.Nomination:
@@ -158,7 +106,9 @@ async def nomination(db, nomination_id) -> store.Nomination:
 
 
 def reply_text(inter):
-    return inter.response.send_message.await_args.args[0]
+    text, kwargs = inter.sent[-1]
+    assert kwargs.get("ephemeral") is True
+    return text
 
 
 def test_registered_setup_step():
@@ -177,7 +127,7 @@ async def test_member_team_prefers_stored_pick(db):
 
 async def nominate(env, nominator=1, nominee=2):
     inter = interaction(env, env.members[nominator])
-    await env.cog.nominate.callback(env.cog, inter, env.members[nominee])
+    await invoke(env.cog.nominate, env.cog, inter, env.members[nominee])
     return inter
 
 
@@ -313,7 +263,7 @@ async def test_veto_during_close_wins(env, monkeypatch):
     async def vetoed_while_counting(*args):
         """A server-mod veto lands while the closing poll is still counting votes."""
         inter = interaction(env, env.members[5])
-        await env.cog.veto.callback(env.cog, inter, 1)
+        await invoke(env.cog.veto, env.cog, inter, 1)
         return await counting(*args)
 
     monkeypatch.setattr(cog_mod, "eligible_voters", vetoed_while_counting)
@@ -328,7 +278,7 @@ async def test_veto_after_close_is_refused(env):
     nom = await open_poll(env, yes=[1, 10, 11], no=[12])
     assert await cog_mod.close_nomination(env.bot, nom) == "passed"
     inter = interaction(env, env.members[5])
-    await env.cog.veto.callback(env.cog, inter, 1)
+    await invoke(env.cog.veto, env.cog, inter, 1)
     assert "No open nomination" in reply_text(inter)
     assert (await nomination(env.db, 1)).status == "passed"
 
@@ -336,13 +286,15 @@ async def test_veto_after_close_is_refused(env):
 async def test_veto(env):
     await nominate(env)
     denied = interaction(env, env.members[1])
-    await env.cog.veto.callback(env.cog, denied, 1)
+    await invoke(env.cog.veto, env.cog, denied, 1)
     assert "Only server moderators" in reply_text(denied)
     inter = interaction(env, env.members[5])
-    await env.cog.veto.callback(env.cog, inter, 1)
-    assert (await nomination(env.db, 1)).status == "vetoed"
+    await invoke(env.cog.veto, env.cog, inter, 1)
+    nom = await nomination(env.db, 1)
+    assert nom.status == "vetoed"
     assert "vetoed" in env.general.sent[-1]
-    await env.cog.veto.callback(env.cog, inter, 1)
+    env.general.messages[nom.message_id].edit.assert_awaited_once_with(view=None)
+    await invoke(env.cog.veto, env.cog, inter, 1)
     assert "No open nomination" in reply_text(inter)
 
 
@@ -351,14 +303,14 @@ async def test_remove_clears_row_and_overwrites(env):
     await store.add_team_mod(env.db, 2, "TOR")
     await cog_mod.set_mod_overwrites(env.guild, BY_ABBREV["TOR"], target, grant=True)
     inter = interaction(env, env.members[5])
-    await env.cog.remove.callback(env.cog, inter, target, "tor")
+    await invoke(env.cog.remove, env.cog, inter, target, "tor")
     assert "Removed" in reply_text(inter)
     assert not await store.is_team_mod(env.db, 2, "TOR")
     assert env.category.overwrites == {}
     assert all(c.overwrites == {} for c in env.category.channels)
-    await env.cog.remove.callback(env.cog, inter, target, "TOR")
+    await invoke(env.cog.remove, env.cog, inter, target, "TOR")
     assert "is not a" in reply_text(inter)
-    await env.cog.remove.callback(env.cog, inter, target, "XXX")
+    await invoke(env.cog.remove, env.cog, inter, target, "XXX")
     assert "Unknown team" in reply_text(inter)
 
 
@@ -375,11 +327,11 @@ async def test_list(env):
     await store.add_team_mod(env.db, 2, "TOR")
     await store.add_team_mod(env.db, 3, "EDM")
     inter = interaction(env, env.members[5])
-    await env.cog.list_mods.callback(env.cog, inter, None)
+    await invoke(env.cog.list_mods, env.cog, inter, None)
     assert reply_text(inter) == "Edmonton Oilers: <@3>\nToronto Maple Leafs: <@2>"
-    await env.cog.list_mods.callback(env.cog, inter, "TOR")
+    await invoke(env.cog.list_mods, env.cog, inter, "TOR")
     assert reply_text(inter) == "Toronto Maple Leafs: <@2>"
-    await env.cog.list_mods.callback(env.cog, inter, "VGK")
+    await invoke(env.cog.list_mods, env.cog, inter, "VGK")
     assert reply_text(inter) == "No team moderators."
 
 
@@ -435,7 +387,7 @@ async def test_leaving_revokes_team_mod(env):
 async def test_remove_departed_mod_by_user(env):
     await store.add_team_mod(env.db, 77, "TOR")
     inter = interaction(env, env.members[5])
-    await env.cog.remove.callback(env.cog, inter, SimpleNamespace(id=77), "TOR")
+    await invoke(env.cog.remove, env.cog, inter, SimpleNamespace(id=77), "TOR")
     assert "Removed" in reply_text(inter)
     assert not await store.is_team_mod(env.db, 77, "TOR")
 
@@ -469,9 +421,10 @@ async def test_nomination_guards(env):
     assert "account" in reply_text(await nominate(env))
     env.members[1].created_at = cog_mod.datetime(2020, 1, 1, tzinfo=UTC)
 
-    await profiles.set_minor(env.db, 2, True)
+    assert await profiles.claim_minor(env.db, 2, True)
     assert "can't be a team moderator" in reply_text(await nominate(env))
-    await profiles.set_minor(env.db, 2, False)
+    # an age answer can't be re-claimed: correct it directly
+    await env.db.execute("UPDATE user_profile SET is_minor = 0 WHERE user_id = 2")
 
     await nominate(env)
     assert "still open" in reply_text(await nominate(env, nominator=1, nominee=13))
@@ -526,20 +479,23 @@ async def test_departed_mods_kept_until_member_list_complete(env):
     assert await store.is_team_mod(env.db, 77, "TOR")
 
 
-async def test_on_ready_revokes_departed_mods(env):
+@pytest.mark.parametrize("guild_id", [0, 1234])  # 0: no [bot] guild_id, the joined guild
+async def test_on_ready_revokes_departed_mods(env, guild_id):
     await store.add_team_mod(env.db, 77, "TOR")
     await store.add_team_mod(env.db, 2, "TOR")
     env.guild.chunked = True
-    env.bot.get_guild = lambda gid: env.guild
+    env.bot.config = dataclasses.replace(
+        env.bot.config, bot=dataclasses.replace(env.bot.config.bot, guild_id=guild_id)
+    )
+    env.bot.guilds = [env.guild]
+    env.bot.get_guild = lambda gid: env.guild if gid == 1234 else None
     await env.cog.on_ready()
     assert not await store.is_team_mod(env.db, 77, "TOR")
     assert await store.is_team_mod(env.db, 2, "TOR")
 
 
 def vote_interaction(env, uid) -> Any:
-    return SimpleNamespace(
-        user=env.members[uid], response=SimpleNamespace(send_message=AsyncMock())
-    )
+    return interaction(env, env.members[uid])
 
 
 async def vote(env, uid, approve=True, nomination_id=1):
@@ -612,12 +568,12 @@ def appoint_target(env, uid):
 
 async def test_appoint_grants_without_a_vote(env):
     inter = interaction(env, env.members[5])
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), None)
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), None)
     assert "Appointed" in reply_text(inter)
     assert await store.is_team_mod(env.db, 2, "TOR")
     assert env.category.overwrites[2].manage_messages
     assert "appointed a Toronto Maple Leafs moderator" in env.general.sent[-1]
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
     assert "already" in reply_text(inter)
 
 
@@ -625,7 +581,7 @@ async def test_appoint_closes_their_open_nomination(env):
     await nominate(env)
     await store.cast_vote(env.db, 1, 10, True)
     inter = interaction(env, env.members[5])
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
     nom = await nomination(env.db, 1)
     assert nom.status == "appointed"
     assert await store.votes(env.db, 1) == (set(), set())
@@ -635,19 +591,19 @@ async def test_appoint_closes_their_open_nomination(env):
 
 async def test_appoint_refusals(env):
     inter = interaction(env, env.members[1])
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
     assert "Only server moderators" in reply_text(inter)
     inter = interaction(env, env.members[5])
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "XXX")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "XXX")
     assert "Unknown team" in reply_text(inter)
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 3), "TOR")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), "TOR")
     assert "must hold the Toronto Maple Leafs role" in reply_text(inter)
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 4), "TOR")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 4), "TOR")
     assert "Bots" in reply_text(inter)
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 5), None)
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 5), None)
     assert "no team role" in reply_text(inter)
     await env.db.execute("UPDATE user_profile SET is_minor = 1 WHERE user_id = 2")
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
     assert "can't be a team moderator" in reply_text(inter)
     assert not await store.is_team_mod(env.db, 2, "TOR")
 
@@ -661,13 +617,13 @@ async def test_team_mod_role_follows_election_and_removal(env):
     assert await cog_mod.close_nomination(env.bot, nom) == "passed"
     assert has_badge(env.members[2])
     inter = interaction(env, env.members[5])
-    await env.cog.remove.callback(env.cog, inter, env.members[2], "TOR")
+    await invoke(env.cog.remove, env.cog, inter, env.members[2], "TOR")
     assert not has_badge(env.members[2])
 
 
 async def test_team_mod_role_on_appoint(env):
     inter = interaction(env, env.members[5])
-    await env.cog.appoint.callback(env.cog, inter, appoint_target(env, 2), "TOR")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
     assert has_badge(env.members[2])
     env.members[2].add_roles.assert_awaited_once()
 
@@ -699,7 +655,7 @@ async def test_restore_step_syncs_team_mod_role(env):
     try:
         await cog_mod.restore_overwrites_step(env.bot, env.guild)
     finally:
-        del TEAM_MOD_ROLE.members
+        TEAM_MOD_ROLE.members = []
     assert has_badge(env.members[2]) and not has_badge(stray)
 
 
@@ -712,3 +668,65 @@ async def test_departed_member_role_not_touched(env):
     )
     m.add_roles.assert_not_awaited()
     assert not await store.is_any_team_mod(env.db, 2)
+
+
+async def test_nominate_whose_poll_cannot_be_posted_does_not_block_the_nominee(env):
+    env.general.send = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "no"))
+    inter = await nominate(env)
+    assert "Couldn't post the poll" in reply_text(inter)
+    assert (await nomination(env.db, 1)).status == "failed"
+    assert not await store.has_open_nomination(env.db, 2)
+    assert await store.open_nominations_by(env.db, 1) == 0
+
+
+async def test_votes_after_the_announced_close_are_refused(env):
+    await nominate(env)
+    assert "Vote recorded" in await vote(env, 10)
+    past = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    await env.db.execute("UPDATE nominations SET closes_at = ?", (past,))  # loop not run yet
+    assert "closed" in await vote(env, 11)
+    assert "closed" in await vote(env, 10, approve=False)
+    assert await store.votes(env.db, 1) == ({10}, set())
+
+
+async def test_cog_unload_unregisters_vote_buttons(env):
+    env.bot.add_dynamic_items = MagicMock()
+    env.bot.remove_dynamic_items = MagicMock()
+    env.bot.wait_until_ready = AsyncMock()
+    await env.cog.cog_load()
+    await env.cog.cog_unload()
+    env.bot.add_dynamic_items.assert_called_once_with(cog_mod.VoteButton)
+    env.bot.remove_dynamic_items.assert_called_once_with(cog_mod.VoteButton)
+
+
+@pytest.mark.parametrize(
+    "custom_id",
+    ["teammod:vote:maybe:1", "teammod:vote:yes:", "teammod:vote:yes:1:2", "mod:vote:yes:1"],
+)
+def test_malformed_vote_button_ids_do_not_match(custom_id):
+    assert cog_mod.VoteButton.__discord_ui_compiled_template__.fullmatch(custom_id) is None
+
+
+async def test_appoint_and_remove_defer_before_discord_work(env):
+    """Granting/revoking edits roles and every category channel: past Discord's
+    3 s answer window, so the command defers first and follows up privately."""
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
+    assert inter.response.deferred == [{"ephemeral": True}]
+    assert "Appointed" in reply_text(inter)
+    await invoke(env.cog.remove, env.cog, inter, env.members[2], "TOR")
+    assert inter.response.deferred == [{"ephemeral": True}]
+    assert "Removed" in reply_text(inter)
+
+
+async def test_cheap_refusals_answer_without_deferring(env):
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "XXX")
+    await invoke(env.cog.remove, env.cog, inter, env.members[2], "XXX")
+    assert inter.response.deferred == []
+    assert "Unknown team" in reply_text(inter)
+
+
+@pytest.mark.parametrize("name", ["veto", "appoint", "remove", "list_mods"])
+def test_teammod_commands_are_moderator_only(env, name):
+    assert getattr(env.cog, name).checks  # permissions.moderator_only

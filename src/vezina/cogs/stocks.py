@@ -25,6 +25,7 @@ before the bot ever saw the standings can't be told apart and doesn't close.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import logging
@@ -49,6 +50,7 @@ from vezina.onboarding.store import get_profile
 from vezina.services import render_state
 from vezina.services.choices import team_autocomplete
 from vezina.services.guild import main_guild
+from vezina.services.refs import format_ref, message_in
 from vezina.stocks import chart, market
 from vezina.stocks import store as stocks
 from vezina.stocks.store import TradeError
@@ -214,10 +216,12 @@ class Stocks(commands.Cog):
             log.warning("stocks backfill failed: %s", exc)
             backfilled = 0
         now = now or datetime.now(UTC)
-        await self.games_played(now, {r.abbrev: r.games_played for r in rows})
         async with self.lock:
             db = self.bot.db
             changed = await stocks.record_prices(db, price, now)
+            # the counts after the prices: a game counted (trading reopens, see
+            # closed) must never be traded at the price from before it
+            await self.games_played(now, {r.abbrev: r.games_played for r in rows})
             guild = main_guild(self.bot)
             drawn = 0
             if guild is not None:
@@ -296,7 +300,7 @@ class Stocks(commands.Cog):
         db = self.bot.db
         now = now or datetime.now(UTC)
         stored = {
-            t.abbrev: _message_in(await db.kv_get(ticker_key(t.abbrev)), channel.id) for t in TEAMS
+            t.abbrev: message_in(await db.kv_get(ticker_key(t.abbrev)), channel.id) for t in TEAMS
         }
         if verify:
             present = await existing_messages(channel, [m for m in stored.values() if m])
@@ -341,7 +345,7 @@ class Stocks(commands.Cog):
             except discord.NotFound:
                 embed, file = _ticker(team, png)  # the file was consumed
         message = await channel.send(embed=embed, file=file)
-        await self.bot.db.kv_set(ticker_key(team.abbrev), f"{channel.id}:{message.id}")
+        await self.bot.db.kv_set(ticker_key(team.abbrev), format_ref(channel.id, message.id))
 
     # ---- trading checks ---------------------------------------------------
 
@@ -467,10 +471,14 @@ class Stocks(commands.Cog):
 
     @group.command(name="leaderboard", description="Top traders by net worth")
     async def leaderboard(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(thinking=True)
+        await interaction.response.defer(thinking=True)  # public: the board is for everyone
         try:
             price = await self.current_prices()
         except httpx.HTTPError:
+            # the first followup would fill the public "thinking" message (its
+            # ephemeral flag ignored): drop that message so the error is private
+            with contextlib.suppress(discord.HTTPException):
+                await interaction.delete_original_response()
             await interaction.followup.send("Couldn't reach the NHL; try again.", ephemeral=True)
             return
         board = await stocks.leaderboard(self.bot.db, price)
@@ -538,13 +546,6 @@ class Stocks(commands.Cog):
         )
         embed, file = _ticker(found, png)
         await interaction.followup.send(embed=embed, file=file, ephemeral=True)
-
-
-def _message_in(stored: str | None, channel_id: int) -> int | None:
-    if not stored:
-        return None
-    chan, msg = (int(x) for x in stored.split(":"))
-    return msg if chan == channel_id else None
 
 
 def _ticker(team: Team, png: bytes) -> tuple[discord.Embed, discord.File]:

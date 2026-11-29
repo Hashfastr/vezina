@@ -63,7 +63,9 @@ def validate_gif_url(url: str) -> str | None:
     try:
         parsed = urlparse(url)
         host = (parsed.hostname or "").lower()
-    except ValueError:
+        _ = parsed.port  # raises ValueError when out of range
+        host.encode("idna")  # an empty or overlong label can't be looked up
+    except ValueError:  # UnicodeError included
         return INVALID
     if parsed.scheme.lower() != "https":
         return NOT_HTTPS

@@ -14,6 +14,7 @@ from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.archive import ArchiveIt, Relocate, archive_channel, prune_archive
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
+from vezina.services.text import REASON_MAX, clip
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -57,7 +58,8 @@ class Archive(commands.Cog):
             self.bot.db,
             config=self.bot.config,
             spec=build_spec(self.bot.config),
-            reason=f"{reason} (by {interaction.user})",
+            # Discord caps audit-log reasons at 512 characters (services.text)
+            reason=clip(f"{reason} (by {interaction.user})", REASON_MAX),
         )
         await interaction.followup.send(describe(decision, channel.name), ephemeral=True)
 

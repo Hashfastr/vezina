@@ -39,13 +39,6 @@ async def claim_minor(db: Database, user_id: int, is_minor: bool) -> bool:
     return await db.execute_count(sql, (int(is_minor), user_id)) > 0
 
 
-async def set_minor(db: Database, user_id: int, is_minor: bool) -> None:
-    await ensure_profile(db, user_id)
-    await db.execute(
-        "UPDATE user_profile SET is_minor = ? WHERE user_id = ?", (int(is_minor), user_id)
-    )
-
-
 async def set_gender(db: Database, user_id: int, gender: str, *, force: bool = False) -> bool:
     """Store the gender. Refuses (returns False) to overwrite an existing one
     unless force=True, which the moderator-approved gender request flow uses."""

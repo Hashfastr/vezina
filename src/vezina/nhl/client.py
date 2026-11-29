@@ -15,6 +15,7 @@ from vezina.nhl.models import (
     PlayByPlay,
     ScheduledGame,
     StandingRow,
+    parse_games,
     parse_schedule,
     parse_standings,
 )
@@ -60,10 +61,16 @@ class NHLClient:
                 resp = await self.http.get(path)
                 if resp.status_code < 500:
                     resp.raise_for_status()
-                    return resp.json()
-                log.warning("NHL API %s -> %s", path, resp.status_code)
+                    data = resp.json()
+                    if isinstance(data, dict):
+                        return data
+                    log.warning("NHL API %s: not a JSON object", path)
+                else:
+                    log.warning("NHL API %s -> %s", path, resp.status_code)
             except httpx.TransportError as exc:
                 log.warning("NHL API %s failed: %s", path, exc)
+            except ValueError as exc:  # a 200 that isn't JSON (a CDN error page)
+                log.warning("NHL API %s: bad JSON: %s", path, exc)
             if attempt < self.retries:
                 await asyncio.sleep(self.backoff * (attempt + 1))
         raise httpx.HTTPError(f"NHL API {path} failed after {self.retries + 1} attempts")
@@ -138,4 +145,4 @@ class NHLClient:
 
 
 def _parse_club_schedule(data: dict[str, Any]) -> list[ScheduledGame]:
-    return [ScheduledGame.from_api(g) for g in data.get("games", [])]
+    return parse_games(data.get("games"))

@@ -4,10 +4,8 @@ from vezina.nhl.teams import TEAMS, team
 from vezina.roles.selector import (
     MAX_REACTIONS,
     SelectionChange,
-    format_ref,
     get_user_team,
     message_for_team,
-    parse_ref,
     resolve_selection,
     selector_messages,
     selector_refs,
@@ -58,13 +56,6 @@ TOR, EDM = team("TOR"), team("EDM")
 )
 def test_resolve_selection(current, reacted, added, expected):
     assert resolve_selection(current, reacted, added) == expected
-
-
-def test_refs_roundtrip():
-    assert parse_ref(format_ref(1, 2)) == (1, 2)
-    assert parse_ref(None) is None
-    assert parse_ref("garbage") is None
-    assert parse_ref("1:x") is None
 
 
 async def test_selector_refs(db):

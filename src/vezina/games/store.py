@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from vezina.db import Database, Row
 from vezina.games.lifecycle import State
-from vezina.nhl.models import ScheduledGame
+from vezina.nhl.models import PRE_GAME_STATES, ScheduledGame
 
 # Columns `update` may change. last_sort_order belongs to the live-events feature.
 UPDATABLE = frozenset(
@@ -47,13 +47,31 @@ class GameRow:
         )
 
 
+def _rescheduled(row: GameRow | None, game: ScheduledGame) -> bool:
+    """True if `row` was archived without being played (postponed after its
+    channels opened) and the NHL now lists it again, to be played at a new time:
+    the game keeps its id when it is rescheduled."""
+    return (
+        row is not None
+        and row.state == State.ARCHIVED
+        and row.final_at is None
+        and game.state in PRE_GAME_STATES
+        and not game.postponed
+        and game.start_utc != row.start_utc
+    )
+
+
 async def upsert(db: Database, game: ScheduledGame) -> None:
-    """Insert a scheduled game, or refresh its teams/start time. Never touches state."""
+    """Insert a scheduled game, or refresh its teams/start time. State is kept,
+    except that a postponed game archived before it was played is made fresh
+    again (reset_for_reopen) once it is rescheduled, so it opens on its new date."""
+    if _rescheduled(await get(db, game.id), game):
+        await reset_for_reopen(db, game.id)
     await db.execute(
         "INSERT INTO games (game_id, away, home, start_utc, state) VALUES (?, ?, ?, ?, ?) "
         "ON CONFLICT (game_id) DO UPDATE SET away = excluded.away, home = excluded.home, "
         "start_utc = excluded.start_utc",
-        (game.id, game.away, game.home, game.start_utc.isoformat(), State.SCHEDULED.value),
+        (game.id, game.away, game.home, _sql_value(game.start_utc), State.SCHEDULED.value),
     )
 
 
@@ -79,7 +97,7 @@ async def in_states(
     rows = await db.fetchall(
         f"SELECT * FROM games WHERE {clause} AND start_utc >= ? AND start_utc <= ? "
         "ORDER BY start_utc, game_id",
-        (*wanted, since.isoformat(), until.isoformat()),
+        (*wanted, _sql_value(since), _sql_value(until)),
     )
     return [GameRow.from_row(r) for r in rows]
 
@@ -107,7 +125,8 @@ def topic_key(game_id: int) -> str:
 
 def _sql_value(value: Any) -> Any:
     if isinstance(value, datetime):
-        return value.isoformat()
+        # one offset for every row: start_utc is compared as text (in_states)
+        return value.astimezone(UTC).isoformat()
     if isinstance(value, State):
         return value.value
     return value
@@ -150,3 +169,39 @@ async def mark_archived(db: Database, game_id: int) -> None:
         await update(db, game_id, state=State.ARCHIVED, webhook_url=None)
         await db.execute("DELETE FROM live_posts WHERE game_id = ?", (game_id,))
         await db.kv_delete(topic_key(game_id))
+
+
+async def save_sort_order(db: Database, game_id: int, sort_order: int) -> None:
+    """Advance the live-events cursor (cogs/live.py) to `sort_order`."""
+    await db.execute(
+        # never backwards: a recovered late play (events.missed) sits below the cursor
+        "UPDATE games SET last_sort_order = MAX(last_sort_order, ?) WHERE game_id = ?",
+        (sort_order, game_id),
+    )
+
+
+async def rewind_sort_order(db: Database, game_id: int, sort_order: int) -> None:
+    """Move the cursor back after the NHL renumbered plays below it (events.rebase)."""
+    await db.execute(
+        "UPDATE games SET last_sort_order = ? WHERE game_id = ?", (sort_order, game_id)
+    )
+
+
+async def game_for_channel(db: Database, channel_id: int) -> int | None:
+    """The game whose text channel this is, if any."""
+    row = await db.fetchone("SELECT game_id FROM games WHERE text_channel_id = ?", (channel_id,))
+    return row["game_id"] if row else None
+
+
+async def summary_pending(db: Database) -> list[int]:
+    """Final games with a webhook whose post-game summary is not posted yet."""
+    rows = await db.fetchall(
+        "SELECT game_id FROM games WHERE state = ? AND summary_posted = 0 "
+        "AND webhook_url IS NOT NULL",
+        (State.FINAL.value,),
+    )
+    return [r["game_id"] for r in rows]
+
+
+async def mark_summary_posted(db: Database, game_id: int) -> None:
+    await db.execute("UPDATE games SET summary_posted = 1 WHERE game_id = ?", (game_id,))

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
+from tests.fakes import FakeTarget, fake_interaction, invoke_checked, member
 from vezina.cogs import skrum as cog_mod
 from vezina.config import Config
 from vezina.linkfix import store as linkfix_store
@@ -15,40 +16,17 @@ from vezina.skrum import store
 NONE = discord.AllowedMentions.none().to_dict()
 
 
-def member(uid, *roles, bot=False):
-    return SimpleNamespace(
-        id=uid,
-        bot=bot,
-        roles=[SimpleNamespace(name=r) for r in roles],
-        mention=f"<@{uid}>",
-        display_name=f"user{uid}",
-        display_avatar=SimpleNamespace(url=f"https://avatar/{uid}"),
-        guild_permissions=SimpleNamespace(manage_guild=False),
-    )
+class FakeChannel(FakeTarget):
+    """A channel with recent history, webhooks and per-role visibility."""
 
-
-class FakeChannel:
     def __init__(self, cid, name, history=()):
-        self.id, self.name, self.mention = cid, name, f"#{name}"
-        self.overwrites, self.sent, self._history = {}, [], list(history)
+        super().__init__(name, cid=cid)
+        self._history = list(history)
         self.create_webhook = AsyncMock(return_value=SimpleNamespace(url=f"https://hook/{cid}"))
-        self.category = None
         self.hidden_from: set[str] = set()  # role names that can't view the channel
 
     def permissions_for(self, role):
         return SimpleNamespace(view_channel=role.name not in self.hidden_from)
-
-    def overwrites_for(self, obj):
-        return self.overwrites.get(obj.id, discord.PermissionOverwrite())
-
-    async def set_permissions(self, obj, overwrite, reason):
-        if overwrite is None:
-            self.overwrites.pop(obj.id, None)
-        else:
-            self.overwrites[obj.id] = overwrite
-
-    async def send(self, content, allowed_mentions=None):
-        self.sent.append((content, allowed_mentions))
 
     async def history(self, limit, after):
         for m in self._history:
@@ -110,15 +88,15 @@ async def env(db, monkeypatch):
 
 
 def interaction(env, user=None, channel=None):
-    inter = SimpleNamespace(user=user or env.mod, guild=env.guild, channel=channel or env.general)
-    inter.response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
-    inter.followup = SimpleNamespace(send=AsyncMock())
-    return inter
+    return fake_interaction(
+        user=user or env.mod, guild=env.guild, channel=channel or env.general, client=env.bot
+    )
 
 
 async def run(env, inter, *members, minutes=15):
+    """Run /skrum as Discord would: its checks (moderators only) first."""
     padded = [*members, None, None, None, None][:5]
-    await env.cog.skrum.callback(env.cog, inter, *padded, minutes=minutes)
+    await invoke_checked(env.cog.skrum, env.cog, inter, *padded, minutes=minutes)
 
 
 async def test_link_fixer_reposts_move_as_the_members(env):
@@ -339,3 +317,73 @@ async def test_stage_channel_mute_denies_voice_too():
     overwrite = stage.set_permissions.await_args.kwargs["overwrite"]
     assert overwrite.send_messages is False
     assert overwrite.speak is False and overwrite.connect is False
+
+
+async def test_members_are_muted_before_anything_moves(env):
+    order = []
+    set_permissions = env.general.set_permissions
+
+    async def record_mute(obj, overwrite, reason):
+        order.append(("mute", obj.id))
+        await set_permissions(obj, overwrite, reason)
+
+    env.general.set_permissions = record_mute
+    env.send.side_effect = lambda *a, **k: order.append(("post", k["content"]))
+    await run(env, interaction(env), env.a)
+    assert order == [("mute", 2), ("post", "you're wrong")]
+
+
+async def test_mute_refused_reports_and_moves_nothing(env):
+    env.general.set_permissions = AsyncMock(
+        side_effect=discord.Forbidden(MagicMock(status=403), "Missing Permissions")
+    )
+    inter = interaction(env)
+    await run(env, inter, env.a)
+    assert "Couldn't mute <@2>" in inter.followup.send.await_args.args[0]
+    env.send.assert_not_awaited()
+    # nothing was applied, so nothing is left for the expiry loop
+    assert await store.all_mutes(env.db) == []
+
+
+async def test_refused_notice_still_reports_the_move(env):
+    env.skrum.send = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "no"))
+    inter = interaction(env)
+    await run(env, inter, env.a)
+    assert "Moved 1 messages" in inter.followup.send.await_args.args[0]
+    assert env.general.sent and env.reports.sent  # the other notices still went out
+
+
+async def test_mute_refused_part_way_undoes_the_mutes_already_applied(env):
+    real, a_sends = env.general.set_permissions, []
+
+    async def refuse_b(obj, overwrite, reason):
+        if obj.id == env.b.id:
+            raise discord.Forbidden(MagicMock(status=403), "Missing Permissions")
+        if obj.id == env.a.id:
+            a_sends.append(None if overwrite is None else overwrite.send_messages)
+        await real(obj, overwrite, reason)
+
+    env.general.set_permissions = refuse_b
+    inter = interaction(env)
+    await run(env, inter, env.a, env.b)
+    assert "Couldn't mute <@" in inter.followup.send.await_args.args[0]
+    env.send.assert_not_awaited()
+    assert a_sends == [False, None]  # muted, then lifted
+    # a's applied mute is lifted, and neither is left muted for a move that didn't happen
+    assert env.general.overwrites_for(env.a).send_messages is None
+    assert await store.all_mutes(env.db) == []
+
+
+async def test_undo_keeps_a_mute_from_an_earlier_skrum(env):
+    later = datetime.now(UTC) + timedelta(hours=2)
+    await store.set_mute(env.db, env.general.id, env.a.id, later)
+    real = env.general.set_permissions
+
+    async def refuse_b(obj, overwrite, reason):
+        if obj.id == env.b.id:
+            raise discord.Forbidden(MagicMock(status=403), "Missing Permissions")
+        await real(obj, overwrite, reason)
+
+    env.general.set_permissions = refuse_b
+    await run(env, interaction(env), env.a, env.b)
+    assert env.a.id in [u for _, u, _ in await store.all_mutes(env.db)]

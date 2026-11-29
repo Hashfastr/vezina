@@ -97,3 +97,37 @@ def test_links_off_by_default_and_choices_checked(tmp_path):
     p.write_text('[links]\ntwitter_proxy = "nitter.net"\n')
     with pytest.raises(ValueError, match="twitter_proxy"):
         load_config(p, env={})
+
+
+@pytest.mark.parametrize(
+    ("toml", "match"),
+    [
+        ('[bot]\nguild_id = "123"\n', "guild_id: expected int, got str"),
+        ('[roles]\nmoderator_id = "77"\n', "moderator_id: expected int"),
+        ("[links]\nenabled = 1\n", "enabled: expected bool"),
+        ("[games]\nopen_before_minutes = true\n", "expected int, got bool"),
+        ("[roles]\nmoderator = 5\n", "moderator: expected str"),
+        ("[games]\nopen_before_minutes = -5\n", "0 or more"),
+        ("[games]\nlive_poll_seconds = 0\n", "greater than 0"),
+        ("[feeds]\npoll_minutes = 0\n", "greater than 0"),
+        ("bot = 5\n", r"\[bot\] must be a table"),
+    ],
+)
+def test_wrong_types_and_ranges_fail_at_load(tmp_path, toml, match):
+    p = tmp_path / "c.toml"
+    p.write_text(toml)
+    with pytest.raises(ValueError, match=match):
+        load_config(p, env={})
+
+
+def test_ints_are_accepted_for_float_settings_and_zero_where_it_means_off(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[games]\nlive_poll_seconds = 3\nopen_before_minutes = 0\n")
+    games = load_config(p, env={}).games
+    assert (games.live_poll_seconds, games.open_before_minutes) == (3, 0)
+
+
+def test_bad_guild_id_env_fails_clearly(tmp_path):
+    with pytest.raises(ValueError, match="VEZINA_GUILD_ID"):
+        load_config(tmp_path / "none.toml", env={"VEZINA_GUILD_ID": "my-server"})
+    assert load_config(tmp_path / "none.toml", env={"VEZINA_GUILD_ID": " 42 "}).bot.guild_id == 42

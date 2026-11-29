@@ -2,7 +2,8 @@
 
 HIGH: mute (timeout) the author, delete the offending messages, and post a
 report to #mod-reports that @mentions the moderator role. LOW: post a report
-with no mentions. Reports carry persistent buttons (DynamicItem, so they work
+with no mentions; the message stays up and still reaches the link fixer
+(`CLEAN_MESSAGE`, flagged). Reports carry persistent buttons (DynamicItem, so they work
 after a restart) letting a moderator unmute, keep muted, mute, dismiss or ban.
 """
 
@@ -46,8 +47,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 COG_NAME = "Moderation"
-# Dispatched (on_clean_message) for each member message the detectors passed;
-# features that act on messages (the link fixer) listen to it, not on_message.
+# Dispatched (on_clean_message) for each member message moderation leaves up:
+# the detectors passed it, or it drew only LOW verdicts (a quiet report, nothing
+# deleted); the latter with flagged=True. Features that act on messages (the
+# link fixer) listen to it, not on_message, so nothing HIGH removes reaches them.
 CLEAN_MESSAGE = "clean_message"
 
 # action -> (label, style); custom_id is "mod:<action>:<report_id>:<user_id>".
@@ -241,6 +244,9 @@ class Moderation(commands.Cog, name=COG_NAME):
         planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
         response = self.throttle.admit(author.id, planned, discord.utils.utcnow())
         await self.apply(message, verdicts, response)
+        if response.severity is Severity.LOW and not response.delete_ids:
+            # stays up, so still fixed; flagged: its report must keep pointing at it
+            self.bot.dispatch(CLEAN_MESSAGE, message, flagged=True)
 
     @commands.Cog.listener()
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
@@ -335,8 +341,10 @@ class Moderation(commands.Cog, name=COG_NAME):
         report_id = await create_report(
             self.bot.db, author.id, response.severity, "; ".join(response.reasons), message.id
         )
+        # what was scanned: a forwarded message's text is in its snapshots, not content
+        text = to_message_info(message).content
         embed = report_embed(
-            author, verdicts, response, message.jump_url, message.content, report_id=report_id
+            author, verdicts, response, message.jump_url, text, report_id=report_id
         )
         if problems:
             embed.add_field(name="Problems", value="\n".join(problems), inline=False)

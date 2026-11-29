@@ -52,6 +52,8 @@ from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.permissions import TEAM_MODERATOR, is_server_mod
 from vezina.services import gifs
+from vezina.services.replies import reply
+from vezina.services.text import NO_PINGS
 from vezina.teamgifs import convert, rehost, rules, store
 from vezina.teammods.store import is_team_mod, team_for_channel
 
@@ -59,7 +61,6 @@ if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
-NO_MENTIONS = discord.AllowedMentions.none()
 USER_AGENT = "Vezina Discord bot"
 NOT_DOWNLOADABLE = "Couldn't download that link. Check it opens the file itself, or upload it."
 ONE_SOURCE = "Give the GIF either as a link or as an uploaded file (one of them)."
@@ -157,7 +158,7 @@ async def stamp_message(channel: Any, message_id: int | None, status: str, by: s
         return
     try:
         message = await channel.fetch_message(message_id)
-        await message.edit(embed=outcome_embed(message, status, by), allowed_mentions=NO_MENTIONS)
+        await message.edit(embed=outcome_embed(message, status, by), allowed_mentions=NO_PINGS)
     except discord.HTTPException:
         log.info("could not update GIF approval message %s", message_id)
 
@@ -167,7 +168,7 @@ async def tell(channel: Any, text: str) -> None:
     if channel is None:
         return
     try:
-        await channel.send(text, allowed_mentions=NO_MENTIONS)
+        await channel.send(text, allowed_mentions=NO_PINGS)
     except discord.HTTPException:
         log.info("could not post a GIF approvals note")
 
@@ -177,9 +178,19 @@ async def notify_team(guild: Any, team: Team, text: str) -> None:
     if channel is None:
         return
     try:
-        await channel.send(text, allowed_mentions=NO_MENTIONS)
+        await channel.send(text, allowed_mentions=NO_PINGS)
     except discord.HTTPException:
         log.info("could not notify %s about a GIF decision", team.abbrev)
+
+
+async def add_decision_reactions(message: Any, proposal_id: int) -> None:
+    """Best-effort ✅/❌ on a posted approval message: it is posted either way,
+    and moderators can still react by hand if this fails."""
+    try:
+        for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
+            await message.add_reaction(emoji)
+    except discord.HTTPException as exc:
+        log.info("could not add reactions to GIF proposal #%s: %s", proposal_id, exc)
 
 
 async def drop_unused(db: Any, gif: str | None, keep: str | None = None) -> None:
@@ -216,10 +227,8 @@ async def rehost_step(bot: Any, guild: Any) -> str | None:
         return None
     async with cog.files:  # not while an approval moves its pending file
         await sweep_pending(bot.db)
-    rows = await bot.db.fetchall("SELECT team, event, url FROM team_gifs")
     fixed = reset = failed = 0
-    for row in rows:
-        team, event, gif = row["team"], row["event"], row["url"]
+    for team, event, gif in await store.all_team_gifs(bot.db):
         if gifs.is_url(gif) and rules.is_gif_page(gif):
             await store.delete_team_gif(bot.db, team, event)
             reset += 1
@@ -315,7 +324,7 @@ async def review_step(bot: Any, guild: Any) -> str | None:
             message = await channel.send(
                 embed=review_embed(team, proposal, filename),
                 file=discord.File(io.BytesIO(data), filename=filename),
-                allowed_mentions=NO_MENTIONS,
+                allowed_mentions=NO_PINGS,
             )
         except (OSError, discord.HTTPException) as exc:
             log.warning("could not post re-review of %s/%s: %s", team_abbrev, event, exc)
@@ -325,11 +334,7 @@ async def review_step(bot: Any, guild: Any) -> str | None:
             continue
         await store.set_approval_message(db, proposal_id, message.id)
         posted += 1
-        try:  # posted: moderators can still react by hand if this fails
-            for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
-                await message.add_reaction(emoji)
-        except discord.HTTPException as exc:
-            log.info("could not add reactions to re-review #%s: %s", proposal_id, exc)
+        await add_decision_reactions(message, proposal_id)
     parts = [f"{posted} sent to #{names.MOD_APPROVALS} for a re-review"] if posted else []
     if failed:
         parts.append(f"{failed} re-review{'s' if failed > 1 else ''} not posted")
@@ -372,17 +377,11 @@ class TeamGifs(commands.Cog):
         async with self.converting:
             return await asyncio.to_thread(convert.to_postable, data, ext)
 
-    async def reply(self, interaction: discord.Interaction, text: str) -> None:
-        if interaction.response.is_done():  # deferred while downloading
-            await interaction.followup.send(text, ephemeral=True)
-        else:
-            await interaction.response.send_message(text, ephemeral=True)
-
     async def channel_team(self, interaction: discord.Interaction) -> Team | None:
         """The team whose category the command ran in; replies with an error if none."""
         team = team_for_channel(interaction.channel)
         if team is None:
-            await self.reply(interaction, "Run this inside a team's category.")
+            await reply(interaction, "Run this inside a team's category.")
         return team
 
     @group.command(name="set", description="Propose a new GIF for a game event (team moderators)")
@@ -406,25 +405,25 @@ class TeamGifs(commands.Cog):
         if not is_server_mod(user, self.bot.config) and not await is_team_mod(
             db, user.id, team.abbrev
         ):
-            return await self.reply(interaction, f"Only {team.name} moderators can propose GIFs.")
+            return await reply(interaction, f"Only {team.name} moderators can propose GIFs.")
         link = (link or "").strip() or None
         if (link is None) == (file is None):
-            return await self.reply(interaction, ONE_SOURCE)
+            return await reply(interaction, ONE_SOURCE)
         if link is not None and (error := rules.validate_gif_url(link)):
-            return await self.reply(interaction, error)
+            return await reply(interaction, error)
         channel = approvals_channel(interaction.guild)
         if channel is None:
-            return await self.reply(interaction, "GIF approvals aren't set up yet.")
+            return await reply(interaction, "GIF approvals aren't set up yet.")
         await interaction.response.defer(ephemeral=True, thinking=True)
         # read it now: moderators review these bytes and approval stores them
         try:
             data, ext = await self.load_media(link, file)
         except rehost.NotMedia as exc:
             log.info("GIF proposal refused: %s", exc)
-            return await self.reply(interaction, f"That isn't a usable GIF: {exc}. {MEDIA_KINDS}")
+            return await reply(interaction, f"That isn't a usable GIF: {exc}. {MEDIA_KINDS}")
         except (httpx.HTTPError, TimeoutError, discord.HTTPException) as exc:
             log.info("GIF proposal %s not downloadable: %s", link or "upload", exc)
-            return await self.reply(interaction, NOT_DOWNLOADABLE)
+            return await reply(interaction, NOT_DOWNLOADABLE)
         source = link if link is not None else f"Uploaded file: {file.filename if file else ''}"
         proposal_id = await store.create_proposal(db, team.abbrev, event.value, source, user.id)
         proposal = await store.get_proposal(db, proposal_id)
@@ -438,18 +437,17 @@ class TeamGifs(commands.Cog):
             message = await channel.send(
                 embed=proposal_embed(team, proposal, current, filename),
                 file=discord.File(io.BytesIO(data), filename=filename),
-                allowed_mentions=NO_MENTIONS,
+                allowed_mentions=NO_PINGS,
             )
         except (OSError, discord.HTTPException):
             log.exception("could not post GIF proposal %s", proposal_id)
             await store.resolve(db, proposal_id, rules.FAILED)
             rehost.discard_pending(proposal_id)
-            return await self.reply(interaction, "Something went wrong. Please try again later.")
+            return await reply(interaction, "Something went wrong. Please try again later.")
         await store.set_approval_message(db, proposal_id, message.id)
         await self.supersede(channel, proposal)
-        for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
-            await message.add_reaction(emoji)
-        await self.reply(interaction, "Proposal sent to the server moderators for approval.")
+        await add_decision_reactions(message, proposal_id)
+        await reply(interaction, "Proposal sent to the server moderators for approval.")
 
     async def load_media(
         self, link: str | None, file: discord.Attachment | None
@@ -491,7 +489,7 @@ class TeamGifs(commands.Cog):
         approved = await store.team_gifs(self.bot.db, team.abbrev)
         keys = [event.value] if event else list(GIF_EVENT_KEYS)
         lines = [f"**{rules.event_label(k)}**: {gif_status(approved, k)}" for k in keys]
-        await self.reply(interaction, f"{team.name} GIFs:\n" + "\n".join(lines))
+        await reply(interaction, f"{team.name} GIFs:\n" + "\n".join(lines))
 
     @group.command(name="reset", description="Reset a team GIF to the default")
     @app_commands.describe(event="Which game event")
@@ -506,28 +504,24 @@ class TeamGifs(commands.Cog):
             return
         server_mod = is_server_mod(user, self.bot.config)
         if not server_mod and not await is_team_mod(db, user.id, team.abbrev):
-            return await self.reply(interaction, f"Only {team.name} moderators can reset GIFs.")
+            return await reply(interaction, f"Only {team.name} moderators can reset GIFs.")
         label = rules.event_label(event.value)
         if event.value not in await store.team_gifs(db, team.abbrev):
-            return await self.reply(
-                interaction, f"{team.name} already uses the default {label} GIF."
-            )
+            return await reply(interaction, f"{team.name} already uses the default {label} GIF.")
         if not server_mod:
             return await self.propose_reset(interaction, team, event.value)
         previous = await store.delete_team_gif(db, team.abbrev, event.value)
         if previous is None:  # a concurrent reset won
-            return await self.reply(
-                interaction, f"{team.name} already uses the default {label} GIF."
-            )
+            return await reply(interaction, f"{team.name} already uses the default {label} GIF.")
         await drop_unused(db, previous)
-        await self.reply(interaction, f"{team.name} {label} GIF reset to the default.")
+        await reply(interaction, f"{team.name} {label} GIF reset to the default.")
 
     async def propose_reset(self, interaction: discord.Interaction, team: Team, event: str) -> None:
         """Post a reset request to #mod-approvals for a server moderator's ✅."""
         db = self.bot.db
         channel = approvals_channel(interaction.guild)
         if channel is None:
-            return await self.reply(interaction, "GIF approvals aren't set up yet.")
+            return await reply(interaction, "GIF approvals aren't set up yet.")
         proposal_id = await store.create_proposal(
             db, team.abbrev, event, "", interaction.user.id, kind=rules.RESET
         )
@@ -536,17 +530,16 @@ class TeamGifs(commands.Cog):
         current = await latest_gif(db, team.abbrev, event, self.bot.config.games.placeholder_gif)
         try:
             message = await channel.send(
-                embed=reset_embed(team, proposal, current), allowed_mentions=NO_MENTIONS
+                embed=reset_embed(team, proposal, current), allowed_mentions=NO_PINGS
             )
         except discord.HTTPException:
             log.exception("could not post GIF reset request %s", proposal_id)
             await store.resolve(db, proposal_id, rules.FAILED)
-            return await self.reply(interaction, "Something went wrong. Please try again later.")
+            return await reply(interaction, "Something went wrong. Please try again later.")
         await store.set_approval_message(db, proposal_id, message.id)
         await self.supersede(channel, proposal)
-        for emoji in (rules.APPROVE_EMOJI, rules.DENY_EMOJI):
-            await message.add_reaction(emoji)
-        await self.reply(interaction, "Reset request sent to the server moderators for approval.")
+        await add_decision_reactions(message, proposal_id)
+        await reply(interaction, "Reset request sent to the server moderators for approval.")
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:

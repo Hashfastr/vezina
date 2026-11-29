@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from vezina.db import Database, utcnow
 from vezina.nhl.teams import BY_ABBREV, CONFERENCES, DIVISIONS, TEAMS, Team
+from vezina.services.refs import parse_ref
 
 MAX_REACTIONS = 20
 INTRO = (
@@ -91,19 +92,6 @@ def resolve_selection(current_team: str | None, reacted: Team, added: bool) -> S
     if current_team == reacted.abbrev:
         return SelectionChange(add=None, remove=reacted, team=None)
     return SelectionChange(add=None, remove=None, team=current_team)
-
-
-def format_ref(channel_id: int, message_id: int) -> str:
-    return f"{channel_id}:{message_id}"
-
-
-def parse_ref(value: str | None) -> tuple[int, int] | None:
-    """Parse a kv 'channel_id:message_id' value; None if absent or malformed."""
-    try:
-        channel_id, message_id = (int(x) for x in (value or "").split(":"))
-    except ValueError:
-        return None
-    return channel_id, message_id
 
 
 async def selector_refs(db: Database) -> dict[int, SelectorMessage]:

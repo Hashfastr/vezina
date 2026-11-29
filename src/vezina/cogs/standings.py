@@ -37,6 +37,7 @@ from vezina.services import render_state
 from vezina.services.emojis import team_emoji
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
+from vezina.services.refs import format_ref, message_in
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -54,11 +55,9 @@ _lock = asyncio.Lock()
 
 
 def _stored_message_id(channel: Any, stored: str | None) -> int | None:
-    """The stored message's id if it was posted in `channel`, else None."""
-    if not stored:
-        return None
-    channel_id, message_id = (int(x) for x in stored.split(":"))
-    return message_id if channel_id == channel.id else None
+    """The stored message's id if it was posted in `channel`, else None (also
+    for a malformed value: a new message is posted and stored)."""
+    return message_in(stored, channel.id)
 
 
 async def _edit_stored(
@@ -179,7 +178,7 @@ async def _update(
             message = await channel.send(embeds=embeds, files=_files(images))
         else:
             message = await channel.send(embeds=embeds)
-        await bot.db.kv_set(KV_KEY, f"{channel.id}:{message.id}")
+        await bot.db.kv_set(KV_KEY, format_ref(channel.id, message.id))
     if images:
         await render_state.mark_drawn(bot.db, STATE_KEY, fp, updated)
     else:  # text fallback: try the images again next refresh

@@ -18,8 +18,10 @@ import discord
 from vezina.games.brief import FILENAME as BRIEF_FILENAME
 from vezina.games.brief import Brief, TeamBrief
 from vezina.games.brief import render as render_brief
+from vezina.games.standings import format_pct
 from vezina.nhl.models import StandingRow
 from vezina.nhl.teams import BY_ABBREV
+from vezina.services.text import clip
 
 log = logging.getLogger(__name__)
 # data/logos at the repository root (scripts/fetch_logos.py)
@@ -32,8 +34,26 @@ def _team_name(abbrev: str) -> str:
     return team.name if team else abbrev
 
 
+def _section(parent: Mapping[str, Any] | None, key: str) -> Mapping[str, Any]:
+    """`parent[key]` if it is an object, else {} (missing, null or junk)."""
+    value = parent.get(key) if isinstance(parent, Mapping) else None
+    return value if isinstance(value, Mapping) else {}
+
+
+def _items(parent: Mapping[str, Any], key: str) -> list[Mapping[str, Any]]:
+    """The objects in the list `parent[key]`; [] if it is missing or not a list."""
+    value = parent.get(key)
+    return [v for v in value if isinstance(v, Mapping)] if isinstance(value, list) else []
+
+
+def _text(parent: Mapping[str, Any], key: str, fallback: str) -> str:
+    """A localised name's text, `parent[key]["default"]`."""
+    value = _section(parent, key).get("default")
+    return value if isinstance(value, str) else fallback
+
+
 def _name(player: Mapping[str, Any]) -> str:
-    return player.get("name", {}).get("default", "?")
+    return _text(player, "name", "?")
 
 
 def _record(row: StandingRow) -> str:
@@ -53,15 +73,15 @@ CELL_MAX = 20  # keeps a three-column row narrow enough for mobile
 
 def _cell(text: str) -> str:
     text = text.replace("`", "'")  # a backtick would close the code block
-    return text if len(text) <= CELL_MAX else text[: CELL_MAX - 1] + "…"
+    return clip(text, CELL_MAX)
 
 
 def skater_rows(matchup: Mapping[str, Any]) -> list[tuple[str, str, str]]:
     """('Points', 'S. Aho (9)', 'A. Lafrenière (6)') per leader category (away, home)."""
     rows = []
-    for leader in matchup.get("skaterComparison", {}).get("leaders", []):
-        away, home = leader.get("awayLeader"), leader.get("homeLeader")
-        if not (away and home and leader.get("category")):
+    for leader in _items(_section(matchup, "skaterComparison"), "leaders"):
+        away, home = _section(leader, "awayLeader"), _section(leader, "homeLeader")
+        if not (away and home and isinstance(leader.get("category"), str)):
             continue
         rows.append(
             (
@@ -94,22 +114,22 @@ LEADER_CATEGORIES = ("points", "goals", "assists")
 
 
 def _short_name(player: Mapping[str, Any]) -> str:
-    first = player.get("firstName", {}).get("default", "")
-    last = player.get("lastName", {}).get("default", "?")
+    first = _text(player, "firstName", "")
+    last = _text(player, "lastName", "?")
     return f"{first[:1]}. {last}" if first else last
 
 
 def _top_skater(stats: Mapping[str, Any], category: str) -> dict[str, Any] | None:
-    skaters = [s for s in stats.get("skaters") or [] if isinstance(s.get(category), int)]
+    skaters = [s for s in _items(stats, "skaters") if isinstance(s.get(category), int)]
     if not skaters:
         return None
-    best = max(skaters, key=lambda s: (s[category], -s.get("gamesPlayed", 0)))
+    best = max(skaters, key=lambda s: (s[category], -(s.get("gamesPlayed") or 0)))
     return {"name": {"default": _short_name(best)}, "value": best[category]}
 
 
 def _goalie_leaders(stats: Mapping[str, Any], limit: int = 2) -> list[dict[str, Any]]:
     goalies = sorted(
-        stats.get("goalies") or [], key=lambda g: g.get("gamesStarted", 0), reverse=True
+        _items(stats, "goalies"), key=lambda g: g.get("gamesStarted") or 0, reverse=True
     )
     return [
         {
@@ -144,17 +164,21 @@ def season_matchup(away_stats: Mapping[str, Any], home_stats: Mapping[str, Any])
     }
 
 
+def _number(value: Any) -> float | None:
+    return value if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
 def goalie_rows(side: Mapping[str, Any]) -> list[tuple[str, str, str, str]]:
     """(name, record, GAA, SV%) for each listed goalie; '-' where unknown."""
     rows = []
-    for g in side.get("leaders", []):
-        gaa, sv = g.get("gaa"), g.get("savePctg")
+    for g in _items(side, "leaders"):
+        gaa, sv = _number(g.get("gaa")), _number(g.get("savePctg"))
         rows.append(
             (
                 _name(g),
-                g.get("record") or "-",
+                str(g.get("record") or "-"),
                 f"{gaa:.2f}" if gaa is not None else "-",
-                f"{sv:.3f}".lstrip("0") if sv is not None else "-",
+                format_pct(sv),
             )
         )
     return rows
@@ -172,7 +196,9 @@ def goalie_lines(side: Mapping[str, Any]) -> list[str]:
 
 def _context(section: Mapping[str, Any]) -> str:
     label = section.get("contextLabel")
-    return f" ({CONTEXT_LABELS.get(label, label.replace('_', ' '))})" if label else ""
+    if not label or not isinstance(label, str):
+        return ""
+    return f" ({CONTEXT_LABELS.get(label, label.replace('_', ' '))})"
 
 
 COUNTRY_FLAGS = {"US": "🇺🇸", "CA": "🇨🇦"}
@@ -191,12 +217,13 @@ def broadcast_rows(
     tvBroadcasts. National networks first, then each team's regional."""
     markets = {"N": "", "H": home, "A": away}
     grouped: dict[str, dict[str, list[str]]] = {}
-    for b in sorted(broadcasts, key=lambda b: b.get("sequenceNumber", 0)):
-        network = str(b.get("network", "")).strip()
-        market = markets.get(b.get("market", ""))
+    listed = [b for b in broadcasts if isinstance(b, Mapping)]
+    for b in sorted(listed, key=lambda b: _number(b.get("sequenceNumber")) or 0):
+        network = str(b.get("network") or "").strip()
+        market = markets.get(b.get("market") or "")
         if not network or market is None:
             continue
-        nets = grouped.setdefault(b.get("countryCode", ""), {}).setdefault(market, [])
+        nets = grouped.setdefault(str(b.get("countryCode") or ""), {}).setdefault(market, [])
         if network not in nets:
             nets.append(network)
     rows = []
@@ -243,16 +270,16 @@ def pregame_embed(
     embed.add_field(name=away, value=team_line(standings.get(away)))
     embed.add_field(name=home, value=team_line(standings.get(home)))
 
-    matchup = (landing or {}).get("matchup") or {}
+    matchup = _section(landing, "matchup")
     if skaters := skater_table(matchup, away, home):
-        title = "Skater leaders" + _context(matchup.get("skaterComparison", {}))
+        title = "Skater leaders" + _context(_section(matchup, "skaterComparison"))
         embed.add_field(name=title, value=skaters, inline=False)
-    goalies = matchup.get("goalieComparison") or {}
+    goalies = _section(matchup, "goalieComparison")
     for abbrev, key in ((away, "awayTeam"), (home, "homeTeam")):
-        if lines := goalie_lines(goalies.get(key) or {}):
+        if lines := goalie_lines(_section(goalies, key)):
             embed.add_field(name=f"{abbrev} goalies", value="\n".join(lines), inline=False)
 
-    tv = broadcast_lines((landing or {}).get("tvBroadcasts") or [], away, home)
+    tv = broadcast_lines(_items(landing or {}, "tvBroadcasts"), away, home)
     embed.add_field(name="📺 Where to watch", value="\n".join([*tv, STREAMING_NOTE]), inline=False)
     return embed
 
@@ -277,14 +304,14 @@ def pregame_brief(
     landing: Mapping[str, Any] | None,
 ) -> Brief:
     """Everything the pre-game image shows (see games.brief)."""
-    matchup = (landing or {}).get("matchup") or {}
-    goalies = matchup.get("goalieComparison") or {}
-    broadcasts = (landing or {}).get("tvBroadcasts") or []
+    matchup = _section(landing, "matchup")
+    goalies = _section(matchup, "goalieComparison")
+    broadcasts = _items(landing or {}, "tvBroadcasts")
     watch = [f"{country}  {text}" for country, text in broadcast_rows(broadcasts, away, home)]
     return Brief(
-        away=_team_brief(away, standings.get(away), goalies.get("awayTeam") or {}),
-        home=_team_brief(home, standings.get(home), goalies.get("homeTeam") or {}),
-        leaders_title="Skater leaders" + _context(matchup.get("skaterComparison", {})),
+        away=_team_brief(away, standings.get(away), _section(goalies, "awayTeam")),
+        home=_team_brief(home, standings.get(home), _section(goalies, "homeTeam")),
+        leaders_title="Skater leaders" + _context(_section(matchup, "skaterComparison")),
         leaders=skater_rows(matchup),
         watch=watch,
         out_of_market=OUT_OF_MARKET,
@@ -300,12 +327,18 @@ def pregame_post(
 ) -> tuple[discord.Embed, discord.File | None]:
     """The pre-game post: the stats drawn as an image (games.brief), with
     only the title and puck drop as text (a Discord timestamp shows each reader
-    their own time zone). Falls back to the text embed if drawing fails."""
+    their own time zone). Falls back to the text embed if drawing fails, and to
+    the bare title and puck drop if that fails too: it never raises, so odd
+    landing data can't hold up opening the game's channels."""
     try:
         png = render_brief(pregame_brief(away, home, standings, landing))
     except Exception:
         log.exception("pre-game image for %s @ %s failed; posting text", away, home)
-        return pregame_embed(away, home, start_utc, standings, landing), None
+        try:
+            return pregame_embed(away, home, start_utc, standings, landing), None
+        except Exception:
+            log.exception("pre-game text for %s @ %s failed too", away, home)
+            return _pregame_header(away, home, start_utc), None
     embed = _pregame_header(away, home, start_utc)
     embed.set_image(url=f"attachment://{BRIEF_FILENAME}")
     return embed, discord.File(io.BytesIO(png), filename=BRIEF_FILENAME)

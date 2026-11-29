@@ -16,8 +16,15 @@ EDIT = "PATCH /channels/7/messages/{id}"
         (
             "POST",
             "https://discord.com/api/v10/webhooks/3/tok/messages/9",
-            "POST /webhooks/3/tok/messages/{id}",
+            # the token is a secret: only a digest of it is logged
+            "POST /webhooks/3/{token:1a7674eb4ee7}/messages/{id}",
         ),
+        (
+            "POST",
+            "https://discord.com/api/v10/webhooks/3/tok",
+            "POST /webhooks/3/{token:1a7674eb4ee7}",
+        ),
+        ("DELETE", "https://discord.com/api/v10/webhooks/3", "DELETE /webhooks/3"),
         ("POST", "https://discord.com/api/v10/interactions/1/tok/callback", None),
         ("GET", "https://api-web.nhle.com/v1/schedule/now", None),
         ("GET", "https://discord.com.evil.example/api/v10/channels/7", None),
@@ -26,6 +33,14 @@ EDIT = "PATCH /channels/7/messages/{id}"
 def test_route_key(method, url, key):
     u = URL(url)
     assert route_key(method, u.host, u.path) == key
+
+
+def test_interaction_followups_keep_a_route_per_token():
+    # every followup shares the application's webhook id; Discord limits them per token
+    a = route_key("POST", "discord.com", "/api/v10/webhooks/111/aaaTOKEN1")
+    b = route_key("POST", "discord.com", "/api/v10/webhooks/111/bbbTOKEN2")
+    assert a != b
+    assert a is not None and "aaaTOKEN1" not in a
 
 
 def test_retry_after_prefers_the_larger_header():

@@ -167,3 +167,31 @@ def test_huge_dimensions_are_refused_before_decoding(monkeypatch):
 def test_unknown_kind_is_refused():
     with pytest.raises(rehost.NotMedia):
         convert.to_postable(b"x", ".heic")
+
+
+def growing_gif(width: int, height: int) -> bytes:
+    """A GIF whose header says 1x1 and whose second frame claims width x height
+    (Pillow grows the canvas when it seeks there; its pixel data is 1x1)."""
+    header = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00"
+    pixel = b"\x02\x02\x44\x01\x00"  # LZW data of one pixel
+
+    def frame(w: int, h: int) -> bytes:
+        return b"," + bytes(4) + w.to_bytes(2, "little") + h.to_bytes(2, "little") + b"\x00"
+
+    return header + frame(1, 1) + pixel + frame(width, height) + pixel + b";"
+
+
+def test_gif_frame_growing_past_the_header_size_is_refused_before_decoding(monkeypatch):
+    data = growing_gif(5000, 5000)  # 25M pixels > MAX_PIXELS; the header says 1x1
+    loaded = []
+    load = Image.Image.load
+    monkeypatch.setattr(Image.Image, "load", lambda self: (loaded.append(self.size), load(self))[1])
+    with pytest.raises(rehost.NotMedia, match="too large"):
+        convert.to_postable(data, ".gif")
+    assert (5000, 5000) not in loaded
+
+
+def test_gif_frames_growing_past_the_total_budget_are_refused(monkeypatch):
+    monkeypatch.setattr(convert, "MAX_TOTAL_PIXELS", 500)
+    with pytest.raises(rehost.NotMedia, match="animation is too large"):
+        convert.to_postable(growing_gif(30, 30), ".gif")

@@ -96,7 +96,13 @@ class Database:
         conn.row_factory = aiosqlite.Row
         await conn.execute("PRAGMA foreign_keys = ON")
         db = cls(conn)
-        await db.migrate()
+        try:
+            await db.migrate()
+        except BaseException:
+            # aiosqlite's worker thread isn't a daemon: left open, it would keep
+            # the process alive after a failed migration instead of exiting
+            await conn.close()
+            raise
         return db
 
     async def close(self) -> None:

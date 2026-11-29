@@ -15,7 +15,8 @@ FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
 def configure(level: str | int) -> None:
-    logging.basicConfig(level=level, format=FORMAT)
+    """Set up root logging at `level`: a number or a level name in any case ('info')."""
+    logging.basicConfig(level=level.upper() if isinstance(level, str) else level, format=FORMAT)
     quiet = logging.getLogger().getEffectiveLevel() > logging.DEBUG
     for name in QUIET:
         logging.getLogger(name).setLevel(logging.WARNING if quiet else logging.NOTSET)

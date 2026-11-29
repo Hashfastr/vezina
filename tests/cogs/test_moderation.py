@@ -1,11 +1,13 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import discord
 import pytest
 
+from tests import fakes
+from tests.fakes import fake_channel, fake_member, fake_role
 from vezina.cogs import moderation as mod
 from vezina.config import Config
 from vezina.linkfix import store as linkfix_store
@@ -17,45 +19,6 @@ T0 = datetime(2026, 11, 1, 20, 0, tzinfo=UTC)
 WORDS = Wordlists(
     severe=frozenset({"badword"}), report=frozenset({"meh"}), phishing_domains=frozenset()
 )
-
-
-def fake_role(name, role_id=500):
-    role = MagicMock(spec=discord.Role)
-    role.name, role.id, role.mention = name, role_id, f"<@&{role_id}>"
-    return role
-
-
-def fake_member(member_id=42, roles=(), perms=None, top=0):
-    member = MagicMock(spec=discord.Member)
-    member.id, member.bot, member.mention = member_id, False, f"<@{member_id}>"
-    member.roles = list(roles)
-    member.top_role = top  # only compared with >
-    member.guild_permissions = perms or discord.Permissions.none()
-    member.created_at = T0 - timedelta(days=365)
-    member.timeout = AsyncMock()
-    return member
-
-
-def fake_text_channel(channel_id, name="general"):
-    channel = MagicMock(spec=discord.TextChannel)
-    channel.id, channel.name = channel_id, name
-    channel.send = AsyncMock()
-    partial = MagicMock()
-    partial.delete = AsyncMock()
-    channel.get_partial_message = MagicMock(return_value=partial)
-    return channel
-
-
-def fake_guild(channels, roles=(), members=()):
-    guild = MagicMock(spec=discord.Guild)
-    guild.text_channels = list(channels)
-    guild.roles = list(roles)
-    by_id = {c.id: c for c in channels}
-    guild.get_channel_or_thread = MagicMock(side_effect=by_id.get)
-    members_by_id = {m.id: m for m in members}
-    guild.get_member = MagicMock(side_effect=members_by_id.get)
-    guild.ban = AsyncMock()
-    return guild
 
 
 _ids = iter(range(1000, 100_000))
@@ -83,11 +46,11 @@ def fake_message(author, guild, channel, content="hello", files=()) -> Any:
 
 @pytest.fixture
 def env(db):
-    moderator_role = fake_role("Moderator")
-    reports = fake_text_channel(900, "mod-reports")
-    general = fake_text_channel(10)
-    author = fake_member()
-    guild = fake_guild([reports, general], roles=[moderator_role], members=[author])
+    moderator_role = fake_role("Moderator", 500)
+    reports = fake_channel("mod-reports", channel_id=900)
+    general = fake_channel(channel_id=10)
+    author = fake_member(created_at=T0 - timedelta(days=365))
+    guild = fakes.fake_guild(channels=[reports, general], roles=[moderator_role], members=[author])
     bot: Any = SimpleNamespace(
         config=Config(), db=db, add_dynamic_items=MagicMock(), dispatch=MagicMock()
     )
@@ -105,8 +68,8 @@ def env(db):
 
 
 def test_to_message_info():
-    author = fake_member()
-    msg = fake_message(author, None, fake_text_channel(10), "hi", files=["a.png"])
+    author = fake_member(created_at=T0 - timedelta(days=365))
+    msg = fake_message(author, None, fake_channel(channel_id=10), "hi", files=["a.png"])
     info = mod.to_message_info(msg)
     assert info.attachment_filenames == ("a.png",)
     assert info.account_created_at == author.created_at
@@ -144,7 +107,7 @@ async def test_high_repeat_deletes_but_does_not_report_again(env):
 
 
 async def test_deletes_across_channels_using_index(env):
-    other = fake_text_channel(11)
+    other = fake_channel(channel_id=11)
     env.guild.get_channel_or_thread.side_effect = {10: env.general, 11: other, 900: env.reports}.get
     first = fake_message(env.author, env.guild, other, "check this out")
     await env.cog.on_message(first)
@@ -158,23 +121,52 @@ async def test_deletes_across_channels_using_index(env):
     other.get_partial_message.assert_called_once_with(first.id)
 
 
-async def test_only_passed_messages_reach_clean_message_listeners(env):
-    """The link fixer listens to on_clean_message: a flagged message never gets there."""
+async def test_only_messages_left_up_reach_clean_message_listeners(env):
+    """The link fixer listens to on_clean_message: a HIGH message never gets there;
+    a LOW one does, flagged (its report points at it, so it is fixed by reply)."""
     clean = fake_message(env.author, env.guild, env.general, "https://x.com/a/status/1")
     await env.cog.on_message(clean)
     env.bot.dispatch.assert_called_once_with(mod.CLEAN_MESSAGE, clean)
     env.bot.dispatch.reset_mock()
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword"))
-    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "meh"))
     env.bot.dispatch.assert_not_called()
+    low = fake_message(env.author, env.guild, env.general, "meh https://x.com/a/status/1")
+    await env.cog.on_message(low)
+    env.reports.send.assert_awaited()  # reported first, then still fixed
+    env.bot.dispatch.assert_called_once_with(mod.CLEAN_MESSAGE, low, flagged=True)
+    env.bot.dispatch.reset_mock()
     moderator = fake_member(7, roles=[env.role])  # not scanned, but passed on
     from_mod = fake_message(moderator, env.guild, env.general, "badword")
     await env.cog.on_message(from_mod)
     env.bot.dispatch.assert_called_once_with(mod.CLEAN_MESSAGE, from_mod)
 
 
+async def test_high_and_low_together_never_reach_clean_message_listeners(env):
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "meh badword"))
+    env.general.get_partial_message.return_value.delete.assert_awaited_once()
+    env.bot.dispatch.assert_not_called()
+
+
+async def test_throttled_low_still_reaches_clean_message_listeners_flagged(env):
+    """A repeat LOW files no new report but is still flagged: fixed by reply."""
+    for _ in range(2):
+        await env.cog.on_message(fake_message(env.author, env.guild, env.general, "meh"))
+    assert env.reports.send.await_count == 1
+    assert env.bot.dispatch.call_count == 2
+    assert all(c.kwargs == {"flagged": True} for c in env.bot.dispatch.call_args_list)
+
+
+async def test_edits_never_reach_clean_message_listeners(env):
+    """Link fixing is for new messages only: an edit, LOW or clean, isn't dispatched."""
+    for content in ("meh https://x.com/a/status/1", "https://x.com/a/status/2"):
+        msg = fake_message(env.author, env.guild, env.general, content)
+        await env.cog.on_raw_message_edit(SimpleNamespace(message=msg))
+    env.reports.send.assert_awaited_once()  # the LOW edit was scanned and reported
+    env.bot.dispatch.assert_not_called()
+
+
 async def test_deleting_an_original_deletes_its_fixed_link_post(env):
-    other = fake_text_channel(11)
+    other = fake_channel(channel_id=11)
     env.guild.get_channel_or_thread.side_effect = {10: env.general, 11: other, 900: env.reports}.get
     first = fake_message(env.author, env.guild, env.general, "https://x.com/a/status/1")
     await env.cog.on_message(first)
@@ -272,12 +264,11 @@ async def test_button_custom_id_round_trip():
 
 
 def fake_interaction(env, clicker, embeds=None) -> Any:
-    return SimpleNamespace(
+    return fakes.fake_interaction(
         client=env.bot,
         guild=env.guild,
         user=clicker,
         message=SimpleNamespace(embeds=embeds if embeds is not None else [discord.Embed()]),
-        response=SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock()),
     )
 
 
@@ -387,6 +378,9 @@ async def test_forwarded_message_content_is_scanned(env):
     msg.message_snapshots = [SimpleNamespace(content="badword", attachments=[])]
     await env.cog.on_message(msg)
     env.author.timeout.assert_awaited_once()
+    embed = env.reports.send.await_args.kwargs["embed"]
+    message_field = next(f for f in embed.fields if f.name == "Message")
+    assert message_field.value == "||badword||"  # what was flagged, not "(no text)"
 
 
 async def test_report_handled_once_even_with_two_clicks(env):
@@ -414,3 +408,36 @@ async def test_system_messages_are_not_moderated(env):
     pin.type = discord.MessageType.pins_add
     await env.cog.on_message(pin)
     env.author.timeout.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "custom_id",
+    [
+        "mod:ban:1",
+        "mod:ban:1:2:3",
+        "mod:ban:-1:2",
+        "mod:ban:1:2 ",
+        "mod:Ban:1:2",
+        "xmod:ban:1:2",
+        "mod:ban::2",
+        "teammod:vote:yes:1",
+    ],
+)
+def test_malformed_report_button_ids_do_not_match(custom_id):
+    assert mod.ReportButton.__discord_ui_compiled_template__.fullmatch(custom_id) is None
+
+
+async def test_dismiss_needs_only_moderator_standing(env):
+    rid = await create_report(env.bot.db, 42, Severity.LOW, "x", 1)
+    fan = fake_interaction(env, fake_member(50))
+    await mod.handle_report_action(fan, "dismiss", rid, 42)
+    assert "Only moderators" in fan.response.send_message.await_args.args[0]
+    assert await report_field(env.bot.db, rid, "status") == "open"
+
+    clicker = staff(7, env.role)  # moderator role, no Timeout Members
+    inter = fake_interaction(env, clicker)
+    await mod.handle_report_action(inter, "dismiss", rid, 42)
+    assert await report_field(env.bot.db, rid, "status") == "dismissed"
+    env.author.timeout.assert_not_awaited()
+    env.guild.ban.assert_not_awaited()
+    assert inter.response.edit_message.await_args.kwargs["view"] is None

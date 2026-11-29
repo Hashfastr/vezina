@@ -1,54 +1,48 @@
 import re
+from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
-from tests.cogs.test_onboarding import (
-    CFG,
-    R,
-    fake_guild,
-    fake_member,
-    fake_role,
-    invoke,
-    profile_of,
-    role_names,
-)
+from tests import fakes
+from tests.fakes import fake_channel, fake_guild, fake_member, fake_role, invoke, role_names
 from vezina import names
 from vezina.cogs import gender_requests as gr
+from vezina.config import Config
 from vezina.onboarding import requests, store
+from vezina.onboarding.flow import Profile
+
+CFG = Config()
+R = CFG.roles
+HUB_ROLES = (R.unverified, R.minor, R.male, R.female, R.unspecified, R.women_in_hockey, R.news)
+
+
+async def profile_of(db, user_id) -> Profile:
+    profile = await store.get_profile(db, user_id)
+    assert profile is not None
+    return profile
 
 
 @pytest.fixture
 def guild():
-    guild = fake_guild()
-    approvals = MagicMock(spec=discord.TextChannel)
-    approvals.name = names.MOD_APPROVALS
+    approvals = fake_channel(names.MOD_APPROVALS)
     approvals.send = AsyncMock(return_value=SimpleNamespace(id=555))
-    guild.text_channels = [approvals]
-    guild.members = {}
-    guild.get_member = lambda uid: guild.members.get(uid)
-    return guild
+    return fake_guild(roles=[fake_role(n) for n in HUB_ROLES], channels=[approvals])
 
 
 @pytest.fixture
 def requester(guild):
-    member = fake_member(guild, user_id=42)
-    member.mention = "<@42>"
-    member.send = AsyncMock()
-    guild.members[42] = member
+    member = fake_member(42, guild=guild)
+    guild.members.append(member)
     return member
 
 
 @pytest.fixture
 def moderator(guild):
-    mod = fake_member(guild, user_id=9)
-    mod.mention = "<@9>"
-    mod.roles = [fake_role(R.moderator)]
-    mod.guild_permissions = discord.Permissions.none()
-    return mod
+    return fake_member(9, guild=guild, roles=[fake_role(R.moderator)])
 
 
 @pytest.fixture
@@ -57,16 +51,7 @@ def bot(db):
 
 
 def interaction(bot, user, message=None) -> Any:  # duck-typed discord.Interaction
-    response = SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock())
-    return SimpleNamespace(
-        client=bot,
-        user=user,
-        guild=user.guild,
-        response=response,
-        message=message,
-        edit_original_response=AsyncMock(),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
+    return fakes.fake_interaction(client=bot, user=user, guild=user.guild, message=message)
 
 
 async def request_of(db, request_id) -> requests.GenderRequest:
@@ -91,7 +76,7 @@ def approvals(guild):
 
 
 async def onboarded(db, user_id=42, gender="male"):
-    await store.set_minor(db, user_id, False)
+    await store.claim_minor(db, user_id, False)
     await store.set_gender(db, user_id, gender)
     await store.complete_onboarding(db, user_id)
 
@@ -199,8 +184,7 @@ async def test_deny(bot, guild, requester, moderator):
 
 async def test_non_moderator_cannot_decide(bot, guild, requester):
     rid = await pending_id(bot, requester)
-    fan = fake_member(guild, user_id=5)
-    fan.guild_permissions = discord.Permissions.none()
+    fan = fake_member(5, guild=guild)
     inter = interaction(bot, fan)
     await gr.handle_decision(inter, rid, True)
     assert "Only moderators" in reply_text(inter)
@@ -209,16 +193,14 @@ async def test_non_moderator_cannot_decide(bot, guild, requester):
 
 async def test_manage_guild_may_decide(bot, guild, requester):
     rid = await pending_id(bot, requester)
-    admin = fake_member(guild, user_id=5)
-    admin.mention = "<@5>"
-    admin.guild_permissions = discord.Permissions(manage_guild=True)
+    admin = fake_member(5, guild=guild, perms=discord.Permissions(manage_guild=True))
     await gr.handle_decision(interaction(bot, admin), rid, False)
     assert (await request_of(bot.db, rid)).status == requests.DENIED
 
 
 async def test_member_left_still_updates_profile(bot, guild, requester, moderator):
     rid = await pending_id(bot, requester)
-    del guild.members[42]
+    guild.members.remove(requester)
     dm_user = SimpleNamespace(send=AsyncMock(side_effect=discord.Forbidden(MagicMock(), "no")))
     bot.fetch_user.return_value = dm_user
     inter = interaction(bot, moderator, request_message(guild))
@@ -254,9 +236,30 @@ async def test_dynamic_button_round_trip():
     assert (restored.approve, restored.request_id) == (False, 17)
 
 
+async def test_overrule_button_round_trip():
+    button = gr.OverruleButton(17)
+    assert button.custom_id == "gender:overrule:17"
+    assert (
+        re.fullmatch(gr.DecisionButton.__discord_ui_compiled_template__, "gender:overrule:17")
+        is None
+    )
+    match = re.fullmatch(gr.OverruleButton.__discord_ui_compiled_template__, button.custom_id)
+    assert match is not None
+    inter = MagicMock(spec=discord.Interaction)
+    restored = await gr.OverruleButton.from_custom_id(inter, button.item, match)
+    assert restored.request_id == 17
+
+
 async def test_cog_registers_dynamic_items(bot):
     await gr.GenderRequests(bot).cog_load()
-    bot.add_dynamic_items.assert_called_once_with(gr.DecisionButton)
+    bot.add_dynamic_items.assert_called_once_with(gr.DecisionButton, gr.OverruleButton)
+
+
+async def test_cog_unload_unregisters_dynamic_items(bot):
+    """A reloaded cog must not leave the old button classes registered."""
+    bot.remove_dynamic_items = MagicMock()
+    await gr.GenderRequests(bot).cog_unload()
+    bot.remove_dynamic_items.assert_called_once_with(gr.DecisionButton, gr.OverruleButton)
 
 
 async def test_command_passes_choice_value(bot, requester, monkeypatch):
@@ -294,3 +297,237 @@ async def test_request_cooldown_after_a_denial(bot, guild, requester, moderator)
     await gr.handle_decision(interaction(bot, moderator, request_message(guild)), rid, False)
     inter = await make_request(bot, requester)
     assert "wait an hour" in reply_text(inter)
+
+
+# --- Pending requests nobody can handle any more ----------------------------
+
+
+async def test_retry_after_a_failed_post_is_not_on_cooldown(bot, guild, requester):
+    await onboarded(bot.db)
+    approvals(guild).send.side_effect = discord.HTTPException(MagicMock(status=500), "boom")
+    await make_request(bot, requester)
+    approvals(guild).send.side_effect = None
+    inter = await make_request(bot, requester)  # "please try again later": it works
+    assert "sent to the moderators" in reply_text(inter)
+    assert (await pending_of(bot.db, 42)).message_id == 555
+
+
+def post_deleted(guild):
+    approvals(guild).fetch_message = AsyncMock(
+        side_effect=discord.NotFound(MagicMock(status=404), "gone")
+    )
+
+
+def assert_denial_note(guild, rid):
+    """The last #mod-approvals post: the denial note with its overrule button."""
+    kwargs = approvals(guild).send.await_args.kwargs
+    assert kwargs["embed"].title == "Gender change request denied"
+    assert kwargs["allowed_mentions"].users is False
+    assert [item.custom_id for item in kwargs["view"].children] == [f"gender:overrule:{rid}"]
+
+
+async def test_deleted_post_counts_as_a_denial(bot, guild, requester):
+    """Found on the member's next /gender-request: denied, the member told by
+    DM as for the Deny button, and the denial's cooldown applies."""
+    rid = await pending_id(bot, requester)
+    post_deleted(guild)
+    inter = await make_request(bot, requester, "unspecified")
+    approvals(guild).fetch_message.assert_awaited_once_with(555)
+    req = await request_of(bot.db, rid)
+    assert req.status == requests.DENIED and req.handled_by is None
+    assert "denied" in requester.send.await_args.args[0]
+    assert_denial_note(guild, rid)
+    assert "wait an hour" in reply_text(inter)
+    assert await requests.pending_for(bot.db, 42) is None
+    assert (await profile_of(bot.db, 42)).gender == "male"
+
+
+async def test_after_a_deleted_post_the_member_may_ask_again_later(bot, guild, requester):
+    rid = await pending_id(bot, requester)
+    post_deleted(guild)
+    old = (datetime.now(UTC) - 2 * gr.REQUEST_COOLDOWN).isoformat()
+    await bot.db.execute("UPDATE gender_requests SET created_at = ? WHERE id = ?", (old, rid))
+    inter = await make_request(bot, requester, "unspecified")
+    assert "sent to the moderators" in reply_text(inter)
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
+    new = await pending_of(bot.db, 42)
+    assert new.id != rid and new.requested == "unspecified"
+
+
+@pytest.mark.parametrize(
+    "fetch",
+    [
+        AsyncMock(return_value=SimpleNamespace(id=555)),  # still there
+        AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "flaky")),
+    ],
+)
+async def test_request_with_a_live_post_still_blocks(bot, guild, requester, fetch):
+    rid = await pending_id(bot, requester)
+    approvals(guild).fetch_message = fetch
+    inter = await make_request(bot, requester, "unspecified")
+    assert "pending request" in reply_text(inter)
+    assert (await request_of(bot.db, rid)).status == requests.PENDING
+
+
+async def test_request_never_posted_is_replaced_once_stale(bot, guild, requester):
+    """The bot stopped between saving a request and posting it."""
+    await onboarded(bot.db)
+    rid = await requests.create(bot.db, 42, "female", None)
+    inter = await make_request(bot, requester)  # just saved: may still be posting
+    assert "pending request" in reply_text(inter)
+    stale = (datetime.now(UTC) - 2 * requests.UNPOSTED_GRACE).isoformat()
+    await bot.db.execute("UPDATE gender_requests SET created_at = ? WHERE id = ?", (stale, rid))
+    inter = await make_request(bot, requester)
+    assert "sent to the moderators" in reply_text(inter)
+    assert (await request_of(bot.db, rid)).status == requests.FAILED
+
+
+# --- Deleting a request's post (a moderator's denial) -----------------------
+
+
+def cog_for(bot, guild):
+    bot.get_guild = MagicMock(side_effect=lambda gid: guild if gid == 1 else None)
+    return gr.GenderRequests(bot)
+
+
+async def test_deleting_the_post_denies_the_request(bot, guild, requester):
+    rid = await pending_id(bot, requester)
+    cog = cog_for(bot, guild)
+    await cog.on_raw_message_delete(cast(Any, SimpleNamespace(guild_id=1, message_id=555)))
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
+    assert "denied" in requester.send.await_args.args[0]
+    assert_denial_note(guild, rid)
+    inter = await make_request(bot, requester)
+    assert "wait an hour" in reply_text(inter)  # the denial's cooldown
+
+
+async def test_bulk_deleting_posts_denies_the_requests(bot, guild, requester):
+    rid = await pending_id(bot, requester)
+    cog = cog_for(bot, guild)
+    payload = SimpleNamespace(guild_id=1, message_ids={123, 555})
+    await cog.on_raw_bulk_message_delete(cast(Any, payload))
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
+
+
+@pytest.mark.parametrize("payload", [{"guild_id": 1, "message_id": 123}, {"guild_id": None}])
+async def test_other_deletions_are_ignored(bot, guild, requester, payload):
+    rid = await pending_id(bot, requester)
+    cog = cog_for(bot, guild)
+    await cog.on_raw_message_delete(cast(Any, SimpleNamespace(**{"message_id": 555} | payload)))
+    assert (await request_of(bot.db, rid)).status == requests.PENDING
+    assert approvals(guild).send.await_count == 1  # just the request
+    requester.send.assert_not_awaited()
+
+
+async def test_deleting_a_handled_post_changes_nothing(bot, guild, requester, moderator):
+    rid = await pending_id(bot, requester)
+    await gr.handle_decision(interaction(bot, moderator, request_message(guild)), rid, True)
+    requester.send.reset_mock()
+    cog = cog_for(bot, guild)
+    await cog.on_raw_message_delete(cast(Any, SimpleNamespace(guild_id=1, message_id=555)))
+    assert (await request_of(bot.db, rid)).status == requests.APPROVED
+    requester.send.assert_not_awaited()
+
+
+async def test_a_deletion_is_denied_once(bot, guild, requester):
+    """The delete event and the member's next /gender-request both see it."""
+    rid = await pending_id(bot, requester)
+    request = await request_of(bot.db, rid)
+    await gr.deny_deleted(bot, guild, request)
+    await gr.deny_deleted(bot, guild, request)
+    assert approvals(guild).send.await_count == 2  # the request and one note
+    requester.send.assert_awaited_once()
+
+
+async def test_denial_note_failure_still_denies(bot, guild, requester):
+    rid = await pending_id(bot, requester)
+    approvals(guild).send.side_effect = discord.HTTPException(MagicMock(status=500), "boom")
+    await gr.deny_deleted(bot, guild, await request_of(bot.db, rid))
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
+    assert "denied" in requester.send.await_args.args[0]
+
+
+# --- "Approve anyway" ------------------------------------------------------
+
+
+async def deleted_id(bot, guild, requester):
+    rid = await pending_id(bot, requester)
+    await gr.deny_deleted(bot, guild, await request_of(bot.db, rid))
+    requester.send.reset_mock()
+    return rid
+
+
+def note_message(guild):
+    return SimpleNamespace(embeds=[approvals(guild).send.await_args.kwargs["embed"]])
+
+
+async def test_overrule_approves_like_the_approve_button(bot, guild, requester, moderator):
+    rid = await deleted_id(bot, guild, requester)
+    inter = interaction(bot, moderator, note_message(guild))
+    await gr.handle_overrule(inter, rid)
+    assert (await profile_of(bot.db, 42)).gender == "female"
+    assert role_names(requester) == {R.female}
+    req = await request_of(bot.db, rid)
+    assert req.status == requests.APPROVED and req.handled_by == 9
+    inter.response.defer.assert_awaited_once()
+    edit = inter.edit_original_response.await_args.kwargs
+    assert {f.name: f.value for f in edit["embed"].fields}["Approved by"] == "<@9>"
+    assert [(i.label, i.disabled) for i in edit["view"].children] == [("Approve anyway", True)]
+    assert "approved" in requester.send.await_args.args[0]
+
+
+async def test_overrule_role_failure_is_reported(bot, guild, requester, moderator):
+    rid = await deleted_id(bot, guild, requester)
+    requester.add_roles.side_effect = discord.Forbidden(MagicMock(status=403), "hierarchy")
+    inter = interaction(bot, moderator, note_message(guild))
+    await gr.handle_overrule(inter, rid)
+    assert (await profile_of(bot.db, 42)).gender == "female"
+    assert "roles couldn't be changed" in inter.followup.send.await_args.args[0]
+
+
+async def test_overrule_needs_a_moderator(bot, guild, requester):
+    rid = await deleted_id(bot, guild, requester)
+    inter = interaction(bot, fake_member(5, guild=guild))
+    await gr.handle_overrule(inter, rid)
+    assert "Only moderators" in reply_text(inter)
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
+
+
+async def test_moderator_cannot_overrule_own_request(bot, guild, requester):
+    requester.guild_permissions = discord.Permissions(manage_guild=True)
+    rid = await deleted_id(bot, guild, requester)
+    inter = interaction(bot, requester, note_message(guild))
+    await gr.handle_overrule(inter, rid)
+    assert "Another moderator" in reply_text(inter)
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
+    assert (await profile_of(bot.db, 42)).gender == "male"
+
+
+async def test_double_overrule_is_idempotent(bot, guild, requester, moderator):
+    rid = await deleted_id(bot, guild, requester)
+    await gr.handle_overrule(interaction(bot, moderator, note_message(guild)), rid)
+    other = fake_member(10, guild=guild, roles=[fake_role(R.moderator)])
+    second = interaction(bot, other, note_message(guild))
+    await gr.handle_overrule(second, rid)
+    assert "already approved" in reply_text(second)
+    second.edit_original_response.assert_not_awaited()
+    assert (await request_of(bot.db, rid)).handled_by == 9
+    requester.send.assert_awaited_once()  # one "approved" DM
+
+
+async def test_overrule_after_a_newer_request_is_refused(bot, guild, requester, moderator):
+    rid = await deleted_id(bot, guild, requester)
+    old = (datetime.now(UTC) - 2 * gr.REQUEST_COOLDOWN).isoformat()
+    await bot.db.execute("UPDATE gender_requests SET created_at = ? WHERE id = ?", (old, rid))
+    await make_request(bot, requester, "unspecified")
+    inter = interaction(bot, moderator, note_message(guild))
+    await gr.handle_overrule(inter, rid)
+    assert "asked again since" in reply_text(inter)
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
+    assert (await profile_of(bot.db, 42)).gender == "male"
+
+
+async def test_overrule_of_a_purged_request(bot, guild, moderator):
+    inter = interaction(bot, moderator)
+    await gr.handle_overrule(inter, 999)
+    assert "no longer exists" in reply_text(inter)

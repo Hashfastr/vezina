@@ -52,6 +52,27 @@ from vezina.linkfix.rewrite import (
             "https://www.amazon.com/dp/B000123456",
         ),
         ("https://www.threads.net/@u/post/abc?xmt=AQG", "https://www.threads.net/@u/post/abc"),
+        # "*" sites keep the query of pages that need it, minus global trackers
+        ("https://x.com/search?q=leafs&utm_source=x", "https://x.com/search?q=leafs"),
+        (
+            "https://www.amazon.com/s?k=hockey+stick&utm_medium=y",
+            "https://www.amazon.com/s?k=hockey+stick",
+        ),
+        ("https://www.tiktok.com/search?q=goal&ttclid=1", "https://www.tiktok.com/search?q=goal"),
+        # non-content pages of "*" sites still lose that site's own trackers
+        ("https://x.com/someuser?s=21&t=abc", "https://x.com/someuser"),
+        ("https://x.com/search?q=leafs&s=21", "https://x.com/search?q=leafs"),
+        ("https://www.tiktok.com/@someuser?_t=8abc&_r=1", "https://www.tiktok.com/@someuser"),
+        (
+            "https://www.amazon.com/stores/page/ABC?ref_=ast_bln&tag=aff-20",
+            "https://www.amazon.com/stores/page/ABC",
+        ),
+        ("https://www.amazon.com/s?k=puck&crid=X&ref=nb", "https://www.amazon.com/s?k=puck"),
+        ("https://vm.tiktok.com/ZMabc/?_r=1", "https://vm.tnktok.com/ZMabc/"),
+        (
+            "https://www.aliexpress.com/item/100.html?spm=a&gps-id=b",
+            "https://www.aliexpress.com/item/100.html",
+        ),
     ],
 )
 def test_clean_url(url, expected):
@@ -67,6 +88,9 @@ def test_clean_url(url, expected):
         "https://example.com/page?si=keep",  # si only stripped on known sites
         "https://www.youtube.com/watch?v=abc&t=10",
         "https://en.wikipedia.org/wiki/Foo_(bar)",
+        "https://x.com/search?q=leafs",
+        "https://www.amazon.com/s?k=hockey",
+        "https://www.aliexpress.com/w/wholesale-hockey.html?SearchText=hockey",
     ],
 )
 def test_clean_url_untouched(url):
@@ -133,3 +157,26 @@ def test_reply_text_stops_at_the_limit():
 def test_twitter_overrides():
     o = twitter_overrides("fixupx.com")
     assert clean_url("https://twitter.com/u/status/1", o) == "https://fixupx.com/u/status/1"
+
+
+def test_rewrite_leaves_code_and_suppressed_copies_alone():
+    msg = "https://x.com/a/status/1 `https://x.com/a/status/1` <https://x.com/a/status/1>"
+    assert rewrite_content(msg, find_links(msg)) == (
+        "https://fxtwitter.com/a/status/1 `https://x.com/a/status/1` <https://x.com/a/status/1>"
+    )
+
+
+def test_rewrite_does_not_touch_longer_urls_sharing_a_prefix():
+    # the second URL starts with the first but is a different (suppressed) link
+    msg = "https://x.com/a/status/1 <https://x.com/a/status/12> https://x.com/a/status/1."
+    assert rewrite_content(msg, find_links(msg)) == (
+        "https://fxtwitter.com/a/status/1 <https://x.com/a/status/12> "
+        "https://fxtwitter.com/a/status/1."
+    )
+
+
+def test_rewrite_keeps_spoilers_and_masked_links():
+    msg = "||https://x.com/a/status/1|| [tweet](https://x.com/b/status/2)"
+    assert rewrite_content(msg, find_links(msg)) == (
+        "||https://fxtwitter.com/a/status/1|| [tweet](https://fxtwitter.com/b/status/2)"
+    )

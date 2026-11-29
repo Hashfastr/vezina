@@ -28,10 +28,11 @@ from vezina.games.live_render import event_embed
 from vezina.games.postgame import postgame_embed
 from vezina.games.render import pregame_post, season_matchup
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
-from vezina.permissions import MODERATOR, is_server_mod
+from vezina.permissions import MODERATOR, moderator_only
 from vezina.services import emojis
 from vezina.services.gifs import media
-from vezina.services.webhooks import channel_webhook, send_webhook
+from vezina.services.replies import reply
+from vezina.services.webhooks import channel_webhook, forget_channel_webhook, send_webhook
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -63,32 +64,28 @@ class GameSim(commands.Cog):
         if self.task is not None:
             self.task.cancel()
 
-    async def reply(self, interaction: discord.Interaction, text: str) -> None:
-        await interaction.response.send_message(text, ephemeral=True)
-
     @group.command(name="start", description="Replay a finished game in #game-sim")
     @app_commands.describe(
         game_id="NHL game id (default: the latest finished game; type a team to search)",
         delay="Seconds between events (default 3)",
     )
+    @moderator_only()
     async def start(
         self,
         interaction: discord.Interaction,
         game_id: int | None = None,
         delay: app_commands.Range[float, 0, 30] = 3.0,
     ) -> None:
-        if not is_server_mod(interaction.user, self.bot.config):
-            return await self.reply(interaction, "Only server moderators can run simulations.")
         if interaction.guild is None:  # guild_only group
             return
         channel = discord.utils.get(interaction.guild.text_channels, name=names.GAME_SIM)
         if channel is None:
-            return await self.reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
+            return await reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
         if self.task is not None and not self.task.done():
-            return await self.reply(interaction, "A simulation is already running: /gamesim stop.")
+            return await reply(interaction, "A simulation is already running: /gamesim stop.")
         game_id = game_id or await default_game(self.bot.db)
         if game_id is None:
-            return await self.reply(interaction, "No finished game yet; pass a game_id.")
+            return await reply(interaction, "No finished game yet; pass a game_id.")
         await interaction.response.defer(ephemeral=True)
         try:
             pbp = await self.bot.nhl.play_by_play(game_id)
@@ -111,25 +108,23 @@ class GameSim(commands.Cog):
         return await game_choices_for(self.bot.db, current, finished=True)
 
     @group.command(name="stop", description="Stop the running simulation")
+    @moderator_only()
     async def stop(self, interaction: discord.Interaction) -> None:
-        if not is_server_mod(interaction.user, self.bot.config):
-            return await self.reply(interaction, "Only server moderators can run simulations.")
         if self.task is None or self.task.done():
-            return await self.reply(interaction, "No simulation is running.")
+            return await reply(interaction, "No simulation is running.")
         self.task.cancel()
-        await self.reply(interaction, "Simulation stopped.")
+        await reply(interaction, "Simulation stopped.")
 
     @group.command(name="clear", description="Delete every message in #game-sim")
+    @moderator_only()
     async def clear(self, interaction: discord.Interaction) -> None:
-        if not is_server_mod(interaction.user, self.bot.config):
-            return await self.reply(interaction, "Only server moderators can clear #game-sim.")
         if interaction.guild is None:  # guild_only group
             return
         channel = discord.utils.get(interaction.guild.text_channels, name=names.GAME_SIM)
         if channel is None:
-            return await self.reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
+            return await reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
         if self.task is not None and not self.task.done():
-            return await self.reply(interaction, "A simulation is running: /gamesim stop first.")
+            return await reply(interaction, "A simulation is running: /gamesim stop first.")
         await interaction.response.defer(ephemeral=True)
         try:
             # purge bulk-deletes recent messages and falls back to one-by-one past 14 days
@@ -151,7 +146,7 @@ class GameSim(commands.Cog):
                 await channel.send("🧪 Simulation stopped.")
             raise
         except discord.NotFound:  # webhook deleted: forget it, next run makes a new one
-            await self.bot.db.kv_set(WEBHOOK_KEY, "")
+            await forget_channel_webhook(self.bot.db, WEBHOOK_KEY)
             log.warning("sim webhook gone")
         except Exception:
             log.exception("simulation of %s failed", pbp.game_id)

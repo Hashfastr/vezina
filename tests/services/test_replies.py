@@ -1,16 +1,17 @@
-from types import SimpleNamespace
-from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
-from vezina.services.replies import reply_late
+from tests.fakes import fake_interaction
+from vezina.services.replies import reply, reply_late
 
 
 def interaction(followup_error=None, channel=None):
-    send = AsyncMock(side_effect=followup_error)
-    return cast(Any, SimpleNamespace(followup=SimpleNamespace(send=send), channel=channel))
+    """Deferred, as reply_late expects."""
+    inter = fake_interaction(done=True, channel=channel)
+    inter.followup.send.side_effect = followup_error
+    return inter
 
 
 async def test_replies_ephemerally():
@@ -33,3 +34,22 @@ async def test_no_channel_to_fall_back_to_reraises():
     expired = discord.NotFound(MagicMock(status=404), "Unknown Webhook")
     with pytest.raises(discord.NotFound):
         await reply_late(interaction(expired, None), "done")
+
+
+def fresh_interaction(done):
+    return fake_interaction(done=done)
+
+
+async def test_reply_answers_privately():
+    inter = fresh_interaction(done=False)
+    await reply(inter, "hi")
+    inter.response.send_message.assert_awaited_once_with("hi", ephemeral=True)
+    inter.followup.send.assert_not_awaited()
+
+
+async def test_reply_follows_up_once_answered_or_deferred():
+    inter = fresh_interaction(done=True)
+    none = discord.AllowedMentions.none()
+    await reply(inter, "hi", allowed_mentions=none)
+    inter.followup.send.assert_awaited_once_with("hi", ephemeral=True, allowed_mentions=none)
+    inter.response.send_message.assert_not_awaited()

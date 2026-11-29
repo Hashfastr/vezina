@@ -5,8 +5,6 @@ from vezina.nhl.teams import (
     CONFERENCES,
     DIVISIONS,
     TEAMS,
-    by_conference,
-    by_division,
     find_team,
     team,
 )
@@ -18,8 +16,8 @@ def test_32_unique_teams():
 
 
 def test_divisions_and_conferences_balanced():
-    assert all(len(by_division(d)) == 8 for d in DIVISIONS)
-    assert all(len(by_conference(c)) == 16 for c in CONFERENCES)
+    assert all(sum(t.division == d for t in TEAMS) == 8 for d in DIVISIONS)
+    assert all(sum(t.conference == c for t in TEAMS) == 16 for c in CONFERENCES)
 
 
 def test_lookup_case_insensitive():

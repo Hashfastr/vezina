@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
+from tests.fakes import fake_category, fake_channel, fake_guild, fake_interaction, fake_role
 from vezina.cogs import setup as setup_cog
 from vezina.config import Config, RolesConfig
 from vezina.layout.materialize import to_permission_overwrites
@@ -19,48 +20,6 @@ from vezina.layout.reconcile import (
 from vezina.layout.spec import EVERYONE, build_spec
 
 CFG = Config()
-
-
-def fake_role(name, role_id=0):
-    role = MagicMock(spec=discord.Role)
-    role.name, role.id = name, role_id
-    return role
-
-
-def fake_category(name):
-    cat = MagicMock(spec=discord.CategoryChannel)
-    cat.name = name
-    cat.overwrites = {}
-    cat.edit = AsyncMock()
-    return cat
-
-
-def fake_channel(name, category, cls: type[discord.abc.GuildChannel] = discord.TextChannel):
-    ch = MagicMock(spec=cls)
-    ch.name = name
-    ch.category = category
-    ch.overwrites = {}
-    ch.edit = AsyncMock()
-    return ch
-
-
-def fake_guild(roles=(), categories=(), channels=()):
-    guild = MagicMock(spec=discord.Guild)
-    guild.default_role = fake_role(EVERYONE)
-    guild.self_role = None
-    guild.roles = [guild.default_role, *roles]
-    guild.get_role = {r.id: r for r in roles if r.id}.get
-    guild.categories = list(categories)
-    guild.channels = [*categories, *channels]
-    guild.create_role = AsyncMock(side_effect=lambda name, **kw: fake_role(name))
-    guild.create_category = AsyncMock(side_effect=lambda name, **kw: fake_category(name))
-    guild.create_text_channel = AsyncMock(
-        side_effect=lambda name, category, **kw: fake_channel(name, category)
-    )
-    guild.create_voice_channel = AsyncMock(
-        side_effect=lambda name, category, **kw: fake_channel(name, category, discord.VoiceChannel)
-    )
-    return guild
 
 
 def test_snapshot_guild():
@@ -345,3 +304,27 @@ def test_snapshot_records_colours_but_not_a_configured_staff_role():
     snap = setup_cog.snapshot_guild(guild, Config(roles=RolesConfig(moderator_id=77)))
     assert snap.role_colours["Team Moderator"] == 0xF1C40F
     assert CFG.roles.moderator not in snap.role_colours  # the spec's name for the staff role
+
+
+def test_summary_fits_a_discord_message():
+    notes = [  # every team role above the bot's
+        f"⚠️ Set the Team {i} role's colour to #ABCDEF yourself (Server Settings → Roles)."
+        for i in range(40)
+    ]
+    text = setup_cog.summarize(Counter({"CreateRole": 3}), notes)
+    assert len(text) <= 2000 and text.startswith("**Setup complete**") and "more" in text
+
+
+async def test_setup_command_replies_late_and_reports_failure(monkeypatch):
+    replies = AsyncMock()
+    monkeypatch.setattr(setup_cog, "reply_late", replies)
+    interaction = fake_interaction(guild=fake_guild())
+    cog = setup_cog.Setup(MagicMock(), steps=[])
+    monkeypatch.setattr(setup_cog, "run_setup", AsyncMock(return_value="**Setup complete**"))
+    await setup_cog.Setup.setup_command.callback(cog, interaction)  # type: ignore[arg-type]
+    replies.assert_awaited_once_with(interaction, "**Setup complete**")
+    interaction.response.reset()
+    monkeypatch.setattr(setup_cog, "run_setup", AsyncMock(side_effect=discord.ClientException()))
+    await setup_cog.Setup.setup_command.callback(cog, interaction)  # type: ignore[arg-type]
+    assert replies.await_args is not None
+    assert "failed part way (ClientException)" in replies.await_args.args[1]

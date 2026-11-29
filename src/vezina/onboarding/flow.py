@@ -54,6 +54,12 @@ def next_step(profile: Profile | None) -> Step:
     return Step.COMPLETE
 
 
+def is_onboarded(profile: Profile | None) -> bool:
+    """Whether the member finished onboarding: their completion roles are restored
+    (on rejoin too) instead of sending them through the flow again."""
+    return profile is not None and profile.onboarded_at is not None
+
+
 def accepts(profile: Profile | None, step: Step) -> bool:
     """Whether an answer for `step` is valid now. Stale or repeated clicks are not,
     so age and gender cannot be changed by re-clicking old buttons."""

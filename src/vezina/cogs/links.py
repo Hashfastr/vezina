@@ -1,6 +1,6 @@
 """Link fixing (`[links] enabled`): embed proxies and tracking-parameter removal.
 
-It acts on messages moderation passed (`on_clean_message`), never on raw
+It acts on messages moderation leaves up (`on_clean_message`), never on raw
 `on_message`, so a link moderation removes is never reposted. Modes
 (`[links] mode`):
 
@@ -11,6 +11,10 @@ It acts on messages moderation passed (`on_clean_message`), never on raw
            or too long once fixed.
   reply  - reply with just the fixed links; the original's embeds are hidden
            when a link was proxied (its own preview would duplicate the fix).
+
+A message moderation flagged LOW (`flagged`: reported quietly, not deleted) is
+always fixed by reply: its #mod-reports report jumps to it, so the original
+stays up as the evidence. Edits are never (re-)fixed.
 
 Every fixed post is recorded (`linkfix.store`), so the member can remove it
 with the "Delete fixed link" message command (only registered while enabled)
@@ -36,7 +40,13 @@ from vezina.linkfix.rewrite import (
     twitter_overrides,
 )
 from vezina.permissions import is_server_mod
-from vezina.services.webhooks import channel_webhook, member_webhook_name, send_webhook
+from vezina.services.text import MESSAGE_MAX, NO_PINGS  # fixed copies ping no one
+from vezina.services.webhooks import (
+    channel_webhook,
+    forget_channel_webhook,
+    member_webhook_name,
+    send_webhook,
+)
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -46,10 +56,7 @@ COG_NAME = "Links"
 MENU_NAME = "Delete fixed link"
 REPOST_SUFFIX = " (fixed link)"
 MAX_REUPLOAD_BYTES = 10 * 1024 * 1024  # Discord's upload limit without boosts
-MAX_CONTENT = 2000
 REASON = "Vezina link fixing"
-# the original already pinged whoever it mentions; the fixed copy pings no one
-NO_PINGS = discord.AllowedMentions.none()
 
 
 def can_repost(message: Any, perms: discord.Permissions, fixed_content: str) -> bool:
@@ -63,7 +70,7 @@ def can_repost(message: Any, perms: discord.Permissions, fixed_content: str) -> 
         return False
     if sum(a.size for a in message.attachments) > MAX_REUPLOAD_BYTES:
         return False
-    return len(fixed_content) <= MAX_CONTENT
+    return len(fixed_content) <= MESSAGE_MAX
 
 
 def can_reply(channel: Any, perms: discord.Permissions) -> bool:
@@ -86,7 +93,7 @@ class Links(commands.Cog, name=COG_NAME):
             self.bot.tree.remove_command(self.menu.name, type=self.menu.type)
 
     @commands.Cog.listener()
-    async def on_clean_message(self, message: discord.Message) -> None:
+    async def on_clean_message(self, message: discord.Message, flagged: bool = False) -> None:
         config = self.bot.config.links
         if not config.enabled or message.guild is None or message.webhook_id:
             return
@@ -97,7 +104,7 @@ class Links(commands.Cog, name=COG_NAME):
             return
         perms = message.channel.permissions_for(message.guild.me)
         try:
-            if config.mode == "repost":
+            if config.mode == "repost" and not flagged:
                 fixed = rewrite_content(message.content, links)
                 if can_repost(message, perms, fixed) and await self.repost(message, fixed):
                     return
@@ -110,7 +117,7 @@ class Links(commands.Cog, name=COG_NAME):
         self, message: discord.Message, links: list[FoundLink], perms: discord.Permissions
     ) -> None:
         sent = await message.reply(
-            reply_text(links, MAX_CONTENT), mention_author=False, allowed_mentions=NO_PINGS
+            reply_text(links, MESSAGE_MAX), mention_author=False, allowed_mentions=NO_PINGS
         )
         await store.add(self.bot.db, sent.id, message.id, message.channel.id, message.author.id)
         if perms.manage_messages and any(link.proxied for link in links):
@@ -125,10 +132,10 @@ class Links(commands.Cog, name=COG_NAME):
         if parent is None or not hasattr(parent, "create_webhook"):
             return False
         key = store.webhook_key(parent.id)
-        url = await channel_webhook(self.bot.db, key, parent, REASON)
-        files = [await a.to_file(spoiler=a.is_spoiler()) for a in message.attachments]
         author = message.author
-        try:
+        try:  # nothing is posted until send_webhook succeeds: any failure replies instead
+            url = await channel_webhook(self.bot.db, key, parent, REASON)
+            files = [await a.to_file(spoiler=a.is_spoiler()) for a in message.attachments]
             sent = await send_webhook(
                 self.bot,
                 url,
@@ -141,17 +148,33 @@ class Links(commands.Cog, name=COG_NAME):
                 wait=True,
             )
         except discord.NotFound:  # webhook deleted by hand: a new one next time
-            await self.bot.db.kv_delete(key)
+            await forget_channel_webhook(self.bot.db, key)
+            return False
+        except discord.HTTPException as exc:  # e.g. the channel's webhook limit
+            log.info("link fix repost failed in channel %s: %s", channel.id, exc)
             return False
         if sent is None:
             return False
         await store.add(self.bot.db, sent.id, message.id, channel.id, author.id)
         try:
             await message.delete()
-        except discord.NotFound:  # the member deleted it meanwhile: retract the copy too
-            await sent.delete()
-            await store.remove(self.bot.db, [sent.id])
+        except discord.HTTPException as exc:
+            # gone meanwhile (the member deleted it), or it can't be deleted: retract
+            # the copy rather than leave both; for the latter, reply instead
+            await self.retract(sent)
+            return isinstance(exc, discord.NotFound)
         return True
+
+    async def retract(self, sent: Any) -> None:
+        """Delete a fixed copy that must not stay, and forget it."""
+        try:
+            await sent.delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as exc:
+            log.warning("could not retract fixed-link copy %s: %s", sent.id, exc)
+            return
+        await store.remove(self.bot.db, [sent.id])
 
     async def delete_fixed(
         self, interaction: discord.Interaction, message: discord.Message

@@ -33,6 +33,12 @@ async def channel_webhook(db: Any, key: str, channel: Any, reason: str) -> str:
     return url
 
 
+async def forget_channel_webhook(db: Any, key: str) -> None:
+    """Drop the stored webhook under `key` (it was deleted): the next
+    channel_webhook call makes a new one."""
+    await db.kv_delete(key)
+
+
 _RESERVED = ("discord", "clyde")  # Discord rejects webhook names containing these
 
 

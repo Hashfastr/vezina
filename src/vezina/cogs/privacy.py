@@ -10,6 +10,7 @@ import discord
 from discord.ext import commands, tasks
 
 from vezina import privacy
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 
 if TYPE_CHECKING:
@@ -41,7 +42,7 @@ class Privacy(commands.Cog):
     async def sync_members(self) -> None:
         """Mark leaves and rejoins that happened while the bot was offline. Skipped
         until the member list is complete, or present members would be marked left."""
-        guild = self.bot.get_guild(self.bot.config.bot.guild_id)
+        guild = main_guild(self.bot)
         if guild is None or not guild.chunked:
             return
         left, returned = await privacy.sync_departures(self.bot.db, (m.id for m in guild.members))

@@ -4,13 +4,16 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
+from tests.fakes import fake_interaction
 from vezina import names
 from vezina.cogs import stocks as cog_mod
 from vezina.games import store as games
 from vezina.nhl.models import GameClock, PlayByPlay, ScheduledGame, parse_standings
 from vezina.onboarding import store as profiles
+from vezina.services.refs import message_in
 from vezina.stocks import store as stocks
 
 
@@ -39,15 +42,11 @@ def env(db, nhl_fixture):
 
 
 def interaction(user_id=5):
-    return SimpleNamespace(
-        user=SimpleNamespace(id=user_id),
-        response=SimpleNamespace(defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
+    return fake_interaction(user=SimpleNamespace(id=user_id))
 
 
 async def onboard(db, user_id=5):
-    await profiles.set_minor(db, user_id, False)
+    await profiles.claim_minor(db, user_id, False)
     await profiles.complete_onboarding(db, user_id)
 
 
@@ -88,11 +87,8 @@ async def test_verify_reposts_deleted_tickers(env):
     await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
     t0 = datetime(2026, 11, 24, tzinfo=UTC)
     await env.cog.reprice(env.rows, t0)
-    chi = cog_mod._message_in(await env.db.kv_get(cog_mod.ticker_key("CHI")), 77)
-    ids = [
-        cog_mod._message_in(await env.db.kv_get(cog_mod.ticker_key(t.abbrev)), 77)
-        for t in cog_mod.TEAMS
-    ]
+    chi = message_in(await env.db.kv_get(cog_mod.ticker_key("CHI")), 77)
+    ids = [message_in(await env.db.kv_get(cog_mod.ticker_key(t.abbrev)), 77) for t in cog_mod.TEAMS]
     seen = {}
 
     def history(limit, after):
@@ -110,6 +106,16 @@ async def test_verify_reposts_deleted_tickers(env):
     assert result.drawn == 1 and env.channel.send.await_count == 33
     assert seen["after"] == min(i for i in ids if i) - 1
     assert await env.db.kv_get(cog_mod.ticker_key("CHI")) == "77:1033"
+
+
+async def test_malformed_ticker_ref_is_reposted_not_an_error(env):
+    """A garbled kv value counts as no message (a new ticker is posted and
+    stored) instead of raising ValueError on every repricing."""
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
+    await env.db.kv_set(cog_mod.ticker_key("CHI"), "garbage")
+    t0 = datetime(2026, 11, 24, tzinfo=UTC)
+    assert (await env.cog.reprice(env.rows, t0)).drawn == 32
+    assert message_in(await env.db.kv_get(cog_mod.ticker_key("CHI")), 77) is not None
 
 
 async def test_standings_refresh_dispatches_the_reprice(env):
@@ -153,6 +159,16 @@ async def test_no_trading_while_the_puck_is_in_play(env):
     text = await reply(env, env.cog.buy, "CHI", 1)
     assert "isn't trading right now" in text and "in play" in text
     assert "Bought" in await reply(env, env.cog.buy, "TOR", 1)  # other teams still trade
+
+
+async def test_leaderboard_error_is_private(env):
+    env.bot.nhl.standings = AsyncMock(side_effect=httpx.HTTPError("down"))
+    inter = interaction()
+    inter.delete_original_response = AsyncMock()
+    await cast(Any, env.cog.leaderboard.callback)(env.cog, inter)
+    inter.delete_original_response.assert_awaited_once()  # the public "thinking" message
+    call = inter.followup.send.await_args
+    assert "Couldn't reach the NHL" in call.args[0] and call.kwargs["ephemeral"] is True
 
 
 async def test_trading_reopens_in_intermission(env):
@@ -365,6 +381,28 @@ async def test_old_games_are_forgotten(env):
     await games.update(env.db, 9, state="archived", final_at=START + timedelta(hours=3))
     await env.cog.reprice(env.rows, START + cog_mod.ENDED_WINDOW + timedelta(minutes=1))
     assert cog_mod._json(await env.db.kv_get(cog_mod.PREGAME_GP)) == {}
+
+
+async def test_trading_reopens_only_once_the_new_price_is_recorded(env):
+    import asyncio
+
+    await chi_min_game(env)
+    await env.cog.reprice(env.rows, START + timedelta(minutes=5))  # in progress
+    final_at = START + timedelta(hours=2, minutes=30)
+    await games.update(env.db, 9, state="final", final_at=final_at)
+    after = final_at + timedelta(minutes=10)
+    old_price = (await stocks.latest_prices(env.db))["CHI"]
+    async with env.cog.lock:  # e.g. /setup redrawing the tickers
+        task = asyncio.create_task(env.cog.reprice(played(env.rows, "CHI", "MIN"), after))
+        async with asyncio.timeout(2):
+            while not env.cog.lock._waiters:  # the repricing waits for the lock
+                await asyncio.sleep(0.01)
+        # the standings count the win but the price doesn't yet: no trading on it
+        assert (await stocks.latest_prices(env.db))["CHI"] == old_price
+        assert "standings count it" in (await env.cog.closed("CHI", after) or "")
+    await task
+    assert (await stocks.latest_prices(env.db))["CHI"] == old_price + 2
+    assert await env.cog.closed("CHI", after) is None
 
 
 async def test_concurrent_reprices_backfill_once(env):

@@ -5,6 +5,12 @@ The buttons are DynamicItems whose custom_id carries the request id
 (`gender:approve:<id>`), so they keep working after a restart. Every click
 re-reads the request from the DB, and set_status only succeeds on a pending
 request, so each request is handled exactly once.
+
+A moderator deleting a request's post counts as a denial (the member is told
+and the cooldown applies, as for the Deny button). #mod-approvals then gets a
+note with an "Approve anyway" button (`gender:overrule:<id>`) so a moderator
+can overrule it. A request the bot never managed to post is not a decision:
+it is closed as FAILED and the member may ask again straight away.
 """
 
 from __future__ import annotations
@@ -25,6 +31,7 @@ from vezina.cogs.onboarding import GENDER_LABELS, apply_roles
 from vezina.onboarding import requests, store
 from vezina.onboarding.flow import gender_roles
 from vezina.permissions import is_server_mod
+from vezina.services.replies import reply
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -63,9 +70,23 @@ def handled_embed(message: discord.Message | None, approve: bool, moderator: Any
     return embed
 
 
-def disabled_view() -> discord.ui.View:
+def deleted_embed(request: requests.GenderRequest) -> discord.Embed:
+    """The #mod-approvals note for a request denied by deleting its post."""
+    embed = discord.Embed(
+        title="Gender change request denied",
+        description="Its post was deleted, which counts as a denial. "
+        "A moderator can still approve it.",
+        colour=discord.Colour.red(),
+    )
+    embed.add_field(name="Member", value=f"<@{request.user_id}> ({request.user_id})", inline=False)
+    embed.add_field(name="Requested", value=GENDER_LABELS[request.requested])
+    embed.add_field(name="Reason", value=request.reason or "(none given)", inline=False)
+    return embed
+
+
+def disabled_view(labels: tuple[str, ...] = ("Approve", "Deny")) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
-    for label in ("Approve", "Deny"):
+    for label in labels:
         view.add_item(discord.ui.Button(label=label, disabled=True))
     return view
 
@@ -102,13 +123,44 @@ def decision_view(request_id: int) -> discord.ui.View:
     return view
 
 
+OVERRULE_LABEL = "Approve anyway"
+
+
+class OverruleButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"gender:overrule:(?P<id>\d+)",
+):
+    """Approves a request that was denied by deleting its post."""
+
+    def __init__(self, request_id: int) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label=OVERRULE_LABEL,
+                style=discord.ButtonStyle.success,
+                custom_id=f"gender:overrule:{request_id}",
+            )
+        )
+        self.request_id = request_id
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+    ) -> OverruleButton:
+        return cls(int(match["id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await handle_overrule(interaction, self.request_id)
+
+
+def overrule_view(request_id: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(OverruleButton(request_id))
+    return view
+
+
 REQUEST_COOLDOWN = timedelta(hours=1)  # between requests (e.g. right after a denial)
 
 # --- Handlers ----------------------------------------------------------------
-
-
-async def reply(interaction: discord.Interaction, text: str) -> None:
-    await interaction.response.send_message(text, ephemeral=True)
 
 
 async def handle_request(
@@ -117,15 +169,25 @@ async def handle_request(
     bot, user, guild = bot_of(interaction), interaction.user, interaction.guild
     if guild is None:  # guild-only command
         return
+    channel = approvals_channel(guild)
     profile = await store.get_profile(bot.db, user.id)
-    has_pending = await requests.pending_for(bot.db, user.id) is not None
-    if error := requests.validate_request(profile, requested, has_pending):
+    pending = await requests.pending_for(bot.db, user.id)
+    if pending is not None:
+        # nobody can approve it any more: without this the member could never ask again
+        orphan = await orphan_kind(channel, pending)
+        if orphan == UNPOSTED:  # the bot's own failure, not a decision: ask again freely
+            log.info("gender request %s was never posted; closing it", pending.id)
+            await requests.set_status(bot.db, pending.id, requests.FAILED)
+            pending = None
+        elif orphan == DELETED:
+            await deny_deleted(bot, guild, pending)
+            pending = None  # denied now (or handled meanwhile): no longer pending
+    if error := requests.validate_request(profile, requested, pending is not None):
         return await reply(interaction, error)
     assert profile is not None and profile.gender is not None  # validate_request checked
     last = await requests.last_request_at(bot.db, user.id)
     if last is not None and datetime.now(UTC) - last < REQUEST_COOLDOWN:
         return await reply(interaction, "You asked recently; please wait an hour between requests.")
-    channel = discord.utils.get(guild.text_channels, name=names.MOD_APPROVALS)
     if channel is None:
         return await reply(interaction, "Requests aren't set up yet. Please ask a moderator.")
     try:
@@ -144,6 +206,50 @@ async def handle_request(
         return await reply(interaction, "Something went wrong. Please try again later.")
     await requests.set_message(bot.db, request_id, message.id)
     await reply(interaction, "Your request was sent to the moderators. You'll get a DM.")
+
+
+def approvals_channel(guild: Any) -> Any:
+    return discord.utils.get(guild.text_channels, name=names.MOD_APPROVALS)
+
+
+UNPOSTED, DELETED = "unposted", "deleted"
+
+
+async def orphan_kind(channel: Any, request: requests.GenderRequest) -> str | None:
+    """Why moderators can no longer act on a pending request: UNPOSTED (the bot
+    stopped between saving and posting it) or DELETED (its post in
+    #mod-approvals is gone). Unsure (no channel, or Discord errors) is None."""
+    if requests.never_posted(request, datetime.now(UTC)):
+        return UNPOSTED
+    if channel is None or request.message_id is None:
+        return None
+    try:
+        await channel.fetch_message(request.message_id)
+    except discord.NotFound:
+        return DELETED
+    except discord.HTTPException:
+        return None
+    return None
+
+
+async def deny_deleted(bot: Any, guild: Any, request: requests.GenderRequest) -> None:
+    """A moderator deleted the request's post (the bot never deletes them, and
+    only moderators can see #mod-approvals): deny it like the Deny button does,
+    and post a note there with an "Approve anyway" button to overrule that."""
+    if not await requests.set_status(bot.db, request.id, requests.DENIED):
+        return  # handled meanwhile (the delete event and /gender-request both saw it)
+    log.info("gender request %s denied: its post was deleted", request.id)
+    channel = approvals_channel(guild)
+    if channel is not None:
+        try:
+            await channel.send(
+                embed=deleted_embed(request),
+                view=overrule_view(request.id),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException:
+            log.exception("could not post the denial note of gender request %s", request.id)
+    await notify(bot, guild.get_member(request.user_id), request, False)
 
 
 def caller_is_moderator(interaction: discord.Interaction) -> bool:
@@ -167,15 +273,7 @@ async def handle_decision(interaction: discord.Interaction, request_id: int, app
     # acknowledge now: the role edits and DM below can outlast the 3 s deadline
     await interaction.response.defer()
     member = guild.get_member(request.user_id)
-    note = None
-    if approve:
-        await store.set_gender(bot.db, request.user_id, request.requested, force=True)
-        if member is not None:  # a member who left gets the roles back on rejoin
-            try:
-                await apply_roles(member, gender_roles(request.requested, bot.config.roles))
-            except discord.HTTPException:
-                log.exception("gender roles for %s failed", request.user_id)
-                note = "Profile updated, but the roles couldn't be changed (check bot role order)."
+    note = await apply_approval(bot, member, request) if approve else None
     await interaction.edit_original_response(
         embed=handled_embed(interaction.message, approve, interaction.user),
         view=disabled_view(),
@@ -183,6 +281,50 @@ async def handle_decision(interaction: discord.Interaction, request_id: int, app
     if note:
         await interaction.followup.send(note, ephemeral=True)
     await notify(bot, member, request, approve)
+
+
+async def apply_approval(bot: Any, member: Any, request: requests.GenderRequest) -> str | None:
+    """Give the requester the requested gender: profile, then roles. Returns a
+    note for the moderator if the roles couldn't be changed."""
+    await store.set_gender(bot.db, request.user_id, request.requested, force=True)
+    if member is None:  # a member who left gets the roles back on rejoin
+        return None
+    try:
+        await apply_roles(member, gender_roles(request.requested, bot.config.roles))
+    except discord.HTTPException:
+        log.exception("gender roles for %s failed", request.user_id)
+        return "Profile updated, but the roles couldn't be changed (check bot role order)."
+    return None
+
+
+async def handle_overrule(interaction: discord.Interaction, request_id: int) -> None:
+    """The "Approve anyway" button on a request denied by deleting its post:
+    approve it as the Approve button would, unless the member asked again since."""
+    bot, guild = bot_of(interaction), interaction.guild
+    if guild is None:  # buttons only exist in #mod-approvals
+        return
+    if not caller_is_moderator(interaction):
+        return await reply(interaction, "Only moderators can handle requests.")
+    request = await requests.get(bot.db, request_id)
+    if request is None:  # purged with the member's data
+        return await reply(interaction, "This request no longer exists.")
+    if request.user_id == interaction.user.id:
+        return await reply(interaction, "Another moderator has to handle your own request.")
+    if not await requests.overrule(bot.db, request_id, interaction.user.id):
+        current = await requests.get(bot.db, request_id)
+        if current is not None and current.status == requests.APPROVED:
+            return await reply(interaction, "This request was already approved.")
+        return await reply(interaction, "The member has asked again since; handle that request.")
+    await interaction.response.defer()
+    member = guild.get_member(request.user_id)
+    note = await apply_approval(bot, member, request)
+    await interaction.edit_original_response(
+        embed=handled_embed(interaction.message, True, interaction.user),
+        view=disabled_view((OVERRULE_LABEL,)),
+    )
+    if note:
+        await interaction.followup.send(note, ephemeral=True)
+    await notify(bot, member, request, True)
 
 
 async def notify(bot: Any, member: Any, request: requests.GenderRequest, approve: bool) -> None:
@@ -204,7 +346,29 @@ class GenderRequests(commands.Cog):
         self.bot = bot
 
     async def cog_load(self) -> None:
-        self.bot.add_dynamic_items(DecisionButton)
+        self.bot.add_dynamic_items(DecisionButton, OverruleButton)
+
+    async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(DecisionButton, OverruleButton)
+
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        await self.posts_deleted(payload.guild_id, [payload.message_id])
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        await self.posts_deleted(payload.guild_id, payload.message_ids)
+
+    async def posts_deleted(self, guild_id: int | None, message_ids: Any) -> None:
+        """A pending request's post deleted: a moderator denied it (see
+        deny_deleted). Missed while offline, /gender-request catches it later."""
+        guild = self.bot.get_guild(guild_id) if guild_id is not None else None
+        if guild is None:
+            return
+        for message_id in message_ids:
+            request = await requests.pending_for_message(self.bot.db, message_id)
+            if request is not None:
+                await deny_deleted(self.bot, guild, request)
 
     @app_commands.command(name="gender-request", description="Ask moderators to change your gender")
     @app_commands.guild_only()

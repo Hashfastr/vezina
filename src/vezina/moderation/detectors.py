@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from enum import IntEnum
+from functools import lru_cache
 from typing import Protocol
 
 from vezina.config import ModerationConfig
@@ -32,6 +33,9 @@ EXECUTABLE_EXTENSIONS = frozenset({
 # fmt: on
 SPAM_LOW_FRACTION = 0.6
 SIMILARITY_THRESHOLD = 0.9
+# SequenceMatcher is quadratic in the text length; spam copies agree from the
+# start, so the leading text is enough to compare.
+SIMILARITY_CHARS = 500
 HISTORY_SECONDS = 300
 HISTORY_PER_USER = 50
 
@@ -132,6 +136,7 @@ BURST_MIN_TEXT = 15  # normalized chars; shorter chatter ("GOAL", "gg") isn't a 
 _PINGS = re.compile(r"@everyone|@here|<@[!&]?\d+>")
 
 
+@lru_cache(maxsize=1024)  # each history message is compared again on every new one
 def _signature(msg: MessageInfo) -> str:
     """Content used to compare messages for cross-channel duplicates, or "" when
     the message can't be told apart from normal fan chatter: short text without a
@@ -144,7 +149,15 @@ def _signature(msg: MessageInfo) -> str:
 
 
 def _similar(a: str, b: str) -> bool:
-    return a == b or SequenceMatcher(None, a, b).ratio() >= SIMILARITY_THRESHOLD
+    if a == b:
+        return True
+    matcher = SequenceMatcher(None, a[:SIMILARITY_CHARS], b[:SIMILARITY_CHARS])
+    # cheap upper bounds first; ratio() only for plausible matches
+    return (
+        matcher.real_quick_ratio() >= SIMILARITY_THRESHOLD
+        and matcher.quick_ratio() >= SIMILARITY_THRESHOLD
+        and matcher.ratio() >= SIMILARITY_THRESHOLD
+    )
 
 
 class CrossChannelBurstDetector:

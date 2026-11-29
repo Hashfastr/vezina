@@ -51,3 +51,41 @@ def test_smooth_passes_through_every_price_without_overshooting():
     flat = chart.smooth([(0.0, 4.0), (5.0, 4.0), (9.0, 4.0)])
     assert {y for _, y in flat} == {4.0}  # a flat price stays flat
     assert chart.smooth([(0.0, 1.0), (1.0, 2.0)]) == [(0.0, 1.0), (1.0, 2.0)]
+
+
+def lit_columns(png, threshold=200):
+    """x of every column the (white) price line lights up in the plot area."""
+    with Image.open(io.BytesIO(png)) as img:
+        plot = img.convert("L").crop((chart.PAD + 44, chart.PAD + 110, img.width, img.height - 62))
+        width, height = plot.size
+        data = plot.tobytes()
+        return {x for x in range(width) for y in range(height) if data[y * width + x] > threshold}
+
+
+def test_a_single_price_draws_a_dot_or_a_flat_line_to_until(tmp_path):
+    one = [(T0, 7)]
+    dot = lit_columns(chart.render("CHI", "Chicago", (255, 255, 255), one, None))
+    assert dot and max(dot) - min(dot) < 20  # just the dot at the right edge
+    line = lit_columns(
+        chart.render("CHI", "Chicago", (255, 255, 255), one, None, T0 + timedelta(days=3))
+    )
+    assert max(line) - min(line) > 0.9 * (chart.WIDTH - 2 * chart.PAD - 44)
+
+
+def test_a_flat_series_draws_one_level_line():
+    flat = [(T0 + timedelta(days=i), 4) for i in range(5)]
+    png = chart.render("CHI", "Chicago", (255, 255, 255), flat, None)
+    with Image.open(io.BytesIO(png)) as img:
+        plot = img.convert("L").crop(
+            (chart.PAD + 44, chart.PAD + 110, img.width - chart.PAD, img.height - 62)
+        )
+        width, height = plot.size
+        data = plot.tobytes()
+        rows = {y for y in range(height) for x in range(width) if data[y * width + x] > 200}
+    assert rows and max(rows) - min(rows) <= 14  # one 4 px line (and the 12 px end dot)
+
+
+def test_an_empty_history_still_renders():
+    png = chart.render("CHI", "Chicago", (255, 255, 255), [], None)
+    with Image.open(io.BytesIO(png)) as img:
+        assert img.size == (chart.WIDTH, chart.HEIGHT)

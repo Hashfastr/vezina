@@ -33,6 +33,8 @@ from vezina.layout.spec import Overwrites, build_spec
 from vezina.permissions import ADMIN
 from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel
 from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
+from vezina.services.replies import reply_late
+from vezina.services.text import join_lines
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -238,8 +240,10 @@ async def apply_actions(
 
 
 def summarize(counts: Counter[str], extra: list[str]) -> str:
+    """The /setup reply; notes beyond Discord's 2000 characters (one per team role
+    above the bot, say) become an "…and N more" line instead of failing the reply."""
     lines = [f"{name}: {n}" for name, n in sorted(counts.items())] or ["Layout already up to date."]
-    return "\n".join(["**Setup complete**", *lines, *extra])
+    return join_lines(["**Setup complete**", *lines, *extra])
 
 
 async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | None = None) -> str:
@@ -275,7 +279,7 @@ class Setup(commands.Cog):
         except Exception as exc:
             log.exception("/setup failed")
             summary = f"Setup failed part way ({type(exc).__name__}); see the bot log, then rerun."
-        await interaction.followup.send(summary, ephemeral=True)
+        await reply_late(interaction, summary)  # a first run can outlive the token
 
 
 async def setup(bot: Vezina) -> None:

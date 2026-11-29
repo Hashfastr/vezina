@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
+from tests.fakes import FakeTarget, fake_interaction, member
 from vezina.cogs import team_actions as cog_mod
 from vezina.config import Config
 from vezina.nhl.teams import team
@@ -13,42 +14,6 @@ from vezina.teammods import store
 
 TOR = "Toronto Maple Leafs"
 NO_PINGS = discord.AllowedMentions.none().to_dict()
-
-
-def member(uid, *roles, bot=False):
-    return SimpleNamespace(
-        id=uid,
-        bot=bot,
-        roles=[SimpleNamespace(name=r) for r in roles],
-        mention=f"<@{uid}>",
-        guild_permissions=SimpleNamespace(manage_guild=False),
-    )
-
-
-class FakeTarget:
-    """A category or channel storing member overwrites; channels can send and purge."""
-
-    def __init__(self, name, channels=(), category=None):
-        self.id = id(self)
-        self.name = name
-        self.mention = f"#{name}"
-        self.channels = list(channels)
-        self.category = category
-        self.overwrites = {}
-        self.sent = []
-        self.purge = AsyncMock(return_value=[object(), object()])
-
-    def overwrites_for(self, obj):
-        return self.overwrites.get(obj.id, discord.PermissionOverwrite())
-
-    async def set_permissions(self, obj, overwrite, reason):
-        if overwrite is None:
-            self.overwrites.pop(obj.id, None)
-        else:
-            self.overwrites[obj.id] = overwrite
-
-    async def send(self, content, allowed_mentions=None):
-        self.sent.append((content, allowed_mentions))
 
 
 @pytest.fixture
@@ -92,13 +57,7 @@ async def env(db):
 
 
 def interaction(env, uid, channel=None):
-    return SimpleNamespace(
-        user=env.members[uid],
-        guild=env.guild,
-        channel=channel or env.general,
-        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
+    return fake_interaction(user=env.members[uid], guild=env.guild, channel=channel or env.general)
 
 
 def denied(inter):
@@ -393,3 +352,33 @@ async def test_lifting_team_mute_keeps_skrum_mute(env):
     await env.cog.unmute.callback(env.cog, interaction(env, 1), env.members[2])
     assert env.general.overwrites[2].send_messages is False  # still skrum-muted there
     assert 2 not in env.category.overwrites
+
+
+async def test_mute_refused_part_way_is_still_recorded_and_lifted(env):
+    """Denies already applied when Discord refuses a later channel must not outlive
+    the mute: the row is stored first, so the expiry loop strips them."""
+    env.category.channels[1].set_permissions = AsyncMock(
+        side_effect=discord.Forbidden(MagicMock(status=403), "no")
+    )
+    with pytest.raises(discord.Forbidden):
+        await mute(env, 1, 2)
+    assert env.category.overwrites[2].send_messages is False  # applied before the refusal
+    assert await store.get_mute(env.db, "TOR", 2) is not None
+    await backdate(env, 2)
+    await env.cog.expire_mutes.coro(env.cog)
+    assert 2 not in env.category.overwrites and 2 not in env.general.overwrites
+    assert await store.get_mute(env.db, "TOR", 2) is None
+
+
+async def test_team_mod_cannot_act_in_another_teams_category(env):
+    edm = FakeTarget("Edmonton Oilers")
+    edm_general = FakeTarget("oilers-general", category=edm)
+    edm.channels = [edm_general]
+    env.members[2].roles.append(SimpleNamespace(name="Edmonton Oilers"))
+    inter = await mute(env, 1, 2, channel=edm_general)  # a Leafs moderator
+    assert "Only this team's moderators" in denied(inter)
+    assert await store.all_mutes(env.db) == []
+    purge = interaction(env, 1, edm_general)
+    await env.cog.purge.callback(env.cog, purge, 10, None)
+    assert "Only this team's moderators" in denied(purge)
+    edm_general.purge.assert_not_awaited()

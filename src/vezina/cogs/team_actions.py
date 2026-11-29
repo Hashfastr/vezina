@@ -18,14 +18,15 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina import names
-from vezina.cogs.teammods import holds_team, team_channels
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.permissions import TEAM_MODERATOR, is_server_mod
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
+from vezina.services.replies import reply
+from vezina.services.text import NO_PINGS
 from vezina.skrum import store as skrum_store
 from vezina.teammods import store
+from vezina.teammods.channels import holds_team, log_action, overwrite_target, team_channels
 from vezina.teammods.mutes import (
     can_act,
     due_mutes,
@@ -40,7 +41,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 REASON = "Vezina team mute"
-NO_PINGS = discord.AllowedMentions.none()
 VOICE_TYPES = (discord.CategoryChannel, discord.VoiceChannel, discord.StageChannel)
 
 
@@ -63,27 +63,6 @@ async def set_muted(
             await set_member_overwrite(target, member, overwrite, REASON)
         except discord.NotFound:
             log.warning("channel %s vanished while updating mute for %s", target, member)
-
-
-async def log_action(guild: Any, text: str) -> None:
-    channel = discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
-    if channel is None:
-        log.warning("no #%s channel; team action not logged: %s", names.MOD_REPORTS, text)
-        return
-    await channel.send(text, allowed_mentions=NO_PINGS)
-
-
-async def overwrite_target(bot: Any, guild: Any, user_id: int) -> Any:
-    """Whom to edit a member overwrite for: the member, or (they left) their User.
-    Discord keeps member overwrites after a leave, so a lifted mute must still be
-    stripped or it applies again if they rejoin. None if the account is gone."""
-    member = guild.get_member(user_id)
-    if member is not None:
-        return member
-    try:
-        return await bot.fetch_user(user_id)
-    except discord.NotFound:
-        return None
 
 
 async def unmute_everywhere_but_skrum(bot: Any, guild: Any, team: Team, target: Any) -> None:
@@ -136,14 +115,11 @@ class TeamActions(commands.Cog):
     async def cog_unload(self) -> None:
         self.expire_mutes.cancel()
 
-    async def reply(self, interaction: discord.Interaction, text: str) -> None:
-        await interaction.response.send_message(text, ephemeral=True)
-
     async def authorize(self, interaction: discord.Interaction, target: Any = None) -> Team | None:
         """The team for the current channel if the invoker may act (on `target`); else replies."""
         team = store.team_for_channel(interaction.channel)
         if team is None:
-            await self.reply(interaction, "Use this inside a team category.")
+            await reply(interaction, "Use this inside a team category.")
             return None
         db, config, user = self.bot.db, self.bot.config, interaction.user
         # a team moderator must still hold the team role (it is self-assigned and
@@ -158,7 +134,7 @@ class TeamActions(commands.Cog):
             and await store.is_team_mod(db, target.id, team.abbrev),
         )
         if error:
-            await self.reply(interaction, error)
+            await reply(interaction, error)
             return None
         return team
 
@@ -177,9 +153,11 @@ class TeamActions(commands.Cog):
         channel: Any = interaction.channel  # a team text channel: authorize() checked
         await interaction.response.defer(ephemeral=True)
         expires = datetime.now(UTC) + timedelta(minutes=minutes)
-        await set_muted(interaction.guild, team, member, muted=True)
         by_server_mod = is_server_mod(interaction.user, self.bot.config)
+        # the row first: if Discord refuses part-way, the expiry loop still strips
+        # the denies already applied (and /setup re-applies the rest)
         mute = await store.set_mute(self.bot.db, team.abbrev, member.id, expires, by_server_mod)
+        await set_muted(interaction.guild, team, member, muted=True)
         expires = datetime.fromisoformat(mute.expires_at)  # a re-mute never shortens one
         until = f"<t:{int(expires.timestamp())}:R>"
         await channel.send(
@@ -205,7 +183,7 @@ class TeamActions(commands.Cog):
             and current.by_server_mod
             and not is_server_mod(interaction.user, self.bot.config)
         ):
-            return await self.reply(
+            return await reply(
                 interaction, "A server moderator muted them; ask a server moderator to unmute."
             )
         await interaction.response.defer(ephemeral=True)
@@ -234,7 +212,7 @@ class TeamActions(commands.Cog):
         config = self.bot.config
         privileged = is_server_mod(interaction.user, config)
         if member is not None and not privileged and is_server_mod(member, config):
-            return await self.reply(
+            return await reply(
                 interaction, "Team moderators can't delete server moderators' messages."
             )
         channel: Any = interaction.channel  # a team text channel: authorize() checked

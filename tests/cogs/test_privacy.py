@@ -4,7 +4,7 @@ from typing import Any
 
 from vezina import privacy
 from vezina.cogs.privacy import Privacy
-from vezina.config import Config
+from vezina.config import BotConfig, Config
 from vezina.onboarding import store as profiles
 
 
@@ -19,9 +19,16 @@ async def left_at(db, uid):
     ]
 
 
-def bot_with(db, members, chunked=True) -> Any:  # duck-typed Vezina
-    guild = SimpleNamespace(chunked=chunked, members=[SimpleNamespace(id=m) for m in members])
-    return SimpleNamespace(db=db, config=Config(), get_guild=lambda gid: guild)
+def bot_with(db, members, chunked=True, guild_id=0) -> Any:  # duck-typed Vezina
+    guild = SimpleNamespace(
+        id=1234, chunked=chunked, members=[SimpleNamespace(id=m) for m in members]
+    )
+    return SimpleNamespace(
+        db=db,
+        config=Config(bot=BotConfig(guild_id=guild_id)),
+        guilds=[guild],
+        get_guild=lambda gid: guild if gid == guild.id else None,
+    )
 
 
 async def test_on_ready_catches_up_on_leaves_and_rejoins(db):
@@ -36,6 +43,16 @@ async def test_on_ready_catches_up_on_leaves_and_rejoins(db):
     assert await left_at(db, 3) == original
 
 
+async def test_on_ready_uses_the_configured_guild(db):
+    """guild_id 0 (the default, tested above) means the first guild joined; a
+    configured id picks that guild, and one the bot isn't in syncs nothing."""
+    await profiles.ensure_profile(db, 1)
+    await Privacy(bot_with(db, members=[], guild_id=999)).on_ready()
+    assert await left_at(db, 1) is None
+    await Privacy(bot_with(db, members=[], guild_id=1234)).on_ready()
+    assert await left_at(db, 1) is not None
+
+
 async def test_incomplete_member_list_marks_nobody(db):
     await profiles.ensure_profile(db, 1)
     await Privacy(bot_with(db, members=[], chunked=False)).on_ready()
@@ -43,7 +60,7 @@ async def test_incomplete_member_list_marks_nobody(db):
 
 
 async def test_purge_spares_a_member_who_rejoined_while_offline(db):
-    await profiles.set_minor(db, 1, True)
+    await profiles.claim_minor(db, 1, True)
     old = (datetime.now(UTC) - timedelta(days=100)).isoformat()
     await db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 1", (old,))
     cog = Privacy(bot_with(db, members=[1]))

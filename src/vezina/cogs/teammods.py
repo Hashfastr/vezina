@@ -30,12 +30,15 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.bot import bot_of
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team, find_team
-from vezina.permissions import MODERATOR, is_server_mod
+from vezina.permissions import MODERATOR, moderator_only
 from vezina.roles.selector import get_user_team
 from vezina.services.choices import team_autocomplete
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
+from vezina.services.replies import reply
 from vezina.services.text import join_lines
 from vezina.teammods import store
+from vezina.teammods.channels import holds_team, team_channels
 from vezina.teammods.mutes import set_member_overwrite
 from vezina.teammods.voting import (
     NO,
@@ -56,10 +59,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 REASON = "Vezina team moderator"
 MOD_PERMS = ("manage_messages", "manage_threads")
-
-
-def holds_team(member: Any, team: Team) -> bool:
-    return any(r.name == team.name for r in member.roles)
 
 
 async def member_team(db: Any, member: Any) -> Team | None:
@@ -136,19 +135,16 @@ async def vote_error(bot: Any, voter: Any, team: Team, nom: store.Nomination) ->
 async def handle_vote(
     bot: Any, interaction: discord.Interaction, nomination_id: int, approve: bool
 ) -> None:
-    async def reply(text: str) -> None:
-        await interaction.response.send_message(text, ephemeral=True)
-
     nom = await store.get_nomination(bot.db, nomination_id)
     if nom is None or nom.status != store.OPEN:
-        return await reply("This poll is closed.")
+        return await reply(interaction, "This poll is closed.")
     team = BY_ABBREV[nom.team]
     if error := await vote_error(bot, interaction.user, team, nom):
-        return await reply(error)
+        return await reply(interaction, error)
     if not await store.cast_vote(bot.db, nom.id, interaction.user.id, approve):
-        return await reply("This poll is closed.")
+        return await reply(interaction, "This poll is closed.")
     choice = f"{YES} approve" if approve else f"{NO} reject"
-    await reply(f"Vote recorded: {choice}. You can change it until the poll closes.")
+    await reply(interaction, f"Vote recorded: {choice}. You can change it until the poll closes.")
 
 
 async def repost_poll(bot: Any, nom: store.Nomination) -> None:
@@ -163,12 +159,6 @@ async def repost_poll(bot: Any, nom: store.Nomination) -> None:
         view=vote_view(nom.id),
     )
     await store.set_poll_message(bot.db, nom.id, channel.id, message.id)
-
-
-def team_channels(guild: Any, team: Team) -> list[Any]:
-    """The team category followed by its channels; empty if the category is missing."""
-    category = discord.utils.get(guild.categories, name=names.team_category(team))
-    return [category, *category.channels] if category is not None else []
 
 
 async def set_mod_overwrites(guild: Any, team: Team, member: Any, grant: bool) -> None:
@@ -454,15 +444,7 @@ class TeamMods(commands.Cog):
 
     async def cog_unload(self) -> None:
         self.close_polls.cancel()
-
-    async def reply(self, interaction: discord.Interaction, text: str) -> None:
-        await interaction.response.send_message(text, ephemeral=True)
-
-    async def require_server_mod(self, interaction: discord.Interaction) -> bool:
-        if is_server_mod(interaction.user, self.bot.config):
-            return True
-        await self.reply(interaction, "Only server moderators can do that.")
-        return False
+        self.bot.remove_dynamic_items(VoteButton)
 
     @app_commands.command(name="nominate", description="Nominate a fellow fan as team moderator")
     @app_commands.guild_only()
@@ -490,38 +472,47 @@ class TeamMods(commands.Cog):
             error = "Your earlier nomination is still open; wait for it to close."
         # nomination_error refuses a missing team; /nominate is guild-only
         if error or team is None or interaction.guild is None:
-            return await self.reply(interaction, error or "Use this in the server.")
+            return await reply(interaction, error or "Use this in the server.")
         channel_name = names.team_channel(team, "general")
         channel = discord.utils.get(interaction.guild.text_channels, name=channel_name)
         if channel is None:
-            return await self.reply(interaction, f"#{channel_name} not found; ask a moderator.")
+            return await reply(interaction, f"#{channel_name} not found; ask a moderator.")
         closes = poll_closes_at(datetime.now(UTC), cfg.poll_timezone)
         try:
             nom_id = await store.create_nomination(
                 db, team.abbrev, member.id, interaction.user.id, closes
             )
         except sqlite3.IntegrityError:  # a concurrent nomination of the same member won
-            return await self.reply(interaction, "They already have an open nomination.")
+            return await reply(interaction, "They already have an open nomination.")
         nom = await store.get_nomination(db, nom_id)
         assert nom is not None  # just created
-        message = await channel.send(embed=poll_embed(team, nom), view=vote_view(nom_id))
+        try:
+            message = await channel.send(embed=poll_embed(team, nom), view=vote_view(nom_id))
+        except discord.HTTPException:
+            # no poll to vote in: don't leave the nominee (and the nominator's slot)
+            # blocked by an open nomination until it fails at the close
+            log.exception("posting the poll of nomination #%d failed", nom_id)
+            await store.set_status(db, nom_id, "failed")
+            return await reply(interaction, f"Couldn't post the poll in {channel.mention}.")
         await store.set_poll_message(db, nom_id, channel.id, message.id)
-        await self.reply(interaction, f"Nomination #{nom_id} posted in {channel.mention}.")
+        await reply(interaction, f"Nomination #{nom_id} posted in {channel.mention}.")
 
     @group.command(name="veto", description="Veto an open nomination (server moderators)")
     @app_commands.describe(nomination_id="Number shown in the poll footer")
+    @moderator_only()
     async def veto(self, interaction: discord.Interaction, nomination_id: int) -> None:
-        if not await self.require_server_mod(interaction):
-            return
         nom = await store.get_nomination(self.bot.db, nomination_id)
         if nom is None or not await store.set_status(self.bot.db, nom.id, "vetoed"):
-            return await self.reply(interaction, f"No open nomination #{nomination_id}.")
+            return await reply(interaction, f"No open nomination #{nomination_id}.")
+        # dropping the buttons and the notice can outlast the 3 s deadline
+        await interaction.response.defer(ephemeral=True)
         await store.clear_votes(self.bot.db, nom.id)
+        await drop_buttons(self.bot, nom)
         # the team text channel the poll was posted in
         channel: Any = self.bot.get_channel(nom.channel_id) if nom.channel_id else None
         if channel is not None:
             await channel.send(f"Nomination #{nom.id} was vetoed by the server moderators.")
-        await self.reply(interaction, f"Nomination #{nom.id} vetoed.")
+        await reply(interaction, f"Nomination #{nom.id} vetoed.")
 
     @group.command(
         name="appoint", description="Make a fan a team moderator without a vote (server moderators)"
@@ -530,20 +521,21 @@ class TeamMods(commands.Cog):
         member="The fan to appoint", team="Their team (default: their team role)"
     )
     @app_commands.autocomplete(team=team_autocomplete)
+    @moderator_only()
     async def appoint(
         self, interaction: discord.Interaction, member: discord.Member, team: str | None = None
     ) -> None:
-        if not await self.require_server_mod(interaction):
-            return
         db, guild = self.bot.db, interaction.guild
         picked = find_team(team) if team else await member_team(db, member)
         if team and picked is None:
-            return await self.reply(interaction, f"Unknown team {team!r}.")
+            return await reply(interaction, f"Unknown team {team!r}.")
         if error := appoint_error(member, picked, await standing_of(db, member), self.bot.config):
-            return await self.reply(interaction, error)
+            return await reply(interaction, error)
         assert picked is not None  # appoint_error refuses a missing team
         if await store.is_team_mod(db, member.id, picked.abbrev):
-            return await self.reply(interaction, f"{member} is already a {picked.name} moderator.")
+            return await reply(interaction, f"{member} is already a {picked.name} moderator.")
+        # the role, overwrites and announcement below can outlast the 3 s deadline
+        await interaction.response.defer(ephemeral=True)
         note = ""
         try:
             await grant_team_mod(self.bot, guild, member, picked)
@@ -569,23 +561,23 @@ class TeamMods(commands.Cog):
                 f"{member.mention} was appointed a {picked.name} moderator by the server "
                 "moderators." + (f" Nomination #{nom.id} is closed." if nom and closed else "")
             )
-        await self.reply(interaction, f"Appointed {member} as a {picked.name} moderator.{note}")
+        await reply(interaction, f"Appointed {member} as a {picked.name} moderator.{note}")
 
     @group.command(name="remove", description="Remove a team moderator (server moderators)")
     @app_commands.describe(member="The team moderator", team="Their team")
     @app_commands.autocomplete(team=team_autocomplete)
+    @moderator_only()
     async def remove(
         self, interaction: discord.Interaction, member: discord.User, team: str
     ) -> None:
         # discord.User (not Member) so a mod who left the server can still be removed
-        if not await self.require_server_mod(interaction):
-            return
         picked = find_team(team)
         if picked is None:
-            return await self.reply(interaction, f"Unknown team {team!r}.")
+            return await reply(interaction, f"Unknown team {team!r}.")
+        await interaction.response.defer(ephemeral=True)  # role and overwrite edits follow
         if not await revoke_team_mod(self.bot, interaction.guild, member, picked):
-            return await self.reply(interaction, f"{member} is not a {picked.name} moderator.")
-        await self.reply(interaction, f"Removed {member} as a {picked.name} moderator.")
+            return await reply(interaction, f"{member} is not a {picked.name} moderator.")
+        await reply(interaction, f"Removed {member} as a {picked.name} moderator.")
 
     async def _poll_deleted(self, message_ids: Any) -> None:
         for message_id in message_ids:
@@ -619,7 +611,7 @@ class TeamMods(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         """Catch up on team mods who left while offline (also runs on reconnects)."""
-        guild = self.bot.get_guild(self.bot.config.bot.guild_id)
+        guild = main_guild(self.bot)
         if guild is not None:
             await revoke_departed_mods(self.bot, guild)
 
@@ -634,19 +626,18 @@ class TeamMods(commands.Cog):
     @group.command(name="list", description="List team moderators (server moderators)")
     @app_commands.describe(team="Only this team")
     @app_commands.autocomplete(team=team_autocomplete)
+    @moderator_only()
     async def list_mods(self, interaction: discord.Interaction, team: str | None = None) -> None:
-        if not await self.require_server_mod(interaction):
-            return
         picked = find_team(team)
         if team and picked is None:
-            return await self.reply(interaction, f"Unknown team {team!r}.")
+            return await reply(interaction, f"Unknown team {team!r}.")
         pairs = await store.all_team_mods(self.bot.db)
         lines = [
             f"{BY_ABBREV[abbrev].name}: <@{uid}>"
             for abbrev, uid in pairs
             if picked is None or abbrev == picked.abbrev
         ]
-        await self.reply(interaction, join_lines(lines) or "No team moderators.")
+        await reply(interaction, join_lines(lines) or "No team moderators.")
 
     @tasks.loop(minutes=5)
     @survive

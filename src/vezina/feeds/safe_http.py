@@ -40,6 +40,7 @@ DEFAULT_PORTS = {"http": 80, "https": 443}
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
+_IPV4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")  # SIIT (RFC 2765)
 
 
 class UnsafeURL(httpx.HTTPError):
@@ -68,7 +69,8 @@ def _embedded_ipv4(ip: ipaddress.IPv6Address) -> list[ipaddress.IPv4Address]:
     found: list[ipaddress.IPv4Address] = []
     if ip.ipv4_mapped:
         found.append(ip.ipv4_mapped)
-    if ip in _IPV4_COMPATIBLE or ip in _NAT64:  # ::a.b.c.d, 64:ff9b::a.b.c.d
+    if ip in _IPV4_COMPATIBLE or ip in _NAT64 or ip in _IPV4_TRANSLATED:
+        # ::a.b.c.d, 64:ff9b::a.b.c.d, ::ffff:0:a.b.c.d
         found.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
     if ip.sixtofour:
         found.append(ip.sixtofour)
@@ -78,12 +80,16 @@ def _embedded_ipv4(ip: ipaddress.IPv6Address) -> list[ipaddress.IPv4Address]:
 
 
 def is_public(address: str) -> bool:
-    """True for a globally routable address, including any IPv4 embedded in IPv6."""
+    """True for a globally routable unicast address, including any IPv4
+    embedded in IPv6. `is_global` alone lets through multicast and IPv6
+    site-local (fec0::/10, deprecated but still routed inside some networks)."""
     ip = ipaddress.ip_address(address.split("%", 1)[0])
-    if not ip.is_global:
+    if not ip.is_global or ip.is_multicast:
         return False
     if isinstance(ip, ipaddress.IPv6Address):
-        return all(v4.is_global for v4 in _embedded_ipv4(ip))
+        return not ip.is_site_local and all(
+            v4.is_global and not v4.is_multicast for v4 in _embedded_ipv4(ip)
+        )
     return True
 
 
@@ -95,7 +101,10 @@ def _origin(url: str) -> tuple[str, int]:
         raise UnsafeURL("invalid URL") from exc
     if parsed.scheme not in DEFAULT_PORTS or not parsed.raw_host:
         raise UnsafeURL("only http(s) URLs with a host are allowed")
-    return parsed.raw_host.decode("ascii"), parsed.port or DEFAULT_PORTS[parsed.scheme]
+    port = parsed.port or DEFAULT_PORTS[parsed.scheme]
+    if not 0 < port <= 65535:
+        raise UnsafeURL("invalid port")
+    return parsed.raw_host.decode("ascii"), port
 
 
 async def check_public(url: str) -> str:
@@ -104,7 +113,7 @@ async def check_public(url: str) -> str:
     host, port = _origin(url)
     try:
         addresses = await resolve_host(host, port)
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:  # UnicodeError: IDNA-invalid host (a..b)
         raise UnsafeURL(f"can't resolve {host}") from exc
     if not addresses:
         raise UnsafeURL(f"can't resolve {host}")

@@ -14,9 +14,9 @@ from vezina.games import store
 from vezina.games.lifecycle import State
 from vezina.games.store import GameRow
 from vezina.nhl.teams import BY_ABBREV
+from vezina.services.choices import MAX_CHOICES
 
 EASTERN = ZoneInfo("America/New_York")  # NHL schedules are read in Eastern time
-MAX_CHOICES = 25  # Discord's limit
 OPEN_WINDOW = timedelta(days=14)  # openable games this far either side of now
 FINISHED_WINDOW = timedelta(days=90)  # replayable games this far back
 

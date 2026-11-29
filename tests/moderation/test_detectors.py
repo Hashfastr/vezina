@@ -325,3 +325,28 @@ def test_burst_still_catches_short_links_and_pings(history):
     detector = CrossChannelBurstDetector(channels=3, window_seconds=30)
     assert _burst(history, [("discord.gg/x", c) for c in (1, 2, 3)], detector)[-1][1]
     assert _burst(history, [("@everyone", c) for c in (4, 5, 6)], detector)[-1][1]
+
+
+def test_burst_catches_long_copies_and_stays_fast_on_long_distinct_messages(history):
+    """Comparing full 4000-char messages (and re-normalizing every history message
+    each time) stalled the event loop for ~0.1 s per message."""
+    import random
+    import time
+
+    detector = CrossChannelBurstDetector(channels=4, window_seconds=30)
+    rng = random.Random(1)
+    spam = "claim your free nitro now " * 150
+    assert _burst(history, [(spam + str(c), c) for c in (1, 2, 3, 4)], detector)[-1][1]
+
+    other = UserHistory()
+    worst = 0.0
+    for i in range(23):  # just under the spam-rate limit for a 30 s window
+        text = " ".join(
+            "".join(rng.choice("abcdefghij") for _ in range(rng.randint(2, 8))) for _ in range(600)
+        )[:4000]
+        m = msg(text, author=7, channel=i % 4, seconds=i * 1.3)
+        other.add(m)
+        start = time.perf_counter()
+        assert detector.check(m, other) is None
+        worst = max(worst, time.perf_counter() - start)
+    assert worst < 0.05

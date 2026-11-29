@@ -6,19 +6,13 @@ from datetime import datetime, timedelta
 
 import discord
 
+from vezina.games.standings import format_pct
 from vezina.nhl.models import GoalieLine, Star
 
 STAR_ICONS = {1: "⭐⭐⭐", 2: "⭐⭐", 3: "⭐"}
 DECISIONS = {"W": "W", "L": "L", "O": "OTL"}
 MAX_STARS_WAIT = timedelta(minutes=20)
 ARCHIVE_MARGIN = timedelta(minutes=5)
-
-
-def format_pct(pct: float | None) -> str:
-    """0.9123 -> '.912', 1.0 -> '1.000'."""
-    if pct is None:
-        return "-"
-    return f"{pct:.3f}".removeprefix("0")
 
 
 def star_line(s: Star) -> str:

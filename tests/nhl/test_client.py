@@ -174,3 +174,28 @@ async def test_standings_by_day(client, nhl_fixture, clock):
     clock[0] += client_mod.PAST_STANDINGS_TTL
     await client.standings(past)
     assert old.call_count == 2
+
+
+@respx.mock
+async def test_a_body_that_is_not_json_is_retried_then_an_http_error(client):
+    route = respx.get(f"{BASE_URL}/x").mock(
+        side_effect=[
+            httpx.Response(200, text="<html>CDN error</html>"),
+            httpx.Response(200, json=[1, 2]),  # JSON, but not an object
+            httpx.Response(200, json={"ok": 1}),
+        ]
+    )
+    assert await client.get_json("/x") == {"ok": 1}
+    assert route.call_count == 3
+    respx.get(f"{BASE_URL}/y").respond(200, text="nope")
+    with pytest.raises(httpx.HTTPError):  # what callers catch for "NHL API down"
+        await client.get_json("/y")
+
+
+@respx.mock
+async def test_club_schedule_skips_malformed_games(client, nhl_fixture):
+    data = nhl_fixture("club_schedule_CHI")
+    good = len(data["games"])
+    data["games"].append({"id": 5, "awayTeam": {"abbrev": "CHI"}})
+    respx.get(f"{BASE_URL}/club-schedule-season/CHI/now").respond(json=data)
+    assert len(await client.club_schedule("CHI")) == good

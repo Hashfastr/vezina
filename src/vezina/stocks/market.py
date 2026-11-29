@@ -30,10 +30,8 @@ def prices(rows: Iterable[StandingRow]) -> dict[str, int]:
     rows = list(rows)
     if not rows:
         return {}
-    average = sum(r.points for r in rows) / len(rows)
-    over = {r.abbrev: r.points - average for r in rows}
-    lowest = min(over.values())
-    return {team: round(value - lowest) + 1 for team, value in over.items()}
+    lowest = min(r.points for r in rows)
+    return {r.abbrev: r.points - lowest + 1 for r in rows}  # exact: no float average
 
 
 def holdings_value(holdings: Mapping[str, int], price: Mapping[str, int]) -> int:

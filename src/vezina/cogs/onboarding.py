@@ -1,6 +1,9 @@
 """Onboarding cog: Unverified on join (and, on startup and /setup, for anyone who
 never finished onboarding), the #welcome "Get started" flow, and the
-self-service /women-in-hockey and /newsfeed role toggles.
+self-service /women-in-hockey and /newsfeed role toggles. A member who finished
+onboarding and rejoins gets their completion roles back instead (on join, or on
+startup for rejoins while offline); a profile purged after the retention period
+(see vezina.privacy) means onboarding afresh.
 
 The flow runs in ephemeral messages. Every button has a stable custom_id and
 every callback re-reads the profile from the DB (see vezina.onboarding.flow), so
@@ -29,12 +32,13 @@ from vezina.onboarding.flow import (
     age_roles,
     completion_roles,
     gated_roles,
-    gender_roles,
+    is_onboarded,
     may_join_women_in_hockey,
     next_step,
 )
 from vezina.permissions import is_server_mod
 from vezina.services import render_state
+from vezina.services.guild import main_guild
 from vezina.services.members import change_roles
 
 if TYPE_CHECKING:
@@ -99,11 +103,10 @@ async def current_screen(bot: Any, member: discord.Member) -> tuple[str, discord
         return "**Step 1 of 2:** How old are you?", AgeView()
     if step is Step.GENDER:
         return "**Step 2 of 2:** What is your gender? This cannot be changed later.", GenderView()
-    if step is Step.COMPLETE:
-        await store.complete_onboarding(bot.db, member.id)
-        profile = await store.get_profile(bot.db, member.id)
     assert profile is not None
     await apply_roles(member, completion_roles(profile, bot.config.roles))
+    if step is Step.COMPLETE:  # only once the roles are in place: a failure retries
+        await store.complete_onboarding(bot.db, member.id)
     return done_text(member.guild, profile, just_finished=step is Step.COMPLETE), None
 
 
@@ -113,14 +116,37 @@ def interaction_member(interaction: discord.Interaction) -> discord.Member | Non
     return user if isinstance(user, discord.Member) else None
 
 
-async def handle_start(interaction: discord.Interaction) -> None:
-    if (member := interaction_member(interaction)) is None:
+ROLE_ERROR = (
+    "Something went wrong while updating your roles. Please press the button again "
+    "in a moment, or ask a moderator if it keeps happening."
+)
+
+
+async def show_screen(
+    interaction: discord.Interaction, bot: Any, member: discord.Member, *, edit: bool
+) -> None:
+    """Answer the click with the member's current screen: edit the ephemeral flow
+    message (`edit`) or send a new one. A failed role change is answered with a
+    separate ephemeral note, leaving the flow message's buttons to retry with:
+    every answer is already stored, so the next click resumes where it failed."""
+    try:
+        content, view = await current_screen(bot, member)
+    except discord.HTTPException:
+        log.exception("could not update the onboarding roles of %s", member.id)
+        await interaction.response.send_message(ROLE_ERROR, ephemeral=True)
         return
-    content, view = await current_screen(bot_of(interaction), member)
-    if view is None:
+    if edit:
+        await interaction.response.edit_message(content=content, view=view)
+    elif view is None:
         await interaction.response.send_message(content, ephemeral=True)
     else:
         await interaction.response.send_message(content, ephemeral=True, view=view)
+
+
+async def handle_start(interaction: discord.Interaction) -> None:
+    if (member := interaction_member(interaction)) is None:
+        return
+    await show_screen(interaction, bot_of(interaction), member, edit=False)
 
 
 async def handle_age(interaction: discord.Interaction, is_minor: bool) -> None:
@@ -130,21 +156,22 @@ async def handle_age(interaction: discord.Interaction, is_minor: bool) -> None:
     if accepts(await store.get_profile(bot.db, member.id), Step.AGE) and (
         await store.claim_minor(bot.db, member.id, is_minor)
     ):
-        await apply_roles(member, age_roles(is_minor, bot.config.roles))
-    content, view = await current_screen(bot, member)
-    await interaction.response.edit_message(content=content, view=view)
+        try:  # at once, not only on completion: the member may never finish
+            await apply_roles(member, age_roles(is_minor, bot.config.roles))
+        except discord.HTTPException:  # completion_roles applies it again
+            log.exception("could not update the onboarding roles of %s", member.id)
+    await show_screen(interaction, bot, member, edit=True)
 
 
 async def handle_gender(interaction: discord.Interaction, gender: str) -> None:
     bot, member = bot_of(interaction), interaction_member(interaction)
     if member is None:
         return
-    if accepts(await store.get_profile(bot.db, member.id), Step.GENDER) and (
+    if accepts(await store.get_profile(bot.db, member.id), Step.GENDER):
+        # a lost race (another click answered first) shows the stored answer;
+        # the gender role comes with the completion roles current_screen applies
         await store.set_gender(bot.db, member.id, gender)
-    ):
-        await apply_roles(member, gender_roles(gender, bot.config.roles))
-    content, view = await current_screen(bot, member)
-    await interaction.response.edit_message(content=content, view=view)
+    await show_screen(interaction, bot, member, edit=True)
 
 
 # --- Persistent views --------------------------------------------------------
@@ -272,23 +299,51 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
     return gated
 
 
+async def restore_member(bot: Any, member: discord.Member, profile: Profile) -> bool:
+    """Re-apply a finished profile's completion roles (minor role, gender, team;
+    no Unverified). Returns whether any role changed; raises HTTPException."""
+    return await apply_roles(member, completion_roles(profile, bot.config.roles))
+
+
 async def restore_onboarded(bot: Any, guild: discord.Guild) -> int:
-    """Re-apply the completion roles (minor role, gender, team; no Unverified) of
-    every member who finished onboarding. Catches up on rejoins while the bot was
-    offline: on_member_join never ran, so a returning minor would otherwise lack
-    the minor role. Returns how many members needed a change."""
+    """Re-apply the completion roles of every member who finished onboarding.
+    Catches up on rejoins while the bot was offline: on_member_join never ran, so
+    a returning minor would otherwise lack the minor role. Returns how many
+    members needed a change."""
     profiles = await store.onboarded_profiles(bot.db)
     restored = 0
     for member in guild.members:
         if member.bot or (profile := profiles.get(member.id)) is None:
             continue
         try:
-            restored += await apply_roles(member, completion_roles(profile, bot.config.roles))
+            restored += await restore_member(bot, member, profile)
         except discord.HTTPException:
             log.exception("could not restore the onboarding roles of %s", member)
     if restored:
         log.info("restored onboarding roles of %d member(s)", restored)
     return restored
+
+
+async def admit(bot: Any, member: discord.Member) -> None:
+    """A member joined while the bot is online. One who finished onboarding before
+    (a rejoin within the retention period) gets their completion roles back, as
+    restore_onboarded does for rejoins while offline; anyone else, or a rejoiner
+    whose roles can't be restored, gets Unverified and the "Get started" flow,
+    which restores a finished profile's roles on its first click. The privacy
+    cog's on_member_join clears the profile's left_at marker."""
+    profile = await store.get_profile(bot.db, member.id)
+    if is_onboarded(profile):
+        assert profile is not None
+        try:
+            await restore_member(bot, member, profile)
+            return
+        except discord.HTTPException:  # roles left unnamed: the minor role is private
+            log.exception("could not restore the onboarding roles of %s on rejoin", member.id)
+    await store.ensure_profile(bot.db, member.id)
+    try:
+        await apply_roles(member, RoleChange(add=(bot.config.roles.unverified,)))
+    except discord.HTTPException:  # catch_up retries on the next startup or /setup
+        log.exception("could not send %s to onboarding", member.id)
 
 
 async def catch_up(bot: Any, guild: discord.Guild) -> tuple[int, int]:
@@ -317,11 +372,10 @@ async def toggle_role(
     """Add or remove a self-service role; replies and returns None if it is missing
     or (joining) the member hasn't finished onboarding: a role that grants view
     access would otherwise override Unverified's deny and skip the age gate."""
-    if join:
-        profile = await store.get_profile(bot_of(interaction).db, interaction.user.id)
-        if profile is None or profile.onboarded_at is None:
-            await interaction.response.send_message(NOT_ONBOARDED, ephemeral=True)
-            return None
+    db = bot_of(interaction).db
+    if join and not is_onboarded(await store.get_profile(db, interaction.user.id)):
+        await interaction.response.send_message(NOT_ONBOARDED, ephemeral=True)
+        return None
     if (member := interaction_member(interaction)) is None:  # guild-only commands
         return None
     role = discord.utils.get(member.guild.roles, name=role_name)
@@ -331,7 +385,15 @@ async def toggle_role(
         )
         return None
     change = RoleChange(add=(role_name,)) if join else RoleChange(remove=(role_name,))
-    await apply_roles(member, change)
+    try:
+        await apply_roles(member, change)
+    except discord.HTTPException:
+        # role left unnamed: Women in Hockey says something about the member's gender
+        log.exception("could not change a self-service role of %s", member.id)
+        await interaction.response.send_message(
+            "Your roles couldn't be changed right now. Please try again later.", ephemeral=True
+        )
+        return None
     return role
 
 
@@ -356,16 +418,14 @@ class Onboarding(commands.Cog):
     async def on_ready(self) -> None:
         """Catch up on joins and rejoins missed while offline (on_ready also
         follows reconnects)."""
-        guild = self.bot.get_guild(self.bot.config.bot.guild_id)
+        guild = main_guild(self.bot)
         if guild is not None:
             await catch_up(self.bot, guild)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
-        if member.bot:
-            return
-        await store.ensure_profile(self.bot.db, member.id)
-        await apply_roles(member, RoleChange(add=(self.bot.config.roles.unverified,)))
+        if not member.bot:
+            await admit(self.bot, member)
 
     @women_in_hockey.command(name="join", description="Join Women in Hockey")
     async def wih_join(self, interaction: discord.Interaction) -> None:

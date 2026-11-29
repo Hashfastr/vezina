@@ -8,11 +8,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from vezina.services.text import MESSAGE_MAX, clip
 from vezina.services.webhooks import member_webhook_name
 
 WINDOW = timedelta(minutes=5)
-MAX_MEMBERS = 5
-MAX_CONTENT = 2000  # Discord message limit
 DEFAULT_MUTE_MINUTES = 15
 MAX_MUTE_MINUTES = 24 * 60
 
@@ -31,7 +30,7 @@ def repost_content(content: str, attachment_urls: Sequence[str] = ()) -> str | N
     text = "\n".join(part for part in (content.strip(), *attachment_urls) if part)
     if not text:
         return None
-    return text if len(text) <= MAX_CONTENT else text[: MAX_CONTENT - 1] + "…"
+    return clip(text, MESSAGE_MAX)
 
 
 def pick_messages(

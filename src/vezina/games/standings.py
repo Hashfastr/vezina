@@ -30,10 +30,12 @@ def group_by_division(rows: Iterable[StandingRow]) -> dict[str, list[StandingRow
     return {d: sorted(rs, key=lambda r: r.division_rank) for d, rs in groups.items() if rs}
 
 
-def format_pct(pct: float) -> str:
-    """Hockey-style point percentage: 0.65 -> '.650', 1.0 -> '1.000'."""
-    text = f"{pct:.3f}"
-    return text[1:] if text.startswith("0") else text
+def format_pct(pct: float | None) -> str:
+    """Hockey-style percentage (points, saves): 0.65 -> '.650', 1.0 -> '1.000',
+    None (unknown) -> '-'."""
+    if pct is None:
+        return "-"
+    return f"{pct:.3f}".removeprefix("0")
 
 
 def format_row(row: StandingRow, emoji: str) -> str:

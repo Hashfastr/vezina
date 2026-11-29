@@ -4,17 +4,19 @@ For each member, their messages in the current channel from the last
 `skrum.logic.WINDOW` are reposted in #skrum through a webhook that uses the
 member's display name and avatar (mentions disabled), one at a time and each
 confirmed by Discord (wait=True), so they keep their order and the ping lands
-after the last one. The members are then
-muted in the source channel (member overwrite, as in team mutes) for `minutes`
-and pinged in #skrum. Originals are left in place. A member's link-fixer
-reposts (webhook messages, see cogs.links) move as theirs. Mutes are stored in
-channel_mutes, lifted by a 1-minute loop, and re-applied by a /setup step.
+after the last one. The members are muted in the source channel first (member
+overwrite, as in team mutes) for `minutes`, so nothing they say while the move
+runs is left behind, and pinged in #skrum once it is done. Originals are left
+in place. A member's link-fixer reposts (webhook messages, see cogs.links)
+move as theirs. Mutes are stored in channel_mutes, lifted by a 1-minute loop,
+and re-applied by a /setup step.
 Server moderators only; logged to #mod-reports without pings.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -23,14 +25,16 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.cogs.team_actions import NO_PINGS, log_action, overwrite_target
 from vezina.linkfix import store as linkfix_store
-from vezina.permissions import MODERATOR, is_server_mod
+from vezina.permissions import MODERATOR, is_server_mod, moderator_only
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
-from vezina.services.webhooks import channel_webhook, send_webhook
+from vezina.services.replies import reply
+from vezina.services.text import NO_PINGS
+from vezina.services.webhooks import channel_webhook, forget_channel_webhook, send_webhook
 from vezina.skrum import logic, store
 from vezina.teammods import store as teammods_store
+from vezina.teammods.channels import log_action, overwrite_target
 from vezina.teammods.mutes import merge_overwrite, mute_flags, set_member_overwrite, strip_overwrite
 
 if TYPE_CHECKING:
@@ -66,6 +70,14 @@ def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bo
         for role in audiences
         if role is not None
     )
+
+
+async def best_effort(send: Awaitable[Any]) -> None:
+    """Await a notice; a refusal (Forbidden, HTTP error) is only logged."""
+    try:
+        await send
+    except discord.HTTPException as exc:
+        log.warning("skrum notice not sent: %s", exc)
 
 
 async def skrum_webhook(bot: Any, channel: Any) -> str:
@@ -136,9 +148,6 @@ class Skrum(commands.Cog):
     async def cog_unload(self) -> None:
         self.expire_mutes.cancel()
 
-    async def reply(self, interaction: discord.Interaction, text: str) -> None:
-        await interaction.response.send_message(text, ephemeral=True)
-
     @app_commands.command(name="skrum", description="Move members' last 5 minutes to #skrum")
     @app_commands.guild_only()
     @app_commands.default_permissions(MODERATOR)
@@ -150,6 +159,7 @@ class Skrum(commands.Cog):
         member5="Another member",
         minutes=f"How long they stay muted here (default {logic.DEFAULT_MUTE_MINUTES})",
     )
+    @moderator_only()
     async def skrum(
         self,
         interaction: discord.Interaction,
@@ -163,17 +173,15 @@ class Skrum(commands.Cog):
         user, config = interaction.user, self.bot.config
         # duck-typed below: any guild channel with member overwrites (text, voice, stage)
         source: Any = interaction.channel
-        if not is_server_mod(user, config):
-            return await self.reply(interaction, "Only server moderators can use /skrum.")
         target = skrum_channel(interaction.guild)
         if target is None:
-            return await self.reply(interaction, "#skrum doesn't exist; run /setup.")
+            return await reply(interaction, "#skrum doesn't exist; run /setup.")
         if isinstance(source, discord.Thread) or not hasattr(source, "set_permissions"):
-            return await self.reply(interaction, "Use /skrum in a channel, not a thread.")
+            return await reply(interaction, "Use /skrum in a channel, not a thread.")
         if source.id == target.id:
-            return await self.reply(interaction, "They're already in #skrum.")
+            return await reply(interaction, "They're already in #skrum.")
         if narrower_than_skrum(interaction.guild, source, target, config):
-            return await self.reply(
+            return await reply(
                 interaction, "This channel is more restricted than #skrum; its messages can't move."
             )
         members = list(
@@ -184,32 +192,63 @@ class Skrum(commands.Cog):
                 is_self=m.id == user.id, is_bot=m.bot, is_moderator=is_server_mod(m, config)
             )
             if problem:
-                return await self.reply(interaction, f"{m.mention}: {problem}")
+                return await reply(interaction, f"{m.mention}: {problem}")
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         since = discord.utils.utcnow() - logic.WINDOW
+        # mute first: what they say while the move runs is not left behind
+        now = datetime.now(UTC)
+        expires = now + timedelta(minutes=minutes)
+        applied: list[discord.Member] = []  # muted by this run, not already muted here
+        for m in members:
+            already = source.id in await store.active_channels(self.bot.db, m.id, now)
+            # the row first, so the expiry loop lifts whatever was applied
+            await store.set_mute(self.bot.db, source.id, m.id, expires)
+            if not already:
+                applied.append(m)
+            try:
+                await set_channel_muted(source, m, muted=True)
+            except discord.HTTPException as exc:
+                log.warning("skrum mute of %s in %s failed: %s", m.id, source.id, exc)
+                # nothing moves, so nobody stays muted for it (an earlier mute stands)
+                for done in applied:
+                    try:
+                        if not await team_mute_covers(self.bot, source, done.id):
+                            await set_channel_muted(source, done, muted=False)
+                    except discord.HTTPException:
+                        log.warning("undoing skrum mute of %s failed; expiry lifts it", done.id)
+                    else:
+                        await store.remove_mute(self.bot.db, source.id, done.id)
+                return await interaction.followup.send(
+                    f"Couldn't mute {m.mention} here ({exc.text or exc}); nothing was moved.",
+                    ephemeral=True,
+                )
         raw = await recent_messages(self.bot.db, source, since)
         moved = logic.pick_messages(raw, (m.id for m in members), since)
         by_id = {m.id: m for m in members}
         failed = await self.repost(target, moved, by_id)
 
-        expires = datetime.now(UTC) + timedelta(minutes=minutes)
-        for m in members:
-            await set_channel_muted(source, m, muted=True)
-            await store.set_mute(self.bot.db, source.id, m.id, expires)
-
         mentions = [m.mention for m in members]
-        await target.send(
-            logic.skrum_notice(mentions, source.mention, len(moved)),
-            allowed_mentions=discord.AllowedMentions(users=members, everyone=False, roles=False),
+        # the move and mutes are done: a refused notice doesn't stop the others
+        await best_effort(
+            target.send(
+                logic.skrum_notice(mentions, source.mention, len(moved)),
+                allowed_mentions=discord.AllowedMentions(
+                    users=members, everyone=False, roles=False
+                ),
+            )
         )
-        await source.send(
-            logic.source_notice(mentions, target.mention, minutes), allowed_mentions=NO_PINGS
+        await best_effort(
+            source.send(
+                logic.source_notice(mentions, target.mention, minutes), allowed_mentions=NO_PINGS
+            )
         )
-        await log_action(
-            interaction.guild,
-            f"{user.mention} bumped {' '.join(mentions)} from {source.mention} to "
-            f"{target.mention} ({len(moved)} messages, muted {minutes} min).",
+        await best_effort(
+            log_action(
+                interaction.guild,
+                f"{user.mention} bumped {' '.join(mentions)} from {source.mention} to "
+                f"{target.mention} ({len(moved)} messages, muted {minutes} min).",
+            )
         )
         await interaction.followup.send(
             f"Moved {len(moved) - failed} messages; muted {len(members)} member(s) here for "
@@ -242,7 +281,7 @@ class Skrum(commands.Cog):
                 if renewed:
                     raise
                 renewed = True
-                await self.bot.db.kv_set(store.WEBHOOK_KEY, "")
+                await forget_channel_webhook(self.bot.db, store.WEBHOOK_KEY)
                 url = await skrum_webhook(self.bot, target)
                 continue  # resend this message only
             except discord.HTTPException:

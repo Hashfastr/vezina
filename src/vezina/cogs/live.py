@@ -16,8 +16,16 @@ penalty leaves the feed (rescinded); posts follow their play when its fingerprin
 changes (see events.rekey).
 
 `last_sort_order` is saved after every successful post, so a crash or failed
-post re-posts at most one event and never skips one. Runs under the Games lock:
-never call back into the Games cog from here.
+post re-posts at most one event and never skips one. It never passes a play the
+NHL published malformed (PlayByPlay.skipped, see events.plan) for
+SKIPPED_HOLD_POLLS polls, so the play is posted once a republish parses; later
+events post meanwhile and are edited, not reposted, when planned again. A play
+still malformed after that is given up on and the cursor moves past it (the
+poll count is in memory: a restart holds it for another SKIPPED_HOLD_POLLS).
+
+Runs under the Games lock: never call back into the Games cog from here, except
+Games.replace_webhook (it doesn't take the lock), used when the game's webhook
+was deleted mid-game.
 
 Each live tick also keeps a rough period / time left in the game voice
 channel's status (games.vc_status), at most once a minute.
@@ -96,42 +104,11 @@ RESCINDED = "rescinded"  # live_posts.signature of a power play whose penalty le
 # Polls (5 s apart) a posted goal / power play must be missing from the feed before
 # it counts as overturned / rescinded; the NHL briefly drops plays while republishing.
 OVERTURN_POLLS = 3
+# Polls a play skipped as malformed holds the live cursor below it (~5 min at the
+# default 5 s live poll), waiting for the NHL to republish it fixed; events after
+# it post in the meantime, so a play that stays malformed delays nothing.
+SKIPPED_HOLD_POLLS = 60
 monotonic = time.monotonic  # module attribute so tests can fake elapsed time
-
-
-async def save_sort_order(db: Database, game_id: int, sort_order: int) -> None:
-    await db.execute(
-        # never backwards: a recovered late play (events.missed) sits below the cursor
-        "UPDATE games SET last_sort_order = MAX(last_sort_order, ?) WHERE game_id = ?",
-        (sort_order, game_id),
-    )
-
-
-async def rewind_sort_order(db: Database, game_id: int, sort_order: int) -> None:
-    """Move the cursor back after the NHL renumbered plays below it (events.rebase)."""
-    await db.execute(
-        "UPDATE games SET last_sort_order = ? WHERE game_id = ?", (sort_order, game_id)
-    )
-
-
-async def game_for_channel(db: Database, channel_id: int) -> int | None:
-    """The game whose text channel this is, if any."""
-    row = await db.fetchone("SELECT game_id FROM games WHERE text_channel_id = ?", (channel_id,))
-    return row["game_id"] if row else None
-
-
-async def summary_pending(db: Database) -> list[int]:
-    """Final games with a webhook whose post-game summary is not posted yet."""
-    rows = await db.fetchall(
-        "SELECT game_id FROM games WHERE state = ? AND summary_posted = 0 "
-        "AND webhook_url IS NOT NULL",
-        (State.FINAL,),
-    )
-    return [r["game_id"] for r in rows]
-
-
-async def mark_summary_posted(db: Database, game_id: int) -> None:
-    await db.execute("UPDATE games SET summary_posted = 1 WHERE game_id = ?", (game_id,))
 
 
 async def siren_step(bot: Any, guild: Any) -> str | None:
@@ -144,7 +121,9 @@ async def siren_step(bot: Any, guild: Any) -> str | None:
     return "Siren emoji created." if created else None
 
 
-TOPIC_EDIT_TIMEOUT = 10.0  # seconds
+# seconds a status / topic edit may take: discord.py sleeps through a 429 inside
+# the call, and these run under the Games lock or share a loop with other games
+EDIT_TIMEOUT = 10.0
 PERIOD_COOLDOWN = 10.0  # seconds between /period uses per channel
 SYNC_SLACK = timedelta(minutes=1)  # countdown drift tolerated before re-syncing
 
@@ -181,6 +160,8 @@ class Live(commands.Cog):
         # game_id -> `through` of a catch-up whose posting failed part way; in memory
         # (a restart mid-retry may post one more summary), dropped once it completes
         self.catching_up: dict[int, int] = {}
+        # (game, sort order of a play skipped as malformed) -> polls seen skipped
+        self.skipped_polls: dict[tuple[int, int], int] = {}
         self.period_used: dict[int, float] = {}  # channel id -> last /period (monotonic)
 
     async def cog_load(self) -> None:
@@ -212,7 +193,7 @@ class Live(commands.Cog):
     @tasks.loop(minutes=1)
     @survive
     async def summary_loop(self) -> None:
-        for game_id in await summary_pending(self.bot.db):
+        for game_id in await store.summary_pending(self.bot.db):
             try:
                 await self.post_summary(game_id)
             except Exception:
@@ -241,42 +222,50 @@ class Live(commands.Cog):
         started = monotonic()
         countdowns = {c.game_id: c for c in await intermission.active(self.bot.db)}
         for game_id, clock in list(self.clock_texts.items()):
-            row = await store.get(self.bot.db, game_id)
-            if row is None or row.state == State.ARCHIVED or row.text_channel_id is None:
-                self.forget(game_id)
-                await self.bot.db.kv_delete(topic_key(game_id))
-                continue
-            status = topic.status(clock, countdowns.get(game_id), now)
-            text = topic.topic(row.away, row.home, status)
-            if game_id not in self.topics:  # after a restart: the last edit is in the DB
-                self.topics[game_id] = await load_topic(self.bot.db, game_id)
-            last_text, last_at = self.topics[game_id]
-            if not topic.should_update(text, last_text, last_at, now):
-                continue
-            channel = self.bot.get_channel(row.text_channel_id)
-            if not isinstance(channel, discord.TextChannel):
-                continue
             try:
-                # bounded: a rate-limit sleep inside edit must not stall the
-                # intermission countdowns that share this loop
-                await asyncio.wait_for(
-                    channel.edit(topic=text, reason="Game clock"), TOPIC_EDIT_TIMEOUT
-                )
-            except Exception:
+                await self.topic_one(game_id, clock, countdowns.get(game_id), now, started)
+            except Exception:  # one game's failure must not stop the others' topics
                 log.exception("game topic for %s failed", game_id)
-                continue
-            # when the edit finished, not when the tick began: earlier edits or a
-            # rate-limit wait inside this one would otherwise shorten the next gap
-            at = now + timedelta(seconds=monotonic() - started)
-            self.topics[game_id] = (text, at)
-            await save_topic(self.bot.db, game_id, text, at)
+
+    async def topic_one(
+        self,
+        game_id: int,
+        clock: str | None,
+        countdown: intermission.Countdown | None,
+        now: datetime,
+        started: float,
+    ) -> None:
+        row = await store.get(self.bot.db, game_id)
+        if row is None or row.state == State.ARCHIVED or row.text_channel_id is None:
+            self.forget(game_id)
+            await self.bot.db.kv_delete(topic_key(game_id))
+            return
+        text = topic.topic(row.away, row.home, topic.status(clock, countdown, now))
+        if game_id not in self.topics:  # after a restart: the last edit is in the DB
+            self.topics[game_id] = await load_topic(self.bot.db, game_id)
+        last_text, last_at = self.topics[game_id]
+        if not topic.should_update(text, last_text, last_at, now):
+            return
+        channel = self.bot.get_channel(row.text_channel_id)
+        if not isinstance(channel, discord.TextChannel):
+            return
+        # bounded: a rate-limit sleep inside edit must not stall the
+        # intermission countdowns that share this loop
+        await asyncio.wait_for(channel.edit(topic=text, reason="Game clock"), EDIT_TIMEOUT)
+        # when the edit finished, not when the tick began: earlier edits or a
+        # rate-limit wait inside this one would otherwise shorten the next gap
+        at = now + timedelta(seconds=monotonic() - started)
+        self.topics[game_id] = (text, at)
+        await save_topic(self.bot.db, game_id, text, at)
 
     def forget(self, game_id: int) -> None:
         """Drop the in-memory state of a game that is over (archived or gone)."""
         self.clock_texts.pop(game_id, None)
         self.topics.pop(game_id, None)
         self.vc_statuses.pop(game_id, None)
+        self.catching_up.pop(game_id, None)
         self.missing_goals = {k: v for k, v in self.missing_goals.items() if k[0] != game_id}
+        self.skipped_polls = {k: v for k, v in self.skipped_polls.items() if k[0] != game_id}
 
     async def tick_one(self, countdown: intermission.Countdown, now: datetime) -> None:
         """show_intermission, logging failures (the next minute retries)."""
@@ -294,9 +283,17 @@ class Live(commands.Cog):
             channel = None
         if channel is not None:
             try:
-                await channel.edit(status=text, reason="Intermission countdown")
+                # bounded: this runs under the Games lock when a period end is posted
+                await asyncio.wait_for(
+                    channel.edit(status=text, reason="Intermission countdown"), EDIT_TIMEOUT
+                )
             except discord.NotFound:
                 channel = None
+            except Exception:
+                if text is not None:
+                    raise  # the next minute retries
+                # the countdown is over either way; the clock status takes over
+                log.exception("clearing the intermission status of %s failed", countdown.game_id)
         if text is None or channel is None:
             await intermission.clear(self.bot.db, countdown.game_id)
             self.vc_statuses.pop(countdown.game_id, None)  # clock status takes over
@@ -329,19 +326,23 @@ class Live(commands.Cog):
                 await send_webhook(self.bot, row.webhook_url, embed=embed)
             except discord.NotFound:
                 log.warning("webhook for game %s is gone; skipping summary", game_id)
-            await mark_summary_posted(self.bot.db, game_id)
+            await store.mark_summary_posted(self.bot.db, game_id)
         return True
 
     @app_commands.command(name="period", description="Current period, clock and score of this game")
     @app_commands.guild_only()
     async def period(self, interaction: discord.Interaction) -> None:
         channel_id = interaction.channel_id
-        game_id = None if channel_id is None else await game_for_channel(self.bot.db, channel_id)
+        game_id = (
+            None if channel_id is None else await store.game_for_channel(self.bot.db, channel_id)
+        )
         if channel_id is None or game_id is None:
             await interaction.response.send_message("Run this in a game channel.", ephemeral=True)
             return
-        now = time.monotonic()
-        wait = PERIOD_COOLDOWN - (now - self.period_used.get(channel_id, -1e9))
+        now = monotonic()
+        # expired cooldowns are dropped, so channels long gone don't pile up
+        self.period_used = {c: t for c, t in self.period_used.items() if now - t < PERIOD_COOLDOWN}
+        wait = PERIOD_COOLDOWN - (now - self.period_used.get(channel_id, -math.inf))
         if wait > 0:
             await interaction.response.send_message(
                 f"Someone just asked; try again in {math.ceil(wait)} s.", ephemeral=True
@@ -384,11 +385,12 @@ class Live(commands.Cog):
                 row.last_sort_order,
                 start,
             )
-            await rewind_sort_order(self.bot.db, row.game_id, start)
+            await store.rewind_sort_order(self.bot.db, row.game_id, start)
             row = replace(row, last_sort_order=start)
             self.catching_up.pop(row.game_id, None)
         resume = self.catching_up.get(row.game_id)
-        todo = plan(pbp, row.last_sort_order, posted.keys(), resume)
+        hold = self.held(row, pbp)
+        todo = plan(pbp, row.last_sort_order, posted.keys(), resume, hold)
         # recovered events (events.missed) can come with no new plays at all
         if todo.through > row.last_sort_order or todo.events or todo.catch_up:
             await self.post(row, todo)
@@ -396,6 +398,19 @@ class Live(commands.Cog):
         await self.sync_intermission(row, pbp)
         await self.update_clock_status(row, pbp)
         self.clock_texts[row.game_id] = topic.clock_text(pbp)  # applied by tick_topics
+
+    def held(self, row: GameRow, pbp: PlayByPlay) -> set[int]:
+        """Sort orders of the feed's malformed plays the cursor still waits below:
+        those seen skipped for at most SKIPPED_HOLD_POLLS polls (counts of plays
+        that parse again, or left the feed, are dropped)."""
+        game = row.game_id
+        counts = {s: self.skipped_polls.get((game, s), 0) + 1 for s in pbp.skipped}
+        self.skipped_polls = {k: v for k, v in self.skipped_polls.items() if k[0] != game}
+        self.skipped_polls.update({(game, s): n for s, n in counts.items()})
+        for s, n in counts.items():
+            if n == SKIPPED_HOLD_POLLS + 1 and s > row.last_sort_order:
+                log.warning("game %s: play %s still malformed; moving the cursor past it", game, s)
+        return {s for s, n in counts.items() if n <= SKIPPED_HOLD_POLLS}
 
     async def reconcile(self, row: GameRow, pbp: PlayByPlay, current: list[Tracked]) -> None:
         """Move posts whose event got a new fingerprint (a goal renumbered after an
@@ -454,9 +469,13 @@ class Live(commands.Cog):
         if not isinstance(channel, discord.VoiceChannel):
             return
         try:
-            await channel.edit(status=text, reason="Game clock")
+            # bounded: this runs under the Games lock, so a rate-limit sleep inside
+            # edit would hold every game's live posts
+            await asyncio.wait_for(channel.edit(status=text, reason="Game clock"), EDIT_TIMEOUT)
         except Exception:
             log.exception("game clock status for %s failed", row.game_id)
+            # retry once MIN_INTERVAL has passed, not on every 5 s poll
+            self.vc_statuses[row.game_id] = (last_text, now)
             return
         self.vc_statuses[row.game_id] = (text, now)
 
@@ -470,13 +489,16 @@ class Live(commands.Cog):
         try:
             if todo.catch_up is not None:
                 await send_webhook(self.bot, url, embed=catch_up_embed(todo.catch_up))
-                # a retry after a failure below finishes this catch-up, not a new one
-                self.catching_up[row.game_id] = todo.through
+                # a retry after a failure below (or a re-plan from a cursor held
+                # below a malformed play) finishes this catch-up, not a new one
+                self.catching_up[row.game_id] = todo.planned
             for event in todo.events:
                 track = isinstance(event, Goal | PowerPlay)
                 once = isinstance(event, Once)
+                # never past a play held as malformed (todo.through stops below it)
+                reached = min(event.sort_order, todo.through)
                 if once and event.fingerprint in posted:  # republished: already announced
-                    await save_sort_order(db, row.game_id, event.sort_order)
+                    await store.save_sort_order(db, row.game_id, reached)
                     continue
                 if track and event.fingerprint in posted:  # republished play: edit, don't repost
                     await self.edit_post(row, event, posted[event.fingerprint])
@@ -490,14 +512,14 @@ class Live(commands.Cog):
                         url,
                         embed=event_embed(event, image, self.siren()),
                         file=file,
-                        wait=track or once,
+                        wait=True,  # every event is a Tracked or Once: remember its message
                     )
-                    if (track or once) and msg is not None:
+                    if msg is not None:
                         signature = event.signature if track else event.fingerprint
                         post = LivePost(msg.id, signature, gif)
                         posted[event.fingerprint] = post
                         await live_posts.save(db, row.game_id, event.fingerprint, post)
-                await save_sort_order(db, row.game_id, event.sort_order)
+                await store.save_sort_order(db, row.game_id, reached)
                 if isinstance(event, PeriodStart):  # play resumed: countdown is over
                     await intermission.clear(db, row.game_id)
                     self.vc_statuses.pop(row.game_id, None)
@@ -508,11 +530,31 @@ class Live(commands.Cog):
                         row.game_id, row.voice_channel_id, event.period, ends
                     )
                     await self.tick_one(countdown, discord.utils.utcnow())
+        except discord.NotFound:
+            # the webhook was deleted: the failed event wasn't sent, so the next
+            # poll posts it (once) through a new webhook
+            log.warning("webhook of game %s is gone; replacing it", row.game_id)
+            await self.replace_webhook(row)
+            return
         except Exception:
             log.exception("posting live events for game %s failed", row.game_id)
             return
-        await save_sort_order(db, row.game_id, todo.through)
-        self.catching_up.pop(row.game_id, None)  # any interrupted catch-up is done
+        await store.save_sort_order(db, row.game_id, todo.through)
+        # any interrupted catch-up is done, unless the cursor is held below its end
+        if self.catching_up.get(row.game_id, todo.through) <= todo.through:
+            self.catching_up.pop(row.game_id, None)
+
+    async def replace_webhook(self, row: GameRow) -> None:
+        """Have Games make the game a new webhook (Games.replace_webhook, which
+        doesn't take the lock we run under); failures only log, the next poll's
+        post retries."""
+        games = self.games()
+        if games is None:
+            return
+        try:
+            await games.replace_webhook(row)
+        except Exception:
+            log.exception("replacing the webhook of game %s failed", row.game_id)
 
     async def refresh_posts(
         self, row: GameRow, pbp: PlayByPlay, current: list[Tracked] | None = None

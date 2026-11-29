@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
+from tests import fakes
+from tests.fakes import fake_channel, fake_guild, fake_member, fake_role, invoke, role_names
 from vezina import names
 from vezina.cogs import onboarding as ob
 from vezina.config import Config
@@ -15,45 +17,14 @@ CFG = Config()
 R = CFG.roles
 
 
-def fake_role(name):
-    role = MagicMock(spec=discord.Role)
-    role.name = name
-    return role
+HUB_ROLES = (R.unverified, R.minor, R.male, R.female, R.unspecified, R.women_in_hockey, R.news)
 
 
-def fake_text_channel(name):
-    ch = MagicMock(spec=discord.TextChannel)
-    ch.name = name
-    ch.mention = f"<#{name}>"
-    return ch
-
-
-def fake_guild():
-    guild = MagicMock(spec=discord.Guild)
-    guild.name = "Hockey Hub"
-    guild.roles = [
-        fake_role(n)
-        for n in (R.unverified, R.minor, R.male, R.female, R.unspecified, R.women_in_hockey)
-    ] + [fake_role(R.news)]
-    guild.text_channels = [fake_text_channel(n) for n in (names.WELCOME, names.TEAM_SELECT)]
-    return guild
-
-
-def fake_member(guild, user_id=42, bot=False):
-    member = MagicMock(spec=discord.Member)
-    member.id, member.bot, member.guild, member.roles = user_id, bot, guild, []
-    member.add_roles = AsyncMock(side_effect=lambda *rs, **kw: member.roles.extend(rs))
-    member.remove_roles = AsyncMock(
-        side_effect=lambda *rs, **kw: [member.roles.remove(r) for r in rs]
+def hub_guild():
+    return fake_guild(
+        roles=[fake_role(n) for n in HUB_ROLES],
+        channels=[fake_channel(n) for n in (names.WELCOME, names.TEAM_SELECT)],
     )
-    member.edit = AsyncMock(
-        side_effect=lambda roles, **kw: member.roles.__setitem__(slice(None), roles)
-    )
-    return member
-
-
-def role_names(member):
-    return {r.name for r in member.roles}
 
 
 @pytest.fixture
@@ -63,23 +34,17 @@ def bot(db):
 
 @pytest.fixture
 def member():
-    return fake_member(fake_guild())
+    return fake_member(guild=hub_guild())
 
 
 def fake_interaction(bot, member) -> Any:  # duck-typed discord.Interaction
-    response = SimpleNamespace(send_message=AsyncMock(), edit_message=AsyncMock())
-    return SimpleNamespace(client=bot, user=member, guild=member.guild, response=response)
+    return fakes.fake_interaction(client=bot, user=member, guild=member.guild)
 
 
 async def profile_of(db, user_id) -> Profile:
     profile = await store.get_profile(db, user_id)
     assert profile is not None
     return profile
-
-
-async def invoke(command: Any, cog, *args) -> None:
-    """Run an app command's callback (the stubs bind Group subcommands without `self`)."""
-    await command.callback(cog, *args)
 
 
 def sent_text(interaction):
@@ -147,7 +112,7 @@ async def test_stale_clicks_do_not_change_answers(bot, member):
 
 
 async def test_already_done_restores_roles_without_age(bot, member):
-    await store.set_minor(bot.db, member.id, True)
+    await store.claim_minor(bot.db, member.id, True)
     await store.set_gender(bot.db, member.id, "unspecified")
     await store.complete_onboarding(bot.db, member.id)
     member.roles.append(next(r for r in member.guild.roles if r.name == R.unverified))
@@ -169,7 +134,7 @@ async def test_views_are_persistent(bot):
 
 
 async def test_onboarding_step_posts_then_refreshes(bot):
-    guild = fake_guild()
+    guild = hub_guild()
     welcome = guild.text_channels[0]
     welcome.send = AsyncMock(return_value=SimpleNamespace(id=777))
     assert await ob.onboarding_step(bot, guild) == "Onboarding message posted."
@@ -189,7 +154,7 @@ async def test_onboarding_step_posts_then_refreshes(bot):
 
 
 async def test_onboarding_step_reposts_when_message_deleted(bot):
-    guild = fake_guild()
+    guild = hub_guild()
     welcome = guild.text_channels[0]
     await bot.db.kv_set(ob.MESSAGE_KEY, "5")
     welcome.fetch_message = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "gone"))
@@ -199,7 +164,7 @@ async def test_onboarding_step_reposts_when_message_deleted(bot):
 
 
 async def test_onboarding_step_without_welcome_channel(bot):
-    guild = fake_guild()
+    guild = hub_guild()
     guild.text_channels = []
     result = await ob.onboarding_step(bot, guild)
     assert result is not None and "not found" in result
@@ -251,12 +216,12 @@ def staff_perms(admin=False, manage=False):
 
 
 async def test_gate_catches_members_who_skipped_onboarding(bot):
-    guild = fake_guild()
-    missed = fake_member(guild, 1)  # joined while offline: no profile, no Unverified
-    done = fake_member(guild, 2)
-    admin = fake_member(guild, 3)
-    robot = fake_member(guild, 4, bot=True)
-    pending = fake_member(guild, 5)
+    guild = hub_guild()
+    missed = fake_member(1, guild=guild)  # joined while offline: no profile, no Unverified
+    done = fake_member(2, guild=guild)
+    admin = fake_member(3, guild=guild)
+    robot = fake_member(4, guild=guild, bot=True)
+    pending = fake_member(5, guild=guild)
     pending.roles.append(next(r for r in guild.roles if r.name == R.unverified))
     for m in (missed, done, robot, pending):
         m.guild_permissions = staff_perms()
@@ -274,11 +239,11 @@ async def test_gate_catches_members_who_skipped_onboarding(bot):
 
 
 async def test_gate_runs_on_ready(bot):
-    guild = fake_guild()
-    missed = fake_member(guild, 1)
+    guild = hub_guild()
+    missed = fake_member(1, guild=guild)
     missed.guild_permissions = staff_perms()
     guild.members = [missed]
-    bot.get_guild = lambda gid: guild
+    bot.guilds = [guild]  # guild_id 0 (CFG's default): the first guild joined
     await ob.Onboarding(bot).on_ready()
     assert role_names(missed) == {R.unverified}
 
@@ -298,28 +263,205 @@ async def test_self_service_roles_need_finished_onboarding(bot, member):
 
 
 async def test_catch_up_restores_roles_of_members_who_rejoined_offline(bot):
-    guild = fake_guild()
-    minor = fake_member(guild, 1)  # rejoined while offline: no roles at all
+    guild = hub_guild()
+    minor = fake_member(1, guild=guild)  # rejoined while offline: no roles at all
     minor.guild_permissions = staff_perms()
     guild.members = [minor]
-    await store.set_minor(bot.db, 1, True)
+    await store.claim_minor(bot.db, 1, True)
     await store.set_gender(bot.db, 1, "female")
     await store.complete_onboarding(bot.db, 1)
-    bot.get_guild = lambda gid: guild
+    bot.guilds = [guild]  # guild_id 0 (CFG's default): the first guild joined
     await ob.Onboarding(bot).on_ready()
     assert role_names(minor) == {R.minor, R.female}
     assert await ob.gate_step(bot, guild) is None  # nothing left to do
 
 
 async def test_gate_strips_access_roles_from_members_in_onboarding(bot):
-    guild = fake_guild()
+    guild = hub_guild()
     tor = fake_role("Toronto Maple Leafs")
     guild.roles.append(tor)
     news = next(r for r in guild.roles if r.name == R.news)
     unverified = next(r for r in guild.roles if r.name == R.unverified)
-    pending = fake_member(guild, 1)
+    pending = fake_member(1, guild=guild)
     pending.roles.extend([unverified, tor, news])
     pending.guild_permissions = staff_perms()
     guild.members = [pending]
     await ob.gate_step(bot, guild)
     assert role_names(pending) == {R.unverified}
+
+
+def forbidden():
+    return discord.Forbidden(MagicMock(status=403), "Missing Permissions")
+
+
+async def test_completion_changes_roles_in_one_request(bot, member):
+    await ob.Onboarding(bot).on_member_join(member)
+    await ob.handle_age(fake_interaction(bot, member), False)
+    member.add_roles.reset_mock()
+    await ob.handle_gender(fake_interaction(bot, member), "male")
+    # the gender role and dropping Unverified together, not one call each
+    member.edit.assert_awaited_once()
+    member.add_roles.assert_not_awaited()
+    assert role_names(member) == {R.male}
+
+
+async def test_role_failure_is_answered_and_the_next_click_resumes(bot, member):
+    await ob.Onboarding(bot).on_member_join(member)
+    await ob.handle_age(fake_interaction(bot, member), True)
+    member.edit.side_effect = forbidden()
+    failed = fake_interaction(bot, member)
+    await ob.handle_gender(failed, "female")
+    assert sent_text(failed) == ob.ROLE_ERROR
+    assert failed.response.send_message.await_args.kwargs["ephemeral"] is True
+    failed.response.edit_message.assert_not_awaited()  # the flow message keeps its buttons
+    assert role_names(member) == {R.unverified, R.minor}
+    assert (await profile_of(bot.db, member.id)).onboarded_at is None  # not done yet
+
+    member.edit.side_effect = lambda roles, **kw: member.roles.__setitem__(slice(None), roles)
+    retry = fake_interaction(bot, member)
+    await ob.handle_gender(retry, "male")  # a stale button: the stored answer stands
+    assert edited(retry)["view"] is None and "all set" in edited(retry)["content"]
+    assert role_names(member) == {R.minor, R.female}
+    assert (await profile_of(bot.db, member.id)).onboarded_at
+
+
+async def test_age_role_failure_still_moves_on(bot, member):
+    member.add_roles.side_effect = forbidden()
+    interaction = fake_interaction(bot, member)
+    await ob.handle_age(interaction, True)
+    assert isinstance(edited(interaction)["view"], ob.GenderView)
+    assert (await profile_of(bot.db, member.id)).is_minor is True
+
+
+async def test_double_click_on_gender_keeps_one_answer(bot, member):
+    import asyncio
+
+    await ob.handle_age(fake_interaction(bot, member), False)
+    clicks = [fake_interaction(bot, member) for _ in range(2)]
+    await asyncio.gather(ob.handle_gender(clicks[0], "male"), ob.handle_gender(clicks[1], "female"))
+    assert (await profile_of(bot.db, member.id)).gender == "male"
+    assert role_names(member) == {R.male}
+    assert all(edited(c)["view"] is None for c in clicks)
+
+
+async def test_leaving_mid_flow_and_rejoining_resumes_at_gender(bot):
+    guild = hub_guild()
+    first = fake_member(guild=guild)
+    cog = ob.Onboarding(bot)
+    await cog.on_member_join(first)
+    await ob.handle_age(fake_interaction(bot, first), True)
+    back = fake_member(guild=guild)  # rejoined: Discord dropped every role
+    await cog.on_member_join(back)
+    assert role_names(back) == {R.unverified}
+    start = fake_interaction(bot, back)
+    await ob.handle_start(start)
+    assert isinstance(start.response.send_message.await_args.kwargs["view"], ob.GenderView)
+    await ob.handle_age(fake_interaction(bot, back), False)  # can't reset the age answer
+    await ob.handle_gender(fake_interaction(bot, back), "unspecified")
+    assert role_names(back) == {R.minor, R.unspecified}
+
+
+async def test_toggle_role_failure_is_answered(bot, member):
+    await store.complete_onboarding(bot.db, member.id)
+    member.add_roles.side_effect = forbidden()
+    interaction = fake_interaction(bot, member)
+    cog = ob.Onboarding(bot)
+    await invoke(cog.news_join, cog, interaction)
+    assert "couldn't be changed" in sent_text(interaction)
+    assert interaction.response.send_message.await_count == 1
+
+
+TOR = "Toronto Maple Leafs"
+
+
+async def finished_profile(db, user_id, *, minor=True, gender="female", team: str | None = "TOR"):
+    from vezina.roles.selector import set_user_team
+
+    await store.claim_minor(db, user_id, minor)
+    await store.set_gender(db, user_id, gender)
+    if team is not None:
+        await set_user_team(db, user_id, team)
+    await store.complete_onboarding(db, user_id)
+
+
+def rejoined(guild):
+    return fake_member(guild=guild)  # Discord dropped every role
+
+
+async def test_online_rejoin_restores_completion_roles(bot, caplog):
+    guild = hub_guild()
+    guild.roles.append(fake_role(TOR))
+    await finished_profile(bot.db, 42)
+    back = rejoined(guild)
+    await ob.Onboarding(bot).on_member_join(back)
+    assert role_names(back) == {R.minor, R.female, TOR}  # no Unverified, no "Get started"
+    back.edit.assert_awaited_once()  # one request, like restore_onboarded
+    assert R.minor not in caplog.text
+    guild.members = [back]
+    assert await ob.gate_step(bot, guild) is None  # startup catch-up agrees: nothing to do
+
+
+async def test_online_rejoin_of_adult_without_team(bot):
+    guild = hub_guild()
+    await finished_profile(bot.db, 42, minor=False, gender="male", team=None)
+    back = rejoined(guild)
+    await ob.Onboarding(bot).on_member_join(back)
+    assert role_names(back) == {R.male}
+
+
+async def test_rejoin_mid_flow_still_gets_unverified(bot):
+    await store.claim_minor(bot.db, 42, False)  # answered age, never finished
+    back = rejoined(hub_guild())
+    await ob.Onboarding(bot).on_member_join(back)
+    assert role_names(back) == {R.unverified}
+
+
+async def test_rejoin_after_purge_onboards_afresh(bot):
+    from datetime import UTC, datetime, timedelta
+
+    from vezina import privacy
+
+    await finished_profile(bot.db, 42, team=None)
+    await privacy.mark_left(bot.db, 42)
+    assert await privacy.purge_departed(bot.db, datetime.now(UTC) + timedelta(days=1)) == 1
+    back = rejoined(hub_guild())
+    await ob.Onboarding(bot).on_member_join(back)
+    assert role_names(back) == {R.unverified}
+    profile = await profile_of(bot.db, 42)
+    assert profile.is_minor is None and profile.onboarded_at is None
+    start = fake_interaction(bot, back)
+    await ob.handle_start(start)
+    assert isinstance(start.response.send_message.await_args.kwargs["view"], ob.AgeView)
+
+
+async def test_rejoin_restore_failure_falls_back_to_onboarding(bot, caplog):
+    guild = hub_guild()
+    await finished_profile(bot.db, 42, team=None)
+    back = rejoined(guild)
+    back.edit.side_effect = forbidden()  # the multi-role restore fails
+    await ob.Onboarding(bot).on_member_join(back)
+    assert role_names(back) == {R.unverified}
+    assert "could not restore" in caplog.text and R.minor not in caplog.text
+
+    back.edit.side_effect = lambda roles, **kw: back.roles.__setitem__(slice(None), roles)
+    start = fake_interaction(bot, back)  # not stuck: "Get started" restores the roles
+    await ob.handle_start(start)
+    assert "already completed" in sent_text(start)
+    assert role_names(back) == {R.minor, R.female}
+
+
+async def test_join_role_failure_is_logged_not_raised(bot, member, caplog):
+    member.add_roles.side_effect = forbidden()
+    await ob.Onboarding(bot).on_member_join(member)
+    assert "could not send" in caplog.text
+    assert await store.get_profile(bot.db, member.id) is not None  # gated on next startup
+
+
+async def test_rejoin_when_both_role_changes_fail(bot, caplog):
+    await finished_profile(bot.db, 42, team=None)
+    back = rejoined(hub_guild())
+    back.edit.side_effect = forbidden()
+    back.add_roles.side_effect = forbidden()
+    await ob.Onboarding(bot).on_member_join(back)  # does not raise
+    assert role_names(back) == set()
+    assert R.minor not in caplog.text

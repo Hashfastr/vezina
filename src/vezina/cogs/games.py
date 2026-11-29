@@ -2,7 +2,9 @@
 
 Two loops share one lock so state changes never interleave:
 - `schedule_loop` (every `games.schedule_poll_seconds`): fetch the week's
-  schedule, upsert it and advance every active game with `next_action`.
+  schedule (plus yesterday's when a late game may have crossed midnight
+  Eastern, see `previous_schedule_day`), upsert it and advance every active
+  game with `next_action`.
 - `live_loop` (every `games.live_poll_seconds`): fetch play-by-play for games
   that have started and hand it to `live_handlers`, then advance the game
   (this is how FINAL is detected promptly).
@@ -11,7 +13,8 @@ Hook for live game events: append an `async def handler(row, pbp)` to
 `cog.live_handlers` (`bot.get_cog("Games")`). It is called each live tick for
 every game with open channels whose play-by-play is live or final, before the
 game is marked final. Handlers run under the lock: they must not call back into
-this cog. Post with vezina.services.webhooks.send_webhook(bot, row.webhook_url, ...).
+this cog, except `replace_webhook` (it doesn't take the lock). Post with
+vezina.services.webhooks.send_webhook(bot, row.webhook_url, ...).
 """
 
 from __future__ import annotations
@@ -36,13 +39,17 @@ from vezina.games.lifecycle import (
     MarkLive,
     OpenChannels,
     State,
+    merge_schedules,
     next_action,
+    previous_schedule_day,
 )
 from vezina.games.render import pregame_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay, ScheduledGame
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.archive import archive_channel
+from vezina.services.guild import main_guild
+from vezina.services.loops import survive
 from vezina.services.webhooks import DEFAULT_USERNAME, delete_webhook, send_webhook
 
 if TYPE_CHECKING:
@@ -87,18 +94,14 @@ class Games(commands.Cog):
     # ---- loops -------------------------------------------------------------
 
     @tasks.loop(seconds=60)
+    @survive
     async def schedule_loop(self) -> None:
-        try:
-            await self.schedule_tick()
-        except Exception:
-            log.exception("game schedule tick failed")
+        await self.schedule_tick()
 
     @tasks.loop(seconds=5)
+    @survive
     async def live_loop(self) -> None:
-        try:
-            await self.live_tick()
-        except Exception:
-            log.exception("game live tick failed")
+        await self.live_tick()
 
     @schedule_loop.before_loop
     @live_loop.before_loop
@@ -107,9 +110,17 @@ class Games(commands.Cog):
 
     async def schedule_tick(self, now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
-        by_id: dict[int, ScheduledGame] = {}
-        for game in await self.bot.nhl.schedule():
-            by_id[game.id] = game
+        today = await self.bot.nhl.schedule()
+        earlier: list[ScheduledGame] = []
+        stored = await store.list_active(self.bot.db)
+        day = previous_schedule_day(now, stored, {game.id for game in today})
+        if day is not None:  # a late game past midnight Eastern may be listed only there
+            try:
+                earlier = await self.bot.nhl.schedule(day)
+            except Exception:
+                log.warning("schedule for %s unavailable; using today's only", day, exc_info=True)
+        by_id = merge_schedules(earlier, today)  # today's data wins
+        for game in by_id.values():
             if not game.postponed:
                 await store.upsert(self.bot.db, game)
         async with self.lock:
@@ -151,12 +162,6 @@ class Games(commands.Cog):
                 log.exception("live handler %r failed for game %s", handler, row.game_id)
 
     # ---- lifecycle -----------------------------------------------------------
-
-    def guild(self) -> discord.Guild | None:
-        gid = self.bot.config.bot.guild_id
-        if gid:
-            return self.bot.get_guild(gid)
-        return self.bot.guilds[0] if self.bot.guilds else None
 
     async def _advance_safely(
         self, row: GameRow, api_state: str | None, now: datetime, *, postponed: bool = False
@@ -204,9 +209,11 @@ class Games(commands.Cog):
         """Create (or reuse) the game's channels and webhook, then post pre-game stats.
 
         Ids are stored as soon as each object exists, so a failure part-way is
-        resumed on the next tick instead of creating duplicates.
+        resumed on the next tick instead of creating duplicates. A pre-game post
+        Discord rejects outright is skipped rather than retried forever (it would
+        keep the game from opening); a gone webhook is replaced next tick.
         """
-        guild = self.guild()
+        guild = main_guild(self.bot)
         if guild is None:
             raise RuntimeError("bot is not in the configured guild")
         category = discord.utils.get(guild.categories, name=names.GAMES)
@@ -215,27 +222,62 @@ class Games(commands.Cog):
         name = names.game_channel(row.away, row.home)
         db = self.bot.db
 
+        url = row.webhook_url
         existing = _existing(guild, row.text_channel_id)
         text = existing if isinstance(existing, discord.TextChannel) else None
-        text = text or await guild.create_text_channel(  # a text channel: it gets the webhook
-            name,
-            category=category,
-            overwrites=category.overwrites,
-            topic=f"{row.away} at {row.home}",
-            reason=REASON,
-        )
-        voice = _existing(guild, row.voice_channel_id) or await guild.create_voice_channel(
-            name, category=category, overwrites=category.overwrites, reason=REASON
-        )
-        await store.update(db, row.game_id, text_channel_id=text.id, voice_channel_id=voice.id)
+        if text is None:  # a text channel: it gets the webhook
+            text = await guild.create_text_channel(
+                name,
+                category=category,
+                overwrites=category.overwrites,
+                topic=f"{row.away} at {row.home}",
+                reason=REASON,
+            )
+            url = None  # a stored webhook belonged to a channel that is gone
+            await store.update(db, row.game_id, text_channel_id=text.id, webhook_url=None)
+        if _existing(guild, row.voice_channel_id) is None:
+            voice = await guild.create_voice_channel(
+                name, category=category, overwrites=category.overwrites, reason=REASON
+            )
+            await store.update(db, row.game_id, voice_channel_id=voice.id)
 
-        url = row.webhook_url
         if url is None:
-            webhook = await text.create_webhook(name=DEFAULT_USERNAME, reason=REASON)
-            url = webhook.url
-            await store.update(db, row.game_id, webhook_url=url)
+            url = await self.create_webhook(row.game_id, text)
         embed, image = await self.pregame(row)
-        await send_webhook(self.bot, url, embed=embed, file=image)
+        try:
+            await send_webhook(self.bot, url, embed=embed, file=image)
+        except discord.NotFound:
+            await store.update(db, row.game_id, webhook_url=None)  # deleted: make a new one
+            raise
+        except discord.HTTPException as exc:
+            if exc.status >= 500:
+                raise  # Discord trouble: retried next tick
+            log.warning("pre-game post for game %s rejected, skipped: %s", row.game_id, exc)
+
+    async def create_webhook(self, game_id: int, text: discord.TextChannel) -> str:
+        """Make the game's webhook on its text channel and store its URL."""
+        url = (await text.create_webhook(name=DEFAULT_USERNAME, reason=REASON)).url
+        await store.update(self.bot.db, game_id, webhook_url=url)
+        return url
+
+    async def replace_webhook(self, row: GameRow) -> str | None:
+        """A new webhook for an opened game whose webhook was deleted (Live calls this
+        mid-game, under the lock: it doesn't take it). If the text channel is gone
+        too, the webhook URL is cleared, which stops live posts for the game, and
+        None returned. Other failures raise and keep the stale URL, so the next
+        post's NotFound tries again."""
+        guild = main_guild(self.bot)
+        if guild is None:
+            raise RuntimeError("bot is not in the configured guild")
+        text = _existing(guild, row.text_channel_id)
+        if isinstance(text, discord.TextChannel):
+            try:
+                return await self.create_webhook(row.game_id, text)
+            except discord.NotFound:
+                pass  # deleted, and the cache hasn't caught up yet
+        log.warning("text channel of game %s is gone; no more live posts", row.game_id)
+        await store.update(self.bot.db, row.game_id, webhook_url=None)
+        return None
 
     async def pregame(self, row: GameRow) -> tuple[discord.Embed, discord.File | None]:
         """Pre-game post (stats drawn as an image, games.brief); missing
@@ -260,9 +302,11 @@ class Games(commands.Cog):
         channel in Archive and deletes the voice channel, which has no history)."""
         if row.webhook_url:
             await delete_webhook(self.bot, row.webhook_url, reason=REASON)
-        guild = self.guild()
-        if guild is None:
-            return
+        if row.text_channel_id is None and row.voice_channel_id is None:
+            return  # never opened (missed, or postponed before opening)
+        guild = main_guild(self.bot)
+        if guild is None:  # retried next tick, rather than leaving the channels behind
+            raise RuntimeError("bot is not in the configured guild")
         for channel_id in (row.text_channel_id, row.voice_channel_id):
             channel = _existing(guild, channel_id)
             if channel is not None:

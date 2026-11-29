@@ -172,15 +172,17 @@ async def open_nomination_for_message(db: Database, message_id: int) -> Nominati
 async def cast_vote(
     db: Database, nomination_id: int, user_id: int, approve: bool, now: datetime | None = None
 ) -> bool:
-    """Record (or change) `user_id`'s vote; False if the nomination isn't open."""
+    """Record (or change) `user_id`'s vote; False if the nomination isn't open or
+    its poll has closed (the closing loop runs every few minutes; a vote cast after
+    the announced close must not count)."""
     sql = (
         "INSERT INTO nomination_votes (nomination_id, user_id, approve, voted_at) "
-        "SELECT id, ?, ?, ? FROM nominations WHERE id = ? AND status = ? "
+        "SELECT id, ?, ?, ? FROM nominations WHERE id = ? AND status = ? AND closes_at > ? "
         "ON CONFLICT (nomination_id, user_id) DO UPDATE SET "
         "approve = excluded.approve, voted_at = excluded.voted_at"
     )
     stamp = (now or datetime.now(UTC)).isoformat()
-    params = (user_id, int(approve), stamp, nomination_id, OPEN)
+    params = (user_id, int(approve), stamp, nomination_id, OPEN, stamp)
     return await db.execute_count(sql, params) > 0
 
 

@@ -175,3 +175,68 @@ def test_bot_paces_requests_by_retry_after():
     bot = Vezina(Config())
     trace = bot.http.http_trace
     assert trace is not None and bot.pacer.on_request_start in trace.on_request_start
+
+
+def _interaction(done: bool) -> Any:
+    from types import SimpleNamespace
+
+    from tests.fakes import fake_interaction
+
+    return fake_interaction(
+        done=done, command=SimpleNamespace(name="x", _has_any_error_handlers=lambda: False)
+    )
+
+
+async def test_failed_command_is_logged_and_answered(caplog):
+    from discord import app_commands
+
+    from vezina.bot import COMMAND_FAILED
+
+    bot = _bot()
+    error = app_commands.AppCommandError("boom")
+    fresh = _interaction(done=False)
+    await bot.tree.on_error(fresh, error)
+    fresh.response.send_message.assert_awaited_once_with(COMMAND_FAILED, ephemeral=True)
+    assert "Ignoring exception in command 'x'" in caplog.text
+    deferred = _interaction(done=True)  # "thinking…" until a followup arrives
+    await bot.tree.on_error(deferred, error)
+    deferred.followup.send.assert_awaited_once_with(COMMAND_FAILED, ephemeral=True)
+
+
+async def test_failed_check_is_answered_once_and_not_logged(caplog):
+    from discord import app_commands
+
+    from vezina.bot import CHECK_FAILED
+
+    bot = _bot()
+    refused = _interaction(done=True)  # moderator_only already replied
+    await bot.tree.on_error(refused, app_commands.CheckFailure())
+    refused.followup.send.assert_not_awaited()
+    silent = _interaction(done=False)  # e.g. has_permissions on /setup
+    await bot.tree.on_error(silent, app_commands.MissingPermissions(["administrator"]))
+    silent.response.send_message.assert_awaited_once_with(CHECK_FAILED, ephemeral=True)
+    assert "Ignoring exception" not in caplog.text
+
+
+async def test_answering_a_failed_command_survives_an_expired_interaction():
+    from unittest.mock import AsyncMock, MagicMock
+
+    import discord
+    from discord import app_commands
+
+    bot = _bot()
+    gone = _interaction(done=True)
+    gone.followup.send = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "gone"))
+    await bot.tree.on_error(gone, app_commands.AppCommandError("boom"))  # must not raise
+
+
+async def test_commands_with_their_own_error_handler_are_left_alone():
+    from types import SimpleNamespace
+
+    from discord import app_commands
+
+    bot = _bot()
+    handled = _interaction(done=False)
+    handled.command = SimpleNamespace(name="x", _has_any_error_handlers=lambda: True)
+    await bot.tree.on_error(handled, app_commands.AppCommandError("boom"))
+    handled.response.send_message.assert_not_awaited()

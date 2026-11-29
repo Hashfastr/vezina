@@ -2,7 +2,7 @@
 it merges into an existing member overwrite, who may mute whom, and which
 mutes have expired; plus set_member_overwrite, the one Discord call they share
 with /skrum and team-moderator grants. The rest of the Discord side lives in
-vezina.cogs.team_actions.
+vezina.cogs.team_actions and vezina.teammods.channels.
 """
 
 from __future__ import annotations

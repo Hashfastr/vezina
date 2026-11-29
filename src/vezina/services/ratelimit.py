@@ -18,6 +18,7 @@ held: Discord drops them after 3 seconds.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import time
@@ -33,7 +34,17 @@ log = logging.getLogger(__name__)
 # webhook a limit belongs to), e.g. the message id in /channels/1/messages/2.
 MINOR_ID = re.compile(r"(?<!/channels)(?<!/guilds)(?<!/webhooks)/\d+(?=/|$)")
 API_PATH = re.compile(r"^/api(?:/v\d+)?")
+# a webhook's token is a credential (anyone holding it can post as the webhook):
+# keep it out of route keys, which are logged, but keep routes apart by a short
+# digest of it. Interaction followups all share the application's webhook id, and
+# Discord limits them per token: one member's 429 must not pace everyone else's.
+WEBHOOK_TOKEN = re.compile(r"^(/webhooks/\d+)/([^/]+)")
 MAX_ROUTES = 2048  # prune idle routes beyond this many
+
+
+def _mask_token(match: re.Match[str]) -> str:
+    digest = hashlib.sha256(match[2].encode()).hexdigest()[:12]
+    return f"{match[1]}/{{token:{digest}}}"
 
 
 def route_key(method: str, host: str | None, path: str) -> str | None:
@@ -44,6 +55,7 @@ def route_key(method: str, host: str | None, path: str) -> str | None:
     path = API_PATH.sub("", path)
     if not path or path.startswith("/interactions/"):
         return None
+    path = WEBHOOK_TOKEN.sub(_mask_token, path)
     return f"{method.upper()} {MINOR_ID.sub('/{id}', path)}"
 
 

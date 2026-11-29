@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
+from tests.fakes import fake_interaction
 from vezina.cogs import links as cog_mod
 from vezina.config import Config, LinksConfig
 from vezina.linkfix import store
@@ -98,6 +99,19 @@ async def test_repost_mode(db, sent):
     assert await store.posts_for(db, [m.id]) == [(999, 77)]
 
 
+async def test_flagged_message_is_fixed_by_reply_even_in_repost_mode(db, sent):
+    """Moderation reported it (LOW): the report jumps to the original, so keep it."""
+    cog = cog_mod.Links(make_bot(db))
+    m = make_message("https://x.com/a/status/1")
+    m.reply.return_value = SimpleNamespace(id=555)
+    await cog.on_clean_message(m, flagged=True)
+    assert sent.calls == []
+    m.delete.assert_not_awaited()
+    assert m.reply.call_args.args[0] == "https://fxtwitter.com/a/status/1"
+    # tracked, so moderation deleting the original later deletes this reply too
+    assert await store.posts_for(db, [m.id]) == [(555, 77)]
+
+
 async def test_repost_in_thread_uses_parent_webhook(db, sent):
     cog = cog_mod.Links(make_bot(db))
     m = make_message("https://x.com/a/status/1", make_channel(thread=True))
@@ -128,6 +142,32 @@ async def test_deleted_webhook_falls_back_to_reply_and_is_replaced(db, monkeypat
     m.reply.assert_awaited_once()
     m.delete.assert_not_awaited()
     assert await db.kv_get(store.webhook_key(77)) is None
+
+
+@pytest.mark.parametrize("where", ["create_webhook", "send"])
+async def test_webhook_failure_falls_back_to_reply(db, monkeypatch, where):
+    cog = cog_mod.Links(make_bot(db))
+    error = discord.HTTPException(MagicMock(status=400), "Maximum number of webhooks reached")
+    channel = make_channel()
+    if where == "create_webhook":
+        channel.create_webhook.side_effect = error
+    send = AsyncMock(side_effect=error)
+    monkeypatch.setattr(cog_mod, "send_webhook", send)
+    m = make_message("https://x.com/a/status/1", channel)
+    await cog.on_clean_message(m)
+    m.reply.assert_awaited_once()
+    m.delete.assert_not_awaited()
+    assert send.await_count == (where == "send")
+
+
+async def test_undeletable_original_retracts_the_copy_and_replies(db, sent):
+    cog = cog_mod.Links(make_bot(db))
+    m = make_message("https://x.com/a/status/1")
+    m.delete.side_effect = discord.Forbidden(MagicMock(status=403), "missing permissions")
+    await cog.on_clean_message(m)
+    sent.posted.delete.assert_awaited_once()
+    assert await store.author_of(db, 999) is None
+    m.reply.assert_awaited_once()  # the member still gets the fixed link
 
 
 async def test_falls_back_to_reply_without_webhook_perms(db, sent):
@@ -202,12 +242,9 @@ async def test_menu_registered_and_removed(db):
 
 def interaction(bot, user_id, manage_messages=False) -> Any:
     user = SimpleNamespace(id=user_id, roles=[], guild_permissions=discord.Permissions.none())
-    i = MagicMock()
-    i.client = bot
-    i.user = user
-    i.permissions = discord.Permissions(manage_messages=manage_messages)
-    i.response.send_message = AsyncMock()
-    return i
+    return fake_interaction(
+        client=bot, user=user, permissions=discord.Permissions(manage_messages=manage_messages)
+    )
 
 
 def said(i) -> str:
