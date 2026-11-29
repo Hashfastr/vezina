@@ -9,6 +9,7 @@ import pytest
 
 from vezina.cogs import skrum as cog_mod
 from vezina.config import Config
+from vezina.linkfix import store as linkfix_store
 from vezina.skrum import store
 
 NONE = discord.AllowedMentions.none().to_dict()
@@ -55,9 +56,14 @@ class FakeChannel:
                 yield m
 
 
-def msg(author, content, ago_s, attachments=()):
+_msg_ids = iter(range(5000, 100_000))
+
+
+def msg(author, content, ago_s, attachments=(), webhook_id=None):
     created = discord.utils.utcnow() - timedelta(seconds=ago_s)
     return SimpleNamespace(
+        id=next(_msg_ids),
+        webhook_id=webhook_id,
         author=author,
         content=content,
         created_at=created,
@@ -113,6 +119,19 @@ def interaction(env, user=None, channel=None):
 async def run(env, inter, *members, minutes=15):
     padded = [*members, None, None, None, None][:5]
     await env.cog.skrum.callback(env.cog, inter, *padded, minutes=minutes)
+
+
+async def test_link_fixer_reposts_move_as_the_members(env):
+    """In repost mode the member's message is a webhook copy; it still moves as theirs."""
+    hook = SimpleNamespace(id=777)  # the webhook posts under its own id
+    repost = msg(hook, "see https://fxtwitter.com/x/status/1", 50, webhook_id=777)
+    stranger = msg(hook, "someone else's webhook post", 40, webhook_id=777)
+    env.general._history += [repost, stranger]
+    await linkfix_store.add(env.db, repost.id, 1, env.general.id, env.a.id)
+    await run(env, interaction(env), env.a)
+    contents = [c.kwargs["content"] for c in env.send.await_args_list]
+    assert contents == ["you're wrong", "see https://fxtwitter.com/x/status/1"]
+    assert env.send.await_args_list[1].kwargs["username"] == "user2 (moved)"
 
 
 async def test_bump_moves_mutes_and_pings(env):

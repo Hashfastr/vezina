@@ -6,7 +6,8 @@ member's display name and avatar (mentions disabled), one at a time and each
 confirmed by Discord (wait=True), so they keep their order and the ping lands
 after the last one. The members are then
 muted in the source channel (member overwrite, as in team mutes) for `minutes`
-and pinged in #skrum. Originals are left in place. Mutes are stored in
+and pinged in #skrum. Originals are left in place. A member's link-fixer
+reposts (webhook messages, see cogs.links) move as theirs. Mutes are stored in
 channel_mutes, lifted by a 1-minute loop, and re-applied by a /setup step.
 Server moderators only; logged to #mod-reports without pings.
 """
@@ -23,6 +24,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.cogs.team_actions import NO_PINGS, log_action, overwrite_target
+from vezina.linkfix import store as linkfix_store
 from vezina.permissions import MODERATOR, is_server_mod
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
@@ -69,6 +71,26 @@ def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bo
 async def skrum_webhook(bot: Any, channel: Any) -> str:
     """The #skrum webhook URL (a new webhook if #skrum was replaced)."""
     return await channel_webhook(bot.db, store.WEBHOOK_KEY, channel, REASON)
+
+
+async def recent_messages(
+    db: Any, source: Any, since: datetime
+) -> list[tuple[int, datetime, str, list[str]]]:
+    """(author_id, created_at, content, attachment_urls) for `source`'s messages
+    since `since`. A link-fixer repost (a webhook message standing in for the
+    member's deleted original) counts as the member's; the fixer's replies are
+    left out (the member's own message, kept, moves instead)."""
+    history: list[discord.Message] = [m async for m in source.history(limit=500, after=since)]
+    reposts = await linkfix_store.repost_authors(db, [msg.id for msg in history if msg.webhook_id])
+    return [
+        (
+            reposts.get(msg.id, msg.author.id),
+            msg.created_at,
+            msg.content,
+            [a.url for a in msg.attachments],
+        )
+        for msg in history
+    ]
 
 
 async def team_mute_covers(bot: Any, channel: Any, user_id: int) -> bool:
@@ -166,10 +188,7 @@ class Skrum(commands.Cog):
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         since = discord.utils.utcnow() - logic.WINDOW
-        raw = [
-            (msg.author.id, msg.created_at, msg.content, [a.url for a in msg.attachments])
-            async for msg in source.history(limit=500, after=since)
-        ]
+        raw = await recent_messages(self.bot.db, source, since)
         moved = logic.pick_messages(raw, (m.id for m in members), since)
         by_id = {m.id: m for m in members}
         failed = await self.repost(target, moved, by_id)
