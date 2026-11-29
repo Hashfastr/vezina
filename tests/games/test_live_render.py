@@ -150,3 +150,21 @@ def test_period_start_embed():
     assert embed.image.url is None
     assert event_embed(PeriodStart(1, 4, "OT", SCORE)).title == "🏒 Start of OT"
     assert event_embed(PeriodStart(1, 5, "SO", SCORE)).title == "🎯 Shootout!"
+
+
+def test_shootout_win_shows_each_teams_shooters():
+    from vezina.games.events import Attempt
+
+    shots = (
+        Attempt("CAR", "Seth Jarvis", "saved"),
+        Attempt("EDM", "Connor McDavid", "wide left"),
+        Attempt("CAR", "Andrei Svechnikov", "goal"),
+        Attempt("EDM", "Leon Draisaitl", "saved"),
+    )
+    win = event_embed(GameEnd(1, "CAR", SCORE, "SO", shots), None, "<a:siren:9>")
+    assert win.description == "### <a:siren:9> CAR WIN! <a:siren:9>\nFinal (SO): EDM 1 - 2 CAR"
+    assert [(f.name, f.value) for f in win.fields] == [
+        ("EDM shootout · 0/2", "❌ Connor McDavid (wide left)\n❌ Leon Draisaitl (saved)"),
+        ("CAR shootout · 1/2", "❌ Seth Jarvis (saved)\n✅ Andrei Svechnikov"),
+    ]
+    assert event_embed(GameEnd(1, "CAR", SCORE, "OT")).fields == []  # like regulation

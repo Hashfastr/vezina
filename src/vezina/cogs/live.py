@@ -39,6 +39,7 @@ import json
 import logging
 import math
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -61,6 +62,7 @@ from vezina.games.events import (
     latest_gif,
     offsetting,
     plan,
+    rebase,
     rekey,
     tracked,
 )
@@ -102,6 +104,13 @@ async def save_sort_order(db: Database, game_id: int, sort_order: int) -> None:
         # never backwards: a recovered late play (events.missed) sits below the cursor
         "UPDATE games SET last_sort_order = MAX(last_sort_order, ?) WHERE game_id = ?",
         (sort_order, game_id),
+    )
+
+
+async def rewind_sort_order(db: Database, game_id: int, sort_order: int) -> None:
+    """Move the cursor back after the NHL renumbered plays below it (events.rebase)."""
+    await db.execute(
+        "UPDATE games SET last_sort_order = ? WHERE game_id = ?", (sort_order, game_id)
     )
 
 
@@ -367,9 +376,21 @@ class Live(commands.Cog):
         current = tracked(pbp)
         await self.reconcile(row, pbp, current)
         posted = await live_posts.load(self.bot.db, row.game_id)
+        start = rebase(pbp, row.last_sort_order, posted.keys())
+        if start < row.last_sort_order:
+            log.warning(
+                "game %s: feed renumbered below cursor %s; replanning from %s",
+                row.game_id,
+                row.last_sort_order,
+                start,
+            )
+            await rewind_sort_order(self.bot.db, row.game_id, start)
+            row = replace(row, last_sort_order=start)
+            self.catching_up.pop(row.game_id, None)
         resume = self.catching_up.get(row.game_id)
         todo = plan(pbp, row.last_sort_order, posted.keys(), resume)
-        if todo.through > row.last_sort_order:
+        # recovered events (events.missed) can come with no new plays at all
+        if todo.through > row.last_sort_order or todo.events or todo.catch_up:
             await self.post(row, todo)
         await self.refresh_posts(row, pbp, current)
         await self.sync_intermission(row, pbp)

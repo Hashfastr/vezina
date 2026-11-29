@@ -894,3 +894,35 @@ async def test_period_command_bad_feed_still_answers(db):
     inter = _interaction(999)
     await invoke(cog.period, cog, inter)
     assert "Couldn't read" in inter.followup.send.await_args.args[0]
+
+
+async def test_renumbered_shootout_is_announced_and_cursor_rewound(env, nhl_fixture):
+    """COL@MIN 2026020408 (vezina-2mo): the cursor was left at 9003 by provisional
+    shootout sort orders; the final feed ends at 851. The shootout start and the
+    win (with the tally) must still be posted, once."""
+    from vezina.games import live_posts
+    from vezina.games.live_posts import LivePost
+
+    feed = PlayByPlay.from_api(nhl_fixture("pbp_shootout"))
+    for n, fp in enumerate(("start:3", "end:3", "start:4", "end:4")):
+        await live_posts.save(env.db, 1, fp, LivePost(n + 1, fp, None))
+    await env.cog.handle(await resume_from(env.db, 9003), feed)
+    embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
+    assert embeds[0].title == "🎯 Shootout!"
+    assert "COL WIN!" in embeds[1].description
+    assert "Final (SO): COL 4 - 3 MIN" in embeds[1].description
+    assert [f.name for f in embeds[1].fields] == ["COL shootout · 1/4", "MIN shootout · 0/4"]
+    assert len(embeds) == 2
+    assert await last(env.db) == feed.plays[-1].sort_order
+
+    env.send.reset_mock()
+    await env.cog.handle(await get_row(env.db, 1), feed)
+    env.send.assert_not_awaited()
+
+
+async def test_recovered_game_end_posts_without_new_plays(env, pbp):
+    """events.missed found the game end below the cursor, but nothing new came
+    after it: it must still be posted."""
+    await env.cog.handle(await resume_from(env.db, pbp.plays[-1].sort_order + 3), pbp)
+    (call,) = env.send.await_args_list
+    assert "CAR WIN!" in call.kwargs["embed"].description

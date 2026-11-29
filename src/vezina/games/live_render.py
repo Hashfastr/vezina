@@ -5,6 +5,7 @@ from __future__ import annotations
 import discord
 
 from vezina.games.events import (
+    Attempt,
     CatchingUp,
     GameEnd,
     GameEvent,
@@ -76,12 +77,29 @@ def _period_end(e: PeriodEnd) -> discord.Embed:
     )
 
 
+def _attempt(a: Attempt) -> str:
+    return f"✅ {a.shooter}" if a.scored else f"❌ {a.shooter} ({a.outcome})"
+
+
+def add_shootout(embed: discord.Embed, attempts: tuple[Attempt, ...], teams: list[str]) -> None:
+    """One inline field per team: '<team> · goals/attempts' over its shooters."""
+    for team in teams:
+        mine = [a for a in attempts if a.team == team]
+        goals = sum(a.scored for a in mine)
+        lines = "\n".join(_attempt(a) for a in mine) or "No attempts"
+        embed.add_field(name=f"{team} shootout · {goals}/{len(mine)}", value=lines[:1024])
+
+
 def _game_end(e: GameEnd, siren: str) -> discord.Embed:
     suffix = "" if e.decided_in == "REG" else f" ({e.decided_in})"
     final = f"Final{suffix}: {e.score}"
     if not e.winner:
-        return discord.Embed(title="Final", description=final)
-    return discord.Embed(description=f"{headline(f'{e.winner} WIN!', siren)}\n{final}")
+        embed = discord.Embed(title="Final", description=final)
+    else:
+        embed = discord.Embed(description=f"{headline(f'{e.winner} WIN!', siren)}\n{final}")
+    if e.shootout:
+        add_shootout(embed, e.shootout, [e.score.away, e.score.home])
+    return embed
 
 
 def event_embed(event: GameEvent, gif_url: str | None = None, siren: str = "🚨") -> discord.Embed:

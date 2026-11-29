@@ -4,7 +4,8 @@ Everything here is pure except `latest_gif`, which reads the `team_gifs` table.
 
 Rules (kept deliberately simple):
 - Only goals, power-play-producing penalties, period starts and ends and the game end are
-  events; every other play type is ignored. Shootout attempts are ignored.
+  events; every other play type is ignored. Shootout attempts are not posted
+  one by one: the game end of a shootout carries the tally (`shootout`).
 - A penalty produces a power play when its typeCode is in `POWERPLAY_TYPES`
   and its duration is > 0. Penalties called at the same period/time are
   summed per team: equal minutes are coincidental (no power play); otherwise
@@ -25,6 +26,11 @@ Rules (kept deliberately simple):
   moves posts whose event's fingerprint changed.
   Period starts, period ends and the game end are posted once: their
   fingerprint (`start:<period>`, `end:<period>`, `game-end`) skips a republish.
+- The NHL also publishes plays under provisional sort orders far above the
+  rest (9000+, seen in every shootout) and renumbers them later, which leaves
+  the cursor above every later play. `rebase` moves the cursor back to the
+  last announced play when the feed falls that far below it; fingerprints keep
+  what was already posted from being posted again.
 - Catch-up: when more than `MAX_EVENTS_PER_TICK` events are pending at once
   (bot restarted mid-game, or first poll of a finished game), `plan` keeps only
   goals and the game end and adds one `CatchingUp` summary in front.
@@ -60,6 +66,12 @@ GENERIC_PENALTIES = frozenset(
 )
 POWERPLAY_TYPES = frozenset({"MIN", "BEN", "MAJ", "MAT"})  # minor, bench minor, major, match
 MAX_EVENTS_PER_TICK = 6
+# A cursor this far above the feed's last play means the NHL renumbered plays
+# it had published under provisional sort orders (9000+); ordinary republishes
+# shift sort orders by a few.
+RENUMBER_GAP = 100
+# Shootout play types that are attempts (a saved shot is "shot-on-goal").
+SHOOTOUT_ATTEMPTS = frozenset({"goal", "shot-on-goal", "missed-shot", "failed-shot-attempt"})
 
 
 @dataclass(frozen=True)
@@ -169,11 +181,25 @@ class PeriodEnd:
 
 
 @dataclass(frozen=True)
+class Attempt:
+    """One shootout attempt."""
+
+    team: str
+    shooter: str
+    outcome: str  # "goal", "saved" or how it missed ("wide right", "missed")
+
+    @property
+    def scored(self) -> bool:
+        return self.outcome == "goal"
+
+
+@dataclass(frozen=True)
 class GameEnd:
     sort_order: int
     winner: str | None
     score: Score
     decided_in: str  # REG, OT or SO
+    shootout: tuple[Attempt, ...] = ()  # in shooting order; empty unless decided_in is SO
     key = WIN
 
     @property
@@ -211,7 +237,8 @@ def new_plays(pbp: PlayByPlay, last_sort_order: int) -> list[Play]:
 
 
 def missed(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str]) -> list[GameEvent]:
-    """Period / game ends the cursor already passed but that were never announced.
+    """Period / game ends (and a shootout start) the cursor already passed but
+    that were never announced.
 
     The NHL sometimes inserts a play below sort orders it already published (the
     period end shows up after the next stoppage or faceoff), so `new_plays` never
@@ -227,6 +254,11 @@ def missed(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str]) -> li
         if play.type == "period-end":
             current = clock is not None and clock.in_intermission and play.period == clock.period
             if not current:
+                continue
+        elif play.type == "period-start" and play.period_type == "SO":
+            # shootout attempts come first under provisional sort orders (see
+            # rebase), so its start lands below them; recover it while it runs
+            if not (pbp.state not in FINAL_STATES and clock and clock.period_type == "SO"):
                 continue
         elif not (play.type == "game-end" and pbp.state in FINAL_STATES):
             continue
@@ -327,9 +359,29 @@ def _powerplay(play: Play, pbp: PlayByPlay) -> PowerPlay | None:
     )
 
 
+def shootout(pbp: PlayByPlay) -> tuple[Attempt, ...]:
+    """The shootout attempts in the feed, in shooting order."""
+    attempts = []
+    for p in pbp.plays:
+        team = pbp.team_abbrev(p.team_id)
+        if p.period_type != "SO" or p.type not in SHOOTOUT_ATTEMPTS or team is None:
+            continue
+        d = p.details
+        shooter = _name(pbp, d.get("scoringPlayerId") or d.get("shootingPlayerId")) or "Unknown"
+        if p.type == "goal":
+            outcome = "goal"
+        elif p.type == "shot-on-goal":
+            outcome = "saved"
+        else:
+            outcome = str(d.get("reason") or "missed").replace("-", " ")
+        attempts.append(Attempt(team, shooter, outcome))
+    return tuple(attempts)
+
+
 def _game_end(play: Play, pbp: PlayByPlay) -> GameEnd:
     score = Score(pbp.away.abbrev, pbp.home.abbrev, pbp.away.score, pbp.home.score)
-    return GameEnd(play.sort_order, score.leader, score, play.period_type)
+    tally = shootout(pbp) if play.period_type == "SO" else ()
+    return GameEnd(play.sort_order, score.leader, score, play.period_type, tally)
 
 
 def classify(play: Play, pbp: PlayByPlay) -> GameEvent | None:
@@ -475,6 +527,25 @@ def rekey(pbp: PlayByPlay, events: Sequence[Tracked], posts: Mapping[str, str]) 
     return Rekey(moves, displaced)
 
 
+def rebase(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str]) -> int:
+    """The cursor to plan from: `last_sort_order`, unless the NHL renumbered
+    plays it had published under provisional sort orders and the whole feed now
+    sits more than RENUMBER_GAP below the cursor (COL@MIN 2026020408 kept a
+    9003 cursor over a feed ending at 851, so the shootout start, result and win
+    were never seen). Then it is the sort order of the last play whose event
+    was announced (`posted` fingerprints), else the feed's last play (nothing to
+    re-announce, so no flood of old events)."""
+    if not pbp.plays or pbp.plays[-1].sort_order + RENUMBER_GAP >= last_sort_order:
+        return last_sort_order
+    anchor = pbp.plays[-1].sort_order
+    announced = [
+        p.sort_order
+        for p in pbp.plays
+        if (e := classify(p, pbp)) is not None and e.fingerprint in posted
+    ]
+    return announced[-1] if announced else anchor
+
+
 def plan(
     pbp: PlayByPlay,
     last_sort_order: int,
@@ -502,7 +573,7 @@ def plan(
     def repeat(e: GameEvent) -> bool:
         return getattr(e, "fingerprint", None) in posted
 
-    def keep(e: GameEvent) -> bool:
+    def keep(e: GameEvent) -> bool:  # what a catch-up still posts
         return isinstance(e, Goal | GameEnd) or repeat(e)
 
     resumed: list[GameEvent] = []

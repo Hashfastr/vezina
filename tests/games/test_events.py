@@ -378,3 +378,73 @@ def test_plan_resume_counts_only_later_events(pbp):
     p = plan(pbp, -1, resume_through=mid)
     assert p.catch_up is not None  # the newer half is itself a big backlog
     assert all(isinstance(e, Goal | GameEnd) for e in p.events)
+
+
+@pytest.fixture
+def shootout_pbp(nhl_fixture):
+    """COL@MIN 2026020408: 3-3 after OT, COL wins the shootout 1-0 (4-3 final)."""
+    return PlayByPlay.from_api(nhl_fixture("pbp_shootout"))
+
+
+def test_shootout_game_end_carries_the_tally(shootout_pbp):
+    (end,) = of(GameEnd, all_events(shootout_pbp))
+    assert (end.winner, end.decided_in, str(end.score)) == ("COL", "SO", "COL 4 - 3 MIN")
+    assert [(a.team, a.shooter, a.outcome) for a in end.shootout] == [
+        ("MIN", "Maxim Shabanov", "wide right"),
+        ("COL", "Nazem Kadri", "saved"),
+        ("MIN", "Kirill Kaprizov", "wide right"),
+        ("COL", "Gabriel Landeskog", "wide left"),
+        ("MIN", "Matt Boldy", "saved"),
+        ("COL", "Adam Beckman", "saved"),
+        ("MIN", "Bobby Brink", "wide left"),
+        ("COL", "Cale Makar", "goal"),
+    ]
+    assert [a.scored for a in end.shootout].count(True) == 1
+
+
+def test_regulation_game_end_has_no_tally(pbp):
+    (end,) = of(GameEnd, all_events(pbp))
+    assert end.shootout == ()
+
+
+def _start_of_so(feed):
+    return next(p for p in feed.plays if p.type == "period-start" and p.period_type == "SO")
+
+
+def test_rebase_after_provisional_sort_orders_are_renumbered(shootout_pbp):
+    """The bot saw shootout plays at 9001-9003; the final feed ends at 851, so a
+    9003 cursor hid the shootout start, its end and the win (vezina-2mo)."""
+    posted = {"start:3", "end:3", "start:4", "end:4"}
+    ot_end = next(p for p in shootout_pbp.plays if p.type == "period-end" and p.period == 4)
+    start = events.rebase(shootout_pbp, 9003, posted)
+    assert start == ot_end.sort_order
+    p = plan(shootout_pbp, start, posted)
+    assert [e.fingerprint for e in p.events] == ["start:5", "game-end"]
+    assert p.catch_up is None
+
+
+def test_rebase_keeps_ordinary_cursors(shootout_pbp):
+    last = shootout_pbp.plays[-1].sort_order
+    for cursor in (-1, 300, last, last + 8):  # republishes shift sort orders by a few
+        assert events.rebase(shootout_pbp, cursor, {"game-end"}) == cursor
+
+
+def test_rebase_with_nothing_announced_does_not_replay_the_game(shootout_pbp):
+    last = shootout_pbp.plays[-1].sort_order
+    assert events.rebase(shootout_pbp, 9003, set()) == last
+
+
+def test_shootout_start_below_the_cursor_is_recovered_while_it_runs(shootout_pbp):
+    import dataclasses
+
+    from vezina.nhl.models import GameClock
+
+    start = _start_of_so(shootout_pbp)
+    attempts = tuple(p for p in shootout_pbp.plays if p.sort_order <= start.sort_order + 4)
+    clock = GameClock(5, "SO", "00:00", False, False)
+    running = dataclasses.replace(shootout_pbp, state="LIVE", plays=attempts, clock=clock)
+    cursor = attempts[-1].sort_order  # the attempts were seen before the start
+    assert [e.fingerprint for e in plan(running, cursor, {"end:4"}).events] == ["start:5"]
+    assert plan(running, cursor, {"end:4", "start:5"}).events == ()
+    ot = dataclasses.replace(running, clock=GameClock(4, "OT", "03:00", True, False))
+    assert events.missed(ot, cursor, set()) == []  # only while the shootout runs
