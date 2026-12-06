@@ -48,8 +48,18 @@ async def last(db):
     return (await get_row(db, 1)).last_sort_order
 
 
-async def resume_from(db, sort_order):
+async def resume_from(db, sort_order, pbp=None):
+    """Game 1 with its cursor at `sort_order`; with `pbp`, the feed's goals up to
+    the cursor were posted (as in a real game: the cursor never passes an
+    unposted goal, see events.missed)."""
+    from vezina.games import live_posts
+    from vezina.games.events import Goal, tracked
+    from vezina.games.live_posts import LivePost
+
     await store.save_sort_order(db, 1, sort_order)
+    goals = [e for e in tracked(pbp, sort_order) if isinstance(e, Goal)] if pbp else []
+    for n, goal in enumerate(goals):
+        await live_posts.save(db, 1, goal.fingerprint, LivePost(100 + n, goal.signature, None))
     return await get_row(db, 1)
 
 
@@ -73,7 +83,7 @@ async def test_handler_posts_and_persists(env, pbp):
     await env.db.execute(
         "INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'win', 'https://gif/car-win')"
     )
-    await env.cog.handle(await resume_from(env.db, 700), pbp)
+    await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
     # 713, 773, 783 power plays; 804 goal; 835 period end; 839 game end
     assert env.send.await_count == 6
     assert env.send.await_args_list[0].args[1] == "https://hook/1"
@@ -95,7 +105,7 @@ async def test_handler_posts_and_persists(env, pbp):
 
 async def test_failed_post_stops_advancing(env, pbp):
     env.send.side_effect = [None, None, RuntimeError("discord down")]
-    await env.cog.handle(await resume_from(env.db, 700), pbp)
+    await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
     assert await last(env.db) == 773  # 713 and 773 posted; 783 failed
 
     env.send.side_effect = None
@@ -133,7 +143,7 @@ def _unassisted(pbp, sort_order):
 
 async def test_goal_tracked_and_edited_when_assists_arrive(env, pbp):
     early = _unassisted(pbp, 804)
-    await env.cog.handle(await resume_from(env.db, 800), early)
+    await env.cog.handle(await resume_from(env.db, 800, early), early)
     (goal_call,) = [
         c for c in env.send.await_args_list if "GOAL" in (c.kwargs["embed"].description or "")
     ]
@@ -189,7 +199,7 @@ async def test_webhook_deleted_mid_game_is_replaced_and_nothing_posts_twice(env,
 
     env.games.replace_webhook = AsyncMock(side_effect=replace)
     env.send.side_effect = [SimpleNamespace(id=1), SimpleNamespace(id=2), not_found()]
-    await env.cog.handle(await resume_from(env.db, 700), pbp)
+    await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
     assert await last(env.db) == 773  # 713 and 773 posted; 783 hit the deleted webhook
     env.games.replace_webhook.assert_awaited_once()
     assert (await get_row(env.db, 1)).webhook_url == "https://hook/2"
@@ -211,7 +221,7 @@ async def test_webhook_and_channel_deleted_mid_game_stops_live_posts(env, pbp):
     env.games.replace_webhook = AsyncMock(side_effect=channel_gone)
     env.send.side_effect = not_found()
     for _ in range(3):
-        await env.cog.handle(await resume_from(env.db, 700), pbp)
+        await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
     env.games.replace_webhook.assert_awaited_once()  # no new webhook every poll
     env.send.assert_awaited_once()
 
@@ -219,7 +229,7 @@ async def test_webhook_and_channel_deleted_mid_game_stops_live_posts(env, pbp):
 async def test_failed_webhook_replacement_retries_next_poll(env, pbp):
     env.games.replace_webhook = AsyncMock(side_effect=RuntimeError("discord down"))
     env.send.side_effect = not_found()
-    await env.cog.handle(await resume_from(env.db, 700), pbp)  # logged, not raised
+    await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)  # logged, not raised
     await env.cog.handle(await get_row(env.db, 1), pbp)
     assert env.games.replace_webhook.await_count == 2
     assert await last(env.db) == 700
@@ -610,7 +620,7 @@ async def test_period_start_posts_without_gif_and_ends_countdown(env, pbp):
     feed = dataclasses.replace(
         pbp, plays=tuple(p for p in pbp.plays if p.sort_order <= start2.sort_order)
     )
-    await env.cog.handle(await resume_from(env.db, start2.sort_order - 1), feed)
+    await env.cog.handle(await resume_from(env.db, start2.sort_order - 1, feed), feed)
     embed = env.send.await_args.kwargs["embed"]
     assert embed.title == "🏒 Start of 2nd" and embed.image.url is None
     assert env.send.await_args.kwargs["file"] is None
@@ -620,7 +630,7 @@ async def test_period_start_posts_without_gif_and_ends_countdown(env, pbp):
 async def test_uses_guild_siren_and_uploads_it(env, pbp, monkeypatch):
     emoji = type("E", (), {"name": "siren", "animated": True, "__str__": lambda s: "<a:siren:9>"})()
     env.cog.bot.guilds = [SimpleNamespace(emojis=[emoji])]
-    await env.cog.handle(await resume_from(env.db, 800), pbp)
+    await env.cog.handle(await resume_from(env.db, 800, pbp), pbp)
     goal = next(
         c.kwargs["embed"]
         for c in env.send.await_args_list
@@ -707,7 +717,7 @@ async def test_goal_republished_past_a_stuck_cursor_is_not_overturned(env, pbp):
 
     goal = next(p for p in pbp.plays if p.sort_order == 804)
     upto = dataclasses.replace(pbp, plays=tuple(p for p in pbp.plays if p.sort_order <= 804))
-    await env.cog.handle(await resume_from(env.db, 800), upto)
+    await env.cog.handle(await resume_from(env.db, 800, upto), upto)
     assert await last(env.db) == 804
 
     env.send.side_effect = RuntimeError("discord down")  # the period end won't post
@@ -939,7 +949,7 @@ async def test_renumbered_shootout_is_announced_and_cursor_rewound(env, nhl_fixt
     feed = PlayByPlay.from_api(nhl_fixture("pbp_shootout"))
     for n, fp in enumerate(("start:3", "end:3", "start:4", "end:4")):
         await live_posts.save(env.db, 1, fp, LivePost(n + 1, fp, None))
-    await env.cog.handle(await resume_from(env.db, 9003), feed)
+    await env.cog.handle(await resume_from(env.db, 9003, feed), feed)
     embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
     assert embeds[0].title == "🎯 Shootout!"
     assert "COL WIN!" in embeds[1].description
@@ -956,7 +966,7 @@ async def test_renumbered_shootout_is_announced_and_cursor_rewound(env, nhl_fixt
 async def test_recovered_game_end_posts_without_new_plays(env, pbp):
     """events.missed found the game end below the cursor, but nothing new came
     after it: it must still be posted."""
-    await env.cog.handle(await resume_from(env.db, pbp.plays[-1].sort_order + 3), pbp)
+    await env.cog.handle(await resume_from(env.db, pbp.plays[-1].sort_order + 3, pbp), pbp)
     (call,) = env.send.await_args_list
     assert "CAR WIN!" in call.kwargs["embed"].description
 
@@ -1061,7 +1071,7 @@ async def test_goal_published_malformed_posts_once_fixed_and_nothing_twice(env, 
     b = _goal_play(pbp, 20, y, "08:00", 2)  # first published with no periodDescriptor
     c = _goal_play(pbp, 30, x, "12:00", 3)
     broken = _broken(pbp, a, c, skipped=(20,))
-    await env.cog.handle(await resume_from(env.db, 0), broken)
+    await env.cog.handle(await resume_from(env.db, 0, broken), broken)
     assert env.send.await_count == 2  # a and c don't wait for b
     assert await last(env.db) == 19  # but the cursor does
     await env.cog.handle(await get_row(env.db, 1), broken)  # still malformed
@@ -1085,7 +1095,7 @@ async def test_play_that_stays_malformed_stops_holding_the_cursor(env, pbp, monk
     _numbered_sends(env)
     a, c = _goal_play(pbp, 10, x, "05:00", 1), _goal_play(pbp, 30, y, "12:00", 3)
     broken = _broken(pbp, a, c, skipped=(20,))
-    await env.cog.handle(await resume_from(env.db, 0), broken)
+    await env.cog.handle(await resume_from(env.db, 0, broken), broken)
     await env.cog.handle(await get_row(env.db, 1), broken)
     assert env.send.await_count == 2 and await last(env.db) == 19
     await env.cog.handle(await get_row(env.db, 1), broken)  # third poll: given up on

@@ -250,21 +250,28 @@ def new_plays(pbp: PlayByPlay, last_sort_order: int) -> list[Play]:
 
 
 def missed(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str]) -> list[GameEvent]:
-    """Period / game ends (and a shootout start) the cursor already passed but
-    that were never announced.
+    """Goals, period / game ends (and a shootout start) the cursor already
+    passed but that were never announced.
 
     The NHL sometimes inserts a play below sort orders it already published (the
     period end shows up after the next stoppage or faceoff), so `new_plays` never
     sees it and the intermission goes unannounced. Only what is still current is
     recovered: the end of the period whose intermission is running, and the game
     end once the game is final; older gaps stay skipped like a catch-up.
+    Goals are always recovered: every goal is announced (a catch-up keeps them),
+    so a goal with no post is one the NHL made a goal (or gave its team) only
+    after the cursor passed its sort order (COL@NYR 2026020470, vezina-n3j).
+    Callers rekey posts first, so a renumbered goal isn't posted twice.
     """
     clock = pbp.clock
     found: list[GameEvent] = []
+    seen: set[str] = set()
     for play in pbp.plays:
         if play.sort_order > last_sort_order:
             break
-        if play.type == "period-end":
+        if play.type == "goal":
+            pass
+        elif play.type == "period-end":
             current = clock is not None and clock.in_intermission and play.period == clock.period
             if not current:
                 continue
@@ -276,7 +283,11 @@ def missed(pbp: PlayByPlay, last_sort_order: int, posted: Collection[str]) -> li
         elif not (play.type == "game-end" and pbp.state in FINAL_STATES):
             continue
         event = classify(play, pbp)
-        if event is not None and getattr(event, "fingerprint", None) not in posted:
+        if event is None:
+            continue
+        fingerprint: str = event.fingerprint
+        if fingerprint not in posted and fingerprint not in seen:  # a republish: once
+            seen.add(fingerprint)
             found.append(event)
     return found
 

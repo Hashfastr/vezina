@@ -391,6 +391,15 @@ class Live(commands.Cog):
         resume = self.catching_up.get(row.game_id)
         hold = self.held(row, pbp)
         todo = plan(pbp, row.last_sort_order, posted.keys(), resume, hold)
+        for event in todo.events:
+            if isinstance(event, Goal) and event.sort_order <= row.last_sort_order:
+                log.warning(
+                    "game %s: goal %s (sortOrder %s) appeared below cursor %s; posting it late",
+                    row.game_id,
+                    event.fingerprint,
+                    event.sort_order,
+                    row.last_sort_order,
+                )
         # recovered events (events.missed) can come with no new plays at all
         if todo.through > row.last_sort_order or todo.events or todo.catch_up:
             await self.post(row, todo)

@@ -31,6 +31,12 @@ def of(kind, evs):
     return [e for e in evs if isinstance(e, kind)]
 
 
+def goals_upto(pbp, sort_order):
+    """Fingerprints of the feed's goals up to `sort_order`: posted, as they are in
+    a real game once the cursor has passed them (events.missed recovers the rest)."""
+    return {e.fingerprint for e in events.tracked(pbp, sort_order) if isinstance(e, Goal)}
+
+
 def test_event_keys():
     keys = {Goal.key, PowerPlay.key, events.PeriodStart.key, PeriodEnd.key, GameEnd.key}
     assert keys == {"goal", "powerplay", "period_start", "period_end", "win"}
@@ -151,7 +157,7 @@ def test_incremental_replay_has_no_duplicates(pbp):
 
 
 def test_plan_small_backlog(pbp):
-    p = plan(pbp, 700)
+    p = plan(pbp, 700, goals_upto(pbp, 700))
     assert p.catch_up is None
     assert p.through == pbp.plays[-1].sort_order
     assert p.events == tuple(all_events(pbp, new_plays(pbp, 700)))
@@ -160,7 +166,7 @@ def test_plan_small_backlog(pbp):
 
 def test_plan_nothing_new(pbp):
     last = pbp.plays[-1].sort_order
-    assert plan(pbp, last, {"game-end"}) == events.Plan(None, (), last)
+    assert plan(pbp, last, {"game-end", *goals_upto(pbp, last)}) == events.Plan(None, (), last)
 
 
 def _intermission(pbp, period):
@@ -191,10 +197,37 @@ def test_period_end_published_below_the_cursor_is_recovered(pbp):
 def test_missed_only_recovers_what_is_current(pbp):
     feed = _intermission(pbp, 2)
     cursor = _end_of(pbp, 2).sort_order + 3
-    found = events.missed(feed, cursor, set())
+    goals = goals_upto(pbp, cursor)
+    found = events.missed(feed, cursor, goals)
     assert [getattr(e, "fingerprint", None) for e in found] == ["end:2"]  # not end:1
     resumed = _playing(pbp, 3)
-    assert events.missed(resumed, cursor, set()) == []  # play resumed: too late to announce
+    assert events.missed(resumed, cursor, goals) == []  # play resumed: too late to announce
+
+
+def test_goal_that_became_a_goal_below_the_cursor_is_recovered(pbp):
+    """COL@NYR 2026020470 (vezina-n3j): the 3-3 goal was not a postable goal yet
+    when the cursor passed its sort order, so it was never posted."""
+    goal = of(Goal, all_events(pbp))[-1]
+    cursor = goal.sort_order + 10
+    others = goals_upto(pbp, cursor) - {goal.fingerprint}
+    p = plan(pbp, cursor, others)
+    assert [e for e in p.events if isinstance(e, Goal)] == [goal]
+    assert of(Goal, plan(pbp, cursor, others | {goal.fingerprint}).events) == []  # once
+
+
+def test_goal_published_twice_below_the_cursor_is_recovered_once(pbp):
+    goal = next(p for p in pbp.plays if p.type == "goal")
+    twice = replace(
+        pbp,
+        plays=tuple(
+            sorted(
+                (*pbp.plays, replace(goal, sort_order=goal.sort_order + 1)),
+                key=lambda p: p.sort_order,
+            )
+        ),
+    )
+    found = events.missed(twice, goal.sort_order + 1, set())
+    assert [getattr(e, "fingerprint", None) for e in found] == ["goal:1:1-0"]
 
 
 def _playing(pbp, period):
@@ -208,8 +241,9 @@ def _playing(pbp, period):
 
 def test_game_end_below_the_cursor_is_recovered_once_final(pbp):
     last = pbp.plays[-1].sort_order
-    assert [type(e) for e in events.missed(pbp, last, set())] == [events.GameEnd]
-    assert events.missed(pbp, last, {"game-end"}) == []
+    goals = goals_upto(pbp, last)
+    assert [type(e) for e in events.missed(pbp, last, goals)] == [events.GameEnd]
+    assert events.missed(pbp, last, {"game-end", *goals}) == []
 
 
 def test_plan_catch_up_keeps_goals_and_result(pbp):
@@ -393,12 +427,13 @@ def test_plan_resuming_an_interrupted_catch_up_posts_no_second_summary(pbp):
     assert first.catch_up is not None
     goals = of(Goal, first.events)
     # posting failed after the first goal: the retry keeps the catch-up's filter
-    resumed = plan(pbp, goals[0].sort_order, resume_through=first.through)
+    done = {goals[0].fingerprint}
+    resumed = plan(pbp, goals[0].sort_order, done, resume_through=first.through)
     assert resumed.catch_up is None
     assert resumed.events == first.events[1:]
     assert resumed.through == first.through
     # without it, the retry floods (or summarises) the skipped events again
-    assert plan(pbp, goals[0].sort_order) != resumed
+    assert plan(pbp, goals[0].sort_order, done) != resumed
 
 
 def test_plan_resume_counts_only_later_events(pbp):
@@ -424,14 +459,15 @@ def _fingerprints(evs):
 def test_plan_holds_the_cursor_below_a_malformed_goal_until_it_parses(pbp):
     goal = of(Goal, all_events(pbp, new_plays(pbp, 700)))[0]  # 804
     broken = _malformed(pbp, goal.sort_order)
-    first = plan(broken, 700)
+    earlier = goals_upto(pbp, 700)
+    first = plan(broken, 700, earlier)
     assert first.through == goal.sort_order - 1  # not past the skipped goal
     assert first.planned == pbp.plays[-1].sort_order
     later = [e for e in all_events(pbp, new_plays(pbp, 700)) if e != goal]
     assert _fingerprints(first.events) == _fingerprints(later)  # they don't wait for it
 
     # still malformed next poll: the events past the held cursor, all repeats now
-    posted = set(_fingerprints(first.events))
+    posted = set(_fingerprints(first.events)) | earlier
     again = plan(broken, first.through, posted)
     assert _fingerprints(again.events) == ["end:3", "game-end"]
     assert again.through == first.through
@@ -522,7 +558,7 @@ def test_rebase_after_provisional_sort_orders_are_renumbered(shootout_pbp):
     ot_end = next(p for p in shootout_pbp.plays if p.type == "period-end" and p.period == 4)
     start = events.rebase(shootout_pbp, 9003, posted)
     assert start == ot_end.sort_order
-    p = plan(shootout_pbp, start, posted)
+    p = plan(shootout_pbp, start, posted | goals_upto(shootout_pbp, start))
     assert [e.fingerprint for e in p.events] == ["start:5", "game-end"]
     assert p.catch_up is None
 
@@ -548,7 +584,8 @@ def test_shootout_start_below_the_cursor_is_recovered_while_it_runs(shootout_pbp
     clock = GameClock(5, "SO", "00:00", False, False)
     running = dataclasses.replace(shootout_pbp, state="LIVE", plays=attempts, clock=clock)
     cursor = attempts[-1].sort_order  # the attempts were seen before the start
-    assert [e.fingerprint for e in plan(running, cursor, {"end:4"}).events] == ["start:5"]
-    assert plan(running, cursor, {"end:4", "start:5"}).events == ()
+    goals = goals_upto(running, cursor)
+    assert [e.fingerprint for e in plan(running, cursor, {"end:4", *goals}).events] == ["start:5"]
+    assert plan(running, cursor, {"end:4", "start:5", *goals}).events == ()
     ot = dataclasses.replace(running, clock=GameClock(4, "OT", "03:00", True, False))
-    assert events.missed(ot, cursor, set()) == []  # only while the shootout runs
+    assert events.missed(ot, cursor, goals) == []  # only while the shootout runs
