@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -12,9 +13,19 @@ from vezina.cogs import schedule as cog_mod
 from vezina.nhl.models import ScheduledGame, parse_schedule
 from vezina.nhl.teams import BY_ABBREV
 
+# The fixtures' upcoming games are only upcoming before this (vezina-oob).
+NOW = datetime(2026, 11, 24, 12, tzinfo=UTC)
+
+
+class FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+        return NOW if tz is None else NOW.astimezone(tz)
+
 
 @pytest.fixture
-def env(nhl_fixture):
+def env(nhl_fixture, monkeypatch):
+    monkeypatch.setattr(cog_mod, "datetime", FrozenDatetime)
     nhl = SimpleNamespace(
         club_schedule=AsyncMock(
             return_value=[
@@ -47,7 +58,10 @@ async def test_team_channel_shows_that_teams_next_five(env):
     nhl.club_schedule.assert_awaited_once_with("CHI")
     nhl.schedule.assert_not_awaited()
     assert embed.title.startswith("Chicago Blackhawks")
-    assert len(embed.description.split("\n")) == 5
+    lines = embed.description.split("\n")
+    assert len(lines) == 5
+    first = int(datetime(2026, 11, 26, 2, 40, tzinfo=UTC).timestamp())  # first FUT game
+    assert lines[0].startswith(f"<t:{first}:f>")
 
 
 async def test_other_channels_show_the_next_two_days(env):
