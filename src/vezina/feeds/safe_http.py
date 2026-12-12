@@ -6,9 +6,10 @@ metadata (169.254.169.254). Responses are capped in size and in total time,
 so a huge or slow-drip feed can't exhaust memory or hang the poll loop.
 
 DNS rebinding: each hop's host is resolved and checked once, and the TCP
-connection is made to exactly that checked address (`_PinnedBackend`). The URL
-is left alone, so the Host header, TLS SNI and certificate verification all
-still use the hostname.
+connection is made only to those checked addresses (`_PinnedBackend`), tried in
+resolver order until one connects (so a host whose IPv6 address is unreachable
+from here still works over IPv4, and the reverse). The URL is left alone, so the
+Host header, TLS SNI and certificate verification all still use the hostname.
 
 Connection reuse: inside `async with reuse_connections():` the `safe_get`
 calls of that task share one pinned pool, so a run of fetches to one host (32
@@ -107,9 +108,9 @@ def _origin(url: str) -> tuple[str, int]:
     return parsed.raw_host.decode("ascii"), port
 
 
-async def check_public(url: str) -> str:
+async def check_public(url: str) -> tuple[str, ...]:
     """Raise UnsafeURL unless `url` is http(s) to a host whose addresses are all
-    public; return the address to connect to."""
+    public; return those addresses (resolver order, no duplicates) to connect to."""
     host, port = _origin(url)
     try:
         addresses = await resolve_host(host, port)
@@ -120,7 +121,7 @@ async def check_public(url: str) -> str:
     for address in addresses:
         if not is_public(address):
             raise UnsafeURL(f"{host} is not a public address")
-    return addresses[0].split("%", 1)[0]
+    return tuple(dict.fromkeys(a.split("%", 1)[0] for a in addresses))
 
 
 def _inner_backend() -> httpcore.AsyncNetworkBackend:
@@ -130,10 +131,11 @@ def _inner_backend() -> httpcore.AsyncNetworkBackend:
 
 
 class _PinnedBackend(httpcore.AsyncNetworkBackend):
-    """Connects each (host, port) only to the address `check_public` approved."""
+    """Connects each (host, port) only to the addresses `check_public` approved,
+    trying them in order until one connects."""
 
     def __init__(self) -> None:
-        self.pins: dict[tuple[str, int], str] = {}
+        self.pins: dict[tuple[str, int], tuple[str, ...]] = {}
         self._inner = _inner_backend()
 
     async def connect_tcp(
@@ -144,10 +146,19 @@ class _PinnedBackend(httpcore.AsyncNetworkBackend):
         local_address: str | None = None,
         socket_options: Iterable[Any] | None = None,
     ) -> httpcore.AsyncNetworkStream:
-        address = self.pins.get((host, port))
-        if address is None:
+        addresses = self.pins.get((host, port))
+        if not addresses:
             raise UnsafeURL(f"{host}:{port} was not checked")
-        return await self._inner.connect_tcp(address, port, timeout, local_address, socket_options)
+        error: httpcore.ConnectError | httpcore.ConnectTimeout | None = None
+        for address in addresses:
+            try:
+                return await self._inner.connect_tcp(
+                    address, port, timeout, local_address, socket_options
+                )
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                error = exc  # unreachable (e.g. no IPv6 route): try the next one
+        assert error is not None
+        raise error
 
     async def connect_unix_socket(self, *args: Any, **kwargs: Any) -> httpcore.AsyncNetworkStream:
         raise UnsafeURL("unix sockets are not allowed")

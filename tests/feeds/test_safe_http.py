@@ -174,6 +174,52 @@ async def test_unchecked_host_is_never_connected(sockets):
     assert sockets["connects"] == []
 
 
+async def test_falls_back_to_the_next_checked_address(dns, monkeypatch):
+    """An unreachable first address (no IPv6 route) doesn't fail the fetch."""
+    connects: list = []
+    log: dict = {}
+
+    class Backend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self, host, port, timeout=None, local_address=None, socket_options=None
+        ):
+            connects.append(host)
+            if ":" in host:
+                raise httpcore.ConnectError("Network is unreachable")
+            return FakeStream(log)
+
+    async def resolve(host, port):
+        return ["2606:4700::1111", "2606:4700::1111", "93.184.215.14"]
+
+    monkeypatch.setattr(safe_http, "_inner_backend", Backend)
+    monkeypatch.setattr(safe_http, "resolve_host", resolve)
+    async with httpx.AsyncClient() as http:
+        assert (await safe_get(http, "https://feeds.example/rss")).content == b"ok"
+    assert connects == ["2606:4700::1111", "93.184.215.14"]  # duplicate tried once
+    assert log["sni"] == "feeds.example"
+
+
+async def test_every_checked_address_unreachable_raises_connect_error(dns, monkeypatch):
+    connects: list = []
+
+    class Backend(httpcore.AsyncNetworkBackend):
+        async def connect_tcp(
+            self, host, port, timeout=None, local_address=None, socket_options=None
+        ):
+            connects.append(host)
+            raise httpcore.ConnectTimeout("timed out")
+
+    async def resolve(host, port):
+        return ["2606:4700::1111", "93.184.215.14"]
+
+    monkeypatch.setattr(safe_http, "_inner_backend", Backend)
+    monkeypatch.setattr(safe_http, "resolve_host", resolve)
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(httpx.ConnectTimeout):
+            await safe_get(http, "https://feeds.example/rss")
+    assert connects == ["2606:4700::1111", "93.184.215.14"]
+
+
 async def test_whole_exchange_has_a_deadline(dns, sockets, monkeypatch):
     monkeypatch.setattr(safe_http, "DEADLINE_SECONDS", 0.05)
     sockets["delay"] = 1.0
