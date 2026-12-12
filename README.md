@@ -129,7 +129,7 @@ uv sync --extra logos && uv run python scripts/fetch_logos.py   # regenerate dat
 Logic lives in pure packages under `src/vezina/` and is unit-tested without
 Discord; `src/vezina/cogs/` is the thin Discord layer (auto-loaded). Tests use
 recorded NHL API responses in `tests/fixtures/nhl/`. Work is tracked with `bd`
-(beads); see `CLAUDE.md`.
+(beads); see `AGENTS.md`.
 
 ## Dev-guild verification checklist
 
