@@ -73,3 +73,5 @@
 
 sync:
     remote: "git@github.com:Hashfastr/vezina.git"
+export:
+    auto: true
