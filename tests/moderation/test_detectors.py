@@ -5,9 +5,11 @@ import pytest
 from vezina.config import ModerationConfig
 from vezina.moderation.detectors import (
     CrossChannelBurstDetector,
+    ExcessCussingDetector,
     ExecutableAttachmentDetector,
     MessageInfo,
     NewAccountLinkDetector,
+    PG13WordDetector,
     PhishingDomainDetector,
     ReportWordDetector,
     SevereWordDetector,
@@ -18,6 +20,7 @@ from vezina.moderation.detectors import (
     build_detectors,
     domain_matches,
     evaluate,
+    evaluate_edit,
     extract_hostnames,
     has_link,
 )
@@ -89,11 +92,51 @@ def test_severe_word_detector(lists, history):
     assert SevereWordDetector(lists.severe).check(msg("nice goal"), history) is None
 
 
-def test_soft_variant_is_low_only(lists, history):
+def test_soft_variant_is_warn_not_high(lists, history):
     m = msg("nigga please")
     assert SevereWordDetector(lists.severe).check(m, history) is None
-    v = ReportWordDetector(lists.report).check(m, history)
-    assert v is not None and v.severity is Severity.LOW
+    v = PG13WordDetector(lists.pg13).check(m, history)
+    assert v is not None and v.severity is Severity.WARN
+
+
+def test_pg13_word_detector(lists, history):
+    m = msg("you absolute c u n t")
+    v = PG13WordDetector(lists.pg13).check(m, history)
+    assert v == Verdict(Severity.WARN, "beyond PG-13: 'cunt'", "pg13_word", (m.message_id,))
+    assert PG13WordDetector(lists.pg13).check(msg("fuck, what a deke"), history) is None
+
+
+def test_excess_cussing_counts_occurrences(history):
+    detector = ExcessCussingDetector(frozenset({"shit", "damn", "fuck"}), threshold=4)
+    assert detector.check(msg("shit damn fuck"), history) is None
+    m = msg("shit shit damn fuck!")
+    v = detector.check(m, history)
+    assert v == Verdict(Severity.WARN, "4 swear words", "excess_cussing", (m.message_id,))
+
+
+def test_excess_cussing_off_below_one(history):
+    assert ExcessCussingDetector(frozenset({"shit"}), threshold=0).check(msg("hi"), history) is None
+
+
+def test_custom_removals_reach_every_list(history):
+    words = Wordlists(
+        severe=frozenset({"badword"}),
+        report=frozenset({"meh"}),
+        phishing_domains=frozenset(),
+        slurs=frozenset({"slurword"}),
+        profanity=frozenset({"darn"}),
+        custom_add=frozenset({"newword"}),
+        custom_remove=frozenset({"badword", "meh", "slurword", "darn"}),
+    )
+    detectors = build_detectors(ModerationConfig(excess_cussing=1), words)
+    assert evaluate_edit(detectors, msg("badword meh slurword darn")) == []
+    assert [v.detector for v in evaluate_edit(detectors, msg("newword"))] == ["pg13_word"]
+
+
+def test_word_detectors_recheck_edits(lists):
+    detectors = build_detectors(ModerationConfig(excess_cussing=2), lists)
+    found = {v.detector for v in evaluate_edit(detectors, msg("shit, you cunt, shit"))}
+    assert found == {"pg13_word", "excess_cussing"}
 
 
 def test_report_word_detector(lists, history):
@@ -270,6 +313,8 @@ def test_build_detectors_uses_config(lists):
     assert names == {
         "severe_word",
         "report_word",
+        "pg13_word",
+        "excess_cussing",
         "cross_channel_burst",
         "executable_attachment",
         "phishing_domain",

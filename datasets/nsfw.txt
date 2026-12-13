@@ -1,13 +1,31 @@
+# Sexually explicit terms and language harsher than "fuck": a match removes
+# the message and warns the member (WARN, detector "pg13_word"; moderators get
+# a quiet report in #mod-reports).
+#
+# Policy: the server is MPA PG-13. "fuck" is the strongest word allowed (as an
+# expletive); mild swearing is in profanity.txt and only counts when a message
+# piles it up. Anatomy and clinical words, mild innuendo, and words people use
+# when discussing the news (crimes, history) stay out, as do words with an
+# everyday or hockey meaning ("puck", "deke", "biscuit", "wood", "balls",
+# "rimming", "pasty"): a wrong hit deletes a fan's message.
+#
+# One term per line. Lines starting with # are comments; blank lines are ignored.
+# Plain terms are normalized (leetspeak, accents, spacing, repeated letters) and
+# matched on word boundaries with an optional plural suffix ("s", "es", "z"). A
+# single letter in a term matches any repetition; a doubled letter requires at
+# least two. Spelling variants that normalize the same way are not listed twice.
+# Lines starting with "re:" are Python regexes applied to the normalized text.
+# Local changes go in custom.txt (see README.md here), not in this file.
+
 2 girls 1 cup
 2g1c
 acrotomophilia
-anal
+alabama hot pocket
+amcik
 analannie
 analprobe
 analsex
-anus
-areola
-areole
+anilingus
 assbang
 assbanged
 asscock
@@ -15,33 +33,21 @@ assfuck
 assfucker
 assfukka
 asshore
-assmunch
-assmuncher
 assrammer
 asswhore
-auto erotic
-autoerotic
-babeland
 baby batter
 baby juice
 badfuck
 ball gag
 ball gravy
-ball kicking
 ball licking
-ball sack
 ball sucking
-ballbag
 balllicker
-ballsack
 bangbro
-bangbros
-bareback
-barely legal
 barelylegal
-barenaked
 bbw
 bdsm
+beardedclam
 beastality
 beastial
 beastiality
@@ -49,132 +55,56 @@ beastility
 beatoff
 beatyourmeat
 beef curtains
-bestial
 bestiality
 big breasts
 big knockers
-big tits
 bigbreasts
-bigbutt
 bigtits
-bimbo
-bimbos
-biteme
-bitties
-black cock
 blackcock
-blonde action
-blonde on blonde action
-blonde on blonde
 blow j
 blow job
-blow your l
 blow your load
 blowjob
-blowjobs
 blue waffle
-bo ob
-bo obs
-bondage
-boned
-boner
-boners
-boob
-boobies
-boobs
-booby
-boobz
-boong
-boonga
-boongas
-boongs
-boonie
-boonies
-booobs
-boooobs
-booooobs
-booooooobs
-bootlip
-bootlips
-booty
-bosomy
-brea5t
+blumpkin
+boffing
 breastjob
-breastlover
-breastman
-brothel
 brown showers
-brunette action
+buceta
+buggery
 bukkake
-bulldike
-bulldyke
-bumblefuck
-bumfuck
-bung hole
-bung
-bunga
-bungas
-bunghole
+bullet vibe
+bunny fucker
+butchbabes
 butt plug
-butt-pirate
 buttbang
 buttfuck
 buttfucker
-buttfuckers
-butthole
-buttman
-buttmuch
-buttmunch
-buttmuncher
-buttpirate
 buttplug
-buttstain
-buttwipe
-c-0-c-k
-c-o-c-k
-c.0.c.k
-c.o.c.k.
-c0ck
-c0cks
-c0cksucker
-c0k
 camel toe
 cameltoe
 camgirl
 camslut
 camwhore
 cawk
-cawks
 cherrypopper
-chocolate rosebuds
 choad
+chocolate rosebuds
 chode
-chodes
-circlejerk
-cl1t
-clamdigger
-clamdiver
+cleveland steamer
 clit
 clitface
 clitfuck
-clitoris
-clitorus
-clits
 clitty
+clover clamps
 cock
-cock-head
-cock-sucker
 cockbite
-cockblock
-cockblocker
 cockburger
 cockcowboy
 cockface
-cockfight
 cockfucker
 cockhead
 cockholster
-cockknob
 cockknocker
 cocklicker
 cocklover
@@ -186,7 +116,6 @@ cocknose
 cocknugget
 cockqueen
 cockrider
-cocks
 cockshit
 cocksman
 cocksmith
@@ -196,122 +125,71 @@ cocksuck
 cocksucked
 cocksucker
 cocksucking
-cocksucks
 cocksuka
-cocksukka
 cocktease
 coochie
 coochy
-copulate
+coprolagnia
+coprophilia
 creampie
-crotch
 crotchjockey
 crotchmonkey
-crotchrot
-cum face
-cum licker
 cum
 cumbubble
 cumdumpster
 cumfest
 cumjockey
 cumlickr
-cumm
-cummer
-cummin
-cumming
-cumquat
 cumqueen
-cums
 cumshot
-cumshots
 cumslut
 cumstain
 cumsucker
 cumtart
+cunt
 cyberfuc
 cyberfuck
 cyberfucked
 cyberfucker
-cyberfuckers
 cyberfucking
 cybersex
-cyberslimer
-d1ld0
-d1ldo
-date rape
-daterape
 dawgie style
-dawgie-style
 deapthroat
 deep throat
 deep throating
-deepaction
 deepthroat
 deepthroating
 destroyyourpussy
-diaperdaddy
 diaper daddy
-diaper head
-diaper heads
-diaperhead
-diaperheads
+diaperdaddy
 dick pic
-dickbag
 dickbeaters
-dickbrain
 dickdipper
-dickface
 dickflipper
-dickforbrains
 dickfuck
-dickhead
-dickheads
 dickhole
-dickish
 dickjuice
-dickless
 dicklick
 dicklicker
-dickman
 dickmilk
 dickpic
 dickripper
 dicksipper
 dickslap
 dickslicker
-dickwad
-dickweasel
-dickweed
 dickwhipper
-dickwod
-dickzipper
-diddle
-dike
-dild0
-dild0s
 dildo
-dildos
 dilf
-diligaf
-dilld0
-dilld0s
 dirty sanchez
 dog style
 dog-fucker
 doggie style
-doggie
-doggie-style
 doggiestyle
-doggin
-dogging
 doggy style
-doggy-style
 doggystyle
-dominatricks
-dominatrics
-dominatrix
-dommes
+dolcett
+donkey punch
+donkeypunch
 double dong
 double penetration
 doubledong
@@ -321,42 +199,30 @@ dpaction
 dripdick
 dry hump
 dryhump
-earotics
+dvda
+dziwka
 easyslut
 eat my ass
-eatballs
-eatme
 eatmyass
 eatpussy
 ecchi
 ejackulate
 ejaculate
 ejaculated
-ejaculates
 ejaculating
-ejaculatings
 ejaculation
-ejaculations
 ejakulate
-erect
-erection
-ero
-erotic
-erotism
-ethical slut
+enculer
 facefucker
 fannybandit
 fannyflaps
 fannyfucker
-fanyy
-fartknocker
 fastfuck
 felatio
 felch
 felcher
 felching
 fellate
-fellatio
 feltch
 feltcher
 feltching
@@ -368,118 +234,61 @@ fingerbang
 fingerfuck
 fingerfucked
 fingerfucker
-fingerfuckers
 fingerfucking
-fingerfucks
-fingering
-fisted
-fister
 fistfuck
 fistfucked
 fistfucker
-fistfuckers
 fistfucking
-fistfuckings
-fistfucks
 fisting
-fisty
-foot fetish
-footaction
-footfetish
 footfuck
 footfucker
 footjob
-footlicker
-footstar
-foreskin
-forni
-fornicate
-foursome
+fotze
 freakfuck
 freakyfucker
 freefuck
+frotting
 fuckbuddy
-fuckbutt
 fuckersucker
 fuckfest
 fuckfreak
 fuckfriend
 fuckhole
-fuckknob
 fuckmehard
 fuckwhore
 funfuck
 futanari
-g-spot
 gang bang
 gangbang
 gangbanged
-gangbanger
-gangbangs
-gay sex
-gaysex
-geni
-genital
-genitals
-giant cock
-girl on top
-girl on
-girls gone wild
 givehead
-glans
 goatcx
 goatse
+gokkun
 golden shower
 goldenshower
-gonad
-gonads
-gonorrehea
-gonzagas
 goo girl
-gooch
 goregasm
-grope
-grostulation
 group sex
-gspot
-gstring
 hand job
 handjob
 hardcoresex
 hardon
-headfuck
 hentai
-herp
-herpes
-herpy
+hobag
+hoer
 holestuffer
-horndawg
-horndog
-horney
-horniest
-horny
+hoor
+hore
+hot carl
+hotcarl
 hotpussy
 hotsex
-hymen
-hymie
-hymies
-incest
-insest
-intercourse
-interracial
 intheass
-j3rk0ff
-jack off
-jack-off
-jackhole
 jackoff
 jail bait
 jailbait
 jerk off
-jerk
-jerk-off
-jerk0ff
-jerked
 jerkoff
 jisim
 jism
@@ -490,189 +299,106 @@ jizin
 jizjuice
 jizm
 jizn
-jizz
 jizzd
 jizzed
-jizzim
-jizzin
-jizzn
 jizzum
-kink
-kinkster
-kinky
+kinbaku
 kock
 kooch
-kooches
-kumer
-kummer
-kumming
-kumquat
+kootch
+kuksuger
 kums
 kunilingus
-kunnilingus
-labia
-lapdance
-leather restraint
-leather straight jacket
-leather straight
-leatherrestraint
-limpdick
+lemon party
+lemonparty
 livesex
-lolita
 lovebone
 lovegoo
-lovegun
 lovejuice
-lovemaking
 lovemuscle
 lovepistol
 loverocket
 lubejob
-lubra
-m45terbate
+luckycammeltoe
 ma5terb8
-ma5terbate
-make me come
-makemecome
 makemecum
 male squirting
+manpaste
 massterbait
 masstrbait
 masstrbate
 mastabate
 mastabater
 master-bate
-masterb8
 masterbaiter
 masterbat
-masterbat3
 masterbate
-masterbates
 masterbating
 masterbation
-masterbations
-masterblaster
 mastrabator
 masturbat
 masturbate
 masturbating
 masturbation
-mattressprincess
 milf
-missionary position
-molest
-molestation
-molester
-molestor
-moneyshot
+minge
+motherfucker
 muff diver
-muff
 muffdive
 muffdiver
 muffdiving
 muffindiver
 mufflikcer
+muie
 nastyslut
 nastywhore
+nawashi
 nimphomania
-nipple
-nipplering
-nipples
-nips
-nsfw images
-nudie
-nudies
-nudity
-numbnuts
-nut sack
 nutfucker
-nutsack
-nymph
 nympho
 nymphomania
+omorashi
 one cup two girls
 one guy one jar
-oral
-orally
-orga
 orgasim
-orgasim;
-orgasims
 orgasm
 orgasmic
-orgasms
 orgasum
-orgies
-orgy
-p0rn
-panti
-pantie
-panties
-panty
-pastie
-pasty
+orospu
+panooch
 pedo
 pedobear
-pedophile
-pedophilia
-pedophiliac
 pegging
-peni5
-penial
-penile
-penis
 penis-breath
-penises
 penisfucker
-penisland
 penislick
 penislicker
 penispuffer
-penus
-penuus
-perv
-perversion
 phone sex
 phonesex
-pimp
-pimped
-pimper
-pimpis
-pimpjuic
-pimpjuice
-pimpsimp
-pindick
+pigfucker
+pillu
 piss pig
 pissflaps
 pisspig
-pleasure chest
-pleasurechest
+pizda
+pocketpool
+ponyplay
 poon
 poonani
 poonany
 poontang
 poontsee
-porn
 pornflick
 pornking
 porno
-pornography
-pornos
 pornprincess
 pound town
 poundtown
-pplicker
-pr0n
-pron
-prostitute
-pube
-pubes
-pubic
-pubiclice
-pubis
+pthc
 punani
-punanny
 punany
+puntang
 pussydestroyer
 pussyeater
 pussyfucker
@@ -681,217 +407,106 @@ pussylicking
 pussylips
 pussylover
 pussypounder
-quickie
-quicky
-raging boner
-ragingboner
-rape
-raped
-raper
-raping
-rapist
-recktum
-rectal
-rectum
-rectus
+qahbeh
+queaf
+queef
+quim
 rentafuck
 reverse cowgirl
 reversecowgirl
 rimjaw
 rimjob
-rimming
-rosebuds
-rosy palm and her 5 sisters
-rosy palm
-rosypalm
-rosypalmandher5sisters
-rosypalmandherefivesisters
-scat
+schlampe
 schlong
-scissoring
-scroat
-scrot
-scrote
-scrotum
-seduce
-semen
-sexed
 sexfarm
 sexhound
 sexhouse
-sexi
-sexing
-sexkitten
-sexo
-sexpot
 sexslave
 sextogo
 sextoy
-sextoys
 sexwhore
-sexymoma
-sexyslim
-shag
-shagger
-shaggin
-shagging
+sharmuta
+sharmute
 shaved pussy
 shavedpussy
-shawtypimp
+shibari
 shota
-skanck
-skank
 skankbitch
-skankee
-skankey
 skankfuck
-skanks
 skankwhore
-skanky
 skankybitch
 skankywhore
-skeet
 skinflute
+skurwysyn
 slut
 slutbag
 slutdumper
 slutkiss
-sluts
-slutt
 slutting
 slutty
 slutwear
 slutwhore
-slutz
+smackthemonkey
 snatchpatch
-socksucker
-sodom
 sodomise
-sodomite
 sodomize
-sodomy
-sperm
-spermacide
+spankthemonkey
 spermbag
 spermhearder
 spermherder
-squirting
-stiffy
-strap on
+splooge
+spludge
+spooge
 strapon
-strappado
-stringer
-strip club
-stripclub
-stroking
 style doggy
 suckme
 suckmyass
 suckmydick
 suckmytit
 suckoff
-sultry women
-sultrywoman
-sultrywomen
-swallower
-swinger
-syphilis
-t i t
-t i ts
-t1t
-t1tt1e5
-t1tties
-teste
-testee
-testes
-testical
-testicle
-testicles
-testis
-thirdeye
-thirdleg
-threesome
-threeway
-throating
+thundercunt
 tig ol bitties
 tig old bitties
-tit
-titbitnipply
 titfuck
 titfucker
 titfuckin
-titi
 titjob
 titlicker
 titlover
 tits
 titt
 tittie
-tittie5
 tittiefucker
-titties
 tittis
 titty
 tittyfuck
 tittyfucker
-tittys
 tittywank
 titwank
-tity
-tongethruster
-tongue in a
-tongueina
-tonguethrust
-tonguetramp
-tunneloflove
-tush
-tushy
-tw4t
+tribadism
+tub girl
+tubgirl
 twat
 twathead
 twatlips
-twats
 twatty
 twatwaffle
-twink
-twinkie
 two girls one cup
 twobitwhore
-undies
-undressing
-unfuckable
-unwed
+twunt
+twunter
 upskirt
 uptheass
 upthebutt
 urethra play
-urethra
 urethraplay
-v a g i n a
-v14gra
-v1gra
-v4gra
-va-j-j
-va1jina
-vag
-vag1na
-vagiina
-vagina
-vaginal
-vaj1na
-vajina
-violet wand
+urophilia
 virginbreaker
-vjayjay
+vorarephilia
 wank
 wanking
-weenie
-weewee
-weiner
-wet dream
 wh00r
-wh0re
-wh0reface
+whoar
 whoralicious
 whore
 whorealicious
@@ -901,14 +516,11 @@ whoreface
 whorefucker
 whorehopper
 whorehouse
-whores
 whoring
 wrinkled starfish
-yeasty
 yellow showers
 yellowshowers
-yourboobs
-yourpenis
+yiffy
 yourtits
 zoophile
 zoophilia

@@ -1,0 +1,92 @@
+from dataclasses import replace
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import discord
+import pytest
+
+from tests.fakes import fake_interaction, fake_member, fake_role, invoke, invoke_checked
+from vezina.cogs import moderation as mod
+from vezina.cogs import wordlist as cog_mod
+from vezina.config import Config
+from vezina.moderation.detectors import MessageInfo, evaluate_edit
+
+
+def info(text: str) -> MessageInfo:
+    t = datetime(2026, 1, 1, tzinfo=UTC)
+    return MessageInfo(1, 2, 3, text, (), t, t)
+
+
+@pytest.fixture
+def env(tmp_path):
+    for name, text in {
+        "severe.txt": "badword\n",
+        "report.txt": "",
+        "slurs.txt": "slurword\n",
+    }.items():
+        (tmp_path / name).write_text(text)
+    config = Config()
+    config = replace(config, moderation=replace(config.moderation, datasets_dir=str(tmp_path)))
+    events: list[tuple[str, dict]] = []
+    bot: Any = SimpleNamespace(config=config, add_dynamic_items=MagicMock())
+    bot.journal = SimpleNamespace(write=lambda kind, **data: events.append((kind, data)))
+    moderation = mod.Moderation(bot)
+    bot.get_cog = lambda name: moderation if name == mod.COG_NAME else None
+    staff = fake_member(11, roles=[fake_role("Moderator", 5)])
+    return SimpleNamespace(
+        cog=cog_mod.Wordlist(bot), moderation=moderation, dir=tmp_path, events=events, staff=staff
+    )
+
+
+def verdicts(env, text):
+    return [v.detector for v in evaluate_edit(env.moderation.detectors, info(text))]
+
+
+async def run(env, command, *args):
+    i = fake_interaction(user=env.staff, guild=MagicMock(), client=env.cog.bot)
+    await invoke(command, env.cog, i, *args)
+    ((content, kwargs),) = i.sent
+    assert kwargs.get("ephemeral") is True
+    return content
+
+
+async def test_add_writes_custom_txt_reloads_and_logs_without_the_word(env):
+    assert verdicts(env, "newword") == []
+    text = await run(env, env.cog.add, "NewWord")
+    assert text.startswith("Added")
+    assert (env.dir / "custom.txt").read_text().splitlines()[-1] == "newword"
+    assert verdicts(env, "n e w w o r d") == ["pg13_word"]  # reloaded
+    ((kind, data),) = env.events
+    assert kind == "wordlist" and data["word"] == "newword" and data["action"] == "add"
+    assert "newword" not in data["line"].casefold()
+
+
+async def test_remove_switches_a_shipped_word_off(env):
+    assert verdicts(env, "slurword") == ["pg13_word"]
+    text = await run(env, env.cog.remove, "slurword")
+    assert "slurs.txt" in text
+    assert "-slurword" in (env.dir / "custom.txt").read_text().splitlines()
+    assert verdicts(env, "slurword") == []
+    assert "slurword" not in env.events[-1][1]["line"]
+
+
+async def test_no_change_no_write_no_log(env):
+    text = await run(env, env.cog.add, "b4dword")
+    assert "severe.txt" in text and "||badword||" in text
+    assert not (env.dir / "custom.txt").exists() and env.events == []
+    assert "letters" in await run(env, env.cog.add, "ho")
+
+
+async def test_check_lists_matches_spoilered(env):
+    text = await run(env, env.cog.check, "a slurword here")
+    assert text == "slurs.txt: removed + warning (||slurword||)"
+    assert await run(env, env.cog.check, "nice goal") == "No list matches."
+
+
+async def test_members_are_refused(env):
+    member = fake_member(12, perms=discord.Permissions.none())
+    i = fake_interaction(user=member, guild=MagicMock(), client=env.cog.bot)
+    assert not await invoke_checked(env.cog.add, env.cog, i, "newword")
+    assert not (env.dir / "custom.txt").exists()

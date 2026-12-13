@@ -140,6 +140,33 @@ class ReportWordDetector(_WordDetector):
     label = "report-list term"
 
 
+class PG13WordDetector(_WordDetector):
+    """Slurs and language beyond PG-13: slurs.txt, nsfw.txt, /wordlist add."""
+
+    name = "pg13_word"
+    severity = Severity.WARN
+    label = "beyond PG-13"
+
+
+class ExcessCussingDetector:
+    """Mild swearing is fine, a pile of it in one message is not: `threshold` or
+    more profanity.txt occurrences (repeats count). A threshold below 1 disables it."""
+
+    name = "excess_cussing"
+
+    def __init__(self, terms: frozenset[str], threshold: int):
+        self._matcher = WordMatcher(terms)
+        self.threshold = threshold
+
+    def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
+        if self.threshold < 1:
+            return None
+        count = self._matcher.count(msg.content)
+        if count < self.threshold:
+            return None
+        return _verdict(self, Severity.WARN, f"{count} swear words", [msg.message_id])
+
+
 BURST_MIN_TEXT = 15  # normalized chars; shorter chatter ("GOAL", "gg") isn't a burst
 _PINGS = re.compile(r"@everyone|@here|<@[!&]?\d+>")
 
@@ -347,9 +374,12 @@ class NewAccountLinkDetector:
 
 def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Detector]:
     """The standard detector set, configured from `[moderation]` and the data files."""
+    removed = wordlists.custom_remove
     return [
-        SevereWordDetector(wordlists.severe),
-        ReportWordDetector(wordlists.report),
+        SevereWordDetector(wordlists.severe - removed),
+        ReportWordDetector(wordlists.report - removed),
+        PG13WordDetector(wordlists.pg13),
+        ExcessCussingDetector(wordlists.profanity - removed, config.excess_cussing),
         CrossChannelBurstDetector(config.burst_channels, config.burst_window_seconds),
         ExecutableAttachmentDetector(),
         PhishingDomainDetector(wordlists.phishing_domains),
@@ -362,6 +392,7 @@ def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Dete
 # re-running when a message is edited.
 CONTENT_DETECTORS = frozenset(
     {"severe_word", "report_word", "executable_attachment", "phishing_domain", "new_account_link"}
+    | {"pg13_word", "excess_cussing"}
 )
 
 

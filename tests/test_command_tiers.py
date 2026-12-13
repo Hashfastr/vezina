@@ -15,6 +15,7 @@ TIERS = {
     "setup": permissions.ADMIN,
     "cutover": permissions.ADMIN,
     "exile": permissions.MODERATOR,
+    "wordlist": permissions.MODERATOR,
     "post": permissions.MODERATOR,
     "feed": permissions.MODERATOR,
     "refresh": permissions.MODERATOR,

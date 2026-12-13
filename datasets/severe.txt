@@ -1,7 +1,7 @@
 # Severe word list: any match is HIGH severity (timeout, delete, ping moderators).
 #
 # Owner policy: ONLY the f-slur and the hard-R n-word belong here. The soft
-# "-a" variant of the n-word is deliberately NOT here (it is in the report list).
+# "-a" variant of the n-word is deliberately NOT here (it is in slurs.txt: WARN).
 #
 # One term per line. Lines starting with # are comments; blank lines are ignored.
 # Plain terms are normalized (leetspeak, accents, spacing, repeated letters) and

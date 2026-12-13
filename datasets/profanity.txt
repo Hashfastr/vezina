@@ -1,0 +1,197 @@
+# Mild swearing (PG-13): allowed. Only counted: a message with
+# [moderation] excess_cussing (default 4) or more occurrences is removed with a
+# warning (WARN, detector "excess_cussing"). Repeats count ("shit shit" is 2).
+#
+# Policy: the server is MPA PG-13 and "fuck" is the strongest word allowed;
+# anything harsher belongs in nsfw.txt. Only a plural suffix is added
+# automatically, so list other forms ("fucking", "pissed") explicitly.
+#
+# One term per line. Lines starting with # are comments; blank lines are ignored.
+# Plain terms are normalized (leetspeak, accents, spacing, repeated letters) and
+# matched on word boundaries with an optional plural suffix ("s", "es", "z"). A
+# single letter in a term matches any repetition; a doubled letter requires at
+# least two. Spelling variants that normalize the same way are not listed twice.
+# Lines starting with "re:" are Python regexes applied to the normalized text.
+# Local changes go in custom.txt (see README.md here), not in this file.
+
+apeshit
+arschloch
+arse
+arsehole
+ass
+asshat
+asshole
+assmonkey
+assmunch
+assmuncher
+badass
+ball sack
+ballbag
+ballsack
+bastard
+batshit
+bellend
+biatch
+bint
+bitch
+bitching
+bitchy
+bollocks
+bugger
+buggered
+bullshit
+bumblefuck
+bumfuck
+butthole
+buttmuch
+buttmunch
+buttmuncher
+buttstain
+buttwipe
+cazzo
+chinga
+chuj
+cockblock
+cockblocker
+crap
+crapola
+crappy
+dammit
+damn
+damned
+damnit
+dick
+dickbag
+dickbrain
+dickface
+dickforbrains
+dickhead
+dickheads
+dickish
+dickless
+dickwad
+dickweasel
+dickweed
+dickwod
+dickzipper
+diligaf
+dipshit
+douche
+douchebag
+douchewaffle
+dumbass
+dupa
+essohbee
+fatass
+fatfuck
+fatfucker
+fck
+fcking
+fkn
+fml
+foad
+fuck
+fuckbutt
+fucked
+fucker
+fuckers
+fuckface
+fuckhead
+fuckin
+fucking
+fuckknob
+fuckmonkey
+fucks
+fuckup
+fuckwit
+fuk
+fukin
+fuking
+gfy
+goddammit
+goddamn
+goddamned
+gtfo
+hardass
+headfuck
+hell
+horseshit
+jackass
+jackhole
+jackshit
+kickass
+klootzak
+knobbing
+knobead
+knobed
+knobend
+knobhead
+knobjocky
+knobjokey
+knobz
+knulle
+krap
+krappy
+kurac
+kurwa
+kyrpa
+limpdick
+mierda
+mulkku
+nob jokey
+nobhead
+nobjocky
+nobjokey
+numbnuts
+nut sack
+nutsack
+phuck
+pierdol
+pindick
+piss
+pissed
+pissing
+pr1c
+pr1ck
+pr1k
+pric
+prick
+prickhead
+pricks
+pussy
+scheiss
+scroat
+scrot
+scrote
+shit
+shithead
+shithole
+shitload
+shits
+shitshow
+shitted
+shitting
+shitty
+skanck
+skank
+skankee
+skankey
+skanks
+skanky
+smartass
+son of a bitch
+sonofabitch
+spierdalaj
+stfu
+suka
+sumofabiatch
+terd
+tosser
+turd
+turd burgler
+unclefucker
+unfuckable
+vittu
+wanker
+wichser
+wtf
