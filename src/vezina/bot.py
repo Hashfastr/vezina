@@ -45,6 +45,7 @@ BOT_PERMISSIONS = discord.Permissions(
     manage_messages=True,
     manage_threads=True,
     moderate_members=True,
+    move_members=True,  # exile disconnects members from voice
     ban_members=True,
     view_audit_log=True,  # #mod-log: who banned, timed out, deleted, renamed
     connect=True,

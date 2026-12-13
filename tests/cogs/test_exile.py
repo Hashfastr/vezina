@@ -1,7 +1,8 @@
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 from tests.fakes import fake_guild, fake_interaction, fake_member, fake_role, invoke
@@ -62,6 +63,29 @@ async def test_exile_drops_voice(env):
     env.alice.move_to = AsyncMock()
     await cog_mod.exile_member(env.bot, env.alice)
     env.alice.move_to.assert_awaited_once()
+
+
+def forbid_voice(member):
+    member.voice = SimpleNamespace(channel=object())
+    member.move_to = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "no move"))
+
+
+async def test_voice_forbidden_still_exiles_and_counts(env):
+    """Without Move Members the role change still stands and is counted."""
+    forbid_voice(env.alice)
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    assert await cog_mod.enforce(env.bot, env.guild) == 1
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+
+
+async def test_add_reports_voice_failure_not_roles(env):
+    forbid_voice(env.alice)
+    i = inter(env)
+    await invoke(env.cog.add, env.cog, i, user_of(env.alice), "")
+    text = i.sent[-1][0]
+    assert "roles couldn't be changed" not in text
+    assert "voice" in text and "Move Members" in text
+    assert env.exiled in env.alice.roles
 
 
 async def test_join_of_listed_member_is_exiled_and_skips_onboarding(env):

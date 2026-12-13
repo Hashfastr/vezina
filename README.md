@@ -102,7 +102,7 @@ the bot: it is a secret too (mode `600`), rotate or trim it by hand.
   permissions the bot uses (`vezina.bot.BOT_PERMISSIONS`; the bot logs a ready-made
   invite link when it isn't in the configured guild): Manage Roles, Manage
   Channels, Manage Expressions, Manage Webhooks, Manage Messages, Manage Threads,
-  Moderate Members, Ban Members, View Audit Log (for `#mod-log`), plus view/send/embed/attach/react/history,
+  Moderate Members, Move Members (exile disconnects from voice), Ban Members, View Audit Log (for `#mod-log`), plus view/send/embed/attach/react/history,
   Connect and Set Voice Channel Status. Move the bot role above all team roles.
   `/setup` gives the bot role access to the channels it hides from `@everyone`.
   **Don't grant Administrator**: a leaked token would then control the server.

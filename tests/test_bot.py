@@ -42,6 +42,7 @@ def test_invite_is_least_privilege():
     assert not BOT_PERMISSIONS.administrator
     assert f"permissions={BOT_PERMISSIONS.value}" in invite_url(1)
     assert discord.Permissions(manage_roles=True, manage_webhooks=True) <= BOT_PERMISSIONS
+    assert BOT_PERMISSIONS.move_members  # exile drops members from voice
 
 
 def _bot(guild_id=5):

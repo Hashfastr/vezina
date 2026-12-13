@@ -38,9 +38,9 @@ def exiled_role(guild: Any, config: Any) -> Any:
     return discord.utils.get(guild.roles, name=config.roles.exiled)
 
 
-async def exile_member(bot: Any, member: discord.Member) -> bool:
-    """Leave `member` only the Exiled role (plus managed roles) and drop them
-    from voice. Returns whether anything changed; raises HTTPException."""
+async def exile_roles(bot: Any, member: discord.Member) -> bool:
+    """Leave `member` only the Exiled role (plus managed roles). Returns
+    whether anything changed; raises HTTPException."""
     role = exiled_role(member.guild, bot.config)
     if role is None:
         log.warning("role %r missing; run /setup", bot.config.roles.exiled)
@@ -51,9 +51,28 @@ async def exile_member(bot: Any, member: discord.Member) -> bool:
     changed = set(held) != set(wanted)
     if changed:
         await member.edit(roles=wanted, reason=REASON)
+    return changed
+
+
+async def drop_voice(member: discord.Member) -> bool:
+    """Disconnect `member` from voice (needs Move Members). Returns False if
+    that failed (logged); the role change stands either way."""
     voice = getattr(member, "voice", None)
-    if voice is not None and voice.channel is not None:
+    if voice is None or voice.channel is None:
+        return True
+    try:
         await member.move_to(None, reason=REASON)
+    except discord.HTTPException:
+        log.exception("could not disconnect %s from voice (Move Members?)", member.id)
+        return False
+    return True
+
+
+async def exile_member(bot: Any, member: discord.Member) -> bool:
+    """exile_roles, then drop_voice. Returns whether the roles changed;
+    raises HTTPException only if the role change failed."""
+    changed = await exile_roles(bot, member)
+    await drop_voice(member)
     return changed
 
 
@@ -127,9 +146,12 @@ class Exile(commands.Cog):
         note = ""
         if member is not None:
             try:
-                await exile_member(self.bot, member)
+                await exile_roles(self.bot, member)
             except discord.HTTPException as exc:
                 note = f" Their roles couldn't be changed ({exc.text or exc}); /setup retries."
+            else:
+                if not await drop_voice(member):
+                    note = " Couldn't disconnect them from voice: the bot needs Move Members."
         else:
             note = " Not in the server: exiled when they join."
         why = f" — {reason}" if reason else ""
