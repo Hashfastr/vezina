@@ -129,7 +129,7 @@ bd prime                # Refresh Beads context
 
 ## Build & Test
 
-uv lives at `~/.local/bin/uv` (Python 3.12 is pinned in `.python-version`).
+uv is on PATH (`/usr/sbin/uv`; Python 3.12 is pinned in `.python-version`).
 
 ```bash
 uv sync                      # install deps (+ --extra logos to regenerate logo PNGs)
@@ -159,6 +159,4 @@ thin Discord layer. Channel/category names come only from `names.py`.
 - Log moderator-relevant actions with `vezina.modlog.record(bot, kind, line, **data)`
   (#mod-log line + JSON journal); mark housekeeping deletions with
   `services.quiet_deletes.mark` so #mod-log skips them.
-- Log moderator-relevant actions with `vezina.modlog.record(bot, kind, line, **data)`
-  (#mod-log line + JSON journal); mark housekeeping deletions with
-  `services.quiet_deletes.mark` so #mod-log skips them.
+- `.beads/issues.jsonl` is git-ignored; beads sync only via `bd dolt push/pull`.
