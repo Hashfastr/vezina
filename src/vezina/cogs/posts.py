@@ -18,7 +18,14 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina.permissions import MODERATOR, moderator_only
-from vezina.posts import DOCUMENTS, document_path, link_channels, plan_edits, split_document
+from vezina.posts import (
+    AUTO_DOCUMENTS,
+    DOCUMENTS,
+    document_path,
+    link_channels,
+    plan_edits,
+    split_document,
+)
 from vezina.services.text import NO_PINGS
 
 if TYPE_CHECKING:
@@ -89,11 +96,23 @@ async def publish(bot: Any, guild: discord.Guild, name: str) -> str:
     )
 
 
+async def auto_documents_step(bot: Any, guild: discord.Guild) -> str | None:
+    """/setup step: post or update the documents that don't wait for /post
+    (#exile's), when their file exists."""
+    reports = []
+    for name in AUTO_DOCUMENTS:
+        if document_path(bot.config.posts.dir, name).exists():
+            reports.append(await publish(bot, guild, name))
+    return "; ".join(reports) or None
+
+
 class Posts(commands.Cog):
+    setup_steps = ((23, auto_documents_step),)  # after exile (22): run by /setup
+
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
-    @app_commands.command(name="post", description="Post or update the announcement or rules")
+    @app_commands.command(name="post", description="Post or update a document (content/*.md)")
     @app_commands.describe(document="Which document (content/<name>.md)")
     @app_commands.choices(document=[app_commands.Choice(name=n, value=n) for n in DOCUMENTS])
     @app_commands.guild_only()

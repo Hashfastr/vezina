@@ -16,7 +16,9 @@ from vezina import names
 from vezina.services.text import MESSAGE_MAX
 
 # document name -> channel it is posted in
-DOCUMENTS = {"announcement": names.ANNOUNCEMENTS, "rules": names.RULES}
+DOCUMENTS = {"announcement": names.ANNOUNCEMENTS, "rules": names.RULES, "exile": names.EXILE}
+# documents /setup posts (or updates) by itself; the others wait for /post
+AUTO_DOCUMENTS = ("exile",)
 COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 BREAK = re.compile(r"^---\s*$", re.MULTILINE)
 CHANNEL_REF = re.compile(r"\{#([a-z0-9_-]+)\}")

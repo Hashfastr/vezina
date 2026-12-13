@@ -157,6 +157,20 @@ class PostsConfig:
 
 
 @dataclass(frozen=True)
+class ExileConfig:
+    # user IDs kept in #exile (see cogs.exile); taking an ID out lets them back in.
+    # /exile add/remove manage the list too, for users not listed here.
+    user_ids: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        ids = tuple(self.user_ids)
+        for uid in ids:
+            if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
+                raise ValueError(f"[exile] user_ids: expected user IDs (numbers), got {uid!r}")
+        object.__setattr__(self, "user_ids", ids)
+
+
+@dataclass(frozen=True)
 class BoardingConfig:
     # #boarding: posts whose unique reactors beat the server average by over one
     # standard deviation are reposted there (see vezina.boarding.rules)
@@ -182,6 +196,7 @@ class Config:
     modlog: ModLogConfig = field(default_factory=ModLogConfig)
     posts: PostsConfig = field(default_factory=PostsConfig)
     boarding: BoardingConfig = field(default_factory=BoardingConfig)
+    exile: ExileConfig = field(default_factory=ExileConfig)
 
 
 # intervals a loop sleeps between runs: 0 would poll Discord/the NHL non-stop
@@ -207,15 +222,18 @@ def _check_value(where: str, key: str, value: Any, default: Any) -> None:
     """Reject a value of the wrong TOML type (e.g. a quoted guild_id, which would
     match no guild and silently drop every event) and negative numbers."""
     expected = type(default)
-    if expected is float:
+    if expected is tuple:  # TOML arrays; element checks are the section's own
+        ok = isinstance(value, list | tuple)
+    elif expected is float:
         ok = isinstance(value, int | float) and not isinstance(value, bool)
     elif expected is int:
         ok = isinstance(value, int) and not isinstance(value, bool)
     else:
         ok = isinstance(value, expected)
     if not ok:
+        wanted = "array" if expected is tuple else expected.__name__
         raise ValueError(
-            f"[{where}] {key}: expected {expected.__name__}, got {type(value).__name__} {value!r}"
+            f"[{where}] {key}: expected {wanted}, got {type(value).__name__} {value!r}"
         )
     if expected in (int, float):
         positive = f"{where}.{key}" in POSITIVE

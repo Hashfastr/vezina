@@ -7,8 +7,10 @@ nothing undoes that deny. Applied on join (before onboarding: cogs.onboarding
 skips exiled members), on startup and by /setup, so a rejoin lands in #exile
 again. Exiled members may only run /feedback (bot.EXILE_COMMANDS).
 
-Moderators manage the list with /exile add/remove/list; a user need not be in
-the server to be listed (paste their ID into the user option).
+The list: `[exile] user_ids` in config.toml (synced on startup and by /setup:
+an ID taken out of it is let back in), and /exile add/remove/list for
+moderators; a user need not be in the server to be listed. #exile shows
+content/exile.md, posted by /setup (cogs.posts).
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 REASON = "Vezina exile"
+CONFIG_REASON = "config.toml"  # the stored reason of users listed in [exile] user_ids
 
 
 def exiled_role(guild: Any, config: Any) -> Any:
@@ -76,6 +79,42 @@ async def exile_member(bot: Any, member: discord.Member) -> bool:
     return changed
 
 
+async def release(bot: Any, guild: discord.Guild, user_id: int) -> str:
+    """Give a member let out of exile their roles back (or onboarding).
+    Returns a note for the moderator ("" if fine or not in the server)."""
+    member = guild.get_member(user_id)
+    if member is None:
+        return ""
+    role = exiled_role(guild, bot.config)
+    try:
+        if role is not None and role in member.roles:
+            await member.remove_roles(role, reason=REASON)
+        await admit(bot, member)  # their roles back, or onboarding
+    except discord.HTTPException as exc:
+        return f" Their roles couldn't be changed ({exc.text or exc})."
+    return ""
+
+
+async def sync_config(bot: Any, guild: discord.Guild) -> tuple[int, int]:
+    """Make the list match `[exile] user_ids`: listed users are exiled; users
+    exiled because config.toml listed them, and no longer listed, are let back
+    in. Users exiled with /exile are left alone. Returns (added, released)."""
+    wanted = set(bot.config.exile.user_ids)
+    added = released = 0
+    for user_id in sorted(wanted):
+        if not await store.is_exiled(bot.db, user_id):
+            await store.add(bot.db, user_id, CONFIG_REASON, None)
+            record(bot, "exile", f"⛓️ <@{user_id}> exiled (config.toml)", user_id=user_id)
+            added += 1
+    for user_id, reason, _ in await store.all_exiled(bot.db):
+        if reason == CONFIG_REASON and user_id not in wanted:
+            await store.remove(bot.db, user_id)
+            await release(bot, guild, user_id)
+            record(bot, "unexile", f"🔓 <@{user_id}> let out (config.toml)", user_id=user_id)
+            released += 1
+    return added, released
+
+
 async def enforce(bot: Any, guild: discord.Guild) -> int:
     """Exile every listed member present; returns how many needed a change."""
     ids = await store.exiled_ids(bot.db)
@@ -93,8 +132,12 @@ async def enforce(bot: Any, guild: discord.Guild) -> int:
 
 async def enforce_step(bot: Any, guild: discord.Guild) -> str | None:
     """/setup step (after the onboarding gate, which skips exiled members)."""
+    added, released = await sync_config(bot, guild)
     changed = await enforce(bot, guild)
-    return f"Members exiled: {changed}" if changed else None
+    parts = [f"Members exiled: {changed}"] if changed else []
+    if added or released:
+        parts.append(f"config.toml: {added} listed, {released} let out")
+    return "; ".join(parts) or None
 
 
 class Exile(commands.Cog):
@@ -113,6 +156,7 @@ class Exile(commands.Cog):
     async def on_ready(self) -> None:
         guild = main_guild(self.bot)
         if guild is not None:
+            await sync_config(self.bot, guild)
             await enforce(self.bot, guild)
 
     @commands.Cog.listener()
@@ -176,16 +220,9 @@ class Exile(commands.Cog):
         if not await store.remove(self.bot.db, user.id):
             await interaction.response.send_message(f"{user.mention} isn't exiled.", ephemeral=True)
             return
-        member = guild.get_member(user.id)
-        note = ""
-        if member is not None:
-            role = exiled_role(guild, self.bot.config)
-            try:
-                if role is not None and role in member.roles:
-                    await member.remove_roles(role, reason=REASON)
-                await admit(self.bot, member)  # their roles back, or onboarding
-            except discord.HTTPException as exc:
-                note = f" Their roles couldn't be changed ({exc.text or exc})."
+        note = await release(self.bot, guild, user.id)
+        if user.id in self.bot.config.exile.user_ids:
+            note += " They're still in config.toml `[exile] user_ids`: remove them there too."
         record(
             self.bot,
             "unexile",

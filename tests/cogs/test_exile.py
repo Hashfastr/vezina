@@ -147,3 +147,22 @@ async def test_store_add_is_idempotent(db):
     assert await store.add(db, 1, "a", None)
     assert not await store.add(db, 1, "b", None)
     assert await store.all_exiled(db) == [(1, "b", (await store.all_exiled(db))[0][2])]
+
+
+async def test_config_list_exiles_and_unlisting_lets_back_in(env, monkeypatch):
+    from vezina.config import ExileConfig
+
+    admitted = AsyncMock()
+    monkeypatch.setattr(cog_mod, "admit", admitted)
+    await store.add(env.bot.db, 99, "by hand", 11)  # /exile add: config sync leaves it
+    env.bot.config = Config(exile=ExileConfig(user_ids=(10, 12)))
+    assert await cog_mod.sync_config(env.bot, env.guild) == (2, 0)
+    assert await store.exiled_ids(env.bot.db) == {10, 12, 99}
+    assert "Members exiled: 1" in (await cog_mod.enforce_step(env.bot, env.guild) or "")
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+
+    env.bot.config = Config(exile=ExileConfig(user_ids=(12,)))
+    assert await cog_mod.sync_config(env.bot, env.guild) == (0, 1)
+    assert await store.exiled_ids(env.bot.db) == {12, 99}
+    assert env.exiled not in env.alice.roles
+    admitted.assert_awaited_once_with(env.bot, env.alice)

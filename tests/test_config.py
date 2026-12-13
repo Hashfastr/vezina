@@ -68,6 +68,7 @@ def test_env_file_used_and_environment_wins(tmp_path, monkeypatch):
 
 def test_example_config_lists_every_setting_with_its_default():
     """config.example.toml documents every key, showing the real default."""
+    import json
     import tomllib
     from dataclasses import asdict
     from pathlib import Path
@@ -76,7 +77,7 @@ def test_example_config_lists_every_setting_with_its_default():
 
     example = tomllib.loads((Path(__file__).parents[1] / "config.example.toml").read_text())
     defaults = {k: v for k, v in asdict(Config()).items() if k != "token"}
-    assert example == defaults
+    assert example == json.loads(json.dumps(defaults))  # tuples are TOML arrays
 
 
 def test_removed_keys_are_ignored_with_a_warning(tmp_path, caplog):
@@ -147,3 +148,15 @@ def test_bad_guild_id_env_fails_clearly(tmp_path):
     with pytest.raises(ValueError, match="VEZINA_GUILD_ID"):
         load_config(tmp_path / "none.toml", env={"VEZINA_GUILD_ID": "my-server"})
     assert load_config(tmp_path / "none.toml", env={"VEZINA_GUILD_ID": " 42 "}).bot.guild_id == 42
+
+
+def test_exile_user_ids(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[exile]\nuser_ids = [123, 456]\n")
+    assert load_config(p, env={}).exile.user_ids == (123, 456)
+    p.write_text('[exile]\nuser_ids = ["123"]\n')
+    with pytest.raises(ValueError, match="user IDs"):
+        load_config(p, env={})
+    p.write_text("[exile]\nuser_ids = 123\n")
+    with pytest.raises(ValueError, match="expected array"):
+        load_config(p, env={})

@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -76,3 +77,23 @@ async def test_missing_file_or_channel(env):
     write(env, "x")
     env.guild.text_channels = []
     assert "not found" in await cog_mod.publish(env.bot, env.guild, "announcement")
+
+
+async def test_setup_posts_the_exile_document(tmp_path, monkeypatch):
+    bot: Any = SimpleNamespace(config=Config(posts=PostsConfig(dir=str(tmp_path))))
+    published = AsyncMock(return_value="exile in #exile: 1 message(s)")
+    monkeypatch.setattr(cog_mod, "publish", published)
+    guild: Any = "guild"
+    assert await cog_mod.auto_documents_step(bot, guild) is None  # no file: nothing
+    (tmp_path / "exile.md").write_text("You're in exile. /feedback to appeal.")
+    assert await cog_mod.auto_documents_step(bot, guild) == "exile in #exile: 1 message(s)"
+    published.assert_awaited_once_with(bot, "guild", "exile")
+
+
+def test_shipped_exile_document_posts():
+    from pathlib import Path
+
+    from vezina.posts import split_document
+
+    parts = split_document((Path(__file__).parents[2] / "content" / "exile.md").read_text())
+    assert len(parts) == 1 and "/feedback" in parts[0] and "<!--" not in parts[0]
