@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from vezina import privacy
+from vezina.boarding import store as boarding_store
 from vezina.cogs.privacy import Privacy
 from vezina.config import Config
 from vezina.db import utcnow
@@ -30,10 +31,14 @@ async def test_departed_members_are_purged_after_the_retention(db):
     await privacy.mark_left(db, 2)
     await linkfix_store.add(db, 100, 10, 7, 1)
     await linkfix_store.add(db, 200, 20, 7, 2)
+    await boarding_store.add_reaction(db, 300, 5, 1, "x")
+    await boarding_store.add_reaction(db, 300, 5, 2, "x")
 
     assert await privacy.purge_departed(db, datetime.now(UTC) - timedelta(days=90)) == 1
     assert await linkfix_store.author_of(db, 100) is None
     assert await linkfix_store.author_of(db, 200) == 2
+    who = await db.fetchall("SELECT user_id FROM board_reactions")
+    assert [r["user_id"] for r in who] == [2]
     assert await profiles.get_profile(db, 1) is None
     assert await db.fetchall("SELECT * FROM mod_reports") == []
     assert await db.fetchall("SELECT * FROM gender_requests") == []

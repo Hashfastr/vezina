@@ -51,6 +51,8 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
     - stock_accounts, stock_holdings, stock_trades (the stocks game): deleted.
     - fixed_links (which link-fixer posts were theirs): deleted; the posts stay
       in Discord, like any message they wrote.
+    - board_reactions (which posts they reacted to, for #boarding): deleted;
+      the posts' counts stay.
     - Mutes (team_mutes, channel_mutes) are moderation records that expire on
       their own and are kept.
     """
@@ -68,6 +70,7 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
         for table in ("stock_holdings", "stock_trades", "stock_accounts"):
             await db.execute(f"DELETE FROM {table} WHERE user_id IN ({_DEPARTED})", cutoff)
         await db.execute(f"DELETE FROM fixed_links WHERE author_id IN ({_DEPARTED})", cutoff)
+        await db.execute(f"DELETE FROM board_reactions WHERE user_id IN ({_DEPARTED})", cutoff)
         await db.execute(
             f"DELETE FROM nominations WHERE status != ? AND "
             f"(nominee_id IN ({_DEPARTED}) OR nominator_id IN ({_DEPARTED}))",

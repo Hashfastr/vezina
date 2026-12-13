@@ -231,7 +231,12 @@ def build_spec(config: Config) -> ServerSpec:
             ),
         ),
         CategorySpec(
-            names.COMMUNITY, _text(names.FOOD, names.OTHER_SPORTS, names.GAMING, names.HOBBIES)
+            names.COMMUNITY,
+            (
+                # the bot posts; members may still react
+                ChannelSpec(names.BOARDING, access=Access(read_only=True, allow_reactions=True)),
+                *_text(names.FOOD, names.OTHER_SPORTS, names.GAMING, names.HOBBIES),
+            ),
         ),
         CategorySpec(
             names.SPECIAL_ZONES,

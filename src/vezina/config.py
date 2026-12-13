@@ -147,6 +147,16 @@ class PostsConfig:
 
 
 @dataclass(frozen=True)
+class BoardingConfig:
+    # #boarding: posts whose unique reactors beat the server average by over one
+    # standard deviation are reposted there (see vezina.boarding.rules)
+    enabled: bool = True
+    min_reactors: int = 3  # never board a post with fewer unique reactors
+    min_history: int = 20  # reacted posts needed before the average means anything
+    max_age_days: int = 7  # older posts aren't boarded; who reacted is then forgotten
+
+
+@dataclass(frozen=True)
 class Config:
     token: str = ""
     bot: BotConfig = field(default_factory=BotConfig)
@@ -161,6 +171,7 @@ class Config:
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
     modlog: ModLogConfig = field(default_factory=ModLogConfig)
     posts: PostsConfig = field(default_factory=PostsConfig)
+    boarding: BoardingConfig = field(default_factory=BoardingConfig)
 
 
 # intervals a loop sleeps between runs: 0 would poll Discord/the NHL non-stop
@@ -170,6 +181,8 @@ POSITIVE = frozenset(
         "games.schedule_poll_seconds",
         "standings.refresh_minutes",
         "feeds.poll_minutes",
+        "boarding.min_reactors",
+        "boarding.max_age_days",
     }
 )
 

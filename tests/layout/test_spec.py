@@ -176,3 +176,12 @@ def test_channel_overwrites_are_the_channels_own():
     assert "send_messages" in rules[EVERYONE][1]
     assert memes[SPEC.role_names.minor][1] == {"view_channel"}
     assert channel_overwrites(SPEC, "edm-at-car") is None
+
+
+def test_boarding_is_public_read_only_with_reactions():
+    assert home_category(SPEC, names.BOARDING) == names.COMMUNITY
+    member = {ROLES.minor}  # minors see it too: only all-ages posts are boarded
+    assert can(SPEC, names.BOARDING, member)
+    assert can(SPEC, names.BOARDING, member, "add_reactions")
+    assert not can(SPEC, names.BOARDING, member, "send_messages")
+    assert not can(SPEC, names.BOARDING, {ROLES.unverified})

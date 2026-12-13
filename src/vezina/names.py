@@ -41,6 +41,7 @@ SKRUM = "skrum"
 GAME_SIM = "game-sim"
 STOCKS_CHAT = "stocks-chat"
 TICKERS = "tickers"
+BOARDING = "boarding"  # the starboard
 
 GENERAL = "general"
 SERIOUS = "serious"

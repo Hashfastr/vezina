@@ -67,6 +67,7 @@ async def send_webhook(
     url: str,
     *,
     embed: discord.Embed | None = None,
+    embeds: list[discord.Embed] | None = None,
     content: str | None = None,
     username: str = DEFAULT_USERNAME,
     avatar_url: str | None = None,
@@ -81,6 +82,8 @@ async def send_webhook(
     kwargs: dict[str, Any] = {"username": username}
     if embed is not None:
         kwargs["embed"] = embed
+    if embeds:
+        kwargs["embeds"] = embeds
     if content is not None:
         kwargs["content"] = content
     if avatar_url is not None:

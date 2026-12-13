@@ -65,3 +65,9 @@ path = ""                 # JSON Lines log of every event #mod-log shows (and mo
 
 [posts]
 dir = "content"           # /post reads announcement.md and rules.md from here
+
+[boarding]                # #boarding: posts far more popular than usual are reposted there
+enabled = true
+min_reactors = 3          # never board a post with fewer unique reactors (one per member, however many emojis)
+min_history = 20          # reacted posts needed before the server average is trusted
+max_age_days = 7          # older posts aren't boarded; who reacted is then forgotten
