@@ -76,7 +76,10 @@ def test_completion_roles():
 def test_completion_never_removes_the_minor_role():
     # a moderator may add it by hand (the member lied about their age); restoring
     # an adult's profile must not take it away again (vezina-efb.142)
-    for profile in (Profile(1, is_minor=False), Profile(1, False, None, "male", "t")):
+    for profile in (
+        Profile(1, is_minor=False),
+        Profile(1, is_minor=False, gender="male", onboarded_at="t"),
+    ):
         assert R.minor not in completion_roles(profile, R).remove
 
 
