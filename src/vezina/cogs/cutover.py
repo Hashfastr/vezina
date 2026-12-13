@@ -165,21 +165,24 @@ async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
         except discord.HTTPException as exc:
             failed.append(f"⚠️ #{channel.name} not renamed to #{a.target}: {exc.text or exc}")
     await store.clear_mapping(bot.db, adopted)
-    deleted = 0
+    deleted: set[int] = set()
     for name in p.empty_categories:
         category = discord.utils.get(guild.categories, name=name)
         if category is None or any(c.id not in done for c in category.channels):
             continue
         try:
             await category.delete(reason=REASON)
-            deleted += 1
+            deleted.add(category.id)
         except discord.HTTPException as exc:
             failed.append(f"⚠️ category {name} not deleted: {exc.text or exc}")
+    for cid, (name, category_id) in expected.items():  # Discord drops deleted categories
+        if category_id in deleted:
+            expected[cid] = (name, None)
     lines = [
         "**Cutover done**",
         f"Kept with history: {len(adopted)}",
         f"Hidden in {names.LEGACY}: {len(done) - len(adopted)}",
-        f"Old categories deleted: {deleted}",
+        f"Old categories deleted: {len(deleted)}",
         *failed,
     ]
     record(

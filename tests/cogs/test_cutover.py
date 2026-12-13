@@ -36,10 +36,16 @@ def new_category(name, **kwargs):
 @pytest.fixture
 async def env(db, monkeypatch):
     old = fake_category("Old")
-    old.delete = AsyncMock()
     chat = fake_channel("chat", old, channel_id=1)
     general = fake_channel("general", old, channel_id=2)
     old.channels = [chat, general]
+
+    async def delete(**_):  # Discord moves the children out; the cache shows None
+        for ch in old.channels:
+            if ch.category is old:
+                ch.category = None
+
+    old.delete = AsyncMock(side_effect=delete)
     for ch in (chat, general):
         ch.edit.side_effect = applied(ch)
     guild = fake_guild(categories=[old], channels=[chat, general])
@@ -63,6 +69,7 @@ async def test_run_hides_renames_deletes_and_sets_up(env):
     assert kwargs["name"] == "old-general" and kwargs["sync_permissions"] is True
     assert env.guild.create_category.await_args.args == ("Legacy",)
     env.old.delete.assert_awaited_once()
+    assert env.chat.category is None  # left the deleted category; /setup moves it home
     env.setup.assert_awaited_once()
     assert "Kept with history: 1" in lines and "Hidden in Legacy: 1" in lines
     assert await store.mapping(env.bot.db) == {}  # done: a rerun doesn't rename again
