@@ -262,3 +262,16 @@ async def test_refused_zip_still_posts_hashes(env):
     await env.cog.on_message(with_files(env, "", [attachment("setup.exe")]))
     last = env.reports.send.await_args
     assert sha256(MALWARE) in last.args[0] and "files not attached" in last.args[0]
+
+
+async def test_files_are_deleted_before_the_slow_encryption(env, monkeypatch):
+    deleted = env.general.get_partial_message.return_value.delete
+    real = mod.build_evidence
+
+    def build(*args):
+        deleted.assert_awaited_once()  # downloaded, deleted, only then encrypted
+        return real(*args)
+
+    monkeypatch.setattr(mod, "build_evidence", build)
+    await env.cog.on_message(with_files(env, "", [attachment("x.exe")]))
+    assert len(sent(env)) == 2

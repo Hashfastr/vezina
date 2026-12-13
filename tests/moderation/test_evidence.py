@@ -51,7 +51,9 @@ def test_wrong_password_and_no_password_fail():
 
 def test_plaintext_does_not_appear_in_the_zip():
     data = encrypted_zip([("b.txt", TEXT)])
-    assert b"hello hello" not in data and b"MZ" not in encrypted_zip([("a", MALWARE)])[30:]
+    assert b"hello hello" not in data
+    # a whole PE header wouldn't survive encryption (2 bytes like "MZ" do by chance)
+    assert MALWARE[:16] not in encrypted_zip([("a", MALWARE)])[30:]
 
 
 @pytest.mark.skipif(shutil.which("unzip") is None, reason="unzip not installed")

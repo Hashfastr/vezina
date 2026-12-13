@@ -365,12 +365,15 @@ class Moderation(commands.Cog, name=COG_NAME):
             except discord.HTTPException as exc:
                 log.warning("could not time out %s: %s", message.author, exc)
                 problems.append("Timeout failed (missing permission?).")
+        gathered = None
+        if response.quarantine:  # download first: CDN links die with the messages
+            gathered = await self.gather_evidence(message, response.delete_ids)
+        await self.delete_messages(message, response.delete_ids)
         evidence = None
-        if response.quarantine:
-            evidence = await self.collect_evidence(message, response.delete_ids)
+        if response.quarantine:  # encrypting is slow: only once the files are gone
+            evidence = await self.pack_evidence(message, gathered)
             if evidence is None:
                 problems.append("Could not keep the evidence (see the logs).")
-        await self.delete_messages(message, response.delete_ids)
         report_id = None
         if response.should_report:
             report_id = await self.post_report(message, verdicts, response, problems)
@@ -512,11 +515,12 @@ class Moderation(commands.Cog, name=COG_NAME):
                 found[message_id] = await channel.fetch_message(message_id)
         return [message, *(found[i] for i in sorted(found))]
 
-    async def collect_evidence(
+    async def gather_evidence(
         self, message: discord.Message, ids: tuple[int, ...]
-    ) -> Evidence | None:
+    ) -> tuple[Any, int, list[str]] | None:
         """Download the files and gather the links of the messages about to be
-        deleted (their CDN links die with them). None if that failed."""
+        deleted (their CDN links die with them): (downloads, size limit, links).
+        None if that failed."""
         if message.guild is None:
             return None
         try:
@@ -524,10 +528,21 @@ class Moderation(commands.Cog, name=COG_NAME):
             files = [(a.filename, a.url, a.size) for m in messages for a in message_files(m)]
             links = [u for m in messages for u in extract_urls(to_message_info(m).content)]
             limit = message.guild.filesize_limit
-            downloads = await self.fetcher.download_all(files, keep=limit)
-            return await asyncio.to_thread(build_evidence, downloads, limit, links)
+            return await self.fetcher.download_all(files, keep=limit), limit, links
         except Exception:
             log.exception("could not collect quarantine evidence for %s", message.author.id)
+            return None
+
+    async def pack_evidence(
+        self, message: discord.Message, gathered: tuple[Any, int, list[str]] | None
+    ) -> Evidence | None:
+        """The encrypted ZIP and listing (in a thread: ZipCrypto is pure Python)."""
+        if gathered is None:
+            return None
+        try:
+            return await asyncio.to_thread(build_evidence, *gathered)
+        except Exception:
+            log.exception("could not pack quarantine evidence for %s", message.author.id)
             return None
 
     async def quarantine(
