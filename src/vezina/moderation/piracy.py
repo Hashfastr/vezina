@@ -8,7 +8,11 @@ either
     subdomains (`old.reddit.com`, `www.reddit.com`) whose path is that path or
     below it (`/r/piracy/comments/...`), case-insensitive. `/r/piracymemes`
     is a different path and doesn't match. Plain text such as "r/piracy" with
-    no host isn't a link and is left alone.
+    no host isn't a link and is left alone; or
+  - `name:` and a site name (`name:streameast`): any host with a label that
+    contains it (`streameast.app`, `thestreameast.to`, `v5.gostreameast.link`),
+    for site families that keep moving to new domains. Only for names no
+    ordinary site uses.
 """
 
 from __future__ import annotations
@@ -31,6 +35,22 @@ _SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//")
 _HOST = re.compile(r"[a-z0-9.-]+")
 _PORT = re.compile(r":\d*")
 _TRAILING = ".,!?;:_~"
+
+
+NAME_PREFIX = "name:"
+
+
+def split_names(entries: Iterable[str]) -> tuple[list[str], frozenset[str]]:
+    """(other lines, `name:` site names)."""
+    rest, names = [], set()
+    for entry in entries:
+        entry = entry.strip().casefold()
+        if entry.startswith(NAME_PREFIX):
+            if name := entry[len(NAME_PREFIX) :].strip().strip("."):
+                names.add(name)
+        else:
+            rest.append(entry)
+    return rest, frozenset(names)
 
 
 def split_rules(entries: Iterable[str]) -> tuple[frozenset[str], dict[str, tuple[str, ...]]]:
@@ -84,7 +104,8 @@ class PiracyLinkDetector:
     name = "piracy_link"
 
     def __init__(self, entries: Iterable[str]):
-        self.domains, self.paths = split_rules(entries)
+        rest, self.names = split_names(entries)
+        self.domains, self.paths = split_rules(rest)
         self._path_hosts = frozenset(self.paths)
 
     def find(self, text: str) -> str | None:
@@ -92,6 +113,10 @@ class PiracyLinkDetector:
         for host in sorted(extract_hostnames(text)):
             if domain := domain_matches(host, self.domains):
                 return domain
+            labels = host.split(".")[:-1]  # the TLD is no site name
+            for name in sorted(self.names):
+                if any(name in label for label in labels):
+                    return NAME_PREFIX + name
         if not self.paths:
             return None
         for host, path in links_with_paths(text):

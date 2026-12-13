@@ -28,6 +28,17 @@ rentry.co/vipbox-mirrors
 beacons.ai/streamcorner
 zhangboheng.github.io/easy-web-tv-m3u8
 
+# Site families that keep moving domains: any host with a label containing
+# the name (name:streameast covers streameast.app, thestreameast.to, ...).
+# Only names no ordinary site uses.
+name:streameast
+name:crackstreams
+name:methstreams
+name:buffstreams
+name:sportsurge
+name:totalsportek
+name:daddylive
+
 # StreamEast family (v5.gostreameast.link and FMHY)
 gostreameast.link
 streamea.st

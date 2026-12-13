@@ -76,3 +76,12 @@ def test_dataset_has_no_generic_hosts():
     assert not domains & (generic | {"google.com", "pluto.tv", "nhl.com", "rentry.co"})
     assert "/r/piracy" in paths["reddit.com"]
     assert {"streameast.ga", "gostreameast.link"} <= domains
+
+
+def test_name_rules_follow_site_families_to_new_domains():
+    d = PiracyLinkDetector(["name:streameast", "reddit.com/r/piracy"])
+    for text in ("streameast.app has it", "https://v5.thestreameast.to/nhl", "gostreameast.link"):
+        assert d.find(text) == "name:streameast", text
+    assert d.find("https://example.com/streameast") is None  # path, not host
+    assert d.find("upstream.east.com") is None
+    assert d.find("streameast") is None  # not a host

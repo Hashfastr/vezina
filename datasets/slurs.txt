@@ -117,7 +117,8 @@ halfbreed
 halfcaste
 heshe
 hindoo
-homo
+# "homo" except in species names (homo sapiens, homo erectus, ...)
+re:\bh+o+m+o+(?:e?s|z)?\b(?! (?:sapiens|erectus|habilis|neanderthalensis|floresiensis|naledi|ergaster|heidelbergensis)\b)
 homobangers
 homodumbshit
 homoey
