@@ -63,6 +63,11 @@ def is_legacy_category(name: str) -> bool:
     return name == LEGACY or (name.startswith(f"{LEGACY} ") and name[len(LEGACY) + 1 :].isdigit())
 
 
+def is_parked_category(name: str | None) -> bool:
+    """Archive or a Legacy category: channels there are set aside, not live."""
+    return name is not None and (name == ARCHIVE or is_legacy_category(name))
+
+
 def legacy_category(index: int) -> str:
     """The index-th (0-based) Legacy category's name: 'Legacy', 'Legacy 2', ..."""
     return LEGACY if index == 0 else f"{LEGACY} {index + 1}"

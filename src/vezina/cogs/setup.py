@@ -68,8 +68,7 @@ def collect_steps(bot: Any) -> list[SetupStep]:
 def parked(category: Any) -> bool:
     """Whether channels in `category` are set aside: Archive, or Legacy (the
     server's old channels /cutover hid)."""
-    name = getattr(category, "name", None)
-    return name is not None and (name == names.ARCHIVE or names.is_legacy_category(name))
+    return names.is_parked_category(getattr(category, "name", None))
 
 
 def live_channels(guild: discord.Guild) -> list[discord.abc.GuildChannel]:

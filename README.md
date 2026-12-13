@@ -9,7 +9,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Area | What it does | Commands |
 |---|---|---|
 | Layout | Creates/repairs every category, channel, role and permission from `layout/spec.py`. Never deletes. | `/setup` (admin) |
-| Archive | Removed channels go home or to a mods-only Archive, pruned after `archive.retain_days`. | `/archive` |
+| Archive | Removed channels go home (live spec channels whose home has no same-named channel) or to a mods-only Archive (Legacy/Archive channels never go home), pruned after `archive.retain_days`. | `/archive` |
 | Teams | 32 logo emojis; react on the two `#team-select` messages to pick one team, unlocking its category. | — |
 | Onboarding | New members see only `#welcome` (and read-only `#announcements`, `#rules`) until they answer age (hidden minor role) and gender (locked). A member who finished onboarding and rejoins gets those roles and their team back at once. A `/gender-request` goes to `#mod-approvals`; a moderator deleting that post denies it (the member is told, and the 1-hour cooldown applies), but a moderator can still overrule that with "Approve anyway". | `/gender-request`, `/women-in-hockey`, `/newsfeed` |
 | Standings | One message in `#standings` with one table image per division, redrawn every `[standings] refresh_minutes` (10). | `/standings refresh` |

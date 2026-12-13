@@ -58,9 +58,7 @@ class Plan:
 
 
 def is_parked(category: str | None) -> bool:
-    return category is not None and (
-        category == names.ARCHIVE or names.is_legacy_category(category)
-    )
+    return names.is_parked_category(category)
 
 
 def spec_channels(spec: ServerSpec) -> dict[str, str]:

@@ -64,17 +64,29 @@ Decision = Relocate | ArchiveIt | DeleteVoice
 
 
 def decide(
-    channel_name: str, kind: Kind, home_category: str | None, current_category: str | None
+    channel_name: str,
+    kind: Kind,
+    home_category: str | None,
+    current_category: str | None,
+    *,
+    home_taken: bool = False,
 ) -> Decision:
     """Decide what removing a channel means.
 
     - voice channels are deleted (nothing worth keeping);
-    - a channel with a home category elsewhere goes home;
-    - otherwise (no home, or already at home) it is archived.
+    - a live channel with a home category elsewhere goes home, unless its home
+      already holds a channel of that name (`home_taken`);
+    - otherwise (no home, already at home, or parked in Archive/Legacy: the old
+      server's channels and archived ones must never be published) it is archived.
     """
     if kind == "voice":
         return DeleteVoice()
-    if home_category is not None and home_category != current_category:
+    if (
+        home_category is not None
+        and home_category != current_category
+        and not names.is_parked_category(current_category)
+        and not home_taken
+    ):
         return Relocate(home_category)
     return ArchiveIt()
 
@@ -121,13 +133,18 @@ async def archive_channel(
 ) -> Decision:
     """Remove `channel` the safe way (see module docstring). Returns the decision applied.
 
-    With `spec`, a spec channel outside its home category goes home and gets
+    With `spec`, a live spec channel outside its home category goes home and gets
     the spec's role overwrites for it (not the category's: #rules, #welcome,
-    #freaky-memes... differ from theirs). Member overwrites are kept.
+    #freaky-memes... differ from theirs). Member overwrites are kept. One in
+    Archive/Legacy, or whose home already has a channel of its name, is archived.
     """
     current = channel.category.name if channel.category else None
     home = home_category(spec, channel.name) if spec is not None else None
-    decision = decide(channel.name, channel_kind(channel), home, current)
+    home_cat = discord.utils.get(guild.categories, name=home) if home is not None else None
+    taken = home_cat is not None and any(
+        c.name == channel.name and c.id != channel.id for c in home_cat.channels
+    )
+    decision = decide(channel.name, channel_kind(channel), home, current, home_taken=taken)
 
     if isinstance(decision, DeleteVoice):
         await channel.delete(reason=reason)

@@ -81,10 +81,18 @@ def make_guild(categories=(), roles=(), channels=()) -> Any:
         ("text", "Hockey", "Hockey", ArchiveIt()),
         ("text", None, "Games", ArchiveIt()),
         ("text", None, None, ArchiveIt()),
+        # parked channels never go home: Legacy holds the old server's, Archive the removed
+        ("text", "Hockey", names.LEGACY, ArchiveIt()),
+        ("text", "Hockey", "Legacy 2", ArchiveIt()),
+        ("text", "Hockey", names.ARCHIVE, ArchiveIt()),
     ],
 )
 def test_decide(kind, home, current, expected):
     assert decide("x", kind, home, current) == expected
+
+
+def test_decide_archives_when_home_already_has_the_name():
+    assert decide("x", "text", "Hockey", "Games", home_taken=True) == ArchiveIt()
 
 
 def test_channel_kind():
@@ -214,6 +222,33 @@ async def test_relocate_read_only_channel_stays_read_only(db):
     assert ow[guild.default_role].send_messages is False
     assert ow[mod].send_messages is True
     assert ow[guild.self_role].send_messages is True  # the bot isn't locked out
+
+
+@pytest.mark.parametrize("parked", [names.LEGACY, names.ARCHIVE])
+async def test_archiving_a_parked_spec_channel_keeps_it_archived(db, parked):
+    """Old #memes in Legacy (or an archived #memes) must not be published in
+    Hockey next to the live #memes /setup created."""
+    hockey, old = make_category(names.HOCKEY), make_category(parked)
+    hockey.channels = [make_channel(names.MEMES, category=hockey, channel_id=2)]
+    guild = make_guild(categories=[hockey, old])
+    ch = make_channel(names.MEMES, category=old, channel_id=1)
+
+    decision = await archive_channel(guild, ch, db, config=CFG, spec=SPEC, reason="r")
+
+    assert decision == ArchiveIt()
+    kwargs = ch.edit.await_args.kwargs
+    assert kwargs["category"].name == names.ARCHIVE
+    assert kwargs["overwrites"][guild.default_role].view_channel is False
+
+
+async def test_archive_when_home_already_has_a_live_copy(db):
+    hockey, games = make_category(names.HOCKEY), make_category("Games")
+    hockey.channels = [make_channel(names.GENERAL, category=hockey, channel_id=2)]
+    guild = make_guild(categories=[hockey, games])
+    ch = make_channel(names.GENERAL, category=games, channel_id=1)
+    decision = await archive_channel(guild, ch, db, config=CFG, spec=SPEC, reason="r")
+    assert decision == ArchiveIt()
+    assert ch.edit.await_args.kwargs["category"].name == names.ARCHIVE
 
 
 async def test_relocate_falls_back_to_archive_when_home_missing(db):
