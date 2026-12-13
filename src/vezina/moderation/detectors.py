@@ -374,6 +374,9 @@ class NewAccountLinkDetector:
 
 def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Detector]:
     """The standard detector set, configured from `[moderation]` and the data files."""
+    from vezina.moderation.piracy import PiracyLinkDetector  # imports this module
+    from vezina.moderation.vertical import VerticalSpamDetector
+
     removed = wordlists.custom_remove
     return [
         SevereWordDetector(wordlists.severe - removed),
@@ -385,6 +388,8 @@ def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Dete
         PhishingDomainDetector(wordlists.phishing_domains),
         SpamRateDetector(config.spam_messages, config.spam_window_seconds),
         NewAccountLinkDetector(config.new_account_days),
+        PiracyLinkDetector(wordlists.piracy_domains),
+        VerticalSpamDetector(config.vertical_blank_lines, config.vertical_short_lines),
     ]
 
 
@@ -393,6 +398,7 @@ def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Dete
 CONTENT_DETECTORS = frozenset(
     {"severe_word", "report_word", "executable_attachment", "phishing_domain", "new_account_link"}
     | {"pg13_word", "excess_cussing"}
+    | {"piracy_link", "vertical_spam"}
 )
 
 

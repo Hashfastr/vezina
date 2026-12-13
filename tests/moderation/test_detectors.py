@@ -320,6 +320,8 @@ def test_build_detectors_uses_config(lists):
         "phishing_domain",
         "spam_rate",
         "new_account_link",
+        "piracy_link",
+        "vertical_spam",
     }
     burst = next(d for d in detectors if d.name == "cross_channel_burst")
     assert isinstance(burst, CrossChannelBurstDetector) and burst.channels == 2

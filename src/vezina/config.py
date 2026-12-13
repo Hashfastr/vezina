@@ -82,7 +82,7 @@ class ModerationConfig:
     hop_channels: int = 3
     hop_window_seconds: int = 10
     excess_cussing: int = 4  # this many mild swears in one message is removed
-    vertical_blank_lines: int = 5  # removed: this many empty lines in one message ...
+    vertical_blank_lines: int = 5  # removed: this many extra empty lines (moderation.vertical) ...
     vertical_short_lines: int = 8  # ... or this many lines of at most 5 words
 
 

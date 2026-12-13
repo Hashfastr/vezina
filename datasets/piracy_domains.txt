@@ -1,0 +1,201 @@
+# Piracy links: a link to any of these is removed and the member warned (WARN).
+#
+# Sources, fetched 2026-12-13:
+#   - FMHY "Live TV / Sports" (https://fmhy.net/video#live-tv-sports): the
+#     unofficial streaming and replay sites of Live TV, Live Sports and Sports
+#     Replays. Left out: legal services (Pluto TV, Xumo, TitanTV, Puffer,
+#     NASCAR Classics), news / non-sports niches, IPTV tools and players, and
+#     generic hosts (reddit.com, github.com, youtube.com, archive.org,
+#     discord.com, t.me, x.com, vkvideo.ru).
+#   - The StreamEast mirror list at https://v5.gostreameast.link/ (the
+#     streameast / thestreameast / gostreameast family).
+#
+# One entry per line, # comments. A domain also covers its subdomains
+# (streameast.ga covers v2.streameast.ga). A host with a path
+# (reddit.com/r/piracy) covers only that path and below, on that host and its
+# subdomains (old.reddit.com, www.reddit.com), case-insensitive.
+
+# Subreddits (only these paths: the rest of reddit is fine)
+reddit.com/r/piracy
+reddit.com/r/piratedgames
+reddit.com/r/rugbystreams
+
+# Mirror / status pages on shared hosts
+rentry.co/daddylivehd
+rentry.co/rivestream
+rentry.co/streami
+rentry.co/vipbox-mirrors
+beacons.ai/streamcorner
+zhangboheng.github.io/easy-web-tv-m3u8
+
+# StreamEast family (v5.gostreameast.link and FMHY)
+gostreameast.link
+streamea.st
+streameast.cf
+streameast.ch
+streameast.ec
+streameast.fi
+streameast.ga
+streameast.is
+streameast.ml
+streameast.ms
+streameast.ph
+streameast.ps
+streameast.sg
+streameast.sk
+thestreameast.fun
+thestreameast.ru
+thestreameast.su
+
+# FMHY: Live TV
+1tube.org
+90minutes.pro
+awardstreams.pages.dev
+cxtvlive.com
+daddylive.pk
+famelack.com
+freetvgarden.com
+globalfreetv.com
+huhu.to
+iptv-web.app
+kool.to
+kool.ws
+livelive24.com
+livelive24.st
+matchora.st
+ntv.st
+ntvs.cx
+ntvx.link
+oha.to
+ondemand.st
+rivestream.app
+rivestream.cz
+rivestream.pro
+rivestream.st
+squidtv.net
+thedaddy.li
+tvatlas.app
+tvexplorer.live
+tvnow.st
+vavoo.to
+vipotv.com
+watched.cx
+watchtvs.live
+
+# FMHY: Live Sports
+aurasports.biz
+aurasports.xyz
+baked.live
+bintv.app
+crichd.es
+daddylive.app
+daddylive.li
+daddylive.mov
+falconstreams.st
+fantasticsoda.com
+fawanews.sc
+fbstream.st
+fctv33go.quest
+flive.st
+freef1.online
+freestreams-live1k.pk
+full90.org
+futbol-x.top
+futbol-x.xyz
+futx.fs.kg
+guidetv.live
+livetv.sx
+mainportal66.com
+mirrors.st
+nbamonster.com
+nontonx.com
+ntv.cx
+offside.st
+olympiclive.me
+onhockey.tv
+overtakefans.com
+pitsport.st
+ppv.bi
+ppv.ms
+ppv.rw
+ppv.st
+ppv.tj
+ppv.ug
+ppvs.pk
+racinglap.net
+reedstreams.link
+reedstreams.pk
+reedstreams.st
+rerace.lol
+roxiestreams.biz
+roxiestreams.cc
+roxiestreams.info
+roxiestreams.su
+scorezonetv.cv
+sotproxy.ext.io
+sports4u.st
+sportsbite.org
+sportsguru.st
+sportontv.stream
+sportsurge.net
+sportsurges.st
+streamcorner.cloud
+streamcorner.foo
+streamcorner.fun
+streamfree.top
+streamic.st
+streamsports99.is
+streamsports99.website
+strims24.st
+strmcrnr.st
+strmfree.link
+strmfree.pk
+strmfree.st
+strumyk.domains
+strumyk.pk
+tap4sport.link
+tap4sport.st
+thetvapp.plus
+tim-streams.com
+timstreams.co.rw
+tiz-cycling.tv
+totalsport-ek.st
+vipleague.li
+watchsports.su
+
+# FMHY: Sports Replays
+123wrestling.com
+1max.top
+720pier.ru
+ahdaf-kooora.net
+allthebestfights.com
+allwrestling24.com
+basketball-video.com
+basketballreplays.net
+footballia.eu
+footballia.net
+footballorgin.com
+fullmatchshows.com
+fullraces.com
+hoofoot.net
+livextv.hybrows.workers.dev
+mlblive.net
+mmareplayall.com
+motomundo.net
+nfl-replays.com
+nfl-video.com
+pwrestling.com
+realfight.top
+replay-exc.pages.dev
+rugby24.net
+rutracker.org
+soccerfull.net
+sport-video-archive.pages.dev
+sport-video.org.ua
+sv-archive.surge.sh
+timesoccertv.com
+watch-wrestling.eu
+watchprowrestling.store
+watchreplay.net
+watchwrestling.ae
+xtreme-wrestling-downloads.com
