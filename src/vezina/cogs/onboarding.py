@@ -159,7 +159,7 @@ async def handle_age(interaction: discord.Interaction, is_minor: bool) -> None:
     ):
         try:  # at once, not only on completion: the member may never finish
             await apply_roles(member, age_roles(is_minor, bot.config.roles))
-        except discord.HTTPException:  # completion_roles applies it again
+        except discord.HTTPException:  # completion_roles adds a minor's again
             log.exception("could not update the onboarding roles of %s", member.id)
     await show_screen(interaction, bot, member, edit=True)
 

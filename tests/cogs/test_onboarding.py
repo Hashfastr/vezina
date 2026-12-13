@@ -401,6 +401,20 @@ async def test_online_rejoin_restores_completion_roles(bot, caplog):
     assert await ob.gate_step(bot, guild) is None  # startup catch-up agrees: nothing to do
 
 
+async def test_restore_keeps_a_minor_role_a_moderator_added(bot):
+    # vezina-efb.142: an adult profile must not strip a hand-added minor role,
+    # neither on startup/reconnect (on_ready) nor by clicking "Get started" again
+    guild = hub_guild()
+    await finished_profile(bot.db, 42, minor=False, gender="male", team=None)
+    adult = fake_member(guild=guild, roles=[r for r in guild.roles if r.name in (R.minor, R.male)])
+    guild.members = [adult]
+    bot.guilds = [guild]
+    await ob.Onboarding(bot).on_ready()
+    assert role_names(adult) == {R.minor, R.male}
+    await ob.handle_start(fake_interaction(bot, adult))
+    assert role_names(adult) == {R.minor, R.male}
+
+
 async def test_online_rejoin_of_adult_without_team(bot):
     guild = hub_guild()
     await finished_profile(bot.db, 42, minor=False, gender="male", team=None)

@@ -82,6 +82,7 @@ def gender_role(gender: str, roles: RolesConfig) -> str:
 
 
 def age_roles(is_minor: bool, roles: RolesConfig) -> RoleChange:
+    """Roles for an explicit age answer: the only place the minor role is removed."""
     return RoleChange(add=(roles.minor,)) if is_minor else RoleChange(remove=(roles.minor,))
 
 
@@ -95,8 +96,13 @@ def gender_roles(gender: str, roles: RolesConfig) -> RoleChange:
 
 def completion_roles(profile: Profile, roles: RolesConfig) -> RoleChange:
     """Roles for a finished profile: drop Unverified and (re)apply the answers.
-    Idempotent, so it also restores roles for members who left and rejoined."""
-    change = RoleChange(remove=(roles.unverified,)) + age_roles(bool(profile.is_minor), roles)
+    Idempotent, so it also restores roles for members who left and rejoined.
+    The minor role is one-way here: added for a minor, never removed for an
+    adult, as a moderator may have added it by hand (the member lied about their
+    age) and restores run on every startup/reconnect and "Get started" click."""
+    change = RoleChange(remove=(roles.unverified,))
+    if profile.is_minor:
+        change += RoleChange(add=(roles.minor,))
     if profile.gender is not None:
         change += gender_roles(profile.gender, roles)
     if (team := teams.BY_ABBREV.get(profile.team or "")) is not None:
