@@ -1,0 +1,186 @@
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from vezina.config import ModerationConfig
+from vezina.moderation.detectors import (
+    MessageInfo,
+    Severity,
+    UserHistory,
+    build_detectors,
+    evaluate,
+    evaluate_edit,
+)
+from vezina.moderation.security import (
+    ArchiveAttachmentDetector,
+    ChannelHopDetector,
+    DangerousLinkDetector,
+    DisguisedFileDetector,
+    extract_urls,
+    link_file_name,
+)
+from vezina.moderation.wordlists import Wordlists
+
+T0 = datetime(2026, 11, 1, 20, 0, tzinfo=UTC)
+_ids = iter(range(1, 10_000))
+WORDS = Wordlists(severe=frozenset(), report=frozenset(), phishing_domains=frozenset())
+
+
+def msg(content="hello", *, channel=10, seconds=0.0, files=(), kinds=(), author=1):
+    return MessageInfo(
+        message_id=next(_ids),
+        author_id=author,
+        channel_id=channel,
+        content=content,
+        attachment_filenames=tuple(files),
+        created_at=T0 + timedelta(seconds=seconds),
+        account_created_at=T0 - timedelta(days=365),
+        attachment_kinds=tuple(kinds),
+    )
+
+
+@pytest.fixture
+def history():
+    return UserHistory()
+
+
+# --- channel hop ---
+
+
+def test_channel_hop_quarantines_and_names_every_message(history):
+    hop = ChannelHopDetector(messages=3, channels=3, window_seconds=10)
+    sent = [msg("hi", channel=c, seconds=i * 2) for i, c in enumerate((1, 2, 3))]
+    results = []
+    for m in sent:
+        history.add(m)
+        results.append(hop.check(m, history))
+    assert results[:2] == [None, None]
+    verdict = results[2]
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+    assert verdict.message_ids == tuple(m.message_id for m in sent)
+    assert "3 channels" in verdict.reason
+
+
+def test_channel_hop_needs_enough_channels_and_speed(history):
+    hop = ChannelHopDetector(messages=3, channels=3, window_seconds=10)
+    for m in [msg(channel=1), msg(channel=2), msg(channel=2, seconds=1), msg(channel=1, seconds=2)]:
+        history.add(m)
+        assert hop.check(m, history) is None
+    slow = UserHistory()
+    for i, c in enumerate((1, 2, 3)):
+        m = msg(channel=c, seconds=i * 6)
+        slow.add(m)
+        assert hop.check(m, slow) is None
+    other = msg(channel=3, author=2, seconds=3)  # someone else in a third channel
+    history.add(other)
+    assert hop.check(other, history) is None
+
+
+# --- attachments ---
+
+
+@pytest.mark.parametrize("name", ["stuff.zip", "a.tar.gz", "x.7Z", "pack.rar.", "b.cab"])
+def test_archive_attachment(history, name):
+    verdict = ArchiveAttachmentDetector().check(msg(files=["cat.png", name]), history)
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+
+
+@pytest.mark.parametrize("name", ["cat.png", "zip", "report.docx", "a.zip.png", "disk.iso"])
+def test_not_archive_attachment(history, name):
+    assert ArchiveAttachmentDetector().check(msg(files=[name]), history) is None
+
+
+def test_disguised_file(history):
+    m = msg(files=["ok.png", "cat.png"], kinds=["", "pe"])
+    verdict = DisguisedFileDetector().check(m, history)
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+    assert "cat.png" in verdict.reason and "program" in verdict.reason
+    fine = msg(files=["cat.png", "r.docx", "x.exe"], kinds=["", "zip_document", "pe"])
+    assert DisguisedFileDetector().check(fine, history) is None
+    unsniffed = msg(files=["cat.png"])  # attachment_kinds empty: nothing known
+    assert DisguisedFileDetector().check(unsniffed, history) is None
+
+
+# --- links ---
+
+
+def test_extract_urls():
+    text = (
+        "see <https://a.example/x.zip>, [here](https://b.example/y?q=1) and "
+        "www.c.example/z. also discord.gg/abc! not e.g. this"
+    )
+    assert extract_urls(text) == [
+        "https://a.example/x.zip",
+        "https://b.example/y?q=1",
+        "www.c.example/z",
+        "discord.gg/abc",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "name"),
+    [
+        ("https://a.example/dl/setup.exe?token=1#x", "setup.exe"),
+        ("https://a.example/dl/setup%2Eexe", "setup.exe"),
+        ("https://a.example/dl/setup%252Eexe", "setup.exe"),
+        ("https://a.example/file.zip/", ""),
+        ("https://nhl.com", ""),
+        ("https://web.archive.org/web/2020/https://nhl.com", ""),
+        ("https://web.archive.org/web/2020/https://x.example/a.exe", "a.exe"),
+        ("evil.example/payload.scr", "payload.scr"),
+    ],
+)
+def test_link_file_name(url, name):
+    assert link_file_name(url) == name
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "grab https://cdn.example/free/nitro.exe",
+        "https://x.example/a/b/stream.ZIP?dl=1",
+        "<https://x.example/tool%2Ebat>",
+        "[click](https://x.example/game.apk)",
+        "x.example/setup.msi",
+    ],
+)
+def test_dangerous_link(history, text):
+    verdict = DangerousLinkDetector().check(msg(text), history)
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+    assert "x.example" not in verdict.reason and "cdn.example" not in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://www.nhl.com/news/story",
+        "https://setup.exe.com/",  # the host is not a file
+        "https://zip.example",
+        "https://github.com/chartjs/Chart.js",
+        "https://web.archive.org/web/2020/https://nhl.com",
+        "https://example.com/page.html?file=x.exe",
+        "file.exe mentioned without a link",
+    ],
+)
+def test_safe_links(history, text):
+    assert DangerousLinkDetector().check(msg(text), history) is None
+
+
+# --- wiring ---
+
+
+def test_security_detectors_are_built_from_config(history):
+    config = ModerationConfig(hop_messages=2, hop_channels=2, hop_window_seconds=5)
+    detectors = build_detectors(config, WORDS)
+    hop = next(d for d in detectors if d.name == "channel_hop")
+    assert isinstance(hop, ChannelHopDetector)
+    assert (hop.messages, hop.channels, hop.window_seconds) == (2, 2, 5)
+    evaluate(detectors, msg(channel=1), history)
+    verdicts = evaluate(detectors, msg(channel=2, seconds=1), history)
+    assert verdicts[0].severity is Severity.SECURITY and verdicts[0].detector == "channel_hop"
+
+
+def test_edits_rerun_link_but_not_hop_detectors():
+    detectors = build_detectors(ModerationConfig(), WORDS)
+    verdicts = evaluate_edit(detectors, msg("https://x.example/a.exe"))
+    assert [v.detector for v in verdicts] == ["dangerous_link"]

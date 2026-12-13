@@ -205,7 +205,7 @@ def test_burst_ignores_different_messages_and_old_ones(history):
 def test_executable_attachment(history, name):
     v = ExecutableAttachmentDetector().check(msg(files=["ok.png", name]), history)
     assert v is not None
-    assert v.severity is Severity.HIGH and name in v.reason
+    assert v.severity is Severity.SECURITY and name in v.reason
 
 
 def test_double_extension_marked_disguised(history):
@@ -311,6 +311,10 @@ def test_build_detectors_uses_config(lists):
     detectors = build_detectors(config, lists)
     names = {d.name for d in detectors}
     assert names == {
+        "channel_hop",
+        "archive_attachment",
+        "disguised_file",
+        "dangerous_link",
         "severe_word",
         "report_word",
         "pg13_word",

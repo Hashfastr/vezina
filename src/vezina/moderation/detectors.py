@@ -26,14 +26,9 @@ from functools import lru_cache
 from typing import Protocol
 
 from vezina.config import ModerationConfig
+from vezina.moderation.filetypes import EXECUTABLE_EXTENSIONS, extensions
 from vezina.moderation.wordlists import Wordlists, WordMatcher, normalize
 
-# fmt: off
-EXECUTABLE_EXTENSIONS = frozenset({
-    ".exe", ".scr", ".bat", ".cmd", ".com", ".msi", ".apk", ".jar",
-    ".ps1", ".vbs", ".js", ".hta", ".dll", ".lnk", ".iso",
-})
-# fmt: on
 SPAM_LOW_FRACTION = 0.6
 SIMILARITY_THRESHOLD = 0.9
 # SequenceMatcher is quadratic in the text length; spam copies agree from the
@@ -219,22 +214,16 @@ class CrossChannelBurstDetector:
         return _verdict(self, Severity.HIGH, reason, sorted({m.message_id for m in matches}))
 
 
-def _extensions(filename: str) -> list[str]:
-    """All dotted suffixes, lowercased, ignoring trailing dots/spaces Windows drops."""
-    name = filename.casefold().strip().rstrip(". ")
-    return ["." + part for part in name.split(".")[1:]]
-
-
 class ExecutableAttachmentDetector:
     name = "executable_attachment"
 
     def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
         for filename in msg.attachment_filenames:
-            extensions = _extensions(filename)
-            if extensions and extensions[-1] in EXECUTABLE_EXTENSIONS:
-                kind = "disguised executable" if len(extensions) > 1 else "executable"
+            suffixes = extensions(filename)
+            if suffixes and suffixes[-1] in EXECUTABLE_EXTENSIONS:
+                kind = "disguised executable" if len(suffixes) > 1 else "executable"
                 return _verdict(
-                    self, Severity.HIGH, f"{kind} attachment: {filename!r}", [msg.message_id]
+                    self, Severity.SECURITY, f"{kind} attachment: {filename!r}", [msg.message_id]
                 )
         return None
 
@@ -374,11 +363,18 @@ class NewAccountLinkDetector:
 
 def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Detector]:
     """The standard detector set, configured from `[moderation]` and the data files."""
+    from vezina.moderation import security  # it imports this module
     from vezina.moderation.piracy import PiracyLinkDetector  # imports this module
     from vezina.moderation.vertical import VerticalSpamDetector
 
     removed = wordlists.custom_remove
     return [
+        security.ChannelHopDetector(
+            config.hop_messages, config.hop_channels, config.hop_window_seconds
+        ),
+        security.ArchiveAttachmentDetector(),
+        security.DisguisedFileDetector(),
+        security.DangerousLinkDetector(),
         SevereWordDetector(wordlists.severe - removed),
         ReportWordDetector(wordlists.report - removed),
         PG13WordDetector(wordlists.pg13),
@@ -399,6 +395,7 @@ CONTENT_DETECTORS = frozenset(
     {"severe_word", "report_word", "executable_attachment", "phishing_domain", "new_account_link"}
     | {"pg13_word", "excess_cussing"}
     | {"piracy_link", "vertical_spam"}
+    | {"archive_attachment", "disguised_file", "dangerous_link"}
 )
 
 

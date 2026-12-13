@@ -12,6 +12,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 FEEDBACK_HINT = "Think Vezina got it wrong? Dispute it with `/feedback` (anonymous)."
+# quarantine (security) mutes: the usual cause is a hijacked account
+HACKED_HINT = "Didn't post it? Your account may be hacked: change your password, turn on 2FA."
+LONG_MUTE_MINUTES = 7 * 24 * 60  # a mute this long is a quarantine
 
 WHY = {
     "severe_word": "a word that isn't allowed here",
@@ -46,16 +49,17 @@ def action_notice(
     if deleted:
         did.append("removed your message" if deleted == 1 else f"removed {deleted} messages")
     if timeout_minutes:
-        if timeout_minutes >= 7 * 24 * 60:
+        if timeout_minutes >= LONG_MUTE_MINUTES:
             did.append("muted you until a moderator reviews it")
         else:
             did.append(f"muted you for {timeout_minutes} min")
     if not did:
         return None
     reasons = [WHY[d] for d in dict.fromkeys(detectors) if d in WHY] or ["a rule break"]
+    hint = f"{HACKED_HINT}\n" if timeout_minutes >= LONG_MUTE_MINUTES else ""
     return (
         f"**{server}**: Vezina {' and '.join(did)} in {channel} for {', '.join(reasons)}. "
-        f"A moderator will review it.\n{FEEDBACK_HINT}"
+        f"A moderator will review it.\n{hint}{FEEDBACK_HINT}"
     )
 
 

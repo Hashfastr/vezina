@@ -55,6 +55,8 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
       the posts' counts stay.
     - Mutes (team_mutes, channel_mutes) are moderation records that expire on
       their own and are kept.
+    - quarantined_members: kept (like exiled_users), so a quarantined member
+      who rejoins is muted again until a moderator ends it.
     """
     cutoff = (left_before.isoformat(),)
     async with db.transaction():

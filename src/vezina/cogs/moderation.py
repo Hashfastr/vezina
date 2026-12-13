@@ -8,11 +8,21 @@ and post a report with no mentions. LOW: post a report with no mentions; the
 message stays up and still reaches the link fixer (`CLEAN_MESSAGE`, flagged).
 Reports carry persistent buttons (DynamicItem, so they work after a restart)
 letting a moderator unmute, keep muted, mute, dismiss or ban.
+
+Quarantine (SECURITY): attachments are sniffed (first 64 KiB) before the
+detectors run; on a verdict the files are downloaded into an encrypted ZIP
+(vezina.moderation.evidence) before the messages are deleted, posted after the
+report and saved beside the database. The member stays timed out, renewed
+hourly, until Unmute or Ban on a report (or a moderator lifting the timeout).
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import io
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +32,14 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.bot import bot_of
 from vezina.linkfix import store as linkfix_store
-from vezina.moderation.actions import IncidentThrottle, MessageIndex, Response, plan_response
+from vezina.moderation import quarantine
+from vezina.moderation.actions import (
+    QUARANTINE_MINUTES,
+    IncidentThrottle,
+    MessageIndex,
+    Response,
+    plan_response,
+)
 from vezina.moderation.detectors import (
     MessageInfo,
     Severity,
@@ -32,6 +49,9 @@ from vezina.moderation.detectors import (
     evaluate,
     evaluate_edit,
 )
+from vezina.moderation.evidence import Evidence, build_evidence, evidence_dir, evidence_text, save
+from vezina.moderation.fetch import AttachmentFetcher
+from vezina.moderation.filetypes import is_dangerous_name, sniff
 from vezina.moderation.notice import action_notice, warning_notice
 from vezina.moderation.reports import (
     STATUS_BY_ACTION,
@@ -41,8 +61,11 @@ from vezina.moderation.reports import (
     report_embed,
     set_status,
 )
+from vezina.moderation.security import extract_urls
 from vezina.moderation.wordlists import Wordlists
+from vezina.modlog import record
 from vezina.permissions import is_admin, is_server_mod, moderator_role, outranks
+from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.text import REASON_MAX, clip
 
@@ -71,13 +94,20 @@ USER_MESSAGE_TYPES = (discord.MessageType.default, discord.MessageType.reply)
 SCANNED_MAX = 5000  # remembered message scans (edits of older messages are re-scanned)
 LOW_BUTTONS = ("mute", "dismiss", "ban")
 CHANNEL_WARNING_SECONDS = 20  # a warning posted in the channel (DMs closed) then goes
+CONTENT_MAX = 2000  # Discord's message length
+
+
+def message_files(message: discord.Message) -> list[Any]:
+    """The message's attachments, a forwarded message's (in its snapshots) too."""
+    snapshots = getattr(message, "message_snapshots", None) or ()
+    return [*message.attachments, *(a for s in snapshots for a in s.attachments)]
 
 
 def to_message_info(message: discord.Message) -> MessageInfo:
     """Forwarded messages carry their text and files in snapshots, not content."""
     snapshots = getattr(message, "message_snapshots", None) or ()
     content = "\n".join([message.content, *(s.content for s in snapshots if s.content)])
-    files = [*message.attachments, *(a for s in snapshots for a in s.attachments)]
+    files = message_files(message)
     return MessageInfo(
         message_id=message.id,
         author_id=message.author.id,
@@ -123,9 +153,15 @@ TIMED_ACTIONS = ("unmute", "mute", "keep")  # actions that set or clear a timeou
 
 
 async def _apply_action(
-    action: str, guild: discord.Guild, user_id: int, clicker: Any, config: Any
+    action: str,
+    guild: discord.Guild,
+    user_id: int,
+    clicker: Any,
+    config: Any,
+    quarantined: bool = False,
 ) -> str | None:
-    """Do what the button says. Returns an error message for the clicker, or None."""
+    """Do what the button says. Returns an error message for the clicker, or None.
+    Keep muted on a quarantined member keeps the quarantine's long timeout."""
     reason = f"Report handled by {clicker}"
     if action == "ban":
         await guild.ban(discord.Object(id=user_id), reason=reason)
@@ -138,7 +174,9 @@ async def _apply_action(
             "unmute": None,
             "mute": timedelta(minutes=config.moderation.timeout_minutes),
             # the automatic timeout is short; keeping them muted means longer
-            "keep": timedelta(hours=config.moderation.keep_muted_hours),
+            "keep": timedelta(minutes=QUARANTINE_MINUTES)
+            if quarantined
+            else timedelta(hours=config.moderation.keep_muted_hours),
         }[action]
         await member.timeout(until, reason=reason)
     return None
@@ -181,16 +219,25 @@ async def handle_report_action(
     if not await claim(bot.db, report_id, status):
         await interaction.response.send_message("This report was already handled.", ephemeral=True)
         return
+    quarantined = await quarantine.is_quarantined(bot.db, user_id)
+    # Unmute/Ban end a quarantine; lifted before acting, so the timeout removal
+    # isn't taken for a moderator's by-hand one (on_member_update)
+    lifted = await quarantine.lift(bot.db, user_id) if action in ("unmute", "ban") else None
     try:
-        error = await _apply_action(action, guild, user_id, clicker, config)
+        error = await _apply_action(action, guild, user_id, clicker, config, quarantined)
     except discord.HTTPException as exc:
         error = f"Discord refused: {exc.text or exc}"
     if error:
         await set_status(bot.db, report_id, "open")
+        if lifted:
+            await quarantine.restore(bot.db, lifted)
         await interaction.response.send_message(error, ephemeral=True)
         return
     if action == "unmute" and isinstance(cog := bot.get_cog(COG_NAME), Moderation):
         cog.throttle.clear(user_id)
+    if lifted:
+        line = f"🔓 Quarantine of <@{user_id}> ended ({status}) by {clicker.mention}"
+        record(bot, "quarantine", line, action="end", user_id=user_id, by=clicker.id)
     embeds = interaction.message.embeds if interaction.message else []
     if embeds:
         await interaction.response.edit_message(
@@ -211,6 +258,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         self.index = MessageIndex()
         self.scanned: dict[int, int] = {}  # message id -> hash of the content last scanned
         self.last_ping: datetime | None = None
+        self.fetcher = AttachmentFetcher()
 
     def reload_wordlists(self, wordlists: Wordlists | None = None) -> None:
         """Rebuild the detectors from the data files (after /wordlist add/remove)."""
@@ -220,10 +268,13 @@ class Moderation(commands.Cog, name=COG_NAME):
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(ReportButton)
         self.prune.start()
+        self.renew_quarantines.start()
 
     async def cog_unload(self) -> None:
         self.prune.cancel()
+        self.renew_quarantines.cancel()
         self.bot.remove_dynamic_items(ReportButton)
+        await self.fetcher.close()
 
     def first_scan(self, info: MessageInfo) -> bool:
         """Remember what was scanned per message; False if this exact content was
@@ -249,6 +300,8 @@ class Moderation(commands.Cog, name=COG_NAME):
         self.index.add(message.id, message.channel.id)
         info = to_message_info(message)
         self.first_scan(info)
+        if kinds := await self.sniff_kinds(message_files(message)):
+            info = replace(info, attachment_kinds=kinds)
         verdicts = evaluate(self.detectors, info, self.history)
         if not verdicts:
             self.bot.dispatch(CLEAN_MESSAGE, message)
@@ -280,10 +333,26 @@ class Moderation(commands.Cog, name=COG_NAME):
         response = self.throttle.admit(author.id, planned, discord.utils.utcnow())
         await self.apply(message, verdicts, response)
 
+    async def sniff_kinds(self, files: list[Any]) -> tuple[str, ...]:
+        """What each attachment really is (filetypes.sniff of its first bytes),
+        "" when unknown; () when nothing was fetched. Files whose name already
+        says program/archive aren't fetched: their name is enough."""
+        urls = [None if is_dangerous_name(a.filename) else getattr(a, "url", None) for a in files]
+        if not any(urls):
+            return ()
+
+        async def kind(url: str | None) -> str:
+            head = await self.fetcher.head(url) if url else None
+            return sniff(head) if head else ""
+
+        results = await asyncio.gather(*map(kind, urls), return_exceptions=True)
+        return tuple(r if isinstance(r, str) else "" for r in results)
+
     async def apply(
         self, message: discord.Message, verdicts: list[Verdict], response: Response
     ) -> None:
-        """Timeout first (stops the spree), then delete, then report."""
+        """Timeout first (stops the spree), then keep evidence (quarantine), then
+        delete, then report."""
         problems = []
         if response.should_timeout and isinstance(message.author, discord.Member):
             try:
@@ -296,9 +365,17 @@ class Moderation(commands.Cog, name=COG_NAME):
             except discord.HTTPException as exc:
                 log.warning("could not time out %s: %s", message.author, exc)
                 problems.append("Timeout failed (missing permission?).")
+        evidence = None
+        if response.quarantine:
+            evidence = await self.collect_evidence(message, response.delete_ids)
+            if evidence is None:
+                problems.append("Could not keep the evidence (see the logs).")
         await self.delete_messages(message, response.delete_ids)
+        report_id = None
         if response.should_report:
-            await self.post_report(message, verdicts, response, problems)
+            report_id = await self.post_report(message, verdicts, response, problems)
+        if response.quarantine:
+            await self.quarantine(message, response, report_id, evidence)
         if response.should_timeout:  # once per incident, not per message of a burst
             await self.notify(message, response)
         elif response.warn:
@@ -368,22 +445,26 @@ class Moderation(commands.Cog, name=COG_NAME):
         verdicts: list[Verdict],
         response: Response,
         problems: list[str],
-    ) -> None:
+    ) -> int | None:
+        """Post the report to #mod-reports; returns its id (None: no channel)."""
         guild, author = message.guild, message.author
         if guild is None or response.severity is None:
-            return  # only guild messages are moderated; a report always has a severity
+            return None  # only guild messages are moderated; a report always has a severity
         channel = discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
         if channel is None:
             log.warning(
                 "no #%s channel in %s; report for %s dropped", names.MOD_REPORTS, guild, author
             )
-            return
+            return None
         content, mentions = None, discord.AllowedMentions.none()
         now = discord.utils.utcnow()
         # one @Moderator ping per PING_SPACING across all reports: N alt accounts
-        # posting at once mustn't mean N pings (later reports still arrive)
+        # posting at once mustn't mean N pings (later reports still arrive).
+        # A security alert always pings.
         recent_ping = self.last_ping is not None and now - self.last_ping < PING_SPACING
-        if response.ping_moderators and not recent_ping:
+        if response.quarantine:
+            content = f"🚨 **Security alert**: {author.mention} quarantined"
+        if response.ping_moderators and (response.quarantine or not recent_ping):
             self.last_ping = now
             role = moderator_role(guild, self.bot.config)
             if role is None:
@@ -392,7 +473,7 @@ class Moderation(commands.Cog, name=COG_NAME):
                     self.bot.config.roles.moderator,
                 )
             else:
-                content = role.mention
+                content = f"{role.mention} {content}" if content else role.mention
                 mentions = discord.AllowedMentions(everyone=False, users=False, roles=[role])
         report_id = await create_report(
             self.bot.db, author.id, response.severity, "; ".join(response.reasons), message.id
@@ -413,6 +494,163 @@ class Moderation(commands.Cog, name=COG_NAME):
             )
         except discord.HTTPException as exc:
             log.warning("could not post report #%s: %s", report_id, exc)
+        return report_id
+
+    async def _messages(self, message: discord.Message, ids: tuple[int, ...]) -> list[Any]:
+        """`message` and the other messages named by `ids` that can still be
+        read (the bot's message cache, else fetched), for evidence."""
+        wanted = set(ids) - {message.id}
+        found = {m.id: m for m in getattr(self.bot, "cached_messages", ()) if m.id in wanted}
+        for message_id in sorted(wanted - found.keys()):
+            channel_id = self.index.channel_of(message_id)
+            if channel_id is None or message.guild is None:
+                continue
+            channel = message.guild.get_channel_or_thread(channel_id)
+            if not isinstance(channel, discord.abc.Messageable):
+                continue
+            with contextlib.suppress(discord.HTTPException):
+                found[message_id] = await channel.fetch_message(message_id)
+        return [message, *(found[i] for i in sorted(found))]
+
+    async def collect_evidence(
+        self, message: discord.Message, ids: tuple[int, ...]
+    ) -> Evidence | None:
+        """Download the files and gather the links of the messages about to be
+        deleted (their CDN links die with them). None if that failed."""
+        if message.guild is None:
+            return None
+        try:
+            messages = await self._messages(message, ids)
+            files = [(a.filename, a.url, a.size) for m in messages for a in message_files(m)]
+            links = [u for m in messages for u in extract_urls(to_message_info(m).content)]
+            limit = message.guild.filesize_limit
+            downloads = await self.fetcher.download_all(files, keep=limit)
+            return await asyncio.to_thread(build_evidence, downloads, limit, links)
+        except Exception:
+            log.exception("could not collect quarantine evidence for %s", message.author.id)
+            return None
+
+    async def quarantine(
+        self,
+        message: discord.Message,
+        response: Response,
+        report_id: int | None,
+        evidence: Evidence | None,
+    ) -> None:
+        """Record the quarantine (renewed until a moderator ends it), post and
+        save the evidence, log it."""
+        author = message.author
+        await quarantine.add(self.bot.db, author.id, report_id)
+        path = None
+        if evidence is not None and evidence.zip_bytes is not None:
+            path = await self.save_evidence(author.id, report_id, evidence.zip_bytes)
+        if evidence is not None:
+            await self.post_evidence(message, report_id, evidence)
+        line = f"🚨 {author.mention} quarantined: {', '.join(response.detectors)}"
+        files = [*(evidence.stored if evidence else ()), *(evidence.left_out if evidence else ())]
+        record(
+            self.bot,
+            "quarantine",
+            line,
+            action="start",
+            user_id=author.id,
+            report_id=report_id,
+            detectors=response.detectors,
+            reasons=response.reasons,
+            message_ids=response.delete_ids,
+            files=[{"name": f.name, "size": f.size, "sha256": f.sha256} for f in files],
+            links=list(evidence.links) if evidence else [],
+            evidence_path=str(path) if path else None,
+        )
+
+    async def save_evidence(
+        self, user_id: int, report_id: int | None, zip_bytes: bytes
+    ) -> str | None:
+        directory = evidence_dir(self.bot.config)
+        if directory is None:
+            return None
+        stamp = discord.utils.utcnow().strftime("%Y%m%dT%H%M%S")
+        name = f"{stamp}-report{report_id or 0}-{user_id}.zip"
+        try:
+            return str(await asyncio.to_thread(save, directory, name, zip_bytes))
+        except OSError as exc:
+            log.warning("could not save quarantine evidence %s: %s", name, exc)
+            return None
+
+    async def post_evidence(
+        self, message: discord.Message, report_id: int | None, evidence: Evidence
+    ) -> None:
+        """The ZIP, file hashes and defanged links, in #mod-reports after the report."""
+        guild = message.guild
+        channel = guild and discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
+        empty = evidence.zip_bytes is None and not evidence.left_out and not evidence.links
+        if not channel or empty:
+            return
+        text = evidence_text(report_id, evidence)
+        files = []
+        if len(text) > CONTENT_MAX:  # many links: the list goes in a text file
+            files.append(discord.File(io.BytesIO(text.encode()), filename="evidence.txt"))
+            text = text.split("\n", 1)[0] + " (list attached)"
+        if evidence.zip_bytes is not None:
+            name = f"evidence-{report_id or 0}.zip"
+            files.append(discord.File(io.BytesIO(evidence.zip_bytes), filename=name))
+        none = discord.AllowedMentions.none()
+        try:
+            await channel.send(text, files=files, allowed_mentions=none)
+            return
+        except discord.HTTPException as exc:
+            log.warning("could not post quarantine evidence: %s", exc)
+        try:  # e.g. the ZIP refused as too big: the hashes and links still go
+            await channel.send(
+                text[: CONTENT_MAX - 40] + "\n(files not attached)", allowed_mentions=none
+            )
+        except discord.HTTPException as exc:
+            log.warning("could not post quarantine evidence text: %s", exc)
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        """A quarantined member who left and came back is muted again."""
+        if member.bot or not await quarantine.is_quarantined(self.bot.db, member.id):
+            return
+        await self.renew(member)
+        line = f"🚨 {member.mention} rejoined: still quarantined"
+        record(self.bot, "quarantine", line, action="rejoin", user_id=member.id)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        """A moderator lifting a quarantined member's timeout by hand ends the
+        quarantine (otherwise the renewal would mute them again)."""
+        if not before.is_timed_out() or after.is_timed_out():
+            return
+        if await quarantine.remove(self.bot.db, after.id):
+            line = f"🔓 Quarantine of {after.mention} ended: timeout removed by hand"
+            record(self.bot, "quarantine", line, action="end", user_id=after.id)
+
+    async def renew(self, member: discord.Member) -> None:
+        try:
+            await member.timeout(
+                timedelta(minutes=QUARANTINE_MINUTES),
+                reason="Vezina quarantine: muted until a moderator acts on the report",
+            )
+        except discord.HTTPException as exc:
+            log.warning("could not renew the quarantine of %s: %s", member.id, exc)
+
+    @tasks.loop(hours=1)
+    @survive
+    async def renew_quarantines(self) -> None:
+        """Keep quarantined members' timeouts from running out (28 days at most)."""
+        guild = main_guild(self.bot)
+        if guild is None:
+            return
+        now = discord.utils.utcnow()
+        for user_id in sorted(await quarantine.quarantined_ids(self.bot.db)):
+            member = guild.get_member(user_id)
+            if member is not None and quarantine.needs_renewal(member.timed_out_until, now):
+                await self.renew(member)
+
+    @renew_quarantines.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
 
     @tasks.loop(minutes=5)
     @survive
