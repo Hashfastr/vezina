@@ -139,8 +139,9 @@ and `#rules` until they press Get started), as new members do.
 
 ## Moderation data
 
-Word lists and phishing domains live in `src/vezina/moderation/data/` (one entry
-per line, `#` comments, `re:` prefix for regex lines). Edit and restart.
+Word lists and domain lists live in `datasets/` (one entry per line, `#`
+comments, `re:` prefix for regex lines; `[moderation] datasets_dir` moves it).
+Edit and restart. `custom.txt` there is written by `/wordlist` (git-ignored).
 
 ## Development
 

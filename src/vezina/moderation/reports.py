@@ -22,7 +22,7 @@ EXCERPT_CHARS = 200
 FIELD_CHARS = 1024
 HANDLED_FIELD = "Handled"
 # Detectors whose reason quotes the offending word.
-WORD_DETECTORS = frozenset({"severe_word", "report_word"})
+WORD_DETECTORS = frozenset({"severe_word", "report_word", "pg13_word", "excess_cussing"})
 
 OPEN = "open"
 # Status stored when a moderator presses a report button, by button action.
@@ -55,14 +55,32 @@ def _reason_line(verdict: Verdict) -> str:
 
 
 def _action_text(response: Response) -> str:
-    if response.severity is not Severity.HIGH:
+    if response.severity is Severity.LOW:
         return "Reported only (no timeout)."
     parts = []
-    if response.should_timeout:
+    if response.quarantine:
+        parts.append("Quarantined: muted until a moderator acts.")
+    elif response.should_timeout:
         parts.append(f"Timed out for {response.timeout_minutes} min.")
     if response.delete_ids:
         parts.append(f"Deleted {len(response.delete_ids)} message(s).")
+    if response.warn:
+        parts.append("Member warned.")
     return " ".join(parts) or "No action."
+
+
+TITLES = {
+    Severity.SECURITY: "🚨 SECURITY: member quarantined",
+    Severity.HIGH: "Member muted: needs a moderator",
+    Severity.WARN: "Message removed, member warned",
+    Severity.LOW: "Message flagged for review",
+}
+COLORS = {
+    Severity.SECURITY: discord.Color.dark_red,
+    Severity.HIGH: discord.Color.red,
+    Severity.WARN: discord.Color.gold,
+    Severity.LOW: discord.Color.orange,
+}
 
 
 def report_embed(
@@ -76,11 +94,11 @@ def report_embed(
 ) -> discord.Embed:
     """Embed describing one incident. `content_excerpt` is the raw message text;
     it is truncated and spoilered here."""
-    high = response.severity is Severity.HIGH
+    severity = response.severity or Severity.LOW
     embed = discord.Embed(
-        title="Member muted: needs a moderator" if high else "Message flagged for review",
+        title=TITLES[severity],
         description=f"{member.mention} (`{member.id}`) - [jump to message]({jump_url})",
-        color=discord.Color.red() if high else discord.Color.orange(),
+        color=COLORS[severity](),
         timestamp=discord.utils.utcnow(),
     )
     reasons = "\n".join(_reason_line(v) for v in verdicts) or "-"

@@ -1,9 +1,12 @@
 """Turn detector verdicts into a moderation response. Pure: no Discord imports.
 
-Policy: HIGH verdicts mute the author (a Discord timeout of `timeout_minutes`),
-delete the offending messages and ping moderators, who then Unmute, Keep muted
-(extends the timeout to `keep_muted_hours`) or Ban from the report.
-LOW verdicts only produce a quiet report: no timeout, no deletion, no ping.
+Policy: SECURITY verdicts quarantine the author (a timeout as long as Discord
+allows, renewed until a moderator acts), delete the messages and ping
+moderators urgently. HIGH verdicts mute the author (a Discord timeout of
+`timeout_minutes`), delete the offending messages and ping moderators, who then
+Unmute, Keep muted (extends the timeout to `keep_muted_hours`) or Ban from the
+report. WARN verdicts delete the message, warn the member and report it
+quietly. LOW verdicts only produce a quiet report: no timeout, no deletion, no ping.
 
 Detectors refire on every message of a burst, so `IncidentThrottle` collapses
 repeats into one incident: later messages are still deleted, but the author is
@@ -22,6 +25,7 @@ from vezina.moderation.detectors import Severity, Verdict
 HIGH_INCIDENT_SECONDS = 300
 LOW_REPEAT_SECONDS = 600
 MESSAGE_INDEX_SIZE = 10_000
+QUARANTINE_MINUTES = 28 * 24 * 60  # Discord's longest timeout; renewed while quarantined
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,8 @@ class Response:
     should_report: bool = False
     reasons: tuple[str, ...] = ()
     detectors: tuple[str, ...] = ()
+    warn: bool = False  # tell the member why their message went (WARN)
+    quarantine: bool = False  # SECURITY: keep evidence, mute until a moderator acts
 
 
 NO_ACTION = Response(severity=None)
@@ -43,31 +49,49 @@ def plan_response(verdicts: Sequence[Verdict], timeout_minutes: int = 60) -> Res
     """What to do about a message, given every verdict it produced."""
     if not verdicts:
         return NO_ACTION
-    high = [v for v in verdicts if v.severity is Severity.HIGH]
+    severity = max(v.severity for v in verdicts)
+    muted = severity >= Severity.HIGH
+    if severity is Severity.SECURITY:
+        minutes = QUARANTINE_MINUTES
+    else:
+        minutes = timeout_minutes if muted else 0
     return Response(
-        severity=max(v.severity for v in verdicts),
-        should_timeout=bool(high),
-        timeout_minutes=timeout_minutes if high else 0,
-        delete_ids=tuple(sorted({i for v in high for i in v.message_ids})),
-        ping_moderators=bool(high),
+        severity=severity,
+        should_timeout=muted,
+        timeout_minutes=minutes,
+        delete_ids=tuple(
+            sorted({i for v in verdicts if v.severity >= Severity.WARN for i in v.message_ids})
+        ),
+        ping_moderators=muted,
         should_report=True,
         reasons=tuple(v.reason for v in verdicts),
         detectors=tuple(dict.fromkeys(v.detector for v in verdicts)),
+        warn=severity is Severity.WARN,  # a mute's DM already says why
+        quarantine=severity is Severity.SECURITY,
     )
 
 
 def _silenced(response: Response) -> Response:
     """Same deletions, but no new timeout, report or ping."""
-    return replace(response, should_timeout=False, ping_moderators=False, should_report=False)
+    return replace(
+        response,
+        should_timeout=False,
+        ping_moderators=False,
+        should_report=False,
+        warn=False,
+        quarantine=False,
+    )
 
 
 class IncidentThrottle:
     """Remembers recent incidents so repeats don't spam reports or re-timeout.
 
-    * After a HIGH incident, everything from that user for `high_seconds` is
-      part of the same incident (only deletions still happen).
-    * A LOW report for the same user and detector is sent at most once per
-      `low_seconds`.
+    * After a HIGH or SECURITY incident, everything from that user for
+      `high_seconds` is part of the same incident (only deletions still
+      happen), unless it is more severe: a SECURITY verdict during a HIGH
+      incident still quarantines.
+    * A LOW or WARN report (and warning) for the same user and detector is
+      sent at most once per `low_seconds`; WARN deletions always happen.
     """
 
     def __init__(
@@ -75,18 +99,21 @@ class IncidentThrottle:
     ):
         self._high_window = timedelta(seconds=high_seconds)
         self._low_window = timedelta(seconds=low_seconds)
-        self._high_until: dict[int, datetime] = {}
+        self._high_until: dict[int, tuple[datetime, Severity]] = {}
         self._low_until: dict[tuple[int, str], datetime] = {}
 
     def admit(self, user_id: int, response: Response, now: datetime) -> Response:
         """Return `response`, downgraded if it repeats a recent incident."""
         if response.severity is None:
             return response
-        if self._high_until.get(user_id, now) > now:
+        until, level = self._high_until.get(user_id, (now, Severity.LOW))
+        if until > now and response.severity <= level:
             return _silenced(response)
-        if response.severity is Severity.HIGH:
-            self._high_until[user_id] = now + self._high_window
+        if response.severity >= Severity.HIGH:
+            self._high_until[user_id] = (now + self._high_window, response.severity)
             return response
+        if until > now:
+            return _silenced(response)
         fresh = [d for d in response.detectors if self._low_until.get((user_id, d), now) <= now]
         for detector in fresh:
             self._low_until[(user_id, detector)] = now + self._low_window
@@ -100,7 +127,7 @@ class IncidentThrottle:
 
     def prune(self, now: datetime) -> None:
         """Drop expired entries; call periodically to free memory."""
-        self._high_until = {k: t for k, t in self._high_until.items() if t > now}
+        self._high_until = {k: v for k, v in self._high_until.items() if v[0] > now}
         self._low_until = {k: t for k, t in self._low_until.items() if t > now}
 
 

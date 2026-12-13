@@ -2,8 +2,11 @@
 
 The moderation cog converts each Discord message to a `MessageInfo`, calls
 `evaluate`, and acts on the returned `Verdict`s:
-  HIGH -> timeout the author, delete `message_ids`, ping moderators
-  LOW  -> quiet report to moderators
+  SECURITY -> quarantine: mute until a moderator acts, delete `message_ids`
+              (files and links kept for moderators, defanged), urgent ping
+  HIGH     -> timeout the author, delete `message_ids`, ping moderators
+  WARN     -> delete `message_ids`, warn the member, report (no ping)
+  LOW      -> quiet report to moderators
 
 Any object with a `name` and a `check(msg, history)` method is a `Detector`,
 so new detectors (e.g. a local-LLM sentiment check) plug in without changes.
@@ -42,7 +45,9 @@ HISTORY_PER_USER = 50
 
 class Severity(IntEnum):
     LOW = 1
-    HIGH = 2
+    WARN = 2
+    HIGH = 3
+    SECURITY = 4
 
 
 @dataclass(frozen=True)
@@ -54,6 +59,9 @@ class MessageInfo:
     attachment_filenames: tuple[str, ...]
     created_at: datetime
     account_created_at: datetime
+    # what each attachment really is, sniffed from its bytes by the cog
+    # (vezina.moderation.filetypes), "" when not checked or not recognised
+    attachment_kinds: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -1,10 +1,13 @@
 """Moderation cog: run detectors on every message and act on the verdicts.
 
+SECURITY: quarantine (mute until a moderator acts), delete, urgent @mention.
 HIGH: mute (timeout) the author, delete the offending messages, and post a
-report to #mod-reports that @mentions the moderator role. LOW: post a report
-with no mentions; the message stays up and still reaches the link fixer
-(`CLEAN_MESSAGE`, flagged). Reports carry persistent buttons (DynamicItem, so they work
-after a restart) letting a moderator unmute, keep muted, mute, dismiss or ban.
+report to #mod-reports that @mentions the moderator role. WARN: delete the
+message, warn the member (DM, else a short self-deleting note in the channel)
+and post a report with no mentions. LOW: post a report with no mentions; the
+message stays up and still reaches the link fixer (`CLEAN_MESSAGE`, flagged).
+Reports carry persistent buttons (DynamicItem, so they work after a restart)
+letting a moderator unmute, keep muted, mute, dismiss or ban.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ from vezina.moderation.detectors import (
     evaluate,
     evaluate_edit,
 )
-from vezina.moderation.notice import action_notice
+from vezina.moderation.notice import action_notice, warning_notice
 from vezina.moderation.reports import (
     STATUS_BY_ACTION,
     claim,
@@ -67,6 +70,7 @@ PING_SPACING = timedelta(seconds=60)
 USER_MESSAGE_TYPES = (discord.MessageType.default, discord.MessageType.reply)
 SCANNED_MAX = 5000  # remembered message scans (edits of older messages are re-scanned)
 LOW_BUTTONS = ("mute", "dismiss", "ban")
+CHANNEL_WARNING_SECONDS = 20  # a warning posted in the channel (DMs closed) then goes
 
 
 def to_message_info(message: discord.Message) -> MessageInfo:
@@ -110,7 +114,7 @@ class ReportButton(
 
 def report_view(severity: Severity, report_id: int, user_id: int) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
-    for action in HIGH_BUTTONS if severity is Severity.HIGH else LOW_BUTTONS:
+    for action in HIGH_BUTTONS if severity >= Severity.HIGH else LOW_BUTTONS:
         view.add_item(ReportButton(action, report_id, user_id))
     return view
 
@@ -199,12 +203,19 @@ async def handle_report_action(
 class Moderation(commands.Cog, name=COG_NAME):
     def __init__(self, bot: Vezina, wordlists: Wordlists | None = None) -> None:
         self.bot = bot
-        self.detectors = build_detectors(bot.config.moderation, wordlists or Wordlists.load())
+        self.detectors = build_detectors(
+            bot.config.moderation, wordlists or Wordlists.load(bot.config.moderation.datasets_dir)
+        )
         self.history = UserHistory()
         self.throttle = IncidentThrottle()
         self.index = MessageIndex()
         self.scanned: dict[int, int] = {}  # message id -> hash of the content last scanned
         self.last_ping: datetime | None = None
+
+    def reload_wordlists(self, wordlists: Wordlists | None = None) -> None:
+        """Rebuild the detectors from the data files (after /wordlist add/remove)."""
+        config = self.bot.config.moderation
+        self.detectors = build_detectors(config, wordlists or Wordlists.load(config.datasets_dir))
 
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(ReportButton)
@@ -290,6 +301,29 @@ class Moderation(commands.Cog, name=COG_NAME):
             await self.post_report(message, verdicts, response, problems)
         if response.should_timeout:  # once per incident, not per message of a burst
             await self.notify(message, response)
+        elif response.warn:
+            await self.warn(message, response)
+
+    async def warn(self, message: discord.Message, response: Response) -> None:
+        """Tell the member why their message was removed, and about /feedback: by
+        DM, else (DMs closed) a note in the channel that deletes itself."""
+        if message.guild is None:
+            return
+        channel_name = getattr(message.channel, "mention", "a channel")
+        text = warning_notice(message.guild.name, channel_name, response.detectors)
+        try:
+            await message.author.send(text)
+            return
+        except discord.HTTPException:
+            pass
+        try:
+            await message.channel.send(
+                f"{message.author.mention} {text}",
+                delete_after=CHANNEL_WARNING_SECONDS,
+                allowed_mentions=discord.AllowedMentions(users=[message.author]),
+            )
+        except discord.HTTPException:
+            log.info("could not warn %s about a removed message", message.author.id)
 
     async def notify(self, message: discord.Message, response: Response) -> None:
         """Tell the member privately (DM) what Vezina did and about /feedback.

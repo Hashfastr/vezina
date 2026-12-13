@@ -24,7 +24,10 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
-DATA_DIR = Path(__file__).parent / "data"
+# datasets/ at the repository root (the bot runs from a checkout); `[moderation]
+# datasets_dir` points elsewhere. custom.txt there is written by /wordlist.
+DATA_DIR = Path(__file__).resolve().parents[3] / "datasets"
+CUSTOM_FILE = "custom.txt"
 REGEX_PREFIX = "re:"
 
 # Cyrillic/Greek letters that look like Latin ones, written as escapes for clarity.
@@ -133,21 +136,63 @@ class WordMatcher:
         return None
 
 
+def load_optional(path: Path) -> frozenset[str]:
+    """`load_wordlist`, or nothing when the file doesn't exist (yet)."""
+    return load_wordlist(path) if path.exists() else frozenset()
+
+
+def load_custom(path: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """custom.txt: (added terms, removed terms). A line `-term` removes a term
+    from the shipped lists; any other line adds one."""
+    added, removed = set(), set()
+    for term in load_optional(path):
+        if term.startswith("-") and len(term) > 1:
+            removed.add(term[1:].strip())
+        else:
+            added.add(term)
+    return frozenset(added), frozenset(removed)
+
+
 @dataclass(frozen=True)
 class Wordlists:
-    """All moderation data files, loaded together."""
+    """All moderation data files, loaded together.
+
+    severe:   HIGH (timeout, delete, ping): the f-slur and hard-R n-word.
+    report:   LOW (quiet report): threats, fighting language.
+    slurs, nsfw, custom_add: WARN (delete, warn the member, alert moderators):
+              slurs and language beyond PG-13; custom_add from /wordlist add.
+    custom_remove: terms /wordlist remove took out of the lists above.
+    profanity: mild swearing allowed at PG-13 ("fuck" is the ceiling); only
+              many of them in one message counts (excess cussing).
+    phishing_domains: HIGH. piracy_domains: WARN (piracy links).
+    """
 
     severe: frozenset[str]
     report: frozenset[str]
     phishing_domains: frozenset[str]
+    slurs: frozenset[str] = frozenset()
+    nsfw: frozenset[str] = frozenset()
+    profanity: frozenset[str] = frozenset()
+    piracy_domains: frozenset[str] = frozenset()
+    custom_add: frozenset[str] = frozenset()
+    custom_remove: frozenset[str] = frozenset()
 
     @classmethod
-    def load(cls, data_dir: str | Path = DATA_DIR) -> Wordlists:
-        data_dir = Path(data_dir)
+    def load(cls, data_dir: str | Path | None = None) -> Wordlists:
+        data_dir = Path(data_dir) if data_dir else DATA_DIR
+        added, removed = load_custom(data_dir / CUSTOM_FILE)
+
+        def domains(name: str) -> frozenset[str]:
+            return frozenset(d.casefold().strip(".") for d in load_optional(data_dir / name))
+
         return cls(
-            severe=load_wordlist(data_dir / "wordlist_severe.txt"),
-            report=load_wordlist(data_dir / "wordlist_report.txt"),
-            phishing_domains=frozenset(
-                d.casefold().strip(".") for d in load_wordlist(data_dir / "phishing_domains.txt")
-            ),
+            severe=load_wordlist(data_dir / "severe.txt"),
+            report=load_wordlist(data_dir / "report.txt"),
+            phishing_domains=domains("phishing_domains.txt"),
+            slurs=load_optional(data_dir / "slurs.txt"),
+            nsfw=load_optional(data_dir / "nsfw.txt"),
+            profanity=load_optional(data_dir / "profanity.txt"),
+            piracy_domains=domains("piracy_domains.txt"),
+            custom_add=added,
+            custom_remove=removed,
         )

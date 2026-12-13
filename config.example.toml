@@ -37,6 +37,13 @@ burst_window_seconds = 30  # ... within this window: hacked-account burst
 spam_messages = 8         # this many messages ...
 spam_window_seconds = 10  # ... within this window: spam
 new_account_days = 7      # accounts younger than this can't post links
+datasets_dir = ""         # word/domain lists and custom.txt; "" = datasets/ in the checkout
+hop_messages = 3          # this many messages ...
+hop_channels = 3          # ... in this many different channels ...
+hop_window_seconds = 10   # ... within this window: quarantined (muted until a mod acts), messages deleted, mods pinged
+excess_cussing = 4        # a message with this many mild swears is removed (warning)
+vertical_blank_lines = 5  # a message with this many empty lines is removed (warning) ...
+vertical_short_lines = 8  # ... or with this many lines of at most 5 words
 
 [teammods]
 poll_timezone = "America/New_York"  # polls close at midnight ending the day after they open

@@ -74,6 +74,16 @@ class ModerationConfig:
     spam_messages: int = 8
     spam_window_seconds: int = 10
     new_account_days: int = 7
+    # word lists and domain lists (custom.txt is written here); "" = datasets/ in the checkout
+    datasets_dir: str = ""
+    # security: this many messages in this many different channels within the
+    # window quarantines the member (hacked-account behaviour)
+    hop_messages: int = 3
+    hop_channels: int = 3
+    hop_window_seconds: int = 10
+    excess_cussing: int = 4  # this many mild swears in one message is removed
+    vertical_blank_lines: int = 5  # removed: this many empty lines in one message ...
+    vertical_short_lines: int = 8  # ... or this many lines of at most 5 words
 
 
 @dataclass(frozen=True)
@@ -182,6 +192,12 @@ POSITIVE = frozenset(
         "standings.refresh_minutes",
         "feeds.poll_minutes",
         "boarding.min_reactors",
+        "moderation.hop_messages",
+        "moderation.hop_channels",
+        "moderation.hop_window_seconds",
+        "moderation.excess_cussing",
+        "moderation.vertical_blank_lines",
+        "moderation.vertical_short_lines",
         "boarding.max_age_days",
     }
 )
