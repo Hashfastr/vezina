@@ -13,6 +13,9 @@ from vezina import cogs, permissions
 EVERYONE = None
 TIERS = {
     "setup": permissions.ADMIN,
+    "cutover": permissions.ADMIN,
+    "exile": permissions.MODERATOR,
+    "post": permissions.MODERATOR,
     "feed": permissions.MODERATOR,
     "refresh": permissions.MODERATOR,
     "standings": permissions.MODERATOR,
@@ -32,6 +35,7 @@ TIERS = {
     "gender-request": EVERYONE,
     "newsfeed": EVERYONE,
     "women-in-hockey": EVERYONE,
+    "feedback": EVERYONE,
 }
 
 

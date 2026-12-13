@@ -248,6 +248,7 @@ class Skrum(commands.Cog):
                 interaction.guild,
                 f"{user.mention} bumped {' '.join(mentions)} from {source.mention} to "
                 f"{target.mention} ({len(moved)} messages, muted {minutes} min).",
+                self.bot,
             )
         )
         await interaction.followup.send(

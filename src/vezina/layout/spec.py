@@ -9,6 +9,8 @@ Rules baked into `overwrites()`:
   name it by `[roles] moderator`; `layout.materialize.guild_roles` maps that
   name to the role `permissions.moderator_role` resolves (by ID when set).
 - Unverified is denied view unless the Access says `unverified=True`.
+- Exiled is denied view unless the Access says `exiled=True` (only #exile).
+  Exiled members hold no other role (cogs.exile), so no role allow undoes it.
 - `view=None` means public; a tuple restricts view to those roles (+Moderator).
 """
 
@@ -46,6 +48,7 @@ class Access:
     read_only:       members may not post (Moderator still can).
     allow_reactions: with read_only, still allow adding reactions.
     unverified:      the Unverified role may view.
+    exiled:          the Exiled role may view (and post: only the Exile category).
     """
 
     view: tuple[str, ...] | None = None
@@ -53,6 +56,7 @@ class Access:
     read_only: bool = False
     allow_reactions: bool = False
     unverified: bool = False
+    exiled: bool = False
 
 
 @dataclass(frozen=True)
@@ -129,6 +133,10 @@ def overwrites(access: Access, roles: RolesConfig) -> Overwrites:
         p.allow(roles.unverified, ["view_channel"])
     else:
         p.deny(roles.unverified, ["view_channel"])
+    if access.exiled:
+        p.allow(roles.exiled, ["view_channel"])
+    else:
+        p.deny(roles.exiled, ["view_channel"])
     p.allow(roles.moderator, ["view_channel"])
     return p.freeze()
 
@@ -171,6 +179,7 @@ def _roles(r: RolesConfig) -> tuple[RoleSpec, ...]:
         RoleSpec(r.women_in_hockey),
         RoleSpec(r.news),
         RoleSpec(r.team_moderator, color=0x95A5A6),  # cosmetic badge for team mods
+        RoleSpec(r.exiled),  # hidden: not hoisted, not mentionable
     )
     return base + tuple(RoleSpec(t.name, color=t.color) for t in TEAMS)
 
@@ -194,14 +203,16 @@ def build_spec(config: Config) -> ServerSpec:
     """The full desired server layout for this config."""
     r = config.roles
     read_only = Access(read_only=True)
+    # members still in onboarding may read what's new and the rules
+    info = Access(read_only=True, unverified=True)
     mods_only = Access(view=())
     categories = (
         CategorySpec(
             names.INFORMATION,
             (
                 ChannelSpec(names.WELCOME, access=Access(read_only=True, unverified=True)),
-                ChannelSpec(names.ANNOUNCEMENTS, access=read_only),
-                ChannelSpec(names.RULES, access=read_only),
+                ChannelSpec(names.ANNOUNCEMENTS, access=info),
+                ChannelSpec(names.RULES, access=info),
                 ChannelSpec(names.HELP, access=Access()),
             ),
             Access(unverified=True),  # category shown; channels decide individually
@@ -243,9 +254,21 @@ def build_spec(config: Config) -> ServerSpec:
             Access(view=(r.news,), read_only=True),
         ),
         CategorySpec(
-            names.STAFF, _text(names.MOD_REPORTS, names.MOD_APPROVALS, names.GAME_SIM), mods_only
+            names.STAFF,
+            _text(
+                names.MODERATORS,
+                names.MOD_REPORTS,
+                names.MOD_LOG,
+                names.FEEDBACK,
+                names.MOD_APPROVALS,
+                names.GAME_SIM,
+            ),
+            mods_only,
         ),
         CategorySpec(names.ARCHIVE, (), mods_only),
+        CategorySpec(
+            names.EXILE_CATEGORY, (ChannelSpec(names.EXILE),), Access(view=(), exiled=True)
+        ),
         *(_team_category(t) for t in TEAMS),
     )
     return ServerSpec(_roles(r), categories, r)

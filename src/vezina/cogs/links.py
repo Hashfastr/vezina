@@ -40,6 +40,7 @@ from vezina.linkfix.rewrite import (
     twitter_overrides,
 )
 from vezina.permissions import is_server_mod
+from vezina.services.quiet_deletes import mark as mark_quiet
 from vezina.services.text import MESSAGE_MAX, NO_PINGS  # fixed copies ping no one
 from vezina.services.webhooks import (
     channel_webhook,
@@ -156,6 +157,7 @@ class Links(commands.Cog, name=COG_NAME):
         if sent is None:
             return False
         await store.add(self.bot.db, sent.id, message.id, channel.id, author.id)
+        mark_quiet(self.bot, message.id)  # replaced, not removed: #mod-log skips it
         try:
             await message.delete()
         except discord.HTTPException as exc:

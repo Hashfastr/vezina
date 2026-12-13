@@ -1,0 +1,193 @@
+"""Exile: members on the list see #exile and nothing else.
+
+An exiled member holds the Exiled role and no other (Discord's managed roles,
+e.g. Server Booster, can't be taken). The spec denies Exiled every channel but
+#exile (layout.spec `exiled`), and as they hold no role that allows a view,
+nothing undoes that deny. Applied on join (before onboarding: cogs.onboarding
+skips exiled members), on startup and by /setup, so a rejoin lands in #exile
+again. Exiled members may only run /feedback (bot.EXILE_COMMANDS).
+
+Moderators manage the list with /exile add/remove/list; a user need not be in
+the server to be listed (paste their ID into the user option).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from vezina.cogs.onboarding import admit
+from vezina.exile import store
+from vezina.modlog import record
+from vezina.permissions import MODERATOR, is_server_mod, moderator_only
+from vezina.services.guild import main_guild
+from vezina.services.text import REASON_MAX, clip, join_lines
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
+
+log = logging.getLogger(__name__)
+REASON = "Vezina exile"
+
+
+def exiled_role(guild: Any, config: Any) -> Any:
+    return discord.utils.get(guild.roles, name=config.roles.exiled)
+
+
+async def exile_member(bot: Any, member: discord.Member) -> bool:
+    """Leave `member` only the Exiled role (plus managed roles) and drop them
+    from voice. Returns whether anything changed; raises HTTPException."""
+    role = exiled_role(member.guild, bot.config)
+    if role is None:
+        log.warning("role %r missing; run /setup", bot.config.roles.exiled)
+        return False
+    everyone = member.guild.default_role
+    held = [r for r in member.roles if r != everyone]
+    wanted = [*(r for r in held if r.managed and r != role), role]
+    changed = set(held) != set(wanted)
+    if changed:
+        await member.edit(roles=wanted, reason=REASON)
+    voice = getattr(member, "voice", None)
+    if voice is not None and voice.channel is not None:
+        await member.move_to(None, reason=REASON)
+    return changed
+
+
+async def enforce(bot: Any, guild: discord.Guild) -> int:
+    """Exile every listed member present; returns how many needed a change."""
+    ids = await store.exiled_ids(bot.db)
+    changed = 0
+    for user_id in ids:
+        member = guild.get_member(user_id)
+        if member is None or member.bot:
+            continue
+        try:
+            changed += await exile_member(bot, member)
+        except discord.HTTPException:
+            log.exception("could not exile %s", user_id)
+    return changed
+
+
+async def enforce_step(bot: Any, guild: discord.Guild) -> str | None:
+    """/setup step (after the onboarding gate, which skips exiled members)."""
+    changed = await enforce(bot, guild)
+    return f"Members exiled: {changed}" if changed else None
+
+
+class Exile(commands.Cog):
+    setup_steps = ((22, enforce_step),)  # run by /setup (cogs.setup)
+    group = app_commands.Group(
+        name="exile",
+        description="Keep members in #exile",
+        guild_only=True,
+        default_permissions=MODERATOR,
+    )
+
+    def __init__(self, bot: Vezina) -> None:
+        self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        guild = main_guild(self.bot)
+        if guild is not None:
+            await enforce(self.bot, guild)
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        if member.bot or not await store.is_exiled(self.bot.db, member.id):
+            return
+        try:
+            await exile_member(self.bot, member)
+        except discord.HTTPException:
+            log.exception("could not exile %s on join", member.id)
+            return
+        record(self.bot, "exile_join", f"⛓️ {member.mention} rejoined: exiled", user_id=member.id)
+
+    @group.command(name="add", description="Exile a member (or a user ID) to #exile")
+    @app_commands.describe(user="Member, or paste a user ID", reason="Kept for the moderators")
+    @moderator_only()
+    async def add(
+        self, interaction: discord.Interaction, user: discord.User, reason: str = ""
+    ) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        member = guild.get_member(user.id)
+        if user.bot:
+            await interaction.response.send_message("Bots can't be exiled.", ephemeral=True)
+            return
+        if member is not None and is_server_mod(member, self.bot.config):
+            await interaction.response.send_message("Moderators can't be exiled.", ephemeral=True)
+            return
+        reason = clip(reason.strip(), REASON_MAX)
+        new = await store.add(self.bot.db, user.id, reason, interaction.user.id)
+        note = ""
+        if member is not None:
+            try:
+                await exile_member(self.bot, member)
+            except discord.HTTPException as exc:
+                note = f" Their roles couldn't be changed ({exc.text or exc}); /setup retries."
+        else:
+            note = " Not in the server: exiled when they join."
+        why = f" — {reason}" if reason else ""
+        record(
+            self.bot,
+            "exile",
+            f"⛓️ {interaction.user.mention} exiled {user.mention} `{user}`{why}",
+            user_id=user.id,
+            name=str(user),
+            by=interaction.user.id,
+            reason=reason,
+        )
+        head = f"Exiled {user.mention}." if new else f"{user.mention} was already exiled."
+        await interaction.response.send_message(head + note, ephemeral=True)
+
+    @group.command(name="remove", description="Let an exiled member back in")
+    @app_commands.describe(user="Member, or paste a user ID")
+    @moderator_only()
+    async def remove(self, interaction: discord.Interaction, user: discord.User) -> None:
+        guild = interaction.guild
+        assert guild is not None
+        if not await store.remove(self.bot.db, user.id):
+            await interaction.response.send_message(f"{user.mention} isn't exiled.", ephemeral=True)
+            return
+        member = guild.get_member(user.id)
+        note = ""
+        if member is not None:
+            role = exiled_role(guild, self.bot.config)
+            try:
+                if role is not None and role in member.roles:
+                    await member.remove_roles(role, reason=REASON)
+                await admit(self.bot, member)  # their roles back, or onboarding
+            except discord.HTTPException as exc:
+                note = f" Their roles couldn't be changed ({exc.text or exc})."
+        record(
+            self.bot,
+            "unexile",
+            f"🔓 {interaction.user.mention} let {user.mention} `{user}` out of exile",
+            user_id=user.id,
+            by=interaction.user.id,
+        )
+        await interaction.response.send_message(f"{user.mention} is back in.{note}", ephemeral=True)
+
+    @group.command(name="list", description="Who is exiled")
+    @moderator_only()
+    async def list_exiled(self, interaction: discord.Interaction) -> None:
+        rows = await store.all_exiled(self.bot.db)
+        if not rows:
+            await interaction.response.send_message("Nobody is exiled.", ephemeral=True)
+            return
+        lines = [
+            f"<@{uid}> · {added[:10]}" + (f" · {clip(reason, 80)}" if reason else "")
+            for uid, reason, added in rows
+        ]
+        await interaction.response.send_message(
+            join_lines([f"**Exiled ({len(rows)})**", *lines]), ephemeral=True
+        )
+
+
+async def setup(bot: Vezina) -> None:
+    await bot.add_cog(Exile(bot))

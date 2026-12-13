@@ -19,6 +19,9 @@ NEWS = "News"
 STAFF = "Staff"
 ARCHIVE = "Archive"
 STOCKS = "Stocks"
+EXILE_CATEGORY = "Exile"
+# Old channels /cutover set aside (mods only, never pruned): "Legacy", "Legacy 2", ...
+LEGACY = "Legacy"
 
 # Channels
 WELCOME = "welcome"
@@ -30,6 +33,10 @@ STANDINGS = "standings"
 NEWS_FEED = "news-feed"
 MOD_REPORTS = "mod-reports"
 MOD_APPROVALS = "mod-approvals"
+MODERATORS = "moderators"
+MOD_LOG = "mod-log"
+FEEDBACK = "feedback"
+EXILE = "exile"
 SKRUM = "skrum"
 GAME_SIM = "game-sim"
 STOCKS_CHAT = "stocks-chat"
@@ -49,6 +56,16 @@ WOMEN_IN_HOCKEY = "women-in-hockey"
 VOICE_CHANNELS = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")
 
 TEAM_CHANNEL_SUFFIXES = ("general", "memes", "feed")
+
+
+def is_legacy_category(name: str) -> bool:
+    """'Legacy', 'Legacy 2', ...: where /cutover parks the server's old channels."""
+    return name == LEGACY or (name.startswith(f"{LEGACY} ") and name[len(LEGACY) + 1 :].isdigit())
+
+
+def legacy_category(index: int) -> str:
+    """The index-th (0-based) Legacy category's name: 'Legacy', 'Legacy 2', ..."""
+    return LEGACY if index == 0 else f"{LEGACY} {index + 1}"
 
 
 def team_category(team: Team) -> str:

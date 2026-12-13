@@ -240,3 +240,23 @@ async def test_commands_with_their_own_error_handler_are_left_alone():
     handled.command = SimpleNamespace(name="x", _has_any_error_handlers=lambda: True)
     await bot.tree.on_error(handled, app_commands.AppCommandError("boom"))
     handled.response.send_message.assert_not_awaited()
+
+
+def test_exiled_members_may_only_send_feedback():
+    from types import SimpleNamespace
+
+    from vezina.bot import exiled_from
+    from vezina.config import Config
+
+    cfg = Config()
+    exiled = SimpleNamespace(roles=[SimpleNamespace(name="Exiled")])
+    plain = SimpleNamespace(roles=[SimpleNamespace(name="Boston Bruins")])
+
+    def inter(user, name):
+        return SimpleNamespace(user=user, command=SimpleNamespace(qualified_name=name))
+
+    assert exiled_from(cfg, inter(exiled, "stocks buy"))
+    assert not exiled_from(cfg, inter(exiled, "feedback"))
+    assert not exiled_from(cfg, inter(plain, "stocks buy"))
+    assert not exiled_from(None, inter(exiled, "stocks buy"))
+    assert not exiled_from(cfg, SimpleNamespace(user=exiled, command=None))  # buttons, modals

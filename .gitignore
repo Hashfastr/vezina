@@ -26,3 +26,4 @@ config.toml
 data/team_gifs/
 
 grapes
+.beads/issues.jsonl

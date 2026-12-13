@@ -144,7 +144,8 @@ uv run python -m vezina      # run the bot (needs DISCORD_TOKEN, see README)
 discord.py bot, one guild. `bot.py` opens shared services (`bot.db` SQLite via
 `db.py` + `migrations/*.sql`, `bot.nhl` NHL API client) and auto-loads every
 module in `vezina/cogs/`. Decision logic lives in pure packages (`layout`,
-`games`, `moderation`, `feeds`, `onboarding`, `roles`, `teammods`); cogs are the
+`games`, `moderation`, `feeds`, `onboarding`, `roles`, `teammods`, `modlog`,
+`cutover`, `exile`, `posts`); cogs are the
 thin Discord layer. Channel/category names come only from `names.py`.
 
 ## Conventions & Patterns
@@ -155,3 +156,9 @@ thin Discord layer. Channel/category names come only from `names.py`.
   never use import-time registries (load_extension re-executes cog modules).
 - Persistent buttons use `DynamicItem`/`View(timeout=None)` registered in `cog_load`.
 - Schema changes: add a new numbered migration; never edit an applied one.
+- Log moderator-relevant actions with `vezina.modlog.record(bot, kind, line, **data)`
+  (#mod-log line + JSON journal); mark housekeeping deletions with
+  `services.quiet_deletes.mark` so #mod-log skips them.
+- Log moderator-relevant actions with `vezina.modlog.record(bot, kind, line, **data)`
+  (#mod-log line + JSON journal); mark housekeeping deletions with
+  `services.quiet_deletes.mark` so #mod-log skips them.

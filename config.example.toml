@@ -17,6 +17,7 @@ unspecified = "Unspecified"
 women_in_hockey = "Women in Hockey"
 news = "News Feed"
 team_moderator = "Team Moderator"  # cosmetic badge, no permissions: every team moderator holds it
+exiled = "Exiled"         # /exile list members: this role only, sees #exile only
 
 [games]
 open_before_minutes = 30  # game channels open this long before puck drop
@@ -58,3 +59,9 @@ retain_days = 14          # archived channels are deleted after this (50 per cat
 
 [privacy]
 retain_departed_days = 90  # a departed member's profile, gender requests and reports are deleted after this
+
+[modlog]
+path = ""                 # JSON Lines log of every event #mod-log shows (and more); "" = modlog.jsonl next to db_path
+
+[posts]
+dir = "content"           # /post reads announcement.md and rules.md from here

@@ -29,6 +29,7 @@ from vezina.moderation.detectors import (
     evaluate,
     evaluate_edit,
 )
+from vezina.moderation.notice import action_notice
 from vezina.moderation.reports import (
     STATUS_BY_ACTION,
     claim,
@@ -287,6 +288,27 @@ class Moderation(commands.Cog, name=COG_NAME):
         await self.delete_messages(message, response.delete_ids)
         if response.should_report:
             await self.post_report(message, verdicts, response, problems)
+        if response.should_timeout:  # once per incident, not per message of a burst
+            await self.notify(message, response)
+
+    async def notify(self, message: discord.Message, response: Response) -> None:
+        """Tell the member privately (DM) what Vezina did and about /feedback.
+        Closed DMs are fine: the report still reaches the moderators."""
+        if message.guild is None:
+            return
+        text = action_notice(
+            message.guild.name,
+            getattr(message.channel, "mention", "a channel"),
+            response.detectors,
+            response.timeout_minutes,
+            len(response.delete_ids),
+        )
+        if text is None:
+            return
+        try:
+            await message.author.send(text)
+        except discord.HTTPException:
+            log.info("could not DM %s about an auto-moderation action", message.author.id)
 
     async def delete_messages(self, message: discord.Message, ids: tuple[int, ...]) -> None:
         """Delete these messages and the link fixer's reposts/replies of them (an

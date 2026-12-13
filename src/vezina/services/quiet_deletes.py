@@ -1,0 +1,35 @@
+"""Messages the bot deletes as housekeeping, not moderation (the link fixer's
+repost replaces the original): #mod-log leaves their deletion out.
+
+`mark` before deleting; the mod log `consume`s the id when Discord reports
+the deletion. Bounded: ids never reported (the delete failed) age out.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from typing import Any
+
+LIMIT = 1000
+
+
+class QuietDeletes:
+    def __init__(self, limit: int = LIMIT) -> None:
+        self._ids: OrderedDict[int, None] = OrderedDict()
+        self._limit = limit
+
+    def add(self, message_id: int) -> None:
+        self._ids[message_id] = None
+        while len(self._ids) > self._limit:
+            self._ids.popitem(last=False)
+
+    def consume(self, message_id: int) -> bool:
+        """Whether `message_id` was marked (forgetting it)."""
+        return self._ids.pop(message_id, False) is None
+
+
+def mark(bot: Any, message_id: int) -> None:
+    """Mark a deletion as housekeeping (no-op on bots without the tracker)."""
+    quiet = getattr(bot, "quiet_deletes", None)
+    if isinstance(quiet, QuietDeletes):
+        quiet.add(message_id)

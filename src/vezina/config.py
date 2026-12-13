@@ -48,6 +48,7 @@ class RolesConfig:
     women_in_hockey: str = "Women in Hockey"
     news: str = "News Feed"
     team_moderator: str = "Team Moderator"  # cosmetic, no permissions: team mods hold it
+    exiled: str = "Exiled"  # sees only #exile (see cogs.exile)
 
 
 @dataclass(frozen=True)
@@ -134,6 +135,18 @@ class PrivacyConfig:
 
 
 @dataclass(frozen=True)
+class ModLogConfig:
+    # JSON Lines file of every logged event; "" = modlog.jsonl next to the database
+    path: str = ""
+
+
+@dataclass(frozen=True)
+class PostsConfig:
+    # where /post reads announcement.md and rules.md (relative to the working directory)
+    dir: str = "content"
+
+
+@dataclass(frozen=True)
 class Config:
     token: str = ""
     bot: BotConfig = field(default_factory=BotConfig)
@@ -146,6 +159,8 @@ class Config:
     links: LinksConfig = field(default_factory=LinksConfig)
     archive: ArchiveConfig = field(default_factory=ArchiveConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
+    modlog: ModLogConfig = field(default_factory=ModLogConfig)
+    posts: PostsConfig = field(default_factory=PostsConfig)
 
 
 # intervals a loop sleeps between runs: 0 would poll Discord/the NHL non-stop

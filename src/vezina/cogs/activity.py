@@ -9,7 +9,8 @@ Web requests (NHL API, feeds) are kept out of the INFO log instead
 Private details stay out:
 - role changes leave out the age and gender roles;
 - PRIVATE_COMMANDS (/gender-request, /women-in-hockey: using them says
-  something about the member's gender) aren't logged at all;
+  something about the member's gender; /feedback: it is anonymous) aren't
+  logged at all;
 - buttons whose custom_id carries an answer (REDACTED_BUTTONS: the onboarding
   age and gender choices, team moderator ballots, which the bot clears when
   a vote closes) are logged by their generic part only, e.g. "pressed
@@ -34,8 +35,8 @@ if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger("vezina.activity")
-# commands whose use alone implies the member's gender: not logged at all
-PRIVATE_COMMANDS = frozenset({"gender-request", "women-in-hockey"})
+# commands whose use alone implies the member's gender, or is anonymous: not logged
+PRIVATE_COMMANDS = frozenset({"gender-request", "women-in-hockey", "feedback"})
 # custom_id prefixes whose rest is the member's answer: logged as the prefix only
 REDACTED_BUTTONS = ("onboarding:age:", "onboarding:gender:", "teammod:vote:")
 PREVIEW = 80  # characters of a bot message shown

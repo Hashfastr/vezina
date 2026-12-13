@@ -1,6 +1,6 @@
 """Discord helpers shared by team moderation (/teammod, /team) and /skrum: who
 holds a team's role, a team's category channels, overwrite targets for members
-who left, and the #mod-reports log."""
+who left, and the moderation log (#mod-log)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 import discord
 
 from vezina import names
+from vezina.modlog import record
 from vezina.nhl.teams import Team
 from vezina.services.text import NO_PINGS
 
@@ -39,10 +40,16 @@ async def overwrite_target(bot: Any, guild: Any, user_id: int) -> Any:
         return None
 
 
-async def log_action(guild: Any, text: str) -> None:
-    """Log a moderation action to #mod-reports, mentioning no one."""
-    channel = discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
+async def log_action(guild: Any, text: str, bot: Any = None) -> None:
+    """Log a moderation action, mentioning no one: through the mod log (#mod-log
+    and its journal) when `bot` runs one, else straight to #mod-log, or
+    #mod-reports on a server without it."""
+    if bot is not None and record(bot, "mod_action", text, text=text):
+        return
+    channel = discord.utils.get(guild.text_channels, name=names.MOD_LOG) or discord.utils.get(
+        guild.text_channels, name=names.MOD_REPORTS
+    )
     if channel is None:
-        log.warning("no #%s channel; team action not logged: %s", names.MOD_REPORTS, text)
+        log.warning("no #%s channel; action not logged: %s", names.MOD_LOG, text)
         return
     await channel.send(text, allowed_mentions=NO_PINGS)

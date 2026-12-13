@@ -80,7 +80,7 @@ async def lift_mute(bot: Any, guild: Any, mute: store.TeamMute) -> None:
         await unmute_everywhere_but_skrum(bot, guild, team, target)
     await store.remove_mute(bot.db, mute.team, mute.user_id)
     if team is not None:
-        await log_action(guild, f"[{team.name}] Mute of <@{mute.user_id}> expired.")
+        await log_action(guild, f"[{team.name}] Mute of <@{mute.user_id}> expired.", bot)
 
 
 async def restore_mutes_step(bot: Any, guild: Any) -> str | None:
@@ -168,6 +168,7 @@ class TeamActions(commands.Cog):
             interaction.guild,
             f"[{team.name}] {interaction.user.mention} muted {member.mention} for "
             f"{minutes} min: {reason}",
+            self.bot,
         )
         await interaction.followup.send(f"Muted {member} until {until}.", ephemeral=True)
 
@@ -190,7 +191,9 @@ class TeamActions(commands.Cog):
         await unmute_everywhere_but_skrum(self.bot, interaction.guild, team, member)
         existed = await store.remove_mute(self.bot.db, team.abbrev, member.id)
         await log_action(
-            interaction.guild, f"[{team.name}] {interaction.user.mention} unmuted {member.mention}."
+            interaction.guild,
+            f"[{team.name}] {interaction.user.mention} unmuted {member.mention}.",
+            self.bot,
         )
         note = "" if existed else " (no active mute was recorded)"
         await interaction.followup.send(f"Unmuted {member}{note}.", ephemeral=True)
@@ -232,6 +235,7 @@ class TeamActions(commands.Cog):
             interaction.guild,
             f"[{team.name}] {interaction.user.mention} purged {len(deleted)} messages{whose} "
             f"in {channel.mention}.",
+            self.bot,
         )
         await interaction.followup.send(f"Deleted {len(deleted)} messages.", ephemeral=True)
 

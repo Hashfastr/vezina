@@ -441,3 +441,23 @@ async def test_dismiss_needs_only_moderator_standing(env):
     env.author.timeout.assert_not_awaited()
     env.guild.ban.assert_not_awaited()
     assert inter.response.edit_message.await_args.kwargs["view"] is None
+
+
+async def test_high_tells_the_member_privately_once_per_incident(env):
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "you badword"))
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword again"))
+    env.author.send.assert_awaited_once()
+    text = env.author.send.await_args.args[0]
+    assert "muted you for 60 min" in text and "/feedback" in text
+    assert "badword" not in text
+
+
+async def test_closed_dms_do_not_break_moderation(env):
+    env.author.send.side_effect = discord.Forbidden(MagicMock(status=403), "closed")
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "you badword"))
+    env.reports.send.assert_awaited_once()
+
+
+async def test_low_sends_no_dm(env):
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "meh"))
+    env.author.send.assert_not_awaited()

@@ -328,3 +328,18 @@ async def test_setup_command_replies_late_and_reports_failure(monkeypatch):
     await setup_cog.Setup.setup_command.callback(cog, interaction)  # type: ignore[arg-type]
     assert replies.await_args is not None
     assert "failed part way (ClientException)" in replies.await_args.args[1]
+
+
+def test_legacy_and_archive_channels_are_not_live():
+    legacy, legacy2, archive = (
+        fake_category("Legacy"),
+        fake_category("Legacy 2"),
+        fake_category("Archive"),
+    )
+    hockey = fake_category("Hockey")
+    old = fake_channel("old-general", legacy)
+    parked = [old, fake_channel("general", legacy2), fake_channel("x", archive)]
+    live = fake_channel("general", hockey)
+    guild = fake_guild(categories=[legacy, legacy2, archive, hockey], channels=[*parked, live])
+    assert setup_cog.live_channels(guild) == [live]
+    assert setup_cog.snapshot_guild(guild, CFG).locations == {"general": "Hockey"}

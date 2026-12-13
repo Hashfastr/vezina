@@ -65,10 +65,23 @@ def test_freaky_memes_denies_minor():
     assert can(SPEC, "memes", {ROLES.minor})
 
 
-def test_unverified_only_sees_welcome():
+def test_unverified_sees_welcome_announcements_and_rules_read_only():
     visible = [ch for ch in all_channels(SPEC) if can(SPEC, ch, {ROLES.unverified})]
-    assert visible == [names.WELCOME]
-    assert not can(SPEC, names.WELCOME, {ROLES.unverified}, "send_messages")
+    assert visible == [names.WELCOME, names.ANNOUNCEMENTS, names.RULES]
+    for ch in visible:
+        assert not can(SPEC, ch, {ROLES.unverified}, "send_messages")
+
+
+def test_exiled_only_sees_exile():
+    visible = [ch for ch in all_channels(SPEC) if can(SPEC, ch, {ROLES.exiled})]
+    assert visible == [names.EXILE]
+    assert can(SPEC, names.EXILE, {ROLES.exiled}, "send_messages")
+    assert not can(SPEC, names.EXILE, set())
+    assert can(SPEC, names.EXILE, {ROLES.moderator})
+    for cat in SPEC.categories:
+        allow, deny = overwrites(cat.access, ROLES)[ROLES.exiled]
+        assert ("view_channel" in allow) == (cat.name == names.EXILE_CATEGORY)
+        assert ("view_channel" in deny) == (cat.name != names.EXILE_CATEGORY)
 
 
 def test_unverified_denied_on_categories_except_information():
@@ -78,7 +91,14 @@ def test_unverified_denied_on_categories_except_information():
 
 
 def test_staff_and_archive_mods_only():
-    for ch in (names.MOD_REPORTS, names.MOD_APPROVALS):
+    staff = (
+        names.MODERATORS,
+        names.MOD_REPORTS,
+        names.MOD_LOG,
+        names.FEEDBACK,
+        names.MOD_APPROVALS,
+    )
+    for ch in staff:
         assert can(SPEC, ch, {ROLES.moderator})
         assert not can(SPEC, ch, set())
         assert not can(SPEC, ch, {team("TOR").name, ROLES.news})

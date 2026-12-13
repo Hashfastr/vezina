@@ -65,14 +65,21 @@ def collect_steps(bot: Any) -> list[SetupStep]:
     return [team_emoji_step, *(step for _, step in sorted(declared, key=lambda p: p[0]))]
 
 
+def parked(category: Any) -> bool:
+    """Whether channels in `category` are set aside: Archive, or Legacy (the
+    server's old channels /cutover hid)."""
+    name = getattr(category, "name", None)
+    return name is not None and (name == names.ARCHIVE or names.is_legacy_category(name))
+
+
 def live_channels(guild: discord.Guild) -> list[discord.abc.GuildChannel]:
-    """Non-category channels outside Archive. Archived channels count as removed,
-    so /setup recreates a fresh channel instead of un-archiving the old one."""
+    """Non-category channels outside Archive and Legacy. Archived channels count
+    as removed, so /setup recreates a fresh channel instead of un-archiving the
+    old one; a Legacy #old-general is never mistaken for #general."""
     return [
         ch
         for ch in guild.channels
-        if not isinstance(ch, discord.CategoryChannel)
-        and (ch.category is None or ch.category.name != names.ARCHIVE)
+        if not isinstance(ch, discord.CategoryChannel) and not parked(ch.category)
     ]
 
 

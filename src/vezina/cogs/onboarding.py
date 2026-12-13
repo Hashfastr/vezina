@@ -23,6 +23,7 @@ from discord.ext import commands
 
 from vezina import names
 from vezina.bot import bot_of
+from vezina.exile import store as exile_store
 from vezina.onboarding import store
 from vezina.onboarding.flow import (
     Profile,
@@ -280,10 +281,12 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
         log.warning("role %r missing; run /setup", bot.config.roles.unverified)
         return 0
     onboarded = await store.onboarded_profiles(bot.db)
+    exiled = await exile_store.exiled_ids(bot.db)  # cogs.exile keeps them to one role
     forbidden = set(gated_roles(bot.config.roles).remove)
     gated = 0
     for member in guild.members:
-        if member.bot or member.id in onboarded or is_server_mod(member, bot.config):
+        skip = member.id in onboarded or member.id in exiled
+        if member.bot or skip or is_server_mod(member, bot.config):
             continue
         try:
             newly = unverified not in member.roles
@@ -311,9 +314,10 @@ async def restore_onboarded(bot: Any, guild: discord.Guild) -> int:
     a returning minor would otherwise lack the minor role. Returns how many
     members needed a change."""
     profiles = await store.onboarded_profiles(bot.db)
+    exiled = await exile_store.exiled_ids(bot.db)
     restored = 0
     for member in guild.members:
-        if member.bot or (profile := profiles.get(member.id)) is None:
+        if member.bot or member.id in exiled or (profile := profiles.get(member.id)) is None:
             continue
         try:
             restored += await restore_member(bot, member, profile)
@@ -330,7 +334,10 @@ async def admit(bot: Any, member: discord.Member) -> None:
     restore_onboarded does for rejoins while offline; anyone else, or a rejoiner
     whose roles can't be restored, gets Unverified and the "Get started" flow,
     which restores a finished profile's roles on its first click. The privacy
-    cog's on_member_join clears the profile's left_at marker."""
+    cog's on_member_join clears the profile's left_at marker. Exiled members
+    are left to cogs.exile: any role here would show them channels."""
+    if await exile_store.is_exiled(bot.db, member.id):
+        return
     profile = await store.get_profile(bot.db, member.id)
     if is_onboarded(profile):
         assert profile is not None

@@ -13,7 +13,9 @@ from discord.ext import commands
 from vezina import cogs
 from vezina.config import Config
 from vezina.db import Database
+from vezina.modlog.journal import Journal, journal_path
 from vezina.nhl.client import NHLClient
+from vezina.services.quiet_deletes import QuietDeletes
 from vezina.services.ratelimit import RetryAfterPacer
 from vezina.services.replies import reply
 
@@ -44,6 +46,7 @@ BOT_PERMISSIONS = discord.Permissions(
     manage_threads=True,
     moderate_members=True,
     ban_members=True,
+    view_audit_log=True,  # #mod-log: who banned, timed out, deleted, renamed
     connect=True,
     set_voice_channel_status=True,
 )
@@ -107,7 +110,9 @@ class GuildTree(app_commands.CommandTree):
     those before the tree sees them."""
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        return interaction_allowed(_home_guild(self.client), interaction.guild_id)
+        if not interaction_allowed(_home_guild(self.client), interaction.guild_id):
+            return False
+        return not exiled_from(getattr(self.client, "config", None), interaction)
 
     async def on_error(
         self, interaction: discord.Interaction, error: app_commands.AppCommandError, /
@@ -128,6 +133,24 @@ class GuildTree(app_commands.CommandTree):
 
 
 CHECK_FAILED = "You can't use that command here."
+# what an exiled member may still run (cogs.exile): telling the moderators
+EXILE_COMMANDS = frozenset({"feedback"})
+
+
+def exiled_from(config: Any, interaction: Any) -> bool:
+    """Whether an exiled member (holding the Exiled role) runs a command other
+    than EXILE_COMMANDS: they would otherwise post polls, trade or join roles
+    from #exile."""
+    command = getattr(interaction, "command", None)
+    if config is None or command is None:
+        return False
+    name = getattr(command, "qualified_name", "").split(" ")[0]
+    if name in EXILE_COMMANDS:
+        return False
+    roles = getattr(interaction.user, "roles", ())
+    return any(getattr(r, "name", None) == config.roles.exiled for r in roles)
+
+
 COMMAND_FAILED = "Something went wrong running that command; it has been logged."
 
 
@@ -161,9 +184,13 @@ class Vezina(commands.Bot):
             tree_cls=GuildTree,
             # hold routes a 429 hit until its Retry-After passes, and space them after
             http_trace=pacer.trace_config(),
+            # #mod-log shows a deleted message's text only if it is still cached
+            max_messages=10_000,
         )
         self.pacer = pacer
         self.config = config
+        self.journal = Journal(journal_path(config))  # see vezina.modlog
+        self.quiet_deletes = QuietDeletes()
         self.guard_interactions()
 
     def guard_interactions(self) -> None:
