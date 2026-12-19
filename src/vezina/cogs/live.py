@@ -22,6 +22,8 @@ SKIPPED_HOLD_POLLS polls, so the play is posted once a republish parses; later
 events post meanwhile and are edited, not reposted, when planned again. A play
 still malformed after that is given up on and the cursor moves past it (the
 poll count is in memory: a restart holds it for another SKIPPED_HOLD_POLLS).
+While such a play is held, posted goals and power plays missing from the feed
+aren't counted toward OVERTURN_POLLS: the missing one may be the malformed play.
 
 Runs under the Games lock: never call back into the Games cog from here, except
 Games.replace_webhook (it doesn't take the lock), used when the game's webhook
@@ -421,6 +423,13 @@ class Live(commands.Cog):
                 log.warning("game %s: play %s still malformed; moving the cursor past it", game, s)
         return {s for s, n in counts.items() if n <= SKIPPED_HOLD_POLLS}
 
+    def awaiting_republish(self, game_id: int, pbp: PlayByPlay) -> bool:
+        """Whether the feed has a malformed play still within its SKIPPED_HOLD_POLLS
+        (read only: `held` counts the polls; a play it hasn't counted yet waits)."""
+        return any(
+            self.skipped_polls.get((game_id, s), 0) <= SKIPPED_HOLD_POLLS for s in pbp.skipped
+        )
+
     async def reconcile(self, row: GameRow, pbp: PlayByPlay, current: list[Tracked]) -> None:
         """Move posts whose event got a new fingerprint (a goal renumbered after an
         earlier one was overturned, a corrected penalty time; see events.rekey) and
@@ -570,7 +579,12 @@ class Live(commands.Cog):
     ) -> None:
         """Edit posted goal / power-play messages whose details changed in the feed,
         mark power plays a later coincidental penalty cancelled, and goals / power
-        plays gone from the feed overturned / rescinded. `current` is tracked(pbp)."""
+        plays gone from the feed overturned / rescinded. `current` is tracked(pbp).
+
+        While the feed has a play the parser skipped as malformed and the cursor
+        still waits for it (see held), a missing post may be that very play: its
+        missing count is frozen, so a goal the NHL briefly republishes malformed
+        isn't marked "No goal" and then posted again once it parses."""
         current = tracked(pbp) if current is None else current
         saved = await store.get(self.bot.db, row.game_id)
         through = saved.last_sort_order if saved else row.last_sort_order
@@ -584,6 +598,7 @@ class Live(commands.Cog):
         # the whole feed, not just up to the cursor: while posting is stuck behind a
         # failing event, a play republished past the cursor must not look gone
         now = {e.fingerprint for e in current}
+        waiting = self.awaiting_republish(row.game_id, pbp)
         for fingerprint, post in posted.items():
             if post.signature != OFFSETTING and offsetting(pbp, fingerprint, now):
                 await self.safely(self.mark_offsetting(row, fingerprint, post), row, fingerprint)
@@ -595,6 +610,8 @@ class Live(commands.Cog):
             if fingerprint in now or (is_pp and offsetting(pbp, fingerprint, now)):
                 self.missing_goals.pop(key, None)
                 continue
+            if waiting:
+                continue  # may be the malformed play: neither gone nor back yet
             self.missing_goals[key] = self.missing_goals.get(key, 0) + 1
             if self.missing_goals[key] >= OVERTURN_POLLS:
                 self.missing_goals.pop(key)

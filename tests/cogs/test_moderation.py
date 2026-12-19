@@ -67,6 +67,21 @@ def env(db):
     )
 
 
+def test_in_game_channel():
+    games = SimpleNamespace(name=mod.names.GAMES)
+    game = fake_channel("edm-at-car")
+    game.category = games
+    general = fake_channel("general")
+    general.category = SimpleNamespace(name="Community")
+    thread = MagicMock(spec=discord.Thread)
+    thread.parent = game
+    orphan = MagicMock(spec=discord.Thread)
+    orphan.parent = None
+    assert mod.in_game_channel(game) and mod.in_game_channel(thread)
+    assert not mod.in_game_channel(general) and not mod.in_game_channel(orphan)
+    assert not mod.in_game_channel(SimpleNamespace())
+
+
 def test_to_message_info():
     author = fake_member(created_at=T0 - timedelta(days=365))
     msg = fake_message(author, None, fake_channel(channel_id=10), "hi", files=["a.png"])

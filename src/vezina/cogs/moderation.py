@@ -103,6 +103,15 @@ def message_files(message: discord.Message) -> list[Any]:
     return [*message.attachments, *(a for s in snapshots for a in s.attachments)]
 
 
+def in_game_channel(channel: Any) -> bool:
+    """Whether `channel` (or a thread's parent) is in the Games category. A
+    thread whose parent isn't cached isn't (Thread.category would raise)."""
+    if isinstance(channel, discord.Thread):
+        channel = channel.parent
+    category = getattr(channel, "category", None)
+    return getattr(category, "name", None) == names.GAMES
+
+
 def to_message_info(message: discord.Message) -> MessageInfo:
     """Forwarded messages carry their text and files in snapshots, not content."""
     snapshots = getattr(message, "message_snapshots", None) or ()
@@ -116,6 +125,7 @@ def to_message_info(message: discord.Message) -> MessageInfo:
         attachment_filenames=tuple(a.filename for a in files),
         created_at=message.created_at,
         account_created_at=message.author.created_at,
+        in_game_channel=in_game_channel(message.channel),
     )
 
 

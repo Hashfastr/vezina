@@ -1,15 +1,15 @@
 """What /cutover does to an existing server's channels. Pure: no Discord.
 
-Every channel ends up in one of three places:
 - adopted: an old channel mapped (/cutover map) onto a spec channel is renamed
-  to it (and taken out of Legacy if it was there); /setup then moves it home
-  and sets its permissions. Its history stays: old #chat becomes #general.
-- legacy: everything else from the old server goes to a mods-only Legacy
-  category (never pruned, unlike Archive). One whose name a spec channel uses
-  becomes old-<name>, so name lookups never find it instead of the new one.
-- kept: channels already in a Vezina category (a rerun, game channels).
-Archive and Legacy channels are left where they are unless mapped.
-Non-Vezina categories left empty are deleted (a category holds no messages).
+  to it (and taken out of Archive/Legacy if it was there); /setup then moves it
+  home and sets its permissions. Its history stays: old #chat becomes #general.
+- renamed: an unmapped old channel whose name a spec channel uses becomes
+  old-<name>, in place, permissions untouched. /setup finds channels by name,
+  so it would otherwise take the old channel over as the new one.
+- left alone: every other channel stays where it is, as it is. The server's
+  owner manages old channels by hand (2026-12-14: nothing is hidden).
+Non-Vezina categories emptied by adoption are deleted (a category holds no
+messages).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ class Adopt:
 
 
 @dataclass(frozen=True)
-class ToLegacy:
+class Rename:
     id: int
     name: str
     new_name: str
@@ -51,8 +51,8 @@ class ToLegacy:
 @dataclass(frozen=True)
 class Plan:
     adopt: tuple[Adopt, ...] = ()
-    legacy: tuple[ToLegacy, ...] = ()
-    kept: int = 0
+    renamed: tuple[Rename, ...] = ()
+    left_alone: int = 0
     empty_categories: tuple[str, ...] = ()
     problems: tuple[str, ...] = ()
 
@@ -98,26 +98,27 @@ def plan(
     adopted = {a.id for a in adopt}
     taken = {a.target for a in adopt}
 
-    legacy: list[ToLegacy] = []
-    kept = 0
+    renamed: list[Rename] = []
+    left_alone = 0
     for chan in channels:
         if chan.id in adopted or is_parked(chan.category):
             continue
-        if chan.name in taken or chan.category not in spec_categories:
-            clash = chan.name in kinds
-            new_name = f"{LEGACY_PREFIX}{chan.name}" if clash else chan.name
-            legacy.append(ToLegacy(chan.id, chan.name, new_name))
+        # a spec name outside the spec's categories (or the target of a mapping)
+        # would be found by /setup's name lookup: an old #general must not become
+        # the new one. In a spec category it is the spec channel itself (a rerun).
+        clash = chan.name in taken or (chan.name in kinds and chan.category not in spec_categories)
+        if clash:
+            renamed.append(Rename(chan.id, chan.name, f"{LEGACY_PREFIX}{chan.name}"))
         else:
-            kept += 1
+            left_alone += 1
 
-    leaving = adopted | {m.id for m in legacy}
-    staying = {c.category for c in channels if c.id not in leaving}
+    staying = {c.category for c in channels if c.id not in adopted}
     empty = tuple(
         cat
         for cat in categories
         if cat not in spec_categories and not is_parked(cat) and cat not in staying
     )
-    return Plan(tuple(adopt), tuple(legacy), kept, empty, tuple(problems))
+    return Plan(tuple(adopt), tuple(renamed), left_alone, empty, tuple(problems))
 
 
 def describe(p: Plan, limit: int = 1500) -> list[str]:
@@ -133,13 +134,11 @@ def describe(p: Plan, limit: int = 1500) -> list[str]:
         lines += [f"• #{a.name} → #{a.target}" for a in p.adopt]
     else:
         lines.append("Keep, with history: none (`/cutover map` to choose)")
-    if p.legacy:
-        moved = [
-            f"#{m.name}" + (f"→#{m.new_name}" if m.new_name != m.name else "") for m in p.legacy
-        ]
-        lines.append(f"Hide in {names.LEGACY} (mods only, {len(moved)}): {listing(moved)}")
-    if p.kept:
-        lines.append(f"Already in place: {p.kept}")
+    if p.renamed:
+        moved = [f"#{m.name}→#{m.new_name}" for m in p.renamed]
+        lines.append(f"Rename in place (name clash, {len(moved)}): {listing(moved)}")
+    if p.left_alone:
+        lines.append(f"Left as they are (yours to manage): {p.left_alone}")
     if p.empty_categories:
         lines.append(f"Delete empty categories: {listing(list(p.empty_categories))}")
     lines += [f"⚠️ {problem}" for problem in p.problems]

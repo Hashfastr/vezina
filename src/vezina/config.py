@@ -81,6 +81,9 @@ class ModerationConfig:
     hop_messages: int = 3
     hop_channels: int = 3
     hop_window_seconds: int = 10
+    # messages in game channels (the Games category, their threads too) don't
+    # count toward a hop: fans post GOAL there and in #general at the same moment
+    hop_ignore_game_channels: bool = True
     excess_cussing: int = 4  # this many mild swears in one message is removed
     vertical_blank_lines: int = 5  # removed: this many extra empty lines (moderation.vertical) ...
     vertical_short_lines: int = 8  # ... or this many lines of at most 5 words

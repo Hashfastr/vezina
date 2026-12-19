@@ -145,7 +145,7 @@ discord.py bot, one guild. `bot.py` opens shared services (`bot.db` SQLite via
 `db.py` + `migrations/*.sql`, `bot.nhl` NHL API client) and auto-loads every
 module in `vezina/cogs/`. Decision logic lives in pure packages (`layout`,
 `games`, `moderation`, `feeds`, `onboarding`, `roles`, `teammods`, `modlog`,
-`cutover`, `exile`, `posts`); cogs are the
+`cutover`, `exile`, `posts`, `contracts`); cogs are the
 thin Discord layer. Channel/category names come only from `names.py`.
 
 ## Conventions & Patterns

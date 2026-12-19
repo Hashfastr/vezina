@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 import pytest
 
 from vezina.moderation.detectors import MessageInfo, Severity, UserHistory
-from vezina.moderation.vertical import VerticalSpamDetector, count_lines, words
+from vezina.moderation.vertical import VerticalSpamDetector, count_lines, structured, words
 
 T0 = datetime(2026, 11, 1, 20, 0, tzinfo=UTC)
 PARAGRAPH = "The Oilers looked much better in the third period than in the first two."
@@ -77,6 +77,59 @@ def test_vertical_spam_warns(content):
 )
 def test_normal_posts_pass(content):
     assert check(content) is None
+
+
+LINEUP = """Oilers lines tonight:
+Hyman - McDavid - Draisaitl
+Holloway \u2013 Nugent-Hopkins \u2013 Arvidsson
+Kapanen - Henrique - Perry
+Janmark - Ryan - Brown
+Nurse - Bouchard
+Ekholm / Kulak
+Kemp | Walman
+Skinner
+Pickard"""
+
+STATS = "\n".join(
+    [
+        "McDavid this season:",
+        "GP: 30",
+        "G: 20",
+        "A: 35",
+        "P: 55",
+        "+/-: 12",
+        "PIM: 8",
+        "TOI: 22:14",
+        "FO%: 53.1",
+    ]
+)
+TOP_TEN = "\n".join(["My top 10:", *(f"{i}. Player{i}" for i in range(1, 11))])
+
+
+@pytest.mark.parametrize("content", [LINEUP, STATS, TOP_TEN, TOP_TEN.replace(". ", ") ")])
+def test_lists_are_not_vertical_spam(content):
+    assert check(content) is None
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("Hyman - McDavid - Draisaitl", True),
+        ("Nurse / Bouchard", True),
+        ("Kane, Hyman", True),
+        ("GP: 30", True),
+        ("1. McDavid", True),
+        ("#3 Bouchard", True),
+        ("Nugent-Hopkins", True),
+        ("Skinner", False),
+        ("- eggs", False),  # a bullet of one word is still one word
+        ("🔥 🔥", False),
+        ("GO OILERS", False),
+        ("- - -", False),
+    ],
+)
+def test_structured(line, expected):
+    assert structured(line) is expected
 
 
 def test_count_lines():

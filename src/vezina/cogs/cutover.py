@@ -3,17 +3,16 @@
 1. `/cutover map old:#chat new:general` for each old channel that should live
    on as a Vezina channel (history kept). `/cutover unmap` undoes one.
 2. `/cutover plan` shows what will happen (vezina.cutover.plan).
-3. `/cutover run confirm:True` hides every other old channel in a mods-only
-   Legacy category (its permissions and name before are kept in
-   legacy_channels), renames the mapped ones, deletes the emptied old
-   categories, then runs /setup, which moves the mapped channels home and
-   builds the rest. Safe to rerun.
+3. `/cutover run confirm:True` renames the mapped channels, renames old
+   channels whose name a Vezina channel needs to old-<name> (in place), deletes
+   old categories the mapped channels emptied, then runs /setup, which moves the
+   mapped channels home and builds the rest. Every other old channel is left
+   where it is, as it is: the owner manages those by hand. Safe to rerun.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -21,14 +20,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from vezina import names
 from vezina.cogs.setup import run_setup
 from vezina.cutover import store
 from vezina.cutover.plan import Chan, Kind, Plan, describe, plan, spec_channels
 from vezina.layout.spec import build_spec
 from vezina.modlog import record
-from vezina.permissions import ADMIN, moderator_role
-from vezina.services.archive import CATEGORY_LIMIT, MOVABLE_CHANNELS, archive_overwrites
+from vezina.permissions import ADMIN
+from vezina.services.archive import MOVABLE_CHANNELS
 from vezina.services.replies import reply_late
 from vezina.services.text import join_lines
 
@@ -61,20 +59,6 @@ async def current_plan(bot: Any, guild: discord.Guild) -> Plan:
     return plan(channels, categories, build_spec(bot.config), await store.mapping(bot.db))
 
 
-def overwrites_json(channel: Any) -> str:
-    """A channel's permission overwrites, for the record."""
-    out = {}
-    for target, ow in channel.overwrites.items():
-        allow, deny = ow.pair()
-        out[str(target.id)] = {
-            "type": "role" if isinstance(target, discord.Role) else "member",
-            "name": getattr(target, "name", None),
-            "allow": allow.value,
-            "deny": deny.value,
-        }
-    return json.dumps(out, sort_keys=True)
-
-
 Expected = dict[int, tuple[str, int | None]]  # channel id -> (name, category id)
 
 
@@ -95,66 +79,30 @@ async def settle(guild: Any, expected: Expected, tries: int = 40, delay: float =
     return False
 
 
-class LegacyShelf:
-    """Hands out room in the Legacy categories (50 channels each), making
-    'Legacy 2', 'Legacy 3'... as they fill."""
-
-    def __init__(self, guild: discord.Guild, moderator: Any) -> None:
-        self.guild, self.moderator = guild, moderator
-        self.room: dict[str, int] = {}
-        self.categories: dict[str, discord.CategoryChannel] = {}
-        for cat in guild.categories:
-            if names.is_legacy_category(cat.name):
-                self.categories[cat.name] = cat
-                self.room[cat.name] = CATEGORY_LIMIT - len(cat.channels)
-
-    async def take(self) -> discord.CategoryChannel:
-        index = 0
-        while True:
-            name = names.legacy_category(index)
-            if name not in self.categories:
-                self.categories[name] = await self.guild.create_category(
-                    name, overwrites=archive_overwrites(self.guild, self.moderator), reason=REASON
-                )
-                self.room[name] = CATEGORY_LIMIT
-            if self.room[name] > 0:
-                self.room[name] -= 1
-                return self.categories[name]
-            index += 1
-
-
 async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
     """Apply a plan, then /setup. Returns report lines."""
-    shelf = LegacyShelf(guild, moderator_role(guild, bot.config))
     failed: list[str] = []
     done: set[int] = set()
     expected: Expected = {}
-    for move in p.legacy:
+    renamed: list[int] = []
+    for move in p.renamed:  # first: frees the names the mapped channels take
         channel = guild.get_channel(move.id)
         if not isinstance(channel, MOVABLE_CHANNELS):
             continue
-        category = channel.category.name if channel.category else None
         try:
-            await store.remember_legacy(
-                bot.db, channel.id, channel.name, category, overwrites_json(channel)
-            )
-            kwargs: dict[str, Any] = (
-                {"name": move.new_name} if move.new_name != channel.name else {}
-            )
-            shelf_category = await shelf.take()
-            await channel.edit(
-                category=shelf_category, sync_permissions=True, reason=REASON, **kwargs
-            )
-            done.add(channel.id)
-            expected[channel.id] = (move.new_name, shelf_category.id)
+            if channel.name != move.new_name:
+                await channel.edit(name=move.new_name, reason=REASON)
+            renamed.append(channel.id)
+            category_id = channel.category.id if channel.category else None
+            expected[channel.id] = (move.new_name, category_id)
         except discord.HTTPException as exc:
-            failed.append(f"⚠️ #{channel.name} not hidden: {exc.text or exc}")
+            failed.append(f"⚠️ #{channel.name} not renamed to #{move.new_name}: {exc.text or exc}")
     adopted: list[int] = []
     for a in p.adopt:
         channel = guild.get_channel(a.id)
         if not isinstance(channel, MOVABLE_CHANNELS):
             continue
-        kwargs = {"category": None} if a.parked else {}  # /setup moves it home
+        kwargs: dict[str, Any] = {"category": None} if a.parked else {}  # /setup moves it home
         try:
             if channel.name != a.target or kwargs:
                 await channel.edit(name=a.target, reason=REASON, **kwargs)
@@ -181,26 +129,23 @@ async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
     lines = [
         "**Cutover done**",
         f"Kept with history: {len(adopted)}",
-        f"Hidden in {names.LEGACY}: {len(done) - len(adopted)}",
+        f"Renamed out of the way (left in place): {len(renamed)}",
+        f"Left as they are: {p.left_alone}",
         f"Old categories deleted: {len(deleted)}",
         *failed,
     ]
     record(
         bot,
         "cutover",
-        f"🚚 Cutover: {len(adopted)} kept, {len(done) - len(adopted)} hidden in {names.LEGACY}",
+        f"🚚 Cutover: {len(adopted)} kept, {len(renamed)} renamed to old-<name>, "
+        f"{p.left_alone} left as they are",
         adopted=adopted,
-        hidden=sorted(done - set(adopted)),
+        renamed=renamed,
         failed=failed,
     )
     if not await settle(guild, expected):
         return [*lines, "⚠️ Discord is slow to show the changes: run /setup in a minute."]
     setup_summary = await run_setup(bot, guild)
-    for category in shelf.categories.values():  # below everything /setup made
-        try:
-            await category.edit(position=len(guild.categories), reason=REASON)
-        except discord.HTTPException:
-            log.warning("could not move %s to the bottom", category.name)
     return [*lines, "", setup_summary, "", "Next: `/post announcement` and `/post rules`."]
 
 
@@ -267,7 +212,7 @@ class Cutover(commands.Cog):
         p = await current_plan(self.bot, interaction.guild)
         await interaction.response.send_message(join_lines(describe(p)), ephemeral=True)
 
-    @group.command(name="run", description="Hide old channels, keep mapped ones, build the layout")
+    @group.command(name="run", description="Keep mapped old channels and build the layout")
     @app_commands.describe(confirm="True to go ahead (check /cutover plan first)")
     @app_commands.checks.has_permissions(administrator=True)
     async def run(self, interaction: discord.Interaction, confirm: bool = False) -> None:

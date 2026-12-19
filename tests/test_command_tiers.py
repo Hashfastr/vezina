@@ -30,6 +30,7 @@ TIERS = {
     "nominate": EVERYONE,
     "gifs": EVERYONE,
     "schedule": EVERYONE,
+    "contract": EVERYONE,
     "period": EVERYONE,
     "stocks": EVERYONE,
     "ticker": EVERYONE,

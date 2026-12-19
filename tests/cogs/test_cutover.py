@@ -58,30 +58,51 @@ async def env(db, monkeypatch):
     )
 
 
-async def test_run_hides_renames_deletes_and_sets_up(env):
+async def test_run_renames_in_place_and_hides_nothing(env):
     await store.set_mapping(env.bot.db, env.chat.id, "general")
     p = await cog_mod.current_plan(env.bot, env.guild)
     lines = await cog_mod.execute(env.bot, env.guild, p)
 
     env.chat.edit.assert_awaited_once()
     assert env.chat.edit.await_args.kwargs["name"] == "general"
-    kwargs = env.general.edit.await_args.kwargs
-    assert kwargs["name"] == "old-general" and kwargs["sync_permissions"] is True
-    assert env.guild.create_category.await_args.args == ("Legacy",)
+    # the old #general only gets out of the new one's way: same place, same permissions
+    assert env.general.edit.await_args.kwargs == {"name": "old-general", "reason": cog_mod.REASON}
+    assert env.general.category is env.old
+    env.guild.create_category.assert_not_awaited()  # no Legacy
+    env.old.delete.assert_not_awaited()  # still holds #old-general
+    env.setup.assert_awaited_once()
+    assert "Kept with history: 1" in lines
+    assert "Renamed out of the way (left in place): 1" in lines
+    assert await store.mapping(env.bot.db) == {}  # done: a rerun doesn't rename again
+
+
+async def test_category_emptied_by_mapping_is_deleted(env):
+    await store.set_mapping(env.bot.db, env.chat.id, "general")
+    await store.set_mapping(env.bot.db, env.general.id, "memes")
+    p = await cog_mod.current_plan(env.bot, env.guild)
+    lines = await cog_mod.execute(env.bot, env.guild, p)
     env.old.delete.assert_awaited_once()
     assert env.chat.category is None  # left the deleted category; /setup moves it home
-    env.setup.assert_awaited_once()
-    assert "Kept with history: 1" in lines and "Hidden in Legacy: 1" in lines
-    assert await store.mapping(env.bot.db) == {}  # done: a rerun doesn't rename again
-    row = await env.bot.db.fetchone("SELECT * FROM legacy_channels WHERE channel_id = 2")
-    assert row is not None and row["name"] == "general" and row["category"] == "Old"
+    assert "Old categories deleted: 1" in lines
 
 
-async def test_failed_move_is_reported_and_keeps_the_category(env):
+async def test_unmapped_channels_are_left_alone(env):
+    lounge = fake_channel("lounge", env.old, channel_id=3)
+    env.old.channels.append(lounge)
+    env.guild.channels.append(lounge)
+    p = await cog_mod.current_plan(env.bot, env.guild)
+    assert p.left_alone == 2 and [r.id for r in p.renamed] == [env.general.id]
+    lines = await cog_mod.execute(env.bot, env.guild, p)
+    lounge.edit.assert_not_awaited()
+    env.chat.edit.assert_not_awaited()
+    assert "Left as they are: 2" in lines
+
+
+async def test_failed_rename_is_reported_and_keeps_the_category(env):
     env.general.edit.side_effect = discord.Forbidden(MagicMock(status=403), "no access")
     p = await cog_mod.current_plan(env.bot, env.guild)
     lines = await cog_mod.execute(env.bot, env.guild, p)
-    assert any("#general not hidden" in line for line in lines)
+    assert any("#general not renamed to #old-general" in line for line in lines)
     env.old.delete.assert_not_awaited()
 
 
@@ -92,16 +113,6 @@ async def test_stale_cache_skips_setup(env, monkeypatch):
     lines = await cog_mod.execute(env.bot, env.guild, p)
     assert "run /setup in a minute" in lines[-1]
     env.setup.assert_not_awaited()
-
-
-async def test_legacy_shelf_opens_a_second_category_when_full(env):
-    full = fake_category("Legacy")
-    full.channels = [object()] * 50
-    env.guild.categories.append(full)
-    shelf = cog_mod.LegacyShelf(env.guild, None)
-    category = await shelf.take()
-    assert env.guild.create_category.await_args.args == ("Legacy 2",)
-    assert category.name == "Legacy 2"
 
 
 async def test_map_validates_kind_and_name(env):

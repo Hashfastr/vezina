@@ -57,6 +57,8 @@ class MessageInfo:
     # what each attachment really is, sniffed from its bytes by the cog
     # (vezina.moderation.filetypes), "" when not checked or not recognised
     attachment_kinds: tuple[str, ...] = ()
+    # posted in a game channel or a thread of one (channel_hop may skip these)
+    in_game_channel: bool = False
 
 
 @dataclass(frozen=True)
@@ -370,7 +372,10 @@ def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Dete
     removed = wordlists.custom_remove
     return [
         security.ChannelHopDetector(
-            config.hop_messages, config.hop_channels, config.hop_window_seconds
+            config.hop_messages,
+            config.hop_channels,
+            config.hop_window_seconds,
+            ignore_game_channels=config.hop_ignore_game_channels,
         ),
         security.ArchiveAttachmentDetector(),
         security.DisguisedFileDetector(),

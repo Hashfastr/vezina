@@ -1,0 +1,157 @@
+{
+ "schemaVersion": 1,
+ "generatedAt": "2026-12-14T02:09:10.743Z",
+ "data": {
+  "team": {
+   "label": "Minnesota Wild",
+   "tricode": "MIN"
+  },
+  "player": {
+   "name": "Hughes, Quinn",
+   "slug": "quinn-hughes",
+   "pos": "LD",
+   "status": "NHL",
+   "nhlId": 8480800,
+   "headshot": "https://assets.nhle.com/mugs/nhl/latest/8480800.png",
+   "born": "Oct. 14, 1999",
+   "terms": "",
+   "termsDetails": "",
+   "contracts": [
+    {
+     "type": "Standard Contract",
+     "signedBy": "Jim Benning",
+     "length": "6 years",
+     "value": "$47,100,000",
+     "expiryStatus": "UFA",
+     "capPercent": "9.63",
+     "signingTeam": "Vancouver Canucks",
+     "signingDate": "Oct. 1, 2021",
+     "description": "Quinn Hughes signed a 6 year, $47,100,000 contract with the Vancouver Canucks on Oct. 1, 2021. The contract has a cap hit of $7,850,000.",
+     "details": [
+      {
+       "season": "2021-22",
+       "clause": "",
+       "capHit": "$7,850,000",
+       "aav": "$7,850,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$0",
+       "baseSalary": "$4,000,000",
+       "totalSalary": "$4,000,000",
+       "minorsSalary": "$4,000,000"
+      },
+      {
+       "season": "2022-23",
+       "clause": "",
+       "capHit": "$7,850,000",
+       "aav": "$7,850,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$0",
+       "baseSalary": "$6,500,000",
+       "totalSalary": "$6,500,000",
+       "minorsSalary": "$6,500,000"
+      },
+      {
+       "season": "2023-24",
+       "clause": "",
+       "capHit": "$7,850,000",
+       "aav": "$7,850,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$0",
+       "baseSalary": "$8,600,000",
+       "totalSalary": "$8,600,000",
+       "minorsSalary": "$8,600,000"
+      },
+      {
+       "season": "2024-25",
+       "clause": "",
+       "capHit": "$7,850,000",
+       "aav": "$7,850,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$0",
+       "baseSalary": "$9,500,000",
+       "totalSalary": "$9,500,000",
+       "minorsSalary": "$9,500,000"
+      },
+      {
+       "season": "2025-26",
+       "clause": "",
+       "capHit": "$7,850,000",
+       "aav": "$7,850,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$0",
+       "baseSalary": "$10,250,000",
+       "totalSalary": "$10,250,000",
+       "minorsSalary": "$10,250,000"
+      },
+      {
+       "season": "2026-27",
+       "clause": "",
+       "capHit": "$7,850,000",
+       "aav": "$7,850,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$0",
+       "baseSalary": "$8,250,000",
+       "totalSalary": "$8,250,000"
+      }
+     ],
+     "qualifyingOffer": "",
+     "clauseDetails": "",
+     "buyout": "",
+     "arbitration": "",
+     "signedBySlug": "jim-benning"
+    },
+    {
+     "type": "Entry-Level Contract",
+     "signedBy": "Jim Benning",
+     "length": "3 years",
+     "value": "$4,812,500",
+     "expiryStatus": "10.2(c)",
+     "capPercent": "1.15",
+     "signingTeam": "Vancouver Canucks",
+     "signingDate": "Mar. 10, 2019",
+     "description": "Quinn Hughes signed a 3 year, $4,812,500 contract with the Vancouver Canucks on Mar. 10, 2019. The contract has a cap hit of $916,667.",
+     "details": [
+      {
+       "season": "2018-19",
+       "clause": "",
+       "capHit": "$916,667",
+       "aav": "$1,604,167",
+       "performanceBonuses": "$362,500",
+       "signingBonuses": "$92,500",
+       "baseSalary": "$807,500",
+       "totalSalary": "$900,000",
+       "minorsSalary": "$70,000"
+      },
+      {
+       "season": "2019-20",
+       "clause": "",
+       "capHit": "$916,667",
+       "aav": "$1,604,167",
+       "performanceBonuses": "$850,000",
+       "signingBonuses": "$92,500",
+       "baseSalary": "$832,500",
+       "totalSalary": "$925,000",
+       "minorsSalary": "$70,000"
+      },
+      {
+       "season": "2020-21",
+       "clause": "",
+       "capHit": "$916,667",
+       "aav": "$1,604,167",
+       "performanceBonuses": "$850,000",
+       "signingBonuses": "$92,500",
+       "baseSalary": "$832,500",
+       "totalSalary": "$925,000",
+       "minorsSalary": "$70,000"
+      }
+     ],
+     "qualifyingOffer": "$874,125",
+     "clauseDetails": "",
+     "buyout": "",
+     "arbitration": "",
+     "signedBySlug": "jim-benning"
+    }
+   ]
+  }
+ }
+}

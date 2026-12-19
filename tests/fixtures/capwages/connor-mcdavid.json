@@ -1,0 +1,162 @@
+{
+ "schemaVersion": 1,
+ "generatedAt": "2026-12-14T02:12:58.184Z",
+ "data": {
+  "team": {
+   "label": "Edmonton Oilers",
+   "tricode": "EDM"
+  },
+  "player": {
+   "name": "McDavid, Connor",
+   "slug": "connor-mcdavid",
+   "pos": "C",
+   "status": "NHL",
+   "nhlId": 8478402,
+   "headshot": "https://assets.nhle.com/mugs/nhl/latest/8478402.png",
+   "born": "Jan. 13, 1997",
+   "terms": "NMC",
+   "termsDetails": "Full No-Move Clause.",
+   "contracts": [
+    {
+     "type": "Standard Contract (Extension)",
+     "length": "2 years",
+     "value": "$25,000,000",
+     "aav": "$12,500,000",
+     "signingTeam": "Edmonton Oilers",
+     "description": "Connor McDavid signed a two-year extension with the Edmonton Oilers. The generational center remains the league\u2019s premier play-driver with elite speed and production.",
+     "clauseDetails": "Full No-Move Clause.",
+     "details": [
+      {
+       "season": "2026-27",
+       "capHit": "$12,500,000",
+       "baseSalary": "$850,000",
+       "signingBonuses": "$13,400,000",
+       "totalSalary": "$14,250,000",
+       "clause": "NMC",
+       "aav": "$12,500,000"
+      },
+      {
+       "season": "2027-28",
+       "capHit": "$12,500,000",
+       "baseSalary": "$900,000",
+       "signingBonuses": "$9,850,000",
+       "totalSalary": "$10,750,000",
+       "clause": "NMC",
+       "aav": "$12,500,000"
+      }
+     ],
+     "signedBy": "Stan Bowman",
+     "signingDate": "Oct. 06, 2025",
+     "expiryStatus": "UFA",
+     "signedBySlug": "stan-bowman"
+    },
+    {
+     "type": "Standard Contract (Extension)",
+     "signedBy": "Peter Chiarelli",
+     "length": "8 years",
+     "value": "$100,000,000",
+     "expiryStatus": "UFA",
+     "capPercent": "16.67",
+     "signingTeam": "Edmonton Oilers",
+     "signingDate": "Jul. 5, 2017",
+     "description": "Connor McDavid signed a 8 year, $100,000,000 contract with the Edmonton Oilers on Jul. 5, 2017. The contract has a cap hit of $12,500,000.",
+     "details": [
+      {
+       "season": "2018-19",
+       "clause": "",
+       "capHit": "$12,500,000",
+       "aav": "$12,500,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$13,000,000",
+       "baseSalary": "$2,000,000",
+       "totalSalary": "$15,000,000",
+       "minorsSalary": "$15,000,000"
+      },
+      {
+       "season": "2019-20",
+       "clause": "",
+       "capHit": "$12,500,000",
+       "aav": "$12,500,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$13,000,000",
+       "baseSalary": "$2,000,000",
+       "totalSalary": "$15,000,000",
+       "minorsSalary": "$15,000,000"
+      },
+      {
+       "season": "2020-21",
+       "clause": "",
+       "capHit": "$12,500,000",
+       "aav": "$12,500,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$13,000,000",
+       "baseSalary": "$1,000,000",
+       "totalSalary": "$14,000,000",
+       "minorsSalary": "$14,000,000"
+      },
+      {
+       "season": "2021-22",
+       "clause": "",
+       "capHit": "$12,500,000",
+       "aav": "$12,500,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$12,000,000",
+       "baseSalary": "$1,000,000",
+       "totalSalary": "$13,000,000",
+       "minorsSalary": "$13,000,000"
+      },
+      {
+       "season": "2022-23",
+       "clause": "NMC",
+       "capHit": "$12,500,000",
+       "aav": "$12,500,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$11,000,000",
+       "baseSalary": "$1,000,000",
+       "totalSalary": "$12,000,000",
+       "minorsSalary": "$12,000,000"
+      },
+      {
+       "season": "2023-24",
+       "clause": "NMC",
+       "capHit": "$12,500,000",
+       "aav": "$12,500,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$10,000,000",
+       "baseSalary": "$1,000,000",
+       "totalSalary": "$11,000,000",
+       "minorsSalary": "$11,000,000"
+      },
+      {
+       "season": "2024-25",
+       "clause": "NMC",
+       "capHit": "$12,500,000",
+       "aav": "$12,500,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$7,000,000",
+       "baseSalary": "$3,000,000",
+       "totalSalary": "$10,000,000",
+       "minorsSalary": "$10,000,000"
+      },
+      {
+       "season": "2025-26",
+       "clause": "NMC",
+       "capHit": "$12,500,000",
+       "aav": "$12,500,000",
+       "performanceBonuses": "$0",
+       "signingBonuses": "$7,000,000",
+       "baseSalary": "$3,000,000",
+       "totalSalary": "$10,000,000",
+       "minorsSalary": "$10,000,000"
+      }
+     ],
+     "qualifyingOffer": "",
+     "clauseDetails": "",
+     "buyout": "",
+     "arbitration": "",
+     "signedBySlug": "peter-chiarelli"
+    }
+   ]
+  }
+ }
+}

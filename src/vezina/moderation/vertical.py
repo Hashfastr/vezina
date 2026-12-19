@@ -6,7 +6,12 @@ ordinary text line) is one of
     Braille blank, Hangul fillers, ...) and lone markdown (`** **`, `_ _`,
     `~~ ~~`, `|| ||`, `> `, `# `, `-# `) are not words;
   - short: 1 to 5 words (a word is any whitespace-separated token with a
-    visible character other than markdown `*_~|>#`, so "🔥" and "." count);
+    visible character other than markdown `*_~|>#`, so "🔥" and "." count),
+    unless the line is a list item (`structured`): two or more names or
+    values joined by a separator ("Hyman - McDavid - Draisaitl", "Nurse /
+    Bouchard", "GP: 30", "Kane, Hyman") or a numbered entry ("1. McDavid",
+    "2) Draisaitl"). Lineups, stat lines and top-10 lists are content, not
+    vertical spam;
   - text: 6 words or more.
 
 The message is vertical spam when either
@@ -35,6 +40,10 @@ _SUBTEXT = re.compile(r"(?:^|\s)-#(?=\s|$)")  # "-# " small-text prefix
 _MARKDOWN = frozenset("*_~|>#")
 # Visible-looking nothing that isn't whitespace or a format (Cf) character.
 _BLANK_CHARS = frozenset("\u2800\u3164\u115f\u1160\uffa0\u034f\u17b4\u17b5")
+# separators of a list line's items: dashes, slash, bar, plus, comma, colon
+_SEPARATOR = re.compile(r"\s*[-\u2010-\u2015\u2212/|+,:]\s*")
+_NUMBERED = re.compile(r"^\s*(?:#?\d{1,3}[.)]|#\d{1,3}\b)\s*\S")
+_ITEM = re.compile(r"[^\W_]")  # an item has a letter or digit
 
 
 @dataclass(frozen=True)
@@ -54,11 +63,24 @@ def words(line: str) -> int:
     return sum(1 for token in line.split() if not set(token) <= _MARKDOWN)
 
 
+def structured(line: str) -> bool:
+    """A list item (see the module docstring): numbered, or two or more items
+    with letters or digits joined by separators."""
+    if _NUMBERED.match(line):
+        return True
+    items = _SEPARATOR.split(line.strip())
+    return sum(1 for item in items if _ITEM.search(item)) >= 2
+
+
 def count_lines(content: str) -> LineCounts:
     """Extra blank lines and short lines in `content` (see the module docstring)."""
     lines = _NEWLINE.split(_CODE_BLOCK.sub(_CODE, content))
     sizes = [SHORT_LINE_WORDS + 1 if _CODE in line else words(line) for line in lines]
-    short = sum(1 for n in sizes if 0 < n <= SHORT_LINE_WORDS)
+    short = sum(
+        1
+        for line, n in zip(lines, sizes, strict=True)
+        if 0 < n <= SHORT_LINE_WORDS and not structured(line)
+    )
     extra, run, seen_text = 0, 0, False
     for n in sizes:
         if n == 0:

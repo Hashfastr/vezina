@@ -84,23 +84,37 @@ def _verdict(name: str, reason: str, ids: list[int]) -> Verdict:
 
 
 class ChannelHopDetector:
-    """`messages` messages in `channels` different channels within the window."""
+    """`messages` messages in `channels` different channels within the window.
+    With `ignore_game_channels`, messages in game channels don't count toward
+    either number (a goal sets off posts everywhere at once), but are deleted
+    with the rest once the others trip it."""
 
     name = "channel_hop"
 
-    def __init__(self, messages: int, channels: int, window_seconds: int):
+    def __init__(
+        self,
+        messages: int,
+        channels: int,
+        window_seconds: int,
+        *,
+        ignore_game_channels: bool = False,
+    ):
         self.messages = messages
         self.channels = channels
         self.window_seconds = window_seconds
+        self.ignore_game_channels = ignore_game_channels
 
     def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
         recent = history.recent(msg.author_id, self.window_seconds, msg.created_at)
         if msg not in recent:
             recent.append(msg)
-        channel_count = len({m.channel_id for m in recent})
-        if len(recent) < self.messages or channel_count < self.channels:
+        counted = [m for m in recent if not (self.ignore_game_channels and m.in_game_channel)]
+        channel_count = len({m.channel_id for m in counted})
+        if len(counted) < self.messages or channel_count < self.channels:
             return None
-        reason = f"{len(recent)} messages in {channel_count} channels within {self.window_seconds}s"
+        reason = (
+            f"{len(counted)} messages in {channel_count} channels within {self.window_seconds}s"
+        )
         return _verdict(self.name, reason, sorted({m.message_id for m in recent}))
 
 

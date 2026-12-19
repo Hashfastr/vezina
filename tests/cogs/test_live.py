@@ -732,6 +732,44 @@ async def test_goal_republished_past_a_stuck_cursor_is_not_overturned(env, pbp):
     assert not any(c.kwargs["embed"].title == "❌ No goal" for c in env.edit.await_args_list)
 
 
+async def test_posted_goal_republished_malformed_is_not_overturned_or_reposted(env, pbp):
+    """efb.132: a posted goal the NHL republishes malformed (parsed away, its sort
+    order in pbp.skipped) is waited for, not marked "No goal", and is not posted a
+    second time once it parses again."""
+    import dataclasses
+
+    await env.cog.handle(await resume_from(env.db, 800), _unassisted(pbp, 804))
+    malformed = dataclasses.replace(
+        pbp, plays=tuple(p for p in pbp.plays if p.sort_order != 804), skipped=(804,)
+    )
+    env.send.reset_mock()
+    env.edit.reset_mock()
+    for _ in range(live_mod.OVERTURN_POLLS + 2):
+        await env.cog.handle(await get_row(env.db, 1), malformed)
+    assert not any(c.kwargs["embed"].title == "❌ No goal" for c in env.edit.await_args_list)
+
+    await env.cog.handle(await get_row(env.db, 1), _unassisted(pbp, 804))  # fixed
+    texts = [c.kwargs["embed"].description or "" for c in env.send.await_args_list]
+    assert not any("GOAL" in t for t in texts)  # no second post, no second siren
+    assert not any(c.kwargs["embed"].title == "❌ No goal" for c in env.edit.await_args_list)
+
+
+async def test_goal_still_missing_after_the_hold_is_overturned(env, pbp, monkeypatch):
+    """Once the malformed play is given up on (SKIPPED_HOLD_POLLS), a posted goal
+    still missing from the feed is overturned as usual."""
+    import dataclasses
+
+    monkeypatch.setattr(live_mod, "SKIPPED_HOLD_POLLS", 2)
+    await env.cog.handle(await resume_from(env.db, 800), _unassisted(pbp, 804))
+    malformed = dataclasses.replace(
+        pbp, plays=tuple(p for p in pbp.plays if p.sort_order != 804), skipped=(804,)
+    )
+    for _ in range(2 + live_mod.OVERTURN_POLLS):  # held twice, then counted
+        await env.cog.handle(await get_row(env.db, 1), malformed)
+    overturned = [c for c in env.edit.await_args_list if c.kwargs["embed"].title == "❌ No goal"]
+    assert len(overturned) == 1
+
+
 async def test_topic_spacing_survives_a_restart(db):
     from datetime import timedelta
 

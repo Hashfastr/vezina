@@ -26,8 +26,9 @@ _ids = iter(range(1, 10_000))
 WORDS = Wordlists(severe=frozenset(), report=frozenset(), phishing_domains=frozenset())
 
 
-def msg(content="hello", *, channel=10, seconds=0.0, files=(), kinds=(), author=1):
+def msg(content="hello", *, channel=10, seconds=0.0, files=(), kinds=(), author=1, game=False):
     return MessageInfo(
+        in_game_channel=game,
         message_id=next(_ids),
         author_id=author,
         channel_id=channel,
@@ -59,6 +60,35 @@ def test_channel_hop_quarantines_and_names_every_message(history):
     assert verdict is not None and verdict.severity is Severity.SECURITY
     assert verdict.message_ids == tuple(m.message_id for m in sent)
     assert "3 channels" in verdict.reason
+
+
+def test_channel_hop_ignores_game_channels_when_asked(history):
+    hop = ChannelHopDetector(messages=3, channels=3, window_seconds=10, ignore_game_channels=True)
+    goal = [msg("GOAL", channel=1, game=True), msg("GOAL", channel=2), msg("GOAL", channel=3)]
+    for m in goal:
+        history.add(m)
+        assert hop.check(m, history) is None  # a goal: game channel, #general, team
+    spray = msg("free nitro", channel=4, seconds=1)
+    history.add(spray)
+    verdict = hop.check(spray, history)
+    assert verdict is not None and "3 messages in 3 channels" in verdict.reason
+    # the game-channel message is deleted with the rest
+    assert verdict.message_ids == tuple(m.message_id for m in [*goal, spray])
+
+
+def test_channel_hop_counts_game_channels_by_default(history):
+    hop = ChannelHopDetector(messages=3, channels=3, window_seconds=10)
+    sent = [msg(channel=1, game=True), msg(channel=2), msg(channel=3)]
+    for m in sent:
+        history.add(m)
+    assert hop.check(sent[-1], history) is not None
+
+
+def test_build_detectors_ignores_game_channels_by_default(history):
+    hops = [d for d in build_detectors(ModerationConfig(), WORDS) if d.name == "channel_hop"]
+    assert isinstance(hops[0], ChannelHopDetector) and hops[0].ignore_game_channels
+    strict = build_detectors(ModerationConfig(hop_ignore_game_channels=False), WORDS)
+    assert not next(d for d in strict if isinstance(d, ChannelHopDetector)).ignore_game_channels
 
 
 def test_channel_hop_needs_enough_channels_and_speed(history):

@@ -1,0 +1,305 @@
+{
+ "forwards": [
+  {
+   "id": 8480003,
+   "firstName": {
+    "default": "Jesper"
+   },
+   "lastName": {
+    "default": "Boqvist"
+   },
+   "sweaterNumber": 70,
+   "positionCode": "C"
+  },
+  {
+   "id": 8479407,
+   "firstName": {
+    "default": "Jesper"
+   },
+   "lastName": {
+    "default": "Bratt"
+   },
+   "sweaterNumber": 63,
+   "positionCode": "L"
+  },
+  {
+   "id": 8477015,
+   "firstName": {
+    "default": "Connor"
+   },
+   "lastName": {
+    "default": "Brown"
+   },
+   "sweaterNumber": 16,
+   "positionCode": "R"
+  },
+  {
+   "id": 8482146,
+   "firstName": {
+    "default": "Luke"
+   },
+   "lastName": {
+    "default": "Evangelista"
+   },
+   "sweaterNumber": 77,
+   "positionCode": "R"
+  },
+  {
+   "id": 8479996,
+   "firstName": {
+    "default": "Cody"
+   },
+   "lastName": {
+    "default": "Glass"
+   },
+   "sweaterNumber": 12,
+   "positionCode": "C"
+  },
+  {
+   "id": 8481721,
+   "firstName": {
+    "default": "Arseny"
+   },
+   "lastName": {
+    "default": "Gritsyuk"
+   },
+   "sweaterNumber": 81,
+   "positionCode": "R"
+  },
+  {
+   "id": 8484177,
+   "firstName": {
+    "default": "Lenni"
+   },
+   "lastName": {
+    "default": "Hameenaho"
+   },
+   "sweaterNumber": 29,
+   "positionCode": "R"
+  },
+  {
+   "id": 8480002,
+   "firstName": {
+    "default": "Nico"
+   },
+   "lastName": {
+    "default": "Hischier"
+   },
+   "sweaterNumber": 13,
+   "positionCode": "C"
+  },
+  {
+   "id": 8481559,
+   "firstName": {
+    "default": "Jack"
+   },
+   "lastName": {
+    "default": "Hughes"
+   },
+   "sweaterNumber": 86,
+   "positionCode": "C"
+  },
+  {
+   "id": 8483695,
+   "firstName": {
+    "default": "Amadeus"
+   },
+   "lastName": {
+    "default": "Lombardi"
+   },
+   "sweaterNumber": 93,
+   "positionCode": "C"
+  },
+  {
+   "id": 8477511,
+   "firstName": {
+    "default": "Anthony"
+   },
+   "lastName": {
+    "default": "Mantha"
+   },
+   "sweaterNumber": 39,
+   "positionCode": "R"
+  },
+  {
+   "id": 8483397,
+   "firstName": {
+    "default": "Marc"
+   },
+   "lastName": {
+    "default": "McLaughlin"
+   },
+   "sweaterNumber": 21,
+   "positionCode": "C"
+  },
+  {
+   "id": 8478414,
+   "firstName": {
+    "default": "Timo"
+   },
+   "lastName": {
+    "default": "Meier"
+   },
+   "sweaterNumber": 28,
+   "positionCode": "R"
+  },
+  {
+   "id": 8476474,
+   "firstName": {
+    "default": "Stefan"
+   },
+   "lastName": {
+    "default": "Noesen"
+   },
+   "sweaterNumber": 11,
+   "positionCode": "R"
+  },
+  {
+   "id": 8478542,
+   "firstName": {
+    "default": "Evan"
+   },
+   "lastName": {
+    "default": "Rodrigues"
+   },
+   "sweaterNumber": 17,
+   "positionCode": "C"
+  },
+  {
+   "id": 8484834,
+   "firstName": {
+    "default": "Ben"
+   },
+   "lastName": {
+    "default": "Steeves"
+   },
+   "sweaterNumber": 68,
+   "positionCode": "L"
+  }
+ ],
+ "defensemen": [
+  {
+   "id": 8480990,
+   "firstName": {
+    "default": "Declan"
+   },
+   "lastName": {
+    "default": "Chisholm"
+   },
+   "sweaterNumber": 47,
+   "positionCode": "D"
+  },
+  {
+   "id": 8475455,
+   "firstName": {
+    "default": "Brenden"
+   },
+   "lastName": {
+    "default": "Dillon"
+   },
+   "sweaterNumber": 5,
+   "positionCode": "D"
+  },
+  {
+   "id": 8482194,
+   "firstName": {
+    "default": "Ethan"
+   },
+   "lastName": {
+    "default": "Edwards"
+   },
+   "sweaterNumber": 73,
+   "positionCode": "D"
+  },
+  {
+   "id": 8476462,
+   "firstName": {
+    "default": "Dougie"
+   },
+   "lastName": {
+    "default": "Hamilton"
+   },
+   "sweaterNumber": 7,
+   "positionCode": "D"
+  },
+  {
+   "id": 8482684,
+   "firstName": {
+    "default": "Luke"
+   },
+   "lastName": {
+    "default": "Hughes"
+   },
+   "sweaterNumber": 43,
+   "positionCode": "D"
+  },
+  {
+   "id": 8480192,
+   "firstName": {
+    "default": "Johnathan"
+   },
+   "lastName": {
+    "default": "Kovacevic"
+   },
+   "sweaterNumber": 8,
+   "positionCode": "D"
+  },
+  {
+   "id": 8477488,
+   "firstName": {
+    "default": "Brett"
+   },
+   "lastName": {
+    "default": "Pesce"
+   },
+   "sweaterNumber": 22,
+   "positionCode": "D"
+  },
+  {
+   "id": 8478399,
+   "firstName": {
+    "default": "Jonas"
+   },
+   "lastName": {
+    "default": "Siegenthaler"
+   },
+   "sweaterNumber": 71,
+   "positionCode": "D"
+  },
+  {
+   "id": 8484987,
+   "firstName": {
+    "default": "Anton"
+   },
+   "lastName": {
+    "default": "Silaev"
+   },
+   "sweaterNumber": 52,
+   "positionCode": "D"
+  }
+ ],
+ "goalies": [
+  {
+   "id": 8474596,
+   "firstName": {
+    "default": "Jake"
+   },
+   "lastName": {
+    "default": "Allen"
+   },
+   "sweaterNumber": 34,
+   "positionCode": "G"
+  },
+  {
+   "id": 8476945,
+   "firstName": {
+    "default": "Connor"
+   },
+   "lastName": {
+    "default": "Hellebuyck"
+   },
+   "sweaterNumber": 37,
+   "positionCode": "G"
+  }
+ ]
+}
