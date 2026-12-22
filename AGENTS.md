@@ -160,3 +160,6 @@ thin Discord layer. Channel/category names come only from `names.py`.
   (#mod-log line + JSON journal); mark housekeeping deletions with
   `services.quiet_deletes.mark` so #mod-log skips them.
 - `.beads/issues.jsonl` is git-ignored; beads sync only via `bd dolt push/pull`.
+
+## Subagents
+You may always spawn subagents

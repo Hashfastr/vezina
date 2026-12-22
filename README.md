@@ -31,6 +31,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Posts | `content/announcement.md` → `#announcements`, `content/rules.md` → `#rules`, `content/exile.md` → `#exile` (also posted by `/setup`). Edit the file, deploy, rerun: posted messages are edited in place. A line of `---` starts a new message; `{#channel}` becomes a link; `<!-- -->` comments aren't posted. | `/post announcement\|rules` (server mods) |
 | Boarding | `#boarding` (Community, read-only, reactions allowed) is the starboard. A post's score is its unique reactors: each member once however many emojis, the author and bots not counted. When it beats the server average by more than one standard deviation (average over every reacted post not yet boarded, itself left out; at least `[boarding] min_reactors` (3), and only after `min_history` (20) reacted posts), the bot re-counts from Discord, then its webhook posts a Vezina line (how many reacted, with which emojis, who, where, when, a jump link) followed by a copy of the post as its author (no pings). The original is never touched; if it is deleted, its #boarding posts go too. Only posts every member, minors included, can see are boarded (no team, staff, restricted, NSFW or private-thread channels), and only within `max_age_days` (7), after which who reacted is forgotten. | — |
 | Refresh | Runs the periodic updates now instead of waiting: redraws standings and stock tickers, checks the game schedule (opens/archives channels as due), polls feeds (or backfills them, `backfill_days`). Reports each part. | `/refresh [all/standings/tickers/games/feeds]` |
+| Fix roles | Moves members off the server's old colorless team roles ("Jets", "Leafs", "WPG") onto Vezina's team roles and deletes the emptied old roles, plus every role ending in "news". Shows the plan unless `confirm:True`. | `/fix-roles [confirm]` |
 
 ## Who sees which commands
 
@@ -41,7 +42,7 @@ Discord hides a command from members who lack its permission
 | Tier | Visible with | Commands |
 |---|---|---|
 | Administrator | Administrator | `/setup`; the Ban button on reports |
-| Moderator | Manage Server | `/feed`, `/refresh`, `/standings`, `/game`, `/archive`, `/gamesim`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/post`, `/cutover` |
+| Moderator | Manage Server | `/feed`, `/refresh`, `/standings`, `/game`, `/archive`, `/gamesim`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/post`, `/cutover`, `/fix-roles` |
 | Team moderator | Manage Messages (their category's overwrite) | `/team`, `/teamgif` (only inside their team's category) |
 | Everyone | — | `/nominate`, `/gifs`, `/schedule`, `/contract`, `/period`, `/stocks`, `/ticker`, `/gender-request`, `/newsfeed`, `/women-in-hockey`, `/feedback` |
 
