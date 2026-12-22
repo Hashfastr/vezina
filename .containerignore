@@ -1,0 +1,10 @@
+# Build context: only what the image needs (Containerfile copies
+# pyproject.toml, uv.lock, .python-version, src/, data/logos/).
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+!data/logos/
+**/__pycache__
+**/*.py[cod]

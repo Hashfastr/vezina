@@ -19,6 +19,12 @@ log = logging.getLogger(__name__)
 DEFAULT_GIF = DEFAULT_GIFS[GOAL]
 
 
+def default_for(event_key: str) -> str:
+    """The built-in GIF a missing local file of this event falls back to (the
+    goal GIF for events without their own)."""
+    return DEFAULT_GIFS.get(event_key, DEFAULT_GIF)
+
+
 def is_url(gif: str) -> bool:
     return gif.startswith(("https://", "http://"))
 

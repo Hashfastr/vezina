@@ -90,7 +90,7 @@ from vezina.games.postgame import postgame_embed, should_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
-from vezina.services.gifs import media
+from vezina.services.gifs import default_for, media
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.webhooks import edit_webhook_message, send_webhook
@@ -524,7 +524,7 @@ class Live(commands.Cog):
                     gif = None
                     if event.key in GIF_EVENT_KEYS:
                         gif = await latest_gif(db, event.team, event.key, placeholder)
-                    image, file = media(gif)
+                    image, file = media(gif, default_for(event.key))
                     msg = await send_webhook(
                         self.bot,
                         url,
@@ -632,7 +632,7 @@ class Live(commands.Cog):
         retried."""
         if post.signature == event.signature and not force:
             return
-        image, file = media(post.gif_url)
+        image, file = media(post.gif_url, default_for(event.key))
         await self.replace(row, post, event_embed(event, image, self.siren()), file)
         updated = LivePost(post.message_id, event.signature, post.gif_url)
         await live_posts.save(self.bot.db, row.game_id, event.fingerprint, updated)

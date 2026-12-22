@@ -30,7 +30,7 @@ from vezina.games.render import pregame_post, season_matchup
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services import emojis
-from vezina.services.gifs import media
+from vezina.services.gifs import default_for, media
 from vezina.services.replies import reply
 from vezina.services.webhooks import channel_webhook, forget_channel_webhook, send_webhook
 
@@ -177,7 +177,7 @@ class GameSim(commands.Cog):
             gif = None
             if event.key in GIF_EVENT_KEYS:
                 gif = await latest_gif(db, event.team, event.key, placeholder)
-            image, file = media(gif)
+            image, file = media(gif, default_for(event.key))
             await send_webhook(self.bot, url, embed=event_embed(event, image, siren), file=file)
 
         boxscore = await self.fetch(nhl.boxscore, pbp.game_id)

@@ -14,10 +14,12 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 
-# Runtime
+# Runtime (also the podman compose mounts, see compose.yaml)
 .env
 config.toml
 *.sqlite3
+*.sqlite3-journal
+var/
 
 # Agent worktrees
 .claude/worktrees/

@@ -1,0 +1,38 @@
+# Vezina under rootless podman:  podman compose up -d --build
+# Setup and operation: README "Podman".
+#
+# Everything persistent lives in the repo root (all gitignored):
+#   .env            DISCORD_TOKEN, VEZINA_GUILD_ID (passed as environment)
+#   config.toml     settings (a copy of config.example.toml is fine)
+#   var/            the SQLite database (members' ages and genders: keep private)
+#   data/team_gifs/ approved team GIF copies
+# VEZINA_DB_PATH below overrides config.toml's [bot] db_path, so the database
+# always lands in var/. The root filesystem is read-only: anything that tries
+# to write outside the mounts fails loudly instead of losing data with the
+# container.
+services:
+  vezina:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/vezina:latest
+    container_name: vezina
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      VEZINA_DB_PATH: /app/var/vezina.sqlite3  # wins over .env and config.toml
+    # rootless: the bot runs as your own UID, so var/ and data/team_gifs/
+    # stay owned by you on the host
+    userns_mode: keep-id
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+    volumes:
+      # :Z relabels for SELinux (Fedora/RHEL); ignored elsewhere
+      - ./config.toml:/app/config.toml:ro,Z
+      - ./var:/app/var:Z
+      - ./data/team_gifs:/app/data/team_gifs:Z

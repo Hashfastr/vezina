@@ -259,16 +259,23 @@ def test_plan_catch_up_keeps_goals_and_result(pbp):
 async def test_latest_gif(db):
     from pathlib import Path
 
-    default = events.DEFAULT_GIFS["goal"]
-    assert Path(default).is_file() and Path(default).read_bytes()[:6] == b"GIF89a"
+    # every GIF event ships its own built-in GIF, each a distinct real file
+    assert set(events.DEFAULT_GIFS) == set(events.GIF_EVENT_KEYS)
+    assert len({Path(p).read_bytes() for p in events.DEFAULT_GIFS.values()}) == 3
+    for path in events.DEFAULT_GIFS.values():
+        assert Path(path).is_file() and Path(path).read_bytes()[:6] == b"GIF89a"
+        assert Path(path).stat().st_size < 8 * 1024 * 1024  # uploads on every post
+    default, win = events.DEFAULT_GIFS["goal"], events.DEFAULT_GIFS["win"]
     assert await latest_gif(db, "CAR", "goal", "ph") == default
     assert await latest_gif(db, None, "goal", "ph") == default
-    assert await latest_gif(db, None, "win", "ph") == "ph"
+    assert await latest_gif(db, None, "win", "ph") == win
+    assert await latest_gif(db, None, "powerplay", "ph") == events.DEFAULT_GIFS["powerplay"]
+    assert await latest_gif(db, None, "period_end", "ph") == "ph"  # no built-in
     await db.execute(
         "INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'goal', 'https://gif/car')"
     )
     assert await latest_gif(db, "CAR", "goal", "ph") == "https://gif/car"
-    assert await latest_gif(db, "CAR", "win", "ph") == "ph"
+    assert await latest_gif(db, "CAR", "win", "ph") == win
 
 
 def test_tracked_fingerprints_and_signatures(pbp):

@@ -61,9 +61,14 @@ WIN = "win"
 GIF_EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, WIN)
 
 # Built-in GIFs (local files, uploaded as attachments) used when a team has no
-# approved GIF for the event; other events fall back to games.placeholder_gif.
+# approved GIF for the event; an event missing here falls back to
+# games.placeholder_gif.
 GIF_DIR = Path(__file__).parent / "data"
-DEFAULT_GIFS: dict[str, str] = {GOAL: str(GIF_DIR / "goal.gif")}
+DEFAULT_GIFS: dict[str, str] = {
+    GOAL: str(GIF_DIR / "goal.gif"),
+    POWERPLAY: str(GIF_DIR / "powerplay.gif"),
+    WIN: str(GIF_DIR / "win.gif"),
+}
 
 # descKeys the NHL uses before it publishes the actual infraction.
 GENERIC_PENALTIES = frozenset(

@@ -1,0 +1,263 @@
+# Vezina deployment plan (existing host + existing Discord server)
+
+_Local working notes. Not committed._
+
+## Baseline (checked at 46e9575)
+
+- `uv run pytest -q`: 1503 passed, 1 skipped
+- `ruff check`, `ruff format --check`, `pyright`: all clean
+- `uv lock --check`: lockfile in sync
+- Fresh DB migrates cleanly to version 37. The gaps in the numbering (002–017, 019, 031) are expected: those files never existed.
+- Boot smoke test with a fake token: config loads, every cog imports, and it fails at login as it should.
+
+There are no failing tests or code-level blockers. The risks below are about
+**behaviour on a live, populated server** and about the **systemd/sandbox setup**.
+
+---
+
+## Things that can hurt a deployment
+
+### A. Discord server side (most dangerous: changes members' access)
+
+1. **Every existing non-staff member is sent back through onboarding.**
+   `gate_unonboarded` (`cogs/onboarding.py`) runs on every `on_ready` and in `/setup`.
+   Every member with no completed profile in the DB (on a fresh DB, that is everyone) gets
+   **Unverified**. They also **lose any role named after an NHL team** (e.g. "Toronto Maple Leafs"),
+   plus "Women in Hockey" and "News Feed". Only bots and staff are skipped (Administrator,
+   Manage Server, or the moderator role).
+   - This normally first fires at `/setup`, which creates the Unverified role.
+   - **If the guild already has a role named `Unverified`** (common with verification bots), it
+     fires on the **first boot**, before you run anything.
+   - Spec channels deny Unverified. Your pre-existing channels that aren't in the spec don't, so
+     they stay visible.
+   → Announce it in advance, or set `[roles] unverified` to a name that doesn't exist yet so the
+   gating only happens when you choose to run `/setup`.
+
+2. **Channels and categories with the same name are taken over.** Matching is by name only
+   (`layout/reconcile.py`). Any existing `general`, `memes`, `rules`, `help`, `announcements`,
+   `welcome`, `gaming`, `food`, `hobbies`, `other-sports`, `serious`, `standings`, `skrum`, ...
+   is **moved into the bot's category**, and **all of its role overwrites are replaced** with the
+   spec's. Member overwrites are kept. Existing categories called `Information`, `Roles`, `Games`,
+   `Hockey`, `Community`, `Voice`, `News`, `Staff`, `Archive` or `Stocks` get their role
+   overwrites replaced too. Nothing is ever deleted.
+   → Before `/setup`, list name collisions (see step 2 below). Rename any channel you want left
+   alone, or accept that it will be moved.
+
+3. **Roles with the same name are reused.** Team roles (full names like "Boston Bruins") are
+   **recoloured** to team colours. The moderator role gets **Manage Server, Manage Messages and
+   Timeout Members** added. If a role sits above the bot's role, the bot can't edit it: `/setup`
+   prints "⚠️ do it yourself" notes.
+   → Put the bot's role above every role it should manage (Unverified, Junior, gender roles,
+   team roles).
+
+4. **The bot leaves every other guild once it sees the home guild.** `on_ready`/`on_guild_join`
+   cause it to leave any guild that isn't `VEZINA_GUILD_ID`. If production reuses the
+   application/token that is in your dev/test guild, **it walks out of the dev guild**.
+   → Use a separate Discord application for production, or accept losing the dev guild.
+
+5. **The same token in two places.** If a dev instance is still running with the prod token,
+   both processes handle every event (double posts, double mutes).
+   → Stop every other instance, or reset the token in the Developer Portal.
+
+6. **`guild_id` unset (0)**: no slash commands are registered and events aren't filtered. The
+   bot runs but looks dead. → `VEZINA_GUILD_ID` must be set in `.env`. It overrides
+   `config.toml`.
+
+7. **Emoji slots**: `/setup` needs 32 free static emoji slots (an unboosted server has 50). If
+   there aren't enough it skips the emojis, and then `#team-select` can't work.
+
+8. **Manage Server can't be granted by the bot.** Moderators won't see `/feed`, `/refresh`,
+   `/skrum` etc. until you add that permission to the role yourself. `/setup` reports it.
+
+9. **Large member count**: on the first `/setup` gate step, each member costs one or two
+   role-edit API calls, so it's slow but rate-limited. `/setup` still replies late (via
+   `reply_late`), so wait for it.
+
+### B. Host / systemd side
+
+10. **`config.toml` must set `db_path` under `var/`.** The default `vezina.sqlite3` is relative
+    to `/opt/vezina`, which `ProtectSystem=strict` makes read-only. The bot then logs in, fails
+    in `setup_hook` ("unable to open database file") and restarts every 10 s.
+11. **`var/` and `data/team_gifs/` must exist before start.** They're listed in
+    `ReadWritePaths`. If either is missing, the unit fails with `status=226/NAMESPACE`.
+    `data/team_gifs/` is gitignored, so a fresh clone doesn't have it.
+12. **It must run as an editable install from the checkout, with
+    `WorkingDirectory=/opt/vezina`.**
+    - `games/render.py` and `services/emojis.py` find `data/logos` via
+      `Path(__file__).parents[3]`, which assumes the code is in the repo.
+    - `teamgifs/rehost.py` uses the relative `data/team_gifs`, and the DB stores those relative
+      paths. Running from another working directory breaks stored GIFs.
+    → Use only `uv sync` (editable by default). Never use `--no-editable` or a wheel install.
+13. **A bad or missing token causes a restart loop.** `Restart=on-failure` with
+    `RestartSec=10` and no start limit means it retries every 10 s forever. Check
+    `journalctl -u vezina` right after the first start.
+14. **tzdata isn't bundled** (it's not in `uv.lock`). `[teammods] poll_timezone` needs the
+    system zoneinfo (`/usr/share/zoneinfo`), or the config fails at boot. Minimal or container
+    images may lack it: `dnf/apt install tzdata`.
+15. **The syscall filter hasn't been tested with PyAV.** `SystemCallFilter=~@privileged
+    @resources` kills the process with SIGSYS (`status=31/SYS`) if ffmpeg touches, for example,
+    `sched_setaffinity`/`setpriority`. MP4/WebP→GIF conversion only runs on `/teamgif` proposals,
+    so exercise it once after deploy (step 7).
+16. **SELinux** (Fedora/RHEL hosts): running a venv python from `/opt` is normally fine. If the
+    unit fails with permission errors, check `ausearch -m avc -ts recent`.
+17. Cosmetic: `.gitignore` has a stray `grapes` line. `var/*.sqlite3-journal` isn't ignored,
+    so `git status` on the server may show it as untracked (harmless).
+
+---
+
+## Game plan
+
+Assumes a systemd Linux host with git, outbound HTTPS, and `uv` installed system-wide (or
+reachable by root).
+`$GID` = the production guild ID.
+
+### 0. Decide first
+- [ ] Separate production Discord application? (recommended, see A4)
+- [ ] Fresh DB (recommended). Don't copy a dev DB: its kv message IDs and channel IDs point at
+      the dev guild.
+- [ ] Is gating every existing member through onboarding acceptable now? (A1) If not, schedule
+      it and announce it.
+
+### 1. Discord application (Developer Portal)
+- [ ] Bot → Privileged Gateway Intents: **Server Members** and **Message Content** ON.
+- [ ] **Public Bot** OFF.
+- [ ] Copy the token.
+- [ ] Don't invite the bot yet (or invite it but keep the process stopped).
+
+### 2. Audit the existing guild (before the bot touches it)
+- [ ] Enable Developer Mode and copy the guild ID and the staff role ID.
+- [ ] List collisions with the spec. These get moved or re-permissioned:
+  - categories: Information, Roles, Games, Hockey, Community, Special Zones, Stocks, Voice, News,
+    Staff, Archive, plus the 32 full team names
+  - channels: welcome, announcements, rules, help, team-select, standings, general, serious,
+    memes, freaky-memes, skrum, food, other-sports, gaming, hobbies, us-politics, ca-politics,
+    women-in-hockey, stocks-chat, tickers, vc-chat-1/2, gaming-1/2, news-feed, mod-reports,
+    mod-approvals, game-sim, `<team-slug>-general|memes|feed`
+  - roles: Moderator, Unverified, Junior, Male, Female, Unspecified, Women in Hockey, News Feed,
+    Team Moderator, plus the 32 full team names
+- [ ] Rename anything you want left untouched. Accept the rest.
+- [ ] Check there are ≥32 free emoji slots.
+- [ ] **Rehearsal (strongly recommended):** create a server from a **Server Template** of the
+      production guild (it copies roles, channels and permissions, but not members). Run the whole
+      plan against it with a dev bot. Look at what `/setup` moved. Then do it for real.
+
+### 3. Host install (existing server)
+```bash
+# if an older Vezina is already installed:
+sudo systemctl stop vezina
+sudo cp -a /opt/vezina/var/vezina.sqlite3 ~/vezina.sqlite3.bak.$(date +%F)   # back up the DB
+#   then skip the clone and use the "Update" section below instead
+
+sudo useradd --system --home-dir /opt/vezina --no-create-home --shell /usr/sbin/nologin vezina
+sudo git clone https://github.com/Hashfastr/vezina.git /opt/vezina   # or git@..., or rsync
+cd /opt/vezina
+sudo UV_PYTHON_INSTALL_DIR=/opt/vezina/.python uv python install 3.12 --no-bin
+sudo UV_PYTHON_INSTALL_DIR=/opt/vezina/.python uv sync --frozen --no-dev
+sudo mkdir -p var data/team_gifs                     # B11
+sudo tee config.toml >/dev/null <<'EOF'
+[bot]
+db_path = "/opt/vezina/var/vezina.sqlite3"
+
+[roles]
+moderator_id = 0      # set to the existing staff role's ID BEFORE the first /setup (A3)
+# unverified = "Unverified"   # rename if a role with this name already exists (A1)
+EOF
+sudo tee .env >/dev/null <<EOF
+DISCORD_TOKEN=<token>
+VEZINA_GUILD_ID=$GID
+EOF
+sudo chown -R vezina:vezina /opt/vezina
+sudo chown root:root .env && sudo chmod 600 .env
+test -e /usr/share/zoneinfo/America/New_York || sudo dnf install -y tzdata   # B14
+```
+- [ ] Optionally tighten the unit's restart behaviour (B13) with a drop-in:
+      `sudo systemctl edit vezina` → `[Unit] StartLimitIntervalSec=300` / `StartLimitBurst=5`.
+
+### 4. Pre-flight on the host (as the service user, no Discord login)
+```bash
+cd /opt/vezina
+sudo -u vezina .venv/bin/python -c "from vezina.config import load_config; c=load_config('config.toml'); print(c.bot)"
+sudo -u vezina .venv/bin/python -c "import vezina.bot, vezina.cogs; from vezina.bot import cog_modules; print(len(cog_modules()), 'cogs')"
+sudo -u vezina .venv/bin/python -c "from vezina.games.render import LOGO_DIR; print(LOGO_DIR, LOGO_DIR.is_dir())"
+```
+(The token is root-only, so `guild_id` printing 0 here is expected. The unit injects it.)
+
+### 5. Install the unit and start
+```bash
+sudo cp -f deploy/vezina.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now vezina
+journalctl -u vezina -f
+```
+Expect `loaded cog ...` ×22, then `logged in as ... in N guild(s)`.
+Watch for:
+- `status=226/NAMESPACE`: missing `var/` or `data/team_gifs/` (B11)
+- `unable to open database file`: `db_path` (B10)
+- `LoginFailure`: token (B13)
+- `could not register slash commands ... (403)` plus an invite link: the bot isn't in the guild
+  yet. Use the logged invite URL.
+- `gated N member(s)` on first boot: an `Unverified` role already existed (A1)
+
+### 6. Invite and first `/setup`
+- [ ] Invite with the URL the bot logs (`bot` + `applications.commands`, least-privilege
+      permissions). **Not Administrator.**
+- [ ] Server Settings → Roles: drag the bot role **above** all roles it manages.
+- [ ] If you're reusing a staff role, set `moderator_id` in `config.toml` and run
+      `systemctl restart vezina` **before** `/setup`.
+- [ ] Post the announcement about onboarding (A1).
+- [ ] Run `/setup` as an administrator. Read every ⚠️ line it returns.
+- [ ] Give the moderator role **Manage Server** by hand (A8).
+- [ ] Run `/setup` again: it should say "Layout already up to date" plus step lines only.
+
+### 7. Verify (the README "Dev-guild verification checklist", abbreviated)
+- [ ] An alt account sees only `#welcome`, completes onboarding and lands in `#team-select`. A
+      team reaction unlocks that team's category.
+- [ ] `#standings` and `#tickers` render images (this exercises fonts and logos).
+- [ ] Phishing test domain from the alt → timeout + `#mod-reports` ping. Unmute works.
+- [ ] `/teamgif set goal <mp4 link>` → conversion succeeds, **with no `status=31/SYS` in the
+      journal** (B15).
+- [ ] `/gamesim start` in `#game-sim` replays a game end to end.
+- [ ] `/refresh all` reports every part OK. Team feed channels receive one NHL.com item each.
+- [ ] As a plain member, only the Everyone-tier commands show.
+
+### 8. Ongoing operations
+- Update:
+  ```bash
+  cd /opt/vezina
+  sudo cp -a var/vezina.sqlite3 var/vezina.sqlite3.pre-$(git rev-parse --short HEAD)
+  sudo git -c safe.directory=/opt/vezina pull --ff-only
+  sudo UV_PYTHON_INSTALL_DIR=/opt/vezina/.python uv sync --frozen --no-dev
+  sudo chown -R vezina:vezina /opt/vezina && sudo chown root:root .env && sudo chmod 600 .env
+  sudo systemctl restart vezina && journalctl -u vezina -n 50
+  ```
+  Migrations apply automatically at start. They are transactional, so a failed one leaves the
+  DB untouched.
+- Back up `var/vezina.sqlite3` regularly (it holds age/gender data: keep it mode 600 and
+  off-site encrypted). A cron/timer job with `sqlite3 var/vezina.sqlite3 ".backup ..."` is
+  safe while the bot runs.
+- Rollback: `git checkout <prev>`, then `uv sync`, restore the pre-update DB copy (migrations
+  only go forward), and restart.
+
+---
+
+## Alternative: podman compose (instead of §3–5 and §8)
+
+Files: `Containerfile`, `compose.yaml`, `.containerignore`. The persistent files are in the
+repo root and gitignored: `.env`, `config.toml`, `var/`, `data/team_gifs/`.
+
+```bash
+git clone https://github.com/Hashfastr/vezina.git && cd vezina
+cp .env.example .env && $EDITOR .env                 # DISCORD_TOKEN, VEZINA_GUILD_ID
+cp config.example.toml config.toml   # db_path is overridden by VEZINA_DB_PATH in compose.yaml
+mkdir -p var data/team_gifs && chmod 700 var data/team_gifs && chmod 600 .env config.toml
+podman compose up -d --build && podman logs -f vezina
+loginctl enable-linger && systemctl --user enable podman-restart.service   # start at boot
+```
+- Update: `git pull && podman compose up -d --build`. Back up `var/vezina.sqlite3` first.
+- It runs as your UID (rootless `keep-id`), with a read-only rootfs, `cap_drop: ALL` and
+  no-new-privileges.
+- This is rootless only: `keep-id` isn't available under rootful podman.
+- Tested here with a fake token: login is refused as expected, migrations run to 37 on the
+  mounted `var/`, logos and tzdata are present, and only `var/` and `data/team_gifs/` are
+  writable.
+- Never run this and the systemd unit at the same time (same token).

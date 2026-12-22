@@ -3,7 +3,7 @@
 
 [bot]
 guild_id = 0              # or env VEZINA_GUILD_ID; the one server the bot serves
-db_path = "vezina.sqlite3"  # production: "/opt/vezina/var/vezina.sqlite3" (see README)
+db_path = "vezina.sqlite3"  # or env VEZINA_DB_PATH (compose sets it); systemd: "/opt/vezina/var/vezina.sqlite3"
 log_level = "INFO"
 
 [roles]                   # role names /setup creates and features look up
@@ -24,7 +24,7 @@ open_before_minutes = 30  # game channels open this long before puck drop
 archive_after_minutes = 30  # ... and are archived this long after the final
 live_poll_seconds = 5.0
 schedule_poll_seconds = 60.0
-placeholder_gif = "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fmedia.tenor.com%2FRJbxIevMtuIAAAAC%2Fhockey-hockey-slide.gif"  # events without a GIF
+placeholder_gif = "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fmedia.tenor.com%2FRJbxIevMtuIAAAAC%2Fhockey-hockey-slide.gif"  # events without a built-in GIF (goal, power play and win have their own)
 
 [standings]
 refresh_minutes = 10

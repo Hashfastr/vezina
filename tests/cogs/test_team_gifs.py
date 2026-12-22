@@ -403,8 +403,10 @@ async def test_show_all_and_one(env):
     inter = interaction(env, 11)
     await env.cog.show.callback(env.cog, inter, None)
     text = reply_text(inter)
-    assert f"**Goal**: {URL}" in text and "**Win**: (default placeholder)" in text
+    assert f"**Goal**: {URL}" in text and "**Win**: (default: win.gif (built-in))" in text
+    assert "**Power play**: (default: powerplay.gif (built-in))" in text
     assert cog_mod.gif_status({}, "goal") == "(default: goal.gif (built-in))"
+    assert cog_mod.gif_status({}, "period_end") == "(default placeholder)"
     inter = interaction(env, 11)
     await env.cog.show.callback(env.cog, inter, WIN)
     assert "Goal" not in reply_text(inter)

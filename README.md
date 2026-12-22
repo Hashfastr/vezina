@@ -13,7 +13,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Teams | 32 logo emojis; react on the two `#team-select` messages to pick one team, unlocking its category. | — |
 | Onboarding | New members see only `#welcome` (and read-only `#announcements`, `#rules`) until they answer age (hidden minor role) and gender (locked). A member who finished onboarding and rejoins gets those roles and their team back at once. The bot never takes the minor role away after the age answer, so a moderator may add it by hand to a member who lied about their age. A `/gender-request` goes to `#mod-approvals`; a moderator deleting that post denies it (the member is told, and the 1-hour cooldown applies), but a moderator can still overrule that with "Approve anyway". | `/gender-request`, `/women-in-hockey`, `/newsfeed` |
 | Standings | One message in `#standings` with one table image per division, redrawn every `[standings] refresh_minutes` (10). | `/standings refresh` |
-| Games | `away-at-home` text + voice channels `[games] open_before_minutes` (30) before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (goals default to the bundled `src/vezina/games/data/goal.gif`), archived `[games] archive_after_minutes` (30) after the final. | `/game open` (debug) |
+| Games | `away-at-home` text + voice channels `[games] open_before_minutes` (30) before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (defaults bundled in `src/vezina/games/data/`: `goal.gif`, `powerplay.gif`, `win.gif`; a team's approved GIF replaces them), archived `[games] archive_after_minutes` (30) after the final. | `/game open` (debug) |
 | Game sim | Replays a finished game (default: the latest) into the mods-only `#game-sim`: pre-game, every live post with GIFs, summary. No real channels touched; `/gamesim clear` wipes the channel. | `/gamesim start/stop/clear` |
 | Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, phishing, spam (programs, archives and channel-hopping: see Quarantine). Removed with a warning (and a quiet report): slurs and language beyond PG-13 ([datasets/README.md](datasets/README.md)), a pile of swearing in one message (`[moderation] excess_cussing`, default 4), piracy links (`datasets/piracy_domains.txt`: domains, or host/path like `reddit.com/r/piracy`) and vertical spam (`[moderation] vertical_blank_lines` extra blank lines, a single blank between paragraphs not counted, or `vertical_short_lines` lines of 1-5 words; code blocks ignored, and list lines don't count: lineups `Hyman - McDavid - Draisaitl`, `Nurse / Bouchard`, stats `GP: 30`, numbered `1. McDavid`). Quiet reports for milder issues. Report buttons: unmute / keep / ban (ban: administrators only). | `/wordlist add/remove/check` (server mods) |
 | Quarantine | Security alerts mute a member until a moderator acts (Discord's 28-day timeout, renewed hourly and on rejoin): posting in `[moderation] hop_channels` (3) channels with `hop_messages` (3) messages within `hop_window_seconds` (10) (game channels and their threads don't count, so a goal posted everywhere at once doesn't trip it; `hop_ignore_game_channels = false` counts them), any program or archive attachment (by name, or by its real type: the bot reads each file's first 64 KiB, so `cat.png` that is a program counts; Office/OpenDocument files only under their own names), or a link whose path ends in one (`.exe`, `.zip`, ...; not `.js`/`.com`/`.app`/`.url`, common in web paths). The messages are deleted, the moderator role is always pinged ("Security alert"), and before deleting, every attached file goes into a ZIP with password `infected` (open it in a sandbox only), posted after the report with each file's SHA-256 and every link defanged (`.` → `[.]`); files over the server's upload limit are listed by hash. The ZIP is also saved in `evidence/` beside the database. Unmute or Ban on the report (or removing the timeout by hand) ends it; Keep muted keeps it. | — |
@@ -98,6 +98,31 @@ their profile, gender requests and moderation reports deleted after
 the bot: it is a secret too (mode `600`), rotate or trim it by hand.
 Quarantine evidence (`evidence/*.zip` beside the database, mode `600`) is likely
 malware: never open it outside a sandbox; delete it by hand once handled.
+
+### Podman
+
+`compose.yaml` runs the bot under rootless podman (`podman compose` /
+`podman-compose`). Everything persistent sits in the repo root, gitignored:
+`.env` (passed as environment), `config.toml`, `var/` (the database) and
+`data/team_gifs/`. Compose sets `VEZINA_DB_PATH=/app/var/vezina.sqlite3`, which
+overrides `[bot] db_path`, so the database always lands in `var/`. The container
+runs as your own UID (`userns_mode: keep-id`) with a read-only root filesystem
+and no capabilities.
+
+```bash
+cp .env.example .env                 # set DISCORD_TOKEN and VEZINA_GUILD_ID
+cp config.example.toml config.toml   # optional settings
+mkdir -p var data/team_gifs && chmod 700 var data/team_gifs
+chmod 600 .env config.toml
+podman compose up -d --build
+podman logs -f vezina
+```
+
+Updating: `git pull && podman compose up -d --build`. To start it at boot,
+run `loginctl enable-linger` once and `systemctl --user enable
+podman-restart.service` (it restarts containers with `restart: unless-stopped`).
+Back up `var/vezina.sqlite3`. Don't run this and the systemd unit below
+at the same time: two processes on one token double every action.
 
 ### Discord application settings
 

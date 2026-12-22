@@ -144,6 +144,18 @@ def test_ints_are_accepted_for_float_settings_and_zero_where_it_means_off(tmp_pa
     assert (games.live_poll_seconds, games.open_before_minutes) == (3, 0)
 
 
+def test_db_path_env_overrides_the_file(tmp_path):
+    # the container sets VEZINA_DB_PATH: a config.toml copied from the example
+    # (db_path = "vezina.sqlite3") must not put the database off its volume
+    p = tmp_path / "c.toml"
+    p.write_text('[bot]\ndb_path = "vezina.sqlite3"\n')
+    env = {"VEZINA_DB_PATH": " /app/var/vezina.sqlite3 ", "VEZINA_GUILD_ID": "42"}
+    cfg = load_config(p, env=env)
+    assert cfg.bot.db_path == "/app/var/vezina.sqlite3"
+    assert cfg.bot.guild_id == 42
+    assert load_config(p, env={"VEZINA_DB_PATH": ""}).bot.db_path == "vezina.sqlite3"
+
+
 def test_bad_guild_id_env_fails_clearly(tmp_path):
     with pytest.raises(ValueError, match="VEZINA_GUILD_ID"):
         load_config(tmp_path / "none.toml", env={"VEZINA_GUILD_ID": "my-server"})

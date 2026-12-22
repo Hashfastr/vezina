@@ -287,7 +287,10 @@ def load_config(
     env: dict[str, str] | None = None,
     env_file: str | Path = ".env",
 ) -> Config:
-    """Load config.toml (optional) and DISCORD_TOKEN / VEZINA_GUILD_ID.
+    """Load config.toml (optional) and DISCORD_TOKEN / VEZINA_GUILD_ID /
+    VEZINA_DB_PATH (the last two override [bot] guild_id / db_path; the
+    container sets VEZINA_DB_PATH so the database lands on its volume whatever
+    config.toml says).
 
     Secrets come from the process environment, falling back to `env_file`
     (real environment variables win). Passing `env` skips both, for tests.
@@ -310,4 +313,6 @@ def load_config(
         if not gid.isdigit():
             raise ValueError(f"VEZINA_GUILD_ID: expected a server ID (digits), got {gid!r}")
         built["bot"] = BotConfig(**{**built["bot"].__dict__, "guild_id": int(gid)})
+    if db_path := env.get("VEZINA_DB_PATH", "").strip():
+        built["bot"] = BotConfig(**{**built["bot"].__dict__, "db_path": db_path})
     return Config(token=env.get("DISCORD_TOKEN", ""), **built)
