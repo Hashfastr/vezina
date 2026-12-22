@@ -6,6 +6,7 @@ actions, then run the extra setup steps declared by loaded cogs (collect_steps).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -16,6 +17,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.cutover import store as cutover_store
+from vezina.cutover.team_roles import RoleRename, team_role_renames
 from vezina.layout.materialize import PermissionOverwrites, guild_roles, materialize
 from vezina.layout.reconcile import (
     Action,
@@ -74,7 +77,7 @@ def parked(category: Any) -> bool:
 def live_channels(guild: discord.Guild) -> list[discord.abc.GuildChannel]:
     """Non-category channels outside Archive and Legacy. Archived channels count
     as removed, so /setup recreates a fresh channel instead of un-archiving the
-    old one; a Legacy #old-general is never mistaken for #general."""
+    old one; a Legacy #old-hockey-general is never mistaken for #hockey-general."""
     return [
         ch
         for ch in guild.channels
@@ -230,18 +233,34 @@ class Applier:
         return roles != wanted, {**members, **wanted}
 
 
+class LayoutError(Exception):
+    """Discord refused a layout action; later actions may depend on it."""
+
+    def __init__(self, action: Action, exc: discord.HTTPException, counts: Counter[str]) -> None:
+        self.counts = counts
+        what = f"{type(action).__name__} {getattr(action, 'name', '')}".strip()
+        super().__init__(f"{what}: {exc.text or exc}")
+
+
 async def apply_actions(
     guild: discord.Guild, actions: list[Action], config: Any, notes: list[str] | None = None
 ) -> Counter[str]:
     """Apply actions in order; count the ones that changed something by type name.
-    Steps an admin must take by hand are appended to `notes`."""
+    Steps an admin must take by hand are appended to `notes`. A refused action
+    raises LayoutError naming it (with the counts so far)."""
     applier = Applier(guild, config)
     counts: Counter[str] = Counter()
-    for action in actions:
-        if await applier.apply(action):
-            counts[type(action).__name__] += 1
-    if notes is not None:
-        notes.extend(applier.notes)
+    try:
+        for action in actions:
+            try:
+                changed = await applier.apply(action)
+            except discord.HTTPException as exc:
+                raise LayoutError(action, exc, counts) from exc
+            if changed:
+                counts[type(action).__name__] += 1
+    finally:
+        if notes is not None:
+            notes.extend(applier.notes)
     return counts
 
 
@@ -252,11 +271,65 @@ def summarize(counts: Counter[str], extra: list[str]) -> str:
     return join_lines(["**Setup complete**", *lines, *extra])
 
 
+async def planned_team_roles(bot: Any, guild: discord.Guild) -> list[RoleRename]:
+    """The server's own team roles /setup renames (vezina.cutover.team_roles)."""
+    roles = [(r.id, r.name) for r in guild.roles if r != guild.default_role and not r.managed]
+    return team_role_renames(roles, await cutover_store.team_role_mapping(bot.db))
+
+
+async def settle_roles(
+    guild: Any, expected: dict[int, str], tries: int = 40, delay: float = 0.25
+) -> bool:
+    """Wait until the guild cache shows the renamed roles (Discord confirms an
+    edit before its gateway event updates the cache): reconcile reads the cache,
+    and a stale one would create a duplicate team role."""
+    for attempt in range(tries):
+        if all(
+            (r := guild.get_role(rid)) is not None and r.name == name
+            for rid, name in expected.items()
+        ):
+            return True
+        if attempt < tries - 1:
+            await asyncio.sleep(delay)
+    return False
+
+
+async def adopt_team_roles(bot: Any, guild: discord.Guild) -> tuple[list[str], bool]:
+    """Rename the server's own team roles to Vezina's names, keeping their
+    members. Returns (report lines, whether the cache shows the renames)."""
+    lines: list[str] = []
+    expected: dict[int, str] = {}
+    for rename in await planned_team_roles(bot, guild):
+        role = guild.get_role(rename.role_id)
+        if role is None:
+            continue
+        try:
+            await role.edit(name=rename.new_name, reason=REASON)
+        except discord.HTTPException as exc:
+            lines.append(
+                f"⚠️ @{rename.name} not renamed to @{rename.new_name} ({exc.text or exc}): "
+                f"a new @{rename.new_name} was made instead. To keep @{rename.name}'s "
+                "members, move the bot's role above it, delete the new role and rerun."
+            )
+            continue
+        expected[rename.role_id] = rename.new_name
+    if expected:
+        lines.insert(0, f"Team roles reused: {len(expected)}")
+    return lines, await settle_roles(guild, expected) if expected else True
+
+
 async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | None = None) -> str:
     steps = collect_steps(bot) if steps is None else steps
+    extra, settled = await adopt_team_roles(bot, guild)
+    if not settled:  # reconcile would create the renamed roles again
+        return join_lines([*extra, "⚠️ Discord is slow to show the renamed roles: rerun /setup."])
     actions = reconcile(build_spec(bot.config), snapshot_guild(guild, bot.config))
-    extra: list[str] = []
-    counts = await apply_actions(guild, actions, bot.config, extra)
+    try:
+        counts = await apply_actions(guild, actions, bot.config, extra)
+    except LayoutError as exc:  # the steps need the layout: rerun once fixed
+        log.exception("/setup stopped")
+        stop = f"⚠️ Setup stopped at {exc}. Fix that, then rerun /setup."
+        return summarize(exc.counts, [*extra, stop])
     for step in steps:  # one failing step must not skip the rest (e.g. mute restores)
         try:
             line = await step(bot, guild)

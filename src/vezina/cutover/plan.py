@@ -2,14 +2,15 @@
 
 - adopted: an old channel mapped (/cutover map) onto a spec channel is renamed
   to it (and taken out of Archive/Legacy if it was there); /setup then moves it
-  home and sets its permissions. Its history stays: old #chat becomes #general.
+  home and sets its permissions. Its history stays: old #chat becomes #hockey-general.
 - renamed: an unmapped old channel whose name a spec channel uses becomes
   old-<name>, in place, permissions untouched. /setup finds channels by name,
   so it would otherwise take the old channel over as the new one.
 - left alone: every other channel stays where it is, as it is. The server's
   owner manages old channels by hand (2026-12-14: nothing is hidden).
-Non-Vezina categories emptied by adoption are deleted (a category holds no
-messages).
+- old categories: every non-Vezina category is kept, renamed to old-<name>
+  (even one adoption leaves empty), so it reads as the old server's at a
+  glance. Archive, Legacy and categories already named old-... are left alone.
 """
 
 from __future__ import annotations
@@ -53,8 +54,16 @@ class Plan:
     adopt: tuple[Adopt, ...] = ()
     renamed: tuple[Rename, ...] = ()
     left_alone: int = 0
-    empty_categories: tuple[str, ...] = ()
+    renamed_categories: tuple[str, ...] = ()  # old names; each becomes old-<name>
     problems: tuple[str, ...] = ()
+
+
+CATEGORY_NAME_MAX = 100  # Discord's limit
+
+
+def legacy_category(name: str) -> str:
+    """old-<name>, cut to Discord's limit."""
+    return f"{LEGACY_PREFIX}{name}"[:CATEGORY_NAME_MAX]
 
 
 def is_parked(category: str | None) -> bool:
@@ -104,7 +113,7 @@ def plan(
         if chan.id in adopted or is_parked(chan.category):
             continue
         # a spec name outside the spec's categories (or the target of a mapping)
-        # would be found by /setup's name lookup: an old #general must not become
+        # would be found by /setup's name lookup: an old #hockey-general must not become
         # the new one. In a spec category it is the spec channel itself (a rerun).
         clash = chan.name in taken or (chan.name in kinds and chan.category not in spec_categories)
         if clash:
@@ -112,21 +121,62 @@ def plan(
         else:
             left_alone += 1
 
-    staying = {c.category for c in channels if c.id not in adopted}
-    empty = tuple(
-        cat
-        for cat in categories
-        if cat not in spec_categories and not is_parked(cat) and cat not in staying
+    old_categories = tuple(
+        dict.fromkeys(  # one entry per name: execute renames every category so named
+            cat
+            for cat in categories
+            if cat not in spec_categories
+            and not is_parked(cat)
+            and not cat.startswith(LEGACY_PREFIX)
+        )
     )
-    return Plan(tuple(adopt), tuple(renamed), left_alone, empty, tuple(problems))
+    return Plan(tuple(adopt), tuple(renamed), left_alone, old_categories, tuple(problems))
+
+
+def _listing(items: list[str], limit: int) -> str:
+    text = ", ".join(items)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+@dataclass(frozen=True)
+class AccessCheck:
+    """What the bot lacks for a cutover, by label ("#rules", "category HOCKEY",
+    "@Leafs"): every entry fails on /cutover run until fixed."""
+
+    unseen: tuple[str, ...] = ()  # no View Channel: "Missing Access"
+    locked: tuple[str, ...] = ()  # no Manage Channels (or Manage Permissions)
+    roles: tuple[str, ...] = ()  # team roles at or above the bot's top role
+
+
+def describe_access(check: AccessCheck, limit: int = 500) -> list[str]:
+    """Warnings for /cutover plan; none when the bot can do everything."""
+    lines = []
+    if check.unseen:
+        lines.append(
+            f"⚠️ Bot can't see ({len(check.unseen)}): {_listing(list(check.unseen), limit)}. "
+            "Allow the bot's role View Channel there."
+        )
+    if check.locked:
+        lines.append(
+            f"⚠️ Bot can't manage ({len(check.locked)}): {_listing(list(check.locked), limit)}. "
+            "An overwrite denies one of the bot's roles Manage Channels or Manage "
+            "Permissions there: allow them for the bot's own role."
+        )
+    if check.roles:
+        lines.append(
+            f"⚠️ Above the bot's role, can't rename: {_listing(list(check.roles), limit)}. "
+            "Drag the bot's role above them."
+        )
+    if lines:
+        lines.append("(Or give the bot Administrator for the cutover, then take it away.)")
+    return lines
 
 
 def describe(p: Plan, limit: int = 1500) -> list[str]:
     """The plan as short lines (a phone screen)."""
 
     def listing(items: list[str]) -> str:
-        text = ", ".join(items)
-        return text if len(text) <= limit else text[: limit - 1] + "…"
+        return _listing(items, limit)
 
     lines = ["**Cutover plan**"]
     if p.adopt:
@@ -139,8 +189,9 @@ def describe(p: Plan, limit: int = 1500) -> list[str]:
         lines.append(f"Rename in place (name clash, {len(moved)}): {listing(moved)}")
     if p.left_alone:
         lines.append(f"Left as they are (yours to manage): {p.left_alone}")
-    if p.empty_categories:
-        lines.append(f"Delete empty categories: {listing(list(p.empty_categories))}")
+    if p.renamed_categories:
+        cats = [f"{c}→{legacy_category(c)}" for c in p.renamed_categories]
+        lines.append(f"Rename old categories ({len(cats)}, kept): {listing(cats)}")
     lines += [f"⚠️ {problem}" for problem in p.problems]
     lines.append("Then /setup builds the rest.")
     return lines

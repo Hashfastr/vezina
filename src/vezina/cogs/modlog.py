@@ -54,7 +54,12 @@ def audit_info(entry: Any) -> AuditInfo:
     are read from the entry's payload: JSON as Discord sent it."""
     action = entry.action
     extra = entry.extra
-    target_id = getattr(entry, "_target_id", None) or getattr(entry.target, "id", None)
+    target_id = getattr(entry, "_target_id", None)
+    if target_id is None:
+        try:  # discord.py builds Object(id=None) for a channel entry without a target
+            target_id = getattr(entry.target, "id", None)
+        except (TypeError, ValueError):
+            target_id = None
     return AuditInfo(
         action=getattr(action, "name", str(action)),
         user_id=entry.user_id,

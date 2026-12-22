@@ -1,5 +1,6 @@
 """Onboarding cog: Unverified on join (and, on startup and /setup, for anyone who
-never finished onboarding), the #welcome "Get started" flow, and the
+never finished onboarding; members from before the bot are grandfathered in
+instead, see grandfather_existing), the #welcome "Get started" flow, and the
 self-service /women-in-hockey and /newsfeed role toggles. A member who finished
 onboarding and rejoins gets their completion roles back instead (on join, or on
 startup for rejoins while offline); a profile purged after the retention period
@@ -23,7 +24,9 @@ from discord.ext import commands
 
 from vezina import names
 from vezina.bot import bot_of
+from vezina.db import utcnow
 from vezina.exile import store as exile_store
+from vezina.nhl import teams
 from vezina.onboarding import store
 from vezina.onboarding.flow import (
     Profile,
@@ -49,6 +52,7 @@ log = logging.getLogger(__name__)
 REASON = "Vezina onboarding"
 MESSAGE_KEY = "onboarding:message"
 DRAWN_KEY = "onboarding:message_drawn"  # render_state of the #welcome message
+GRANDFATHERED_KEY = "onboarding:grandfathered"  # when members from before the bot were let in
 WELCOME_REDRAW_AFTER = timedelta(days=7)  # re-edit an unchanged message this often anyway
 GENDER_LABELS = {"male": "Male", "female": "Female", "unspecified": "Prefer not to say"}
 GENDER_LOCK_NOTE = (
@@ -302,6 +306,43 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
     return gated
 
 
+def held_team(member: discord.Member) -> str | None:
+    """The abbreviation of the team role `member` holds; of several, the highest
+    (member.roles runs from lowest to highest)."""
+    by_name = {t.name: t.abbrev for t in teams.TEAMS}
+    held = [by_name[r.name] for r in member.roles if r.name in by_name]
+    return held[-1] if held else None
+
+
+async def grandfather_existing(bot: Any, guild: discord.Guild, *, setup: bool) -> int | None:
+    """Once, at the first /setup (`setup`): mark every member already in the
+    server as onboarded (an adult, gender "unspecified", their team role's team,
+    see store.grandfather) instead of sending them through onboarding. Not on
+    startup: /setup first creates Unverified and renames the server's own team
+    roles (cogs.setup.adopt_team_roles), so their teams are known. Members
+    holding Unverified are in the flow already and are left to it. Returns how
+    many were let in; 0 once done; None while it can't run yet (before the first
+    /setup, no Unverified role, or the member list isn't complete), in which
+    case nobody may be gated either: existing members would be."""
+    if await bot.db.kv_get(GRANDFATHERED_KEY) is not None:
+        return 0
+    if not setup:
+        return None
+    unverified = discord.utils.get(guild.roles, name=bot.config.roles.unverified)
+    if unverified is None or not guild.chunked:
+        return None
+    onboarded = await store.onboarded_profiles(bot.db)
+    count = 0
+    for member in guild.members:
+        if member.bot or member.id in onboarded or unverified in member.roles:
+            continue
+        await store.grandfather(bot.db, member.id, held_team(member))
+        count += 1
+    await bot.db.kv_set(GRANDFATHERED_KEY, utcnow())
+    log.info("marked %d existing member(s) as onboarded", count)
+    return count
+
+
 async def restore_member(bot: Any, member: discord.Member, profile: Profile) -> bool:
     """Re-apply a finished profile's completion roles (minor role, gender, team;
     no Unverified). Returns whether any role changed; raises HTTPException."""
@@ -353,15 +394,23 @@ async def admit(bot: Any, member: discord.Member) -> None:
         log.exception("could not send %s to onboarding", member.id)
 
 
-async def catch_up(bot: Any, guild: discord.Guild) -> tuple[int, int]:
-    """Joins and rejoins missed while offline: (restored, gated)."""
-    return await restore_onboarded(bot, guild), await gate_unonboarded(bot, guild)
+async def catch_up(bot: Any, guild: discord.Guild, *, setup: bool) -> tuple[int, int, int]:
+    """Members from before the bot (`setup`: run by /setup), then joins and
+    rejoins missed while offline: (grandfathered, restored, gated)."""
+    grandfathered = await grandfather_existing(bot, guild, setup=setup)
+    if grandfathered is None:
+        return 0, 0, 0
+    return grandfathered, await restore_onboarded(bot, guild), await gate_unonboarded(bot, guild)
 
 
 async def gate_step(bot: Any, guild: discord.Guild) -> str | None:
-    """/setup step: see restore_onboarded and gate_unonboarded."""
-    restored, gated = await catch_up(bot, guild)
-    lines = [f"Members sent to onboarding: {gated}"] if gated else []
+    """/setup step: see grandfather_existing, restore_onboarded and gate_unonboarded."""
+    grandfathered, restored, gated = await catch_up(bot, guild, setup=True)
+    lines = (
+        [f"Existing members let in without onboarding: {grandfathered}"] if grandfathered else []
+    )
+    if gated:
+        lines.append(f"Members sent to onboarding: {gated}")
     if restored:
         lines.append(f"Onboarding roles restored: {restored}")
     return "\n".join(lines) or None
@@ -427,7 +476,7 @@ class Onboarding(commands.Cog):
         follows reconnects)."""
         guild = main_guild(self.bot)
         if guild is not None:
-            await catch_up(self.bot, guild)
+            await catch_up(self.bot, guild, setup=False)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:

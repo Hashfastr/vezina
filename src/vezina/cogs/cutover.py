@@ -1,13 +1,24 @@
-"""/cutover: move an existing server onto Vezina's layout (administrators).
+"""/cutover: move an existing server onto Vezina's layout (server moderators).
 
-1. `/cutover map old:#chat new:general` for each old channel that should live
+1. `/cutover map old:#general new:hockey-general` for each old channel that should live
    on as a Vezina channel (history kept). `/cutover unmap` undoes one.
 2. `/cutover plan` shows what will happen (vezina.cutover.plan).
 3. `/cutover run confirm:True` renames the mapped channels, renames old
-   channels whose name a Vezina channel needs to old-<name> (in place), deletes
-   old categories the mapped channels emptied, then runs /setup, which moves the
+   channels whose name a Vezina channel needs to old-<name> (in place), renames
+   every old category to old-<name> (kept, even if emptied), then runs /setup, which moves the
    mapped channels home and builds the rest. Every other old channel is left
    where it is, as it is: the owner manages those by hand. Safe to rerun.
+
+Old channels are otherwise left as they are, with one exception: /setup
+denies Unverified and Exiled View Channel on every category and channel outside
+Vezina's categories (hide_old_channels_step), so members in onboarding and
+exiled members see only what Vezina shows them. Their other permissions stay.
+
+Team roles: /setup renames the server's own team roles to Vezina's names
+(vezina.cutover.team_roles), keeping their members; `/cutover map-role` names a
+role it can't match by name ("Leafs"). Do it before the first /setup (or
+/cutover run): members already in the server are then let in with their team
+(cogs.onboarding.grandfather_existing).
 """
 
 from __future__ import annotations
@@ -20,12 +31,24 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from vezina.cogs.setup import run_setup
+from vezina.cogs.setup import live_channels, parked, planned_team_roles, run_setup
 from vezina.cutover import store
-from vezina.cutover.plan import Chan, Kind, Plan, describe, plan, spec_channels
+from vezina.cutover.plan import (
+    AccessCheck,
+    Chan,
+    Kind,
+    Plan,
+    describe,
+    describe_access,
+    legacy_category,
+    plan,
+    spec_channels,
+)
+from vezina.cutover.team_roles import describe_renames
 from vezina.layout.spec import build_spec
 from vezina.modlog import record
-from vezina.permissions import ADMIN
+from vezina.nhl.teams import TEAMS, find_team
+from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.archive import MOVABLE_CHANNELS
 from vezina.services.replies import reply_late
 from vezina.services.text import join_lines
@@ -59,13 +82,66 @@ async def current_plan(bot: Any, guild: discord.Guild) -> Plan:
     return plan(channels, categories, build_spec(bot.config), await store.mapping(bot.db))
 
 
+def channel_label(channel: Any) -> str:
+    if isinstance(channel, discord.CategoryChannel):
+        return f"category {channel.name}"
+    return f"#{channel.name}"
+
+
+async def access_check(bot: Any, guild: discord.Guild, p: Plan) -> AccessCheck:
+    """What the bot lacks for `p` and the /setup after it: View Channel and
+    Manage Channels on every channel and category it renames, plus Manage
+    Permissions where /setup then sets the overwrites (adopted channels and
+    existing ones named like Vezina's), and a top role above the team roles it
+    renames. An Administrator bot passes everything."""
+    me = guild.me
+    unseen: list[str] = []
+    locked: list[str] = []
+    seen: set[int] = set()
+
+    def check(channel: Any, overwrites: bool) -> None:
+        if channel is None or channel.id in seen:
+            return
+        seen.add(channel.id)
+        perms = channel.permissions_for(me)
+        if not perms.view_channel:
+            unseen.append(channel_label(channel))
+        elif not perms.manage_channels or (overwrites and not perms.manage_roles):
+            locked.append(channel_label(channel))
+
+    for a in p.adopt:
+        check(guild.get_channel(a.id), True)
+    for r in p.renamed:
+        check(guild.get_channel(r.id), False)
+    old = set(p.renamed_categories)
+    for category in guild.categories:
+        if category.name in old:
+            check(category, False)
+    spec = build_spec(bot.config)
+    spec_categories = {c.name for c in spec.categories}
+    for category in guild.categories:  # /setup takes these over
+        if category.name in spec_categories:
+            check(category, True)
+    kinds = spec_channels(spec)
+    renamed = {r.id for r in p.renamed}
+    for channel in live_channels(guild):
+        if channel.name in kinds and channel.id not in renamed:
+            check(channel, True)
+    roles = []
+    for rename in await planned_team_roles(bot, guild):
+        role = guild.get_role(rename.role_id)
+        if role is not None and not role.is_assignable():
+            roles.append(f"@{role.name}")
+    return AccessCheck(tuple(unseen), tuple(locked), tuple(roles))
+
+
 Expected = dict[int, tuple[str, int | None]]  # channel id -> (name, category id)
 
 
 async def settle(guild: Any, expected: Expected, tries: int = 40, delay: float = 0.25) -> bool:
     """Wait until the guild cache shows every edit (Discord confirms an edit
     before its gateway event updates the cache). /setup snapshots the cache:
-    a stale one would see a hidden #general still in place, or miss a rename."""
+    a stale one would see a hidden #hockey-general still in place, or miss a rename."""
     for attempt in range(tries):
         if all(
             (ch := guild.get_channel(cid)) is not None
@@ -82,7 +158,6 @@ async def settle(guild: Any, expected: Expected, tries: int = 40, delay: float =
 async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
     """Apply a plan, then /setup. Returns report lines."""
     failed: list[str] = []
-    done: set[int] = set()
     expected: Expected = {}
     renamed: list[int] = []
     for move in p.renamed:  # first: frees the names the mapped channels take
@@ -107,54 +182,115 @@ async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
             if channel.name != a.target or kwargs:
                 await channel.edit(name=a.target, reason=REASON, **kwargs)
             adopted.append(channel.id)
-            done.add(channel.id)
             category_id = None if a.parked or channel.category is None else channel.category.id
             expected[channel.id] = (a.target, category_id)
         except discord.HTTPException as exc:
             failed.append(f"⚠️ #{channel.name} not renamed to #{a.target}: {exc.text or exc}")
     await store.clear_mapping(bot.db, adopted)
-    deleted: set[int] = set()
-    for name in p.empty_categories:
-        category = discord.utils.get(guild.categories, name=name)
-        if category is None or any(c.id not in done for c in category.channels):
-            continue
-        try:
-            await category.delete(reason=REASON)
-            deleted.add(category.id)
-        except discord.HTTPException as exc:
-            failed.append(f"⚠️ category {name} not deleted: {exc.text or exc}")
-    for cid, (name, category_id) in expected.items():  # Discord drops deleted categories
-        if category_id in deleted:
-            expected[cid] = (name, None)
+    categories = 0
+    for name in p.renamed_categories:
+        new_name = legacy_category(name)
+        for category in [c for c in guild.categories if c.name == name]:
+            try:
+                await category.edit(name=new_name, reason=REASON)
+                categories += 1
+            except discord.HTTPException as exc:
+                failed.append(f"⚠️ category {name} not renamed to {new_name}: {exc.text or exc}")
     lines = [
         "**Cutover done**",
         f"Kept with history: {len(adopted)}",
         f"Renamed out of the way (left in place): {len(renamed)}",
         f"Left as they are: {p.left_alone}",
-        f"Old categories deleted: {len(deleted)}",
+        f"Old categories renamed to old-<name>: {categories}",
         *failed,
     ]
     record(
         bot,
         "cutover",
         f"🚚 Cutover: {len(adopted)} kept, {len(renamed)} renamed to old-<name>, "
-        f"{p.left_alone} left as they are",
+        f"{p.left_alone} left as they are, {categories} categories renamed to old-<name>",
         adopted=adopted,
         renamed=renamed,
         failed=failed,
     )
     if not await settle(guild, expected):
         return [*lines, "⚠️ Discord is slow to show the changes: run /setup in a minute."]
-    setup_summary = await run_setup(bot, guild)
+    try:
+        setup_summary = await run_setup(bot, guild)
+    except Exception as exc:  # keep the cutover report: that part is done
+        log.exception("/setup after /cutover failed")
+        return [
+            *lines,
+            f"⚠️ /setup failed part way ({type(exc).__name__}): see the log, then rerun /setup.",
+        ]
     return [*lines, "", setup_summary, "", "Next: `/post announcement` and `/post rules`."]
 
 
+def outside_layout(guild: discord.Guild, config: Any) -> list[Any]:
+    """Categories and channels outside Vezina's categories: the server's old
+    ones (and any made by hand since). Archive and Legacy are already hidden."""
+    spec = {c.name for c in build_spec(config).categories}
+    found: list[Any] = [c for c in guild.categories if c.name not in spec and not parked(c)]
+    for channel in live_channels(guild):
+        category = channel.category
+        if category is None or category.name not in spec:
+            found.append(channel)
+    return found
+
+
+async def hide_old_channels_step(bot: Any, guild: discord.Guild) -> str | None:
+    """/setup step: deny Unverified and Exiled View Channel on every category and
+    channel outside Vezina's layout. Vezina's categories already deny them, but
+    old channels keep their own permissions: anything @everyone sees there,
+    members in onboarding (the minor role isn't known yet) and exiled members
+    would see too. Every other overwrite is kept. A channel the bot can't edit
+    is reported for an admin."""
+    roles = [
+        r
+        for name in (bot.config.roles.unverified, bot.config.roles.exiled)
+        if (r := discord.utils.get(guild.roles, name=name)) is not None
+    ]
+    if not roles:
+        return None
+    hidden = 0
+    failed: list[str] = []
+    for target in outside_layout(guild, bot.config):
+        overwrites = dict(target.overwrites)
+        changed = False
+        for role in roles:
+            current = overwrites.get(role, discord.PermissionOverwrite())
+            if current.view_channel is False:
+                continue
+            allow, deny = current.pair()
+            updated = discord.PermissionOverwrite.from_pair(allow, deny)
+            updated.view_channel = False
+            overwrites[role] = updated
+            changed = True
+        if not changed:
+            continue
+        try:
+            await target.edit(overwrites=overwrites, reason="Vezina /setup: hide old channels")
+            hidden += 1
+        except discord.HTTPException as exc:
+            failed.append(f"{channel_label(target)} ({exc.text or exc})")
+    lines = [f"Old channels hidden from Unverified and Exiled: {hidden}"] if hidden else []
+    if failed:
+        lines.append(
+            "⚠️ Couldn't hide from Unverified/Exiled (give the bot View Channel and "
+            f"Manage Permissions there): {', '.join(failed)[:1500]}"
+        )
+    return "\n".join(lines) or None
+
+
 class Cutover(commands.Cog):
+    # after the layout, before onboarding lets anyone in (20, 21) or exile (22)
+    setup_steps = ((19, hide_old_channels_step),)  # run by /setup (cogs.setup)
+
     group = app_commands.Group(
         name="cutover",
         description="Move this server's old channels onto Vezina's layout",
         guild_only=True,
-        default_permissions=ADMIN,
+        default_permissions=MODERATOR,
     )
 
     def __init__(self, bot: Vezina) -> None:
@@ -169,7 +305,7 @@ class Cutover(commands.Cog):
 
     @group.command(name="map", description="Keep an old channel (and its history) as a new one")
     @app_commands.describe(old="The old channel", new="The Vezina channel it becomes")
-    @app_commands.checks.has_permissions(administrator=True)
+    @moderator_only()
     async def map_channel(
         self,
         interaction: discord.Interaction,
@@ -197,7 +333,7 @@ class Cutover(commands.Cog):
     map_channel.autocomplete("new")(target_autocomplete)
 
     @group.command(name="unmap", description="Forget a /cutover map choice")
-    @app_commands.checks.has_permissions(administrator=True)
+    @moderator_only()
     async def unmap(
         self, interaction: discord.Interaction, old: discord.TextChannel | discord.VoiceChannel
     ) -> None:
@@ -205,21 +341,68 @@ class Cutover(commands.Cog):
         text = f"{old.mention} unmapped." if removed else f"{old.mention} wasn't mapped."
         await interaction.response.send_message(text, ephemeral=True)
 
+    @group.command(name="map-role", description="Keep an old role (and its members) as a team role")
+    @app_commands.describe(old="The old team role", team="The team it is for")
+    @moderator_only()
+    async def map_role(
+        self, interaction: discord.Interaction, old: discord.Role, team: str
+    ) -> None:
+        found = find_team(team)
+        if found is None:
+            await interaction.response.send_message(f"No NHL team {team!r}.", ephemeral=True)
+            return
+        if old.is_default() or old.managed:
+            await interaction.response.send_message(
+                f"{old.mention} can't become a team role.", ephemeral=True
+            )
+            return
+        await store.set_team_role(self.bot.db, old.id, found.abbrev)
+        await interaction.response.send_message(
+            f"{old.mention} will become @{found.name} on the next /setup "
+            "(unless that role already exists).",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @map_role.autocomplete("team")
+    async def team_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        low = current.lower()
+        found = [t for t in TEAMS if low in t.name.lower() or low in t.abbrev.lower()]
+        return [app_commands.Choice(name=t.name, value=t.abbrev) for t in found[:25]]
+
+    @group.command(name="unmap-role", description="Forget a /cutover map-role choice")
+    @moderator_only()
+    async def unmap_role(self, interaction: discord.Interaction, old: discord.Role) -> None:
+        removed = await store.remove_team_role(self.bot.db, old.id)
+        text = f"{old.mention} unmapped." if removed else f"{old.mention} wasn't mapped."
+        await interaction.response.send_message(
+            text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    async def plan_lines(self, guild: discord.Guild) -> tuple[Plan, list[str]]:
+        p = await current_plan(self.bot, guild)
+        lines = describe(p)
+        roles = describe_renames(await planned_team_roles(self.bot, guild))
+        access = describe_access(await access_check(self.bot, guild, p))
+        return p, [*lines[:-1], *roles, *access, lines[-1]]  # "Then /setup ..." stays last
+
     @group.command(name="plan", description="Show what /cutover run will do")
-    @app_commands.checks.has_permissions(administrator=True)
+    @moderator_only()
     async def show_plan(self, interaction: discord.Interaction) -> None:
         assert interaction.guild is not None
-        p = await current_plan(self.bot, interaction.guild)
-        await interaction.response.send_message(join_lines(describe(p)), ephemeral=True)
+        _, lines = await self.plan_lines(interaction.guild)
+        await interaction.response.send_message(join_lines(lines), ephemeral=True)
 
     @group.command(name="run", description="Keep mapped old channels and build the layout")
     @app_commands.describe(confirm="True to go ahead (check /cutover plan first)")
-    @app_commands.checks.has_permissions(administrator=True)
+    @moderator_only()
     async def run(self, interaction: discord.Interaction, confirm: bool = False) -> None:
         assert interaction.guild is not None
-        p = await current_plan(self.bot, interaction.guild)
+        p, lines = await self.plan_lines(interaction.guild)
         if not confirm:
-            lines = [*describe(p), "Nothing done: rerun with `confirm:True`."]
+            lines = [*lines, "Nothing done: rerun with `confirm:True`."]
             await interaction.response.send_message(join_lines(lines), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)

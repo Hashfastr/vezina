@@ -7,6 +7,7 @@ import discord
 from tests.fakes import fake_category, fake_channel, fake_guild, fake_interaction, fake_role
 from vezina.cogs import setup as setup_cog
 from vezina.config import Config, RolesConfig
+from vezina.cutover import store as cutover_store
 from vezina.layout.materialize import to_permission_overwrites
 from vezina.layout.reconcile import (
     CreateCategory,
@@ -104,9 +105,9 @@ def test_summarize():
     assert "CreateRole: 3" in text and "Emoji: 32" in text
 
 
-async def test_run_setup_on_empty_guild_runs_extra_steps():
+async def test_run_setup_on_empty_guild_runs_extra_steps(db):
     guild = fake_guild()
-    bot = SimpleNamespace(config=Config())
+    bot = SimpleNamespace(db=db, config=Config())
     step = AsyncMock(return_value="extra done")
     summary = await setup_cog.run_setup(bot, guild, [step])
     spec = build_spec(Config())
@@ -175,9 +176,9 @@ async def test_sync_keeps_member_overwrites():
     assert sent == {member: muted, guild.default_role: hidden}
 
 
-async def test_failing_step_does_not_skip_later_steps():
+async def test_failing_step_does_not_skip_later_steps(db):
     guild = fake_guild()
-    bot = SimpleNamespace(config=Config())
+    bot = SimpleNamespace(db=db, config=Config())
 
     async def broken(bot, guild):
         raise FileNotFoundError("data/logos")
@@ -200,16 +201,17 @@ async def test_bot_role_allowed_where_everyone_is_denied():
         CFG,
     )
     sent = hockey.edit.await_args.kwargs["overwrites"]
-    assert sent[guild.self_role].view_channel and sent[guild.self_role].manage_permissions
+    assert sent[guild.self_role].view_channel and sent[guild.self_role].manage_channels
+    assert sent[guild.self_role].manage_permissions is None  # only an Administrator may grant it
     assert guild.self_role not in info.edit.await_args.kwargs["overwrites"]
 
 
-async def test_setup_uses_moderator_id_role_whatever_its_name():
+async def test_setup_uses_moderator_id_role_whatever_its_name(db):
     """moderator_id set: no new "Moderator" role, staff access goes to the configured
     role, not to a same-named lookalike."""
     staff, lookalike = fake_role("Staff", 77), fake_role("Moderator", 78)
     guild = fake_guild(roles=[staff, lookalike])
-    bot = SimpleNamespace(config=Config(roles=RolesConfig(moderator_id=77)))
+    bot = SimpleNamespace(db=db, config=Config(roles=RolesConfig(moderator_id=77)))
     await setup_cog.run_setup(bot, guild, [])
     created = [c.kwargs["name"] for c in guild.create_role.await_args_list]
     assert "Moderator" not in created
@@ -220,9 +222,9 @@ async def test_setup_uses_moderator_id_role_whatever_its_name():
     assert lookalike not in staff_kwargs["overwrites"]
 
 
-async def test_setup_doesnt_create_moderator_when_configured_id_is_missing():
+async def test_setup_doesnt_create_moderator_when_configured_id_is_missing(db):
     guild = fake_guild(roles=[fake_role("Moderator", 78)])
-    bot = SimpleNamespace(config=Config(roles=RolesConfig(moderator_id=77)))
+    bot = SimpleNamespace(db=db, config=Config(roles=RolesConfig(moderator_id=77)))
     await setup_cog.run_setup(bot, guild, [])
     created = [c.kwargs["name"] for c in guild.create_role.await_args_list]
     assert "Moderator" not in created
@@ -343,3 +345,71 @@ def test_legacy_and_archive_channels_are_not_live():
     guild = fake_guild(categories=[legacy, legacy2, archive, hockey], channels=[*parked, live])
     assert setup_cog.live_channels(guild) == [live]
     assert setup_cog.snapshot_guild(guild, CFG).locations == {"general": "Hockey"}
+
+
+def renamable(role):
+    """edit(name=) that the cache shows at once, as the gateway would."""
+
+    async def edit(**kwargs):
+        role.name = kwargs.get("name", role.name)
+
+    role.edit = AsyncMock(side_effect=edit)
+    return role
+
+
+async def test_setup_reuses_the_servers_team_roles(db):
+    leafs = renamable(fake_role("maple leafs", 11))
+    habs = renamable(fake_role("Habs", 12))
+    rangers = renamable(fake_role("NYR", 13))
+    bruins = fake_role("Boston Bruins", 14)  # already Vezina's: used as it is
+    other = renamable(fake_role("Bruins", 15))
+    guild = fake_guild(roles=[leafs, habs, rangers, bruins, other])
+    await cutover_store.set_team_role(db, 12, "MTL")
+    bot = SimpleNamespace(db=db, config=Config())
+    summary = await setup_cog.run_setup(bot, guild, [])
+    assert (leafs.name, habs.name, rangers.name) == (
+        "Toronto Maple Leafs",
+        "Montréal Canadiens",
+        "New York Rangers",
+    )
+    other.edit.assert_not_awaited()
+    created = {c.kwargs["name"] for c in guild.create_role.await_args_list}
+    assert not created & {"Toronto Maple Leafs", "Montréal Canadiens", "Boston Bruins"}
+    assert "Team roles reused: 3" in summary
+
+
+async def test_team_role_names_must_match_one_role_only(db):
+    a, b = fake_role("Stars", 1), fake_role("stars", 2)
+    guild = fake_guild(roles=[a, b])
+    assert await setup_cog.planned_team_roles(SimpleNamespace(db=db), guild) == []
+
+
+async def test_failed_team_role_rename_is_noted(db):
+    leafs = fake_role("Leafs", 11)
+    leafs.edit = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "Missing"))
+    guild = fake_guild(roles=[leafs])
+    await cutover_store.set_team_role(db, 11, "TOR")
+    lines, settled = await setup_cog.adopt_team_roles(SimpleNamespace(db=db), guild)
+    assert settled and "@Leafs not renamed to @Toronto Maple Leafs" in lines[0]
+
+
+async def test_stale_role_cache_stops_setup(db, monkeypatch):
+    leafs = fake_role("Leafs", 11)
+    leafs.edit = AsyncMock()  # Discord accepted it; the cache never shows it
+    guild = fake_guild(roles=[leafs])
+    await cutover_store.set_team_role(db, 11, "TOR")
+    monkeypatch.setattr(setup_cog.asyncio, "sleep", AsyncMock())
+    summary = await setup_cog.run_setup(SimpleNamespace(db=db, config=Config()), guild, [])
+    assert "rerun /setup" in summary
+    guild.create_role.assert_not_awaited()
+
+
+async def test_refused_layout_action_is_named_and_stops_setup(db):
+    guild = fake_guild()
+    guild.create_category.side_effect = discord.Forbidden(
+        MagicMock(status=403), {"message": "Missing Permissions", "code": 50013}
+    )
+    step = AsyncMock(return_value="step ran")
+    summary = await setup_cog.run_setup(SimpleNamespace(db=db, config=Config()), guild, [step])
+    assert "Setup stopped at CreateCategory Information: Missing Permissions" in summary
+    step.assert_not_awaited()

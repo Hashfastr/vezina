@@ -11,7 +11,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Layout | Creates/repairs every category, channel, role and permission from `layout/spec.py`. Never deletes. | `/setup` (admin) |
 | Archive | Removed channels go home (live spec channels whose home has no same-named channel) or to a mods-only Archive (Legacy/Archive channels never go home), pruned after `archive.retain_days`. | `/archive` |
 | Teams | 32 logo emojis; react on the two `#team-select` messages to pick one team, unlocking its category. | — |
-| Onboarding | New members see only `#welcome` (and read-only `#announcements`, `#rules`) until they answer age (hidden minor role) and gender (locked). A member who finished onboarding and rejoins gets those roles and their team back at once. The bot never takes the minor role away after the age answer, so a moderator may add it by hand to a member who lied about their age. A `/gender-request` goes to `#mod-approvals`; a moderator deleting that post denies it (the member is told, and the 1-hour cooldown applies), but a moderator can still overrule that with "Approve anyway". | `/gender-request`, `/women-in-hockey`, `/newsfeed` |
+| Onboarding | New members see only `#welcome` (and read-only `#announcements`, `#rules`) until they answer age (hidden minor role) and gender (locked). A member who finished onboarding and rejoins gets those roles and their team back at once. Members already in the server at the first `/setup` skip onboarding: they count as adults, gender Unspecified (a `/gender-request` changes it), with the team of the team role they hold (or none: they pick one in `#team-select`). The bot never takes the minor role away after the age answer, so a moderator may add it by hand to a member who lied about their age. A `/gender-request` goes to `#mod-approvals`; a moderator deleting that post denies it (the member is told, and the 1-hour cooldown applies), but a moderator can still overrule that with "Approve anyway". | `/gender-request`, `/women-in-hockey`, `/newsfeed` |
 | Standings | One message in `#standings` with one table image per division, redrawn every `[standings] refresh_minutes` (10). | `/standings refresh` |
 | Games | `away-at-home` text + voice channels `[games] open_before_minutes` (30) before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (defaults bundled in `src/vezina/games/data/`: `goal.gif`, `powerplay.gif`, `win.gif`; a team's approved GIF replaces them), archived `[games] archive_after_minutes` (30) after the final. | `/game open` (debug) |
 | Game sim | Replays a finished game (default: the latest) into the mods-only `#game-sim`: pre-game, every live post with GIFs, summary. No real channels touched; `/gamesim clear` wipes the channel. | `/gamesim start/stop/clear` |
@@ -24,7 +24,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Stocks | `Stocks` category with `#stocks-chat` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; a member who holds no shares and has under 100 cash (sold out at a loss) is topped back up to 100; shares held are never covered. A team can't be traded while its puck is in play (open before puck drop, in intermissions, and once the standings count the result). | `/stocks buy/sell/portfolio/leaderboard/prices/chart`, `/ticker [team]` (just for you; defaults to the channel's team) |
 | Schedule | Upcoming games, visible only to the caller: in a team's channel (or a thread there) that team's next 5 games, anywhere else every game in the next 2 days. Live games marked, times in each reader's time zone. | `/schedule` |
 | Contracts | An NHL player's contract, posted in the channel: cap hit, term and total, how it ends (UFA/RFA), clauses, a year-by-year table (cap hit, salary, signing bonus, clause) and any signed extension. Names come from every NHL roster (rebuilt daily, kept in the database), so suggestions appear as you type and typed names are matched forgivingly: case, accents, dots (`jt miller`), last name alone (`mcdavid`), initials (`q hughes`), short first names (`zach bolduc`), typos (`quin hughs`). When several players fit (`hughes`), only the caller sees the list. A name on no roster is looked up as typed. Data from [CapWages](https://capwages.com) (its JSON API; PuckPedia and Spotrac block bots), cached for an hour. | `/contract <player>` |
-| Cutover | Moves an existing server onto the layout. Map old channels onto new ones to keep their history (old `#chat` → `#general`). Every other old channel is left where it is, as it is, for you to manage by hand; only one whose name the layout uses is renamed in place to `old-<name>` (else `/setup`, which finds channels by name, would take it over). Old categories the mapped channels emptied are deleted, then `/setup` runs. Rerunnable. | `/cutover map/unmap/plan/run` (admin) |
+| Cutover | Moves an existing server onto the layout. Map old channels onto new ones to keep their history (old `#general` → `#hockey-general`). Every other old channel is left where it is, as it is, for you to manage by hand; only one whose name the layout uses is renamed in place to `old-<name>` (else `/setup`, which finds channels by name, would take it over). Old categories are kept, renamed to `old-<name>` (even ones the mapping empties), then `/setup` runs. The server's own team roles are kept, members and all: `/setup` renames a role named a team's abbreviation or nickname ("TOR", "Maple Leafs") to the team's full name; `/cutover map-role` names any other ("Leafs"). Rerunnable. | `/cutover map/unmap/map-role/unmap-role/plan/run` (server mods) |
 | Mod log | `#mod-log`: one short line per event, batched into plain messages (no embeds, no pings): joins (account age, 🆕 if new), leaves, deleted messages with their text, and from Discord's audit log bans, kicks, timeouts, renames, role changes, purges, channel/permission changes, AutoMod, plus team mod, `/skrum`, exile and `/wordlist` actions. Everything, plus edits (before/after) and bulk deletes, goes to a JSON Lines journal (`[modlog] path`, default `modlog.jsonl` beside the database; `jq`/`grep` it). Needs the bot's View Audit Log. Age/gender roles stay out of both. | — |
 | Feedback | Anyone sends an anonymous note to the mods-only `#feedback` (a modal; 5-minute cooldown kept in memory only; the activity log skips it). When auto-moderation mutes or deletes, the member gets a DM saying why (never the matched word) and pointing to `/feedback`. | `/feedback` |
 | Exile | Listed users hold only the `Exiled` role and see only `#exile`: applied on join (before onboarding), at startup and by `/setup`. List them in `config.toml` `[exile] user_ids` (taking an ID out lets them back in at the next start or `/setup`), or with `/exile add` (a user ID works for someone not in the server). `#exile` shows `content/exile.md`, which `/setup` posts and updates. They may only run `/feedback`. Letting someone out gives back their roles (or onboarding). | `/exile add/remove/list` (server mods, optional) |
@@ -40,8 +40,8 @@ Discord hides a command from members who lack its permission
 
 | Tier | Visible with | Commands |
 |---|---|---|
-| Administrator | Administrator | `/setup`, `/cutover`; the Ban button on reports |
-| Moderator | Manage Server | `/feed`, `/refresh`, `/standings`, `/game`, `/archive`, `/gamesim`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/post` |
+| Administrator | Administrator | `/setup`; the Ban button on reports |
+| Moderator | Manage Server | `/feed`, `/refresh`, `/standings`, `/game`, `/archive`, `/gamesim`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/post`, `/cutover` |
 | Team moderator | Manage Messages (their category's overwrite) | `/team`, `/teamgif` (only inside their team's category) |
 | Everyone | — | `/nominate`, `/gifs`, `/schedule`, `/contract`, `/period`, `/stocks`, `/ticker`, `/gender-request`, `/newsfeed`, `/women-in-hockey`, `/feedback` |
 
@@ -105,7 +105,9 @@ malware: never open it outside a sandbox; delete it by hand once handled.
 `podman-compose`). Everything persistent sits in the repo root, gitignored:
 `.env` (passed as environment), `config.toml`, `var/` (the database) and
 `data/team_gifs/`. Compose sets `VEZINA_DB_PATH=/app/var/vezina.sqlite3`, which
-overrides `[bot] db_path`, so the database always lands in `var/`. The container
+overrides `[bot] db_path`, so the database always lands in `var/`. `datasets/`
+(word lists; `/wordlist` writes `custom.txt` there) and `content/` are mounted
+from the checkout, not built into the image. The container
 runs as your own UID (`userns_mode: keep-id`) with a read-only root filesystem
 and no capabilities.
 
@@ -158,17 +160,31 @@ Instead of step 1 on a server with history:
 1. Invite the bot (it needs to see every old channel to move it; give its role
    View Channels/Manage Channels on private ones). Set `moderator_id` to the
    existing staff role.
-2. `/cutover map old:#old-general new:general` for every old channel to keep
-   (history stays). `/cutover plan` shows the result.
+2. `/cutover map old:#general new:hockey-general` for every old channel to keep
+   (history stays). `/cutover plan` shows the result, including the team roles
+   that will be reused: a role named a team's abbreviation or nickname ("TOR",
+   "Maple Leafs") is found by itself; `/cutover map-role old:@Leafs team:TOR` for
+   any other. Do this before the first `/setup`: that is when existing members'
+   teams are read from their roles.
+   The plan also warns about every channel, category and role the bot can't
+   see, manage or rename (an old overwrite denying its role, a hidden
+   category, a role above the bot's): fix those first, or give the bot
+   Administrator just for the cutover.
 3. `/cutover run confirm:True`. Mapped channels become their new channel;
    `/setup` builds the rest. Unmapped old channels stay where they are with
    their permissions (a name clash becomes `#old-<name>`): hide, move or delete
-   them yourself. Until you do, everyone who can see them now still can,
-   including members still in onboarding and exiled members.
+   them yourself. Until you do, every member who can see them now still can.
+   Members still in onboarding and exiled members can't: every `/setup` denies
+   Unverified and Exiled View Channel on each category and channel outside
+   Vezina's categories (other permissions untouched).
 4. List the users to keep out in `config.toml` `[exile] user_ids` (or `/exile add`), then `/post rules` and `/post announcement`.
 
-Existing members land in onboarding (they see `#welcome`, `#announcements`
-and `#rules` until they press Get started), as new members do.
+Members already in the server at the first `/setup` (or `/cutover run`) skip
+onboarding: they count as adults with gender Unspecified (not a woman: a
+`/gender-request` changes it), and keep their team if they hold a (reused) team
+role; the rest pick one in `#team-select`. Only members who join after that, or
+who already hold the `Unverified` role, go through onboarding. Until the first
+`/setup`, the bot gates nobody.
 
 ## Moderation data
 
@@ -202,7 +218,7 @@ recorded NHL API responses in `tests/fixtures/nhl/`. Work is tracked with `bd`
 - [ ] Post a mild report-list word: report without ping.
 - [ ] From the alt, attach a `.zip` (or a renamed program as `cat.png`): timed out 28 days, deleted, "Security alert" ping, then an evidence ZIP that opens with `infected`; Unmute on the report ends the quarantine.
 - [ ] `/game open <id>` for today's game: text + voice channel, pre-game webhook post; live events appear during the game; archived `archive_after_minutes` after final.
-- [ ] `/skrum member1:@alt` in `#general`: alt's recent messages appear in `#skrum` under its name/avatar, alt is pinged there and can't post in `#general` until the mute ends.
+- [ ] `/skrum member1:@alt` in `#hockey-general`: alt's recent messages appear in `#skrum` under its name/avatar, alt is pinged there and can't post in `#hockey-general` until the mute ends.
 - [ ] With `[links] enabled = true`: post an x.com status link with `?s=20`: reposted as "name (fixed link)" with an fxtwitter.com link; "Delete fixed link" on it works for the poster only (and mods).
 - [ ] `/nominate`, poll closes at midnight ET ending the next day; new team mod can `/team mute` in that category only.
 - [ ] `/teamgif set goal <url>` → ✅ in `#mod-approvals` → next goal uses that GIF.

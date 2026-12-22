@@ -6,6 +6,7 @@
 #   config.toml     settings (a copy of config.example.toml is fine)
 #   var/            the SQLite database (members' ages and genders: keep private)
 #   data/team_gifs/ approved team GIF copies
+#   datasets/, content/ (tracked) mounted from the checkout
 # VEZINA_DB_PATH below overrides config.toml's [bot] db_path, so the database
 # always lands in var/. The root filesystem is read-only: anything that tries
 # to write outside the mounts fails loudly instead of losing data with the
@@ -36,3 +37,7 @@ services:
       - ./config.toml:/app/config.toml:ro,Z
       - ./var:/app/var:Z
       - ./data/team_gifs:/app/data/team_gifs:Z
+      # word/domain lists (/wordlist writes custom.txt here) and /post texts:
+      # from the checkout, so edits apply on restart without a rebuild
+      - ./datasets:/app/datasets:Z
+      - ./content:/app/content:ro,Z

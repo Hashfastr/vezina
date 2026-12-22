@@ -254,6 +254,7 @@ class FakeChannel:
 def fake_role(name: str, role_id: int = 0) -> MagicMock:
     r = MagicMock(spec=discord.Role)
     r.name, r.id, r.mention = name, role_id, f"<@&{role_id}>"
+    r.managed = False
     return r
 
 

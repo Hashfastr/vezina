@@ -43,7 +43,7 @@ STOCKS_CHAT = "stocks-chat"
 TICKERS = "tickers"
 BOARDING = "boarding"  # the starboard
 
-GENERAL = "general"
+GENERAL = "hockey-general"
 SERIOUS = "serious"
 MEMES = "memes"
 FREAKY_MEMES = "freaky-memes"
@@ -51,10 +51,14 @@ FOOD = "food"
 OTHER_SPORTS = "other-sports"
 GAMING = "gaming"
 HOBBIES = "hobbies"
-US_POLITICS = "us-politics"
-CA_POLITICS = "ca-politics"
 WOMEN_IN_HOCKEY = "women-in-hockey"
 VOICE_CHANNELS = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")
+
+
+def voice_text(voice: str) -> str:
+    """The text channel beside a voice channel: 'gaming-1' -> 'gaming-1-text'."""
+    return f"{voice}-text"
+
 
 TEAM_CHANNEL_SUFFIXES = ("general", "memes", "feed")
 

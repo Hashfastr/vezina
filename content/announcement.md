@@ -11,8 +11,6 @@ This is a rebuild of Freaks: a more structured hockey server, run by a bot calle
 
 You'll find a lot that feels like HC, with many improvements. Some, like detailed penalty messages, recently showed up on HC too. No coincidence: I forwarded a few messages from Vezina's test server to HC. I (Hashfastr) have more to say on that, but I'll leave it there.
 
----
-
 ## How it's run
 After lessons learned here and at HC, we're trying a different approach: tiered moderation.
 
@@ -27,22 +25,10 @@ This fixes what we saw at HC: Cat was both owner and moderator, and team bias cr
 - The owner shouldn't define moderation.
 - The owner shouldn't try to define the community.
 
----
-
 ## Rules: PG-13
 We're going with the MPA's **PG-13** rating: a balance between appropriate and adult themes, for a server where minors and geriatrics both hang out. It's a known, written standard, so "what's OK" isn't guesswork.
 
-**PG-13 in short**
-- Mature themes: fine to talk about.
-- Violence: OK, but not realistic and extreme, or nonstop.
-- Nudity: nothing sexual.
-- Drugs: can come up; don't glorify them.
-- Language: swearing is OK. The harshest sexual words only rarely, as an exclamation, never in a sexual way.
-- Anything that would earn an R: not here.
-
 Full rules in {#rules}. As we grow, we'll update them openly, and say why where we can.
-
----
 
 ## Getting started
 1. **{#welcome}**: press **Get started** (two quick questions).
@@ -56,8 +42,6 @@ Full rules in {#rules}. As we grow, we'll update them openly, and say why where 
 `/feedback` anonymous note to the mods
 
 There's more. Type `/` and explore.
-
----
 
 ## Feedback
 `/feedback` sends the moderators an anonymous message: ideas, complaints, a call you think was wrong. If Vezina acts on you by itself, it tells you privately and points you here.

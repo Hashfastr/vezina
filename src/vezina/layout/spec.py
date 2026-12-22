@@ -211,7 +211,10 @@ def build_spec(config: Config) -> ServerSpec:
             names.INFORMATION,
             (
                 ChannelSpec(names.WELCOME, access=Access(read_only=True, unverified=True)),
-                ChannelSpec(names.ANNOUNCEMENTS, access=info),
+                ChannelSpec(  # members may react to announcements
+                    names.ANNOUNCEMENTS,
+                    access=Access(read_only=True, unverified=True, allow_reactions=True),
+                ),
                 ChannelSpec(names.RULES, access=info),
                 ChannelSpec(names.HELP, access=Access()),
             ),
@@ -240,10 +243,7 @@ def build_spec(config: Config) -> ServerSpec:
         ),
         CategorySpec(
             names.SPECIAL_ZONES,
-            (
-                *_text(names.US_POLITICS, names.CA_POLITICS),
-                ChannelSpec(names.WOMEN_IN_HOCKEY, access=Access(view=(r.women_in_hockey,))),
-            ),
+            (ChannelSpec(names.WOMEN_IN_HOCKEY, access=Access(view=(r.women_in_hockey,))),),
         ),
         CategorySpec(
             names.STOCKS,
@@ -251,7 +251,12 @@ def build_spec(config: Config) -> ServerSpec:
         ),
         CategorySpec(
             names.VOICE,
-            tuple(ChannelSpec(n, kind="voice") for n in names.VOICE_CHANNELS),
+            # each voice channel with a text channel beside it
+            tuple(
+                spec
+                for n in names.VOICE_CHANNELS
+                for spec in (ChannelSpec(n, kind="voice"), ChannelSpec(names.voice_text(n)))
+            ),
         ),
         CategorySpec(
             names.NEWS,

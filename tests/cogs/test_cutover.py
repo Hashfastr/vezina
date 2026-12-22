@@ -5,7 +5,15 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.fakes import fake_category, fake_channel, fake_guild, fake_interaction, invoke
+from tests.fakes import (
+    fake_category,
+    fake_channel,
+    fake_guild,
+    fake_interaction,
+    fake_role,
+    invoke,
+)
+from vezina import names
 from vezina.cogs import cutover as cog_mod
 from vezina.config import Config
 from vezina.cutover import store
@@ -37,7 +45,7 @@ def new_category(name, **kwargs):
 async def env(db, monkeypatch):
     old = fake_category("Old")
     chat = fake_channel("chat", old, channel_id=1)
-    general = fake_channel("general", old, channel_id=2)
+    general = fake_channel("hockey-general", old, channel_id=2)
     old.channels = [chat, general]
 
     async def delete(**_):  # Discord moves the children out; the cache shows None
@@ -59,31 +67,43 @@ async def env(db, monkeypatch):
 
 
 async def test_run_renames_in_place_and_hides_nothing(env):
-    await store.set_mapping(env.bot.db, env.chat.id, "general")
+    await store.set_mapping(env.bot.db, env.chat.id, "hockey-general")
     p = await cog_mod.current_plan(env.bot, env.guild)
     lines = await cog_mod.execute(env.bot, env.guild, p)
 
     env.chat.edit.assert_awaited_once()
-    assert env.chat.edit.await_args.kwargs["name"] == "general"
-    # the old #general only gets out of the new one's way: same place, same permissions
-    assert env.general.edit.await_args.kwargs == {"name": "old-general", "reason": cog_mod.REASON}
+    assert env.chat.edit.await_args.kwargs["name"] == "hockey-general"
+    # the old #hockey-general only gets out of the new one's way: same place, same permissions
+    assert env.general.edit.await_args.kwargs == {
+        "name": "old-hockey-general",
+        "reason": cog_mod.REASON,
+    }
     assert env.general.category is env.old
     env.guild.create_category.assert_not_awaited()  # no Legacy
-    env.old.delete.assert_not_awaited()  # still holds #old-general
+    env.old.delete.assert_not_awaited()
+    env.old.edit.assert_awaited_once_with(name="old-Old", reason=cog_mod.REASON)
     env.setup.assert_awaited_once()
     assert "Kept with history: 1" in lines
     assert "Renamed out of the way (left in place): 1" in lines
     assert await store.mapping(env.bot.db) == {}  # done: a rerun doesn't rename again
 
 
-async def test_category_emptied_by_mapping_is_deleted(env):
-    await store.set_mapping(env.bot.db, env.chat.id, "general")
+async def test_category_emptied_by_mapping_is_kept_and_renamed(env):
+    await store.set_mapping(env.bot.db, env.chat.id, "hockey-general")
     await store.set_mapping(env.bot.db, env.general.id, "memes")
     p = await cog_mod.current_plan(env.bot, env.guild)
     lines = await cog_mod.execute(env.bot, env.guild, p)
-    env.old.delete.assert_awaited_once()
-    assert env.chat.category is None  # left the deleted category; /setup moves it home
-    assert "Old categories deleted: 1" in lines
+    env.old.delete.assert_not_awaited()
+    env.old.edit.assert_awaited_once_with(name="old-Old", reason=cog_mod.REASON)
+    assert "Old categories renamed to old-<name>: 1" in lines
+
+
+async def test_failed_category_rename_is_reported(env):
+    env.old.edit.side_effect = discord.Forbidden(MagicMock(status=403), "no access")
+    p = await cog_mod.current_plan(env.bot, env.guild)
+    lines = await cog_mod.execute(env.bot, env.guild, p)
+    assert any("category Old not renamed to old-Old" in line for line in lines)
+    env.setup.assert_awaited_once()
 
 
 async def test_unmapped_channels_are_left_alone(env):
@@ -102,7 +122,7 @@ async def test_failed_rename_is_reported_and_keeps_the_category(env):
     env.general.edit.side_effect = discord.Forbidden(MagicMock(status=403), "no access")
     p = await cog_mod.current_plan(env.bot, env.guild)
     lines = await cog_mod.execute(env.bot, env.guild, p)
-    assert any("#general not renamed to #old-general" in line for line in lines)
+    assert any("#hockey-general not renamed to #old-hockey-general" in line for line in lines)
     env.old.delete.assert_not_awaited()
 
 
@@ -124,8 +144,8 @@ async def test_map_validates_kind_and_name(env):
     await invoke(cog.map_channel, cog, i, env.chat, "vc-chat-1")
     assert "is a voice channel" in i.sent[-1][0]
     i = fake_interaction(guild=env.guild)
-    await invoke(cog.map_channel, cog, i, env.chat, "#general")
-    assert await store.mapping(env.bot.db) == {1: "general"}
+    await invoke(cog.map_channel, cog, i, env.chat, "#hockey-general")
+    assert await store.mapping(env.bot.db) == {1: "hockey-general"}
 
 
 async def test_run_without_confirm_only_shows_the_plan(env):
@@ -144,3 +164,114 @@ async def test_mapping_store_moves_a_target(db):
     await store.set_mapping(db, 3, "general")
     assert await store.mapping(db) == {2: "memes", 3: "general"}
     assert await store.remove_mapping(db, 3) and not await store.remove_mapping(db, 3)
+
+
+async def test_map_role_and_plan_show_the_team_role(env):
+    cog = cog_mod.Cutover(env.bot)
+    leafs = fake_role("Leafs", 11)
+    leafs.is_default.return_value = False
+    env.guild.roles.append(leafs)
+    env.guild.get_role = {11: leafs}.get
+    i = fake_interaction(guild=env.guild)
+    await invoke(cog.map_role, cog, i, leafs, "nope")
+    assert "No NHL team" in i.sent[-1][0]
+    i = fake_interaction(guild=env.guild)
+    await invoke(cog.map_role, cog, i, leafs, "TOR")
+    assert await store.team_role_mapping(env.bot.db) == {11: "TOR"}
+    i = fake_interaction(guild=env.guild)
+    await invoke(cog.show_plan, cog, i)
+    assert "• @Leafs → @Toronto Maple Leafs" in i.sent[-1][0]
+    i = fake_interaction(guild=env.guild)
+    await invoke(cog.unmap_role, cog, i, leafs)
+    assert await store.team_role_mapping(env.bot.db) == {}
+
+
+async def test_team_role_store_moves_a_team(db):
+    await store.set_team_role(db, 1, "TOR")
+    await store.set_team_role(db, 2, "TOR")
+    await store.set_team_role(db, 2, "MTL")
+    await store.set_team_role(db, 3, "TOR")
+    assert await store.team_role_mapping(db) == {2: "MTL", 3: "TOR"}
+
+
+async def test_setup_failure_keeps_the_cutover_report(env):
+    env.setup.side_effect = RuntimeError("boom")
+    p = await cog_mod.current_plan(env.bot, env.guild)
+    lines = await cog_mod.execute(env.bot, env.guild, p)
+    assert "**Cutover done**" in lines
+    assert "/setup failed part way (RuntimeError)" in lines[-1]
+
+
+def perms(view=True, manage=True, roles=True):
+    return SimpleNamespace(view_channel=view, manage_channels=manage, manage_roles=roles)
+
+
+async def test_plan_warns_about_what_the_bot_cannot_touch(env):
+    env.old.id = 50
+    env.guild.me = MagicMock()
+    hidden = fake_channel("hidden", env.old, channel_id=3)
+    env.old.channels.append(hidden)
+    env.guild.channels.append(hidden)
+    env.chat.permissions_for = MagicMock(return_value=perms(roles=False))  # adopted: needs it
+    env.general.permissions_for = MagicMock(return_value=perms(roles=False))  # renamed only
+    hidden.permissions_for = MagicMock(return_value=perms(view=False))
+    env.old.permissions_for = MagicMock(return_value=perms(manage=False))
+    await store.set_mapping(env.bot.db, env.chat.id, "hockey-general")
+    await store.set_mapping(env.bot.db, hidden.id, "welcome")
+    leafs = fake_role("Leafs", 11)
+    leafs.is_assignable.return_value = False
+    env.guild.roles.append(leafs)
+    env.guild.get_role = {11: leafs}.get
+    await store.set_team_role(env.bot.db, 11, "TOR")
+    cog = cog_mod.Cutover(env.bot)
+    i = fake_interaction(guild=env.guild)
+    await invoke(cog.show_plan, cog, i)
+    text = i.sent[-1][0]
+    assert "Bot can't see (1): #hidden." in text
+    assert "Bot can't manage (2): #chat, category Old." in text
+    assert "can't rename: @Leafs." in text
+    assert text.rstrip().endswith("Then /setup builds the rest.")
+
+
+async def test_old_channels_are_hidden_from_unverified_and_exiled(env):
+    unverified, exiled = fake_role("Unverified", 1), fake_role("Exiled", 2)
+    verified = fake_role("Hockey BlackJack", 3)
+    env.guild.roles.extend([unverified, exiled, verified])
+    keep = discord.PermissionOverwrite(send_messages=True)
+    env.chat.overwrites = {verified: discord.PermissionOverwrite(view_channel=True)}
+    env.general.overwrites = {unverified: keep}
+    env.old.overwrites = {}
+    loose = fake_channel("server-hub", None, channel_id=7)
+    loose.overwrites = {unverified: discord.PermissionOverwrite(view_channel=False)}
+    exiled_only = discord.PermissionOverwrite(view_channel=False)
+    loose.overwrites[exiled] = exiled_only  # already hidden: left alone
+    hockey = fake_category(names.HOCKEY)
+    vezina_channel = fake_channel(names.MEMES, hockey, channel_id=8)
+    env.guild.categories.append(hockey)
+    env.guild.channels.extend([hockey, loose, vezina_channel])
+
+    line = await cog_mod.hide_old_channels_step(env.bot, env.guild)
+    assert line == "Old channels hidden from Unverified and Exiled: 3"  # Old, #chat, #general
+    sent = env.general.edit.await_args.kwargs["overwrites"]
+    assert sent[unverified].view_channel is False and sent[unverified].send_messages is True
+    assert sent[exiled].view_channel is False
+    assert env.chat.edit.await_args.kwargs["overwrites"][verified].view_channel is True
+    env.old.edit.assert_awaited_once()
+    loose.edit.assert_not_awaited()
+    vezina_channel.edit.assert_not_awaited()
+    hockey.edit.assert_not_awaited()
+
+
+async def test_hiding_old_channels_reports_what_the_bot_cannot_edit(env):
+    env.guild.roles.append(fake_role("Unverified", 1))
+    env.chat.edit.side_effect = discord.Forbidden(MagicMock(status=403), "Missing Access")
+    line = await cog_mod.hide_old_channels_step(env.bot, env.guild)
+    assert line is not None and "⚠️ Couldn't hide" in line and "#chat (Missing Access)" in line
+
+
+async def test_hiding_old_channels_needs_the_roles(env):
+    assert await cog_mod.hide_old_channels_step(env.bot, env.guild) is None
+
+
+def test_hide_step_runs_before_onboarding_lets_anyone_in():
+    assert (19, cog_mod.hide_old_channels_step) in cog_mod.Cutover.setup_steps

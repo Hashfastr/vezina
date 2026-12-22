@@ -35,9 +35,11 @@ BOT_CHANNEL_PERMS = (
     "manage_messages",
     "manage_webhooks",
     "manage_channels",
-    "manage_permissions",
     "connect",
 )
+# Not manage_permissions: Discord lets only an Administrator grant it in an
+# overwrite (403 Missing Permissions otherwise), and the bot's server-wide
+# Manage Roles already lets it edit overwrites.
 
 
 def guild_roles(guild: discord.Guild, config: Any) -> dict[str, discord.Role]:

@@ -135,6 +135,18 @@ async def test_audit_entries(env):
     assert rows[1]["changes"] == []  # the age role is never journaled
 
 
+def test_audit_entry_without_a_target():
+    class NoTarget:  # discord.py: Object(id=None) raises for a channel entry with no target
+        action = discord.AuditLogAction.channel_update
+        user_id, reason, extra, _target_id, _changes = 1, None, None, None, []
+
+        @property
+        def target(self):
+            raise TypeError("int() argument must be ... not 'NoneType'")
+
+    assert cog_mod.audit_info(NoTarget()).target_id is None
+
+
 async def test_audit_extra_channel_and_count(env):
     extra = SimpleNamespace(channel=SimpleNamespace(id=10), count=2)
     await env.cog.on_audit_log_entry_create(audit_entry("message_delete", extra=extra))

@@ -68,3 +68,18 @@ async def onboarded_profiles(db: Database) -> dict[int, Profile]:
         f"SELECT {PROFILE_COLUMNS} FROM user_profile WHERE onboarded_at IS NOT NULL"
     )
     return {r["user_id"]: _profile(r) for r in rows}
+
+
+async def grandfather(db: Database, user_id: int, team: str | None) -> None:
+    """Mark a member from before the bot as onboarded: an adult whose gender is
+    "unspecified" (so not a woman), with `team` if they held a team role. Answers
+    already stored are kept."""
+    await db.execute(
+        "INSERT INTO user_profile (user_id, team, is_minor, gender, onboarded_at) "
+        "VALUES (?, ?, 0, 'unspecified', ?) ON CONFLICT (user_id) DO UPDATE SET "
+        "team = COALESCE(user_profile.team, excluded.team), "
+        "is_minor = COALESCE(user_profile.is_minor, 0), "
+        "gender = COALESCE(user_profile.gender, 'unspecified'), "
+        "onboarded_at = COALESCE(user_profile.onboarded_at, excluded.onboarded_at)",
+        (user_id, team, utcnow()),
+    )

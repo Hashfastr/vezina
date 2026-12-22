@@ -19,22 +19,24 @@ There are no failing tests or code-level blockers. The risks below are about
 
 ### A. Discord server side (most dangerous: changes members' access)
 
-1. **Every existing non-staff member is sent back through onboarding.**
-   `gate_unonboarded` (`cogs/onboarding.py`) runs on every `on_ready` and in `/setup`.
-   Every member with no completed profile in the DB (on a fresh DB, that is everyone) gets
-   **Unverified**. They also **lose any role named after an NHL team** (e.g. "Toronto Maple Leafs"),
-   plus "Women in Hockey" and "News Feed". Only bots and staff are skipped (Administrator,
-   Manage Server, or the moderator role).
-   - This normally first fires at `/setup`, which creates the Unverified role.
-   - **If the guild already has a role named `Unverified`** (common with verification bots), it
-     fires on the **first boot**, before you run anything.
-   - Spec channels deny Unverified. Your pre-existing channels that aren't in the spec don't, so
-     they stay visible.
-   → Announce it in advance, or set `[roles] unverified` to a name that doesn't exist yet so the
-   gating only happens when you choose to run `/setup`.
+1. **Existing members are let in without onboarding, once, at the first `/setup`.**
+   `grandfather_existing` (`cogs/onboarding.py`) marks every member present then as onboarded:
+   adult, gender **Unspecified** (they lose any role named "Women in Hockey"; a
+   `/gender-request` fixes a wrong gender), and the team of the Vezina team role they hold.
+   Before that first `/setup` nobody is gated, even on startup.
+   - Team roles are read **after** `/setup` renames the server's own team roles (A3), so map
+     them (`/cutover map-role`) before the first `/setup`. Members holding no team role pick
+     one in `#team-select`.
+   - Members who already hold a role named like `[roles] unverified` (verification bots often
+     have one) are **not** let in: they go through onboarding and lose their team roles. Set
+     `[roles] unverified` to an unused name if that isn't wanted.
+   - Only members who join after the first `/setup` see `#welcome` first. `/setup` also
+     denies Unverified and Exiled View Channel on every pre-existing category and channel
+     outside the spec, so those stay hidden from them too. A channel made by hand later is
+     hidden at the next `/setup`.
 
 2. **Channels and categories with the same name are taken over.** Matching is by name only
-   (`layout/reconcile.py`). Any existing `general`, `memes`, `rules`, `help`, `announcements`,
+   (`layout/reconcile.py`). Any existing `hockey-general`, `memes`, `rules`, `help`, `announcements`,
    `welcome`, `gaming`, `food`, `hobbies`, `other-sports`, `serious`, `standings`, `skrum`, ...
    is **moved into the bot's category**, and **all of its role overwrites are replaced** with the
    spec's. Member overwrites are kept. Existing categories called `Information`, `Roles`, `Games`,
@@ -44,7 +46,10 @@ There are no failing tests or code-level blockers. The risks below are about
    alone, or accept that it will be moved.
 
 3. **Roles with the same name are reused.** Team roles (full names like "Boston Bruins") are
-   **recoloured** to team colours. The moderator role gets **Manage Server, Manage Messages and
+   **recoloured** to team colours. Before that, `/setup` **renames** the server's own team
+   roles to the full names, keeping their members: a role named exactly a team's abbreviation or
+   nickname ("TOR", "Maple Leafs", only if one role does), or one mapped with
+   `/cutover map-role old:@Leafs team:TOR`. `/cutover plan` lists them. The moderator role gets **Manage Server, Manage Messages and
    Timeout Members** added. If a role sits above the bot's role, the bot can't edit it: `/setup`
    prints "⚠️ do it yourself" notes.
    → Put the bot's role above every role it should manage (Unverified, Junior, gender roles,
@@ -115,8 +120,8 @@ reachable by root).
 - [ ] Separate production Discord application? (recommended, see A4)
 - [ ] Fresh DB (recommended). Don't copy a dev DB: its kv message IDs and channel IDs point at
       the dev guild.
-- [ ] Is gating every existing member through onboarding acceptable now? (A1) If not, schedule
-      it and announce it.
+- [ ] Which old roles are team roles? Map the ones not named a team's abbreviation or nickname
+      with `/cutover map-role` before the first `/setup` (A1, A3).
 
 ### 1. Discord application (Developer Portal)
 - [ ] Bot → Privileged Gateway Intents: **Server Members** and **Message Content** ON.
@@ -129,9 +134,9 @@ reachable by root).
 - [ ] List collisions with the spec. These get moved or re-permissioned:
   - categories: Information, Roles, Games, Hockey, Community, Special Zones, Stocks, Voice, News,
     Staff, Archive, plus the 32 full team names
-  - channels: welcome, announcements, rules, help, team-select, standings, general, serious,
-    memes, freaky-memes, skrum, food, other-sports, gaming, hobbies, us-politics, ca-politics,
-    women-in-hockey, stocks-chat, tickers, vc-chat-1/2, gaming-1/2, news-feed, mod-reports,
+  - channels: welcome, announcements, rules, help, team-select, standings, hockey-general, serious,
+    memes, freaky-memes, skrum, food, other-sports, gaming, hobbies,
+    women-in-hockey, stocks-chat, tickers, vc-chat-1/2, gaming-1/2 (each with a `<name>-text`), news-feed, mod-reports,
     mod-approvals, game-sim, `<team-slug>-general|memes|feed`
   - roles: Moderator, Unverified, Junior, Male, Female, Unspecified, Women in Hockey, News Feed,
     Team Moderator, plus the 32 full team names
@@ -196,7 +201,6 @@ Watch for:
 - `LoginFailure`: token (B13)
 - `could not register slash commands ... (403)` plus an invite link: the bot isn't in the guild
   yet. Use the logged invite URL.
-- `gated N member(s)` on first boot: an `Unverified` role already existed (A1)
 
 ### 6. Invite and first `/setup`
 - [ ] Invite with the URL the bot logs (`bot` + `applications.commands`, least-privilege
@@ -204,7 +208,7 @@ Watch for:
 - [ ] Server Settings → Roles: drag the bot role **above** all roles it manages.
 - [ ] If you're reusing a staff role, set `moderator_id` in `config.toml` and run
       `systemctl restart vezina` **before** `/setup`.
-- [ ] Post the announcement about onboarding (A1).
+- [ ] Map old team roles: `/cutover map-role`, check with `/cutover plan` (A3).
 - [ ] Run `/setup` as an administrator. Read every ⚠️ line it returns.
 - [ ] Give the moderator role **Manage Server** by hand (A8).
 - [ ] Run `/setup` again: it should say "Layout already up to date" plus step lines only.

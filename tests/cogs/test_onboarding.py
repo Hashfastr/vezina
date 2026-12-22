@@ -28,8 +28,17 @@ def hub_guild():
 
 
 @pytest.fixture
-def bot(db):
+async def bot(db):
+    """A bot past its first gate: members from before it were already let in."""
+    await db.kv_set(ob.GRANDFATHERED_KEY, "2026-01-01T00:00:00+00:00")
     return SimpleNamespace(db=db, config=CFG, add_view=MagicMock())
+
+
+@pytest.fixture
+async def new_bot(bot):
+    """A bot that has never gated anyone: everyone present is an existing member."""
+    await bot.db.kv_delete(ob.GRANDFATHERED_KEY)
+    return bot
 
 
 @pytest.fixture
@@ -479,3 +488,79 @@ async def test_rejoin_when_both_role_changes_fail(bot, caplog):
     await ob.Onboarding(bot).on_member_join(back)  # does not raise
     assert role_names(back) == set()
     assert R.minor not in caplog.text
+
+
+# --- members from before the bot ---------------------------------------------
+
+
+async def test_existing_members_are_let_in_once_instead_of_gated(new_bot):
+    bot = new_bot
+    guild = hub_guild()
+    tor, mtl = fake_role("Toronto Maple Leafs"), fake_role("Montréal Canadiens")
+    old = fake_role("Leafs Nation")  # not a Vezina team role: they pick a team later
+    guild.roles.extend([tor, mtl, old])
+    fan = fake_member(1, guild=guild, roles=[tor])
+    two = fake_member(2, guild=guild, roles=[mtl, tor])  # highest listed last
+    teamless = fake_member(3, guild=guild, roles=[old])
+    robot = fake_member(4, guild=guild, bot=True)
+    pending = fake_member(5, guild=guild)  # joined after the bot: in the flow
+    pending.roles.append(next(r for r in guild.roles if r.name == R.unverified))
+    guild.members = [fan, two, teamless, robot, pending]
+    for m in guild.members:
+        m.guild_permissions = staff_perms()
+
+    line = await ob.gate_step(bot, guild)
+    assert line is not None and "Existing members let in without onboarding: 3" in line
+    assert (await profile_of(bot.db, 1)).team == "TOR"
+    assert (await profile_of(bot.db, 2)).team == "TOR"
+    third = await profile_of(bot.db, 3)
+    assert (third.team, third.is_minor, third.gender) == (None, False, "unspecified")
+    assert third.onboarded_at is not None
+    assert role_names(fan) == {"Toronto Maple Leafs", R.unspecified}
+    assert role_names(teamless) == {"Leafs Nation", R.unspecified}
+    assert await store.get_profile(bot.db, 4) is None
+    assert await store.get_profile(bot.db, 5) is None
+    assert role_names(pending) == {R.unverified}
+
+    late = fake_member(6, guild=guild)  # joined while offline, after the first run
+    late.guild_permissions = staff_perms()
+    guild.members.append(late)
+    assert await ob.gate_step(bot, guild) == "Members sent to onboarding: 1"
+    assert role_names(late) == {R.unverified}
+
+
+async def test_existing_members_keep_answers_already_given(new_bot):
+    guild = hub_guild()
+    minor = fake_member(1, guild=guild)
+    minor.guild_permissions = staff_perms()
+    guild.members = [minor]
+    await store.claim_minor(new_bot.db, 1, True)
+    await ob.gate_step(new_bot, guild)
+    profile = await profile_of(new_bot.db, 1)
+    assert (profile.is_minor, profile.gender) == (True, "unspecified")
+    assert R.minor in role_names(minor)
+
+
+async def test_nobody_is_gated_before_existing_members_are_known(new_bot):
+    guild = hub_guild()  # started before the first /setup: wait for it
+    member = fake_member(1, guild=guild)
+    member.guild_permissions = staff_perms()
+    guild.members = [member]
+    new_bot.guilds = [guild]
+    await ob.Onboarding(new_bot).on_ready()
+    assert role_names(member) == set()
+    assert await store.get_profile(new_bot.db, 1) is None
+
+    guild = fake_guild(roles=[fake_role(R.minor)])  # no Unverified (its creation failed)
+    member.guild = guild
+    guild.members = [member]
+    assert await ob.gate_step(new_bot, guild) is None
+    assert await store.get_profile(new_bot.db, 1) is None
+    assert await new_bot.db.kv_get(ob.GRANDFATHERED_KEY) is None
+
+    guild = hub_guild()
+    guild.chunked = False  # member list still loading
+    guild.members = [member]
+    assert await ob.gate_step(new_bot, guild) is None
+    assert role_names(member) == set()
+    assert await new_bot.db.kv_get(ob.GRANDFATHERED_KEY) is None

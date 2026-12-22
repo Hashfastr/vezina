@@ -30,3 +30,24 @@ async def clear_mapping(db: Database, channel_ids: list[int]) -> None:
     await db.executemany(
         "DELETE FROM cutover_map WHERE channel_id = ?", [(c,) for c in channel_ids]
     )
+
+
+async def set_team_role(db: Database, role_id: int, team: str) -> None:
+    """Map `role_id` onto team `team`, replacing any other role mapped onto it."""
+    async with db.transaction():
+        await db.execute("DELETE FROM cutover_team_roles WHERE team = ?", (team,))
+        await db.execute(
+            "INSERT INTO cutover_team_roles (role_id, team) VALUES (?, ?) "
+            "ON CONFLICT (role_id) DO UPDATE SET team = excluded.team",
+            (role_id, team),
+        )
+
+
+async def remove_team_role(db: Database, role_id: int) -> bool:
+    sql = "DELETE FROM cutover_team_roles WHERE role_id = ?"
+    return await db.execute_count(sql, (role_id,)) > 0
+
+
+async def team_role_mapping(db: Database) -> dict[int, str]:
+    rows = await db.fetchall("SELECT role_id, team FROM cutover_team_roles")
+    return {r["role_id"]: r["team"] for r in rows}

@@ -21,7 +21,7 @@ This server is rated **PG-13**: some things may not suit kids under 13, but noth
 - No spam, scams or ban-dodging alts.
 
 **3. Channels**
-- Stay on topic. Politics stays in {#us-politics} and {#ca-politics}.
+- Stay on topic.
 
 **4. Moderation**
 - Moderators enforce the rules server-wide, whatever their team.

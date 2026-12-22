@@ -110,7 +110,7 @@ def test_staff_and_archive_mods_only():
 def test_special_and_news_restrictions():
     assert not can(SPEC, "women-in-hockey", set())
     assert can(SPEC, "women-in-hockey", {ROLES.women_in_hockey})
-    assert can(SPEC, "us-politics", set())
+    assert can(SPEC, names.FOOD, set())
     assert not can(SPEC, names.NEWS_FEED, set())
     assert can(SPEC, names.NEWS_FEED, {ROLES.news})
     assert not can(SPEC, names.NEWS_FEED, {ROLES.news}, "send_messages")
@@ -120,11 +120,19 @@ def test_team_select_read_only_with_reactions():
     assert not can(SPEC, names.TEAM_SELECT, set(), "send_messages")
     assert can(SPEC, names.TEAM_SELECT, set(), "add_reactions")
     assert not can(SPEC, names.RULES, set(), "add_reactions")
+    assert can(SPEC, names.ANNOUNCEMENTS, set(), "add_reactions")
+    assert not can(SPEC, names.ANNOUNCEMENTS, set(), "send_messages")
 
 
 def test_voice_channels():
     kinds = {c.name: c.kind for c in SPEC.category(names.VOICE).channels}
-    assert kinds == dict.fromkeys(("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2"), "voice")
+    voices = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")
+    assert kinds == {
+        **dict.fromkeys(voices, "voice"),
+        **{f"{v}-text": "text" for v in voices},
+    }
+    assert can(SPEC, "gaming-1-text", set(), "send_messages")
+    assert not can(SPEC, "gaming-1-text", {ROLES.unverified})
 
 
 def test_overwrites_translation():
