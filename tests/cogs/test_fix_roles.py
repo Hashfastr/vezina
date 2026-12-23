@@ -9,8 +9,8 @@ from vezina.roles.selector import get_user_team
 
 
 class Role:
-    def __init__(self, rid, name, color=0, assignable=True):
-        self.id, self.name = rid, name
+    def __init__(self, rid, name, color=0, assignable=True, position=1):
+        self.id, self.name, self.position = rid, name, position
         self.colour = SimpleNamespace(value=color)
         self._assignable = assignable
         self.delete = AsyncMock()
@@ -25,14 +25,28 @@ class Role:
         return f"@{self.name}"
 
 
+class Top:
+    """A caller's top role: outranks roles below `position`."""
+
+    def __init__(self, position):
+        self.position = position
+
+    def __gt__(self, other):
+        return self.position > other.position
+
+
+def moderator(position=10, member_id=5):
+    return SimpleNamespace(id=member_id, top_role=Top(position))
+
+
 def make_guild():
-    everyone = Role(0, "@everyone")
+    everyone = Role(0, "@everyone", position=0)
     wpg = Role(100, "Winnipeg Jets", 0x041E42)
     jets = Role(10, "Jets")
     news = Role(20, "Jets News")
     fantasy = Role(30, "fantasy", 0x99AAB5)
     roles = [everyone, wpg, jets, news, fantasy]
-    guild = SimpleNamespace(roles=roles, chunked=True, default_role=everyone)
+    guild = SimpleNamespace(roles=roles, chunked=True, default_role=everyone, owner_id=1000)
 
     def member(uid, *held):
         m = SimpleNamespace(id=uid, bot=False, roles=[everyone, *held], guild=guild)
@@ -54,7 +68,7 @@ def make_guild():
 async def test_preview_changes_nothing(db):
     guild, r = make_guild()
     bot = SimpleNamespace(config=Config(), db=db)
-    interaction = fake_interaction(guild=guild)
+    interaction = fake_interaction(guild=guild, user=moderator())
     cog = cog_mod.FixRoles(cast(Any, bot))
     await cast(Any, cog.fix_roles.callback)(cog, interaction)
     text = interaction.sent[-1][0]
@@ -67,7 +81,7 @@ async def test_confirm_moves_members_and_deletes_roles(db):
     guild, r = make_guild()
     bot = SimpleNamespace(config=Config(), db=db, get_cog=lambda name: None)
     cog = cog_mod.FixRoles(cast(Any, bot))
-    interaction = fake_interaction(guild=guild)
+    interaction = fake_interaction(guild=guild, user=moderator())
     await cast(Any, cog.fix_roles.callback)(cog, interaction, confirm=True)
     assert "1 member(s) updated, 2 role(s) deleted" in interaction.sent[-1][0]
     first = guild.members[0]
@@ -76,3 +90,20 @@ async def test_confirm_moves_members_and_deletes_roles(db):
     r.jets.delete.assert_awaited_once()
     r.news.delete.assert_awaited_once()
     r.fantasy.delete.assert_not_awaited()
+
+
+async def test_roles_at_or_above_the_caller_are_left_alone(db):
+    """The bot deletes and moves roles for the moderator: not ones they don't
+    outrank themselves (the server owner outranks every role)."""
+    guild, r = make_guild()
+    r.news.position = 10  # level with the caller's top role
+    bot = SimpleNamespace(config=Config(), db=db, get_cog=lambda name: None)
+    cog = cog_mod.FixRoles(cast(Any, bot))
+    interaction = fake_interaction(guild=guild, user=moderator(10))
+    await cast(Any, cog.fix_roles.callback)(cog, interaction, confirm=True)
+    assert "1 member(s) updated, 1 role(s) deleted" in interaction.sent[-1][0]
+    r.news.delete.assert_not_awaited()
+    r.jets.delete.assert_awaited_once()
+    interaction = fake_interaction(guild=guild, user=moderator(10, member_id=1000))
+    await cast(Any, cog.fix_roles.callback)(cog, interaction, confirm=True)
+    r.news.delete.assert_awaited_once()

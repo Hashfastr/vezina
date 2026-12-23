@@ -86,6 +86,7 @@ async def test_run_renames_in_place_and_hides_nothing(env):
     env.old.edit.assert_awaited_once_with(name="old-Old", reason=cog_mod.REASON)
     env.setup.assert_awaited_once()
     assert "Kept with history: 1" in lines
+    assert "• #chat → #hockey-general" in lines  # what was mapped, for the admin who ran it
     assert "Renamed out of the way (left in place): 1" in lines
     assert await store.mapping(env.bot.db) == {}  # done: a rerun doesn't rename again
 
@@ -213,9 +214,30 @@ async def test_map_role_refuses_privileged_roles(env):
     assert await store.team_role_mapping(env.bot.db) == {}
 
 
+async def test_run_journals_and_logs_the_channel_mappings(env, monkeypatch):
+    recorded = []
+    monkeypatch.setattr(cog_mod, "record", lambda *a, **kw: recorded.append((a, kw)))
+    await store.set_mapping(env.bot.db, env.chat.id, "hockey-general")
+    p = await cog_mod.current_plan(env.bot, env.guild)
+    await cog_mod.execute(env.bot, env.guild, p)
+    [((_, kind, line), data)] = recorded
+    assert kind == "cutover" and line.endswith("; kept: #chat → #hockey-general")
+    assert data["kept"] == ["#chat → #hockey-general"] and data["adopted"] == [env.chat.id]
+
+
 async def test_map_role_and_run_are_for_admins_only(env):
     cog = cog_mod.Cutover(env.bot)
     mod = fake_member(8, guild=env.guild, perms=discord.Permissions(manage_guild=True))
+    # a mapped old channel (and its history) takes a Vezina channel's access on /cutover run
+    i = fake_interaction(guild=env.guild, user=mod)
+    assert not await invoke_checked(cog.map_channel, cog, i, env.chat, "hockey-general")
+    assert i.sent[-1][0] == "Only administrators can do that."
+    i = fake_interaction(guild=env.guild, user=mod)
+    assert not await invoke_checked(cog.unmap, cog, i, env.chat)
+    assert await store.mapping(env.bot.db) == {}
+    i = fake_interaction(guild=env.guild, user=admin(env.guild))
+    assert await invoke_checked(cog.map_channel, cog, i, env.chat, "hockey-general")
+    assert await store.mapping(env.bot.db) == {env.chat.id: "hockey-general"}
     i = fake_interaction(guild=env.guild, user=mod)
     assert not await invoke_checked(cog.map_role, cog, i, fake_role("Leafs", 11), "TOR")
     assert i.sent[-1][0] == "Only administrators can do that."

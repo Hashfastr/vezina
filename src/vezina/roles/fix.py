@@ -11,7 +11,8 @@ Two jobs:
 - News roles: every role whose name ends in "news" ("Bruins News") is deleted.
 
 Roles Vezina's layout defines (vezina.layout.spec) are never touched, nor are
-roles the bot can't manage (managed, @everyone, above the bot's top role).
+roles the bot can't manage (managed, @everyone, above the bot's top role), nor
+roles at or above the top role of the moderator running it (cogs.fix_roles).
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ class RoleInfo:
     id: int
     name: str
     color: int = 0
-    editable: bool = True  # the bot may assign/delete it (discord.Role.is_assignable)
+    editable: bool = True  # the bot may assign/delete it for the caller (cogs.fix_roles)
 
 
 @dataclass(frozen=True)
@@ -186,7 +187,7 @@ def describe_fix(p: FixPlan) -> list[str]:
         )
     if p.blocked:
         lines.append(
-            "Can't manage (above the bot's role, or managed): "
+            "Can't manage (managed, or at or above the bot's top role or yours): "
             + ", ".join(f"@{r.name}" for r in p.blocked)
         )
     return lines

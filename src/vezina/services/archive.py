@@ -10,7 +10,6 @@ The decision is a pure function (`decide`); `archive_channel` applies it.
 from __future__ import annotations
 
 import logging
-import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -21,8 +20,13 @@ import discord
 
 from vezina import names
 from vezina.db import Database, utcnow
-from vezina.layout.materialize import PermissionOverwrites, guild_roles, materialize
-from vezina.layout.spec import ServerSpec, channel_overwrites, home_category
+from vezina.layout.materialize import PermissionOverwrites, bot_flags, guild_roles, materialize
+from vezina.layout.spec import (
+    ServerSpec,
+    channel_overwrites,
+    home_category,
+    settable_overwrites,
+)
 from vezina.permissions import moderator_role
 
 log = logging.getLogger(__name__)
@@ -196,8 +200,14 @@ def _spec_overwrites(
     guild: discord.Guild, channel: discord.abc.GuildChannel, spec: ServerSpec, config: Any
 ) -> PermissionOverwrites:
     """The spec's role overwrites for `channel`, plus its current member overwrites
-    (team-mod grants, mutes), as /setup's SyncOverwrites does."""
-    mapping = channel_overwrites(spec, channel.name) or {}
+    (team-mod grants, mutes), as /setup's SyncOverwrites does. Flags the bot
+    doesn't hold server-wide (Use External Apps) are left out, as /setup leaves
+    them out: Discord refuses the whole edit (403) otherwise."""
+    mapping, missing = settable_overwrites(
+        channel_overwrites(spec, channel.name) or {}, bot_flags(guild)
+    )
+    if missing:
+        log.warning("bot lacks %s: left out of #%s's overwrites", sorted(missing), channel.name)
     members = {t: o for t, o in channel.overwrites.items() if not isinstance(t, discord.Role)}
     roles = materialize(mapping, guild_roles(guild, config), guild.self_role)
     return {**members, **roles}
@@ -224,17 +234,17 @@ def select_for_pruning(
     return doomed
 
 
-GAME_CHANNEL = re.compile(r"[a-z]{3}-at-[a-z]{3}")
-
-
 async def adopt_untracked_games(category: discord.CategoryChannel, db: Database) -> int:
     """Track game channels sitting in Archive without an archive row (archived
     before the database was reset, or by another copy of the bot), so the
     retention prune can make room: a full Archive (Discord's 50) otherwise
-    stops every game from being archived. Their archive date is the channel's
-    creation time, so the oldest go first. Only game channels: anything else
-    a moderator put there is never deleted. Returns how many were adopted."""
-    games = [c for c in category.channels if GAME_CHANNEL.fullmatch(getattr(c, "name", ""))]
+    stops every game from being archived. Their archive date is when their
+    last message was posted (a game channel is archived soon after its game),
+    or the channel's creation for an empty one: the oldest go first, and one
+    archived lately isn't deleted early by the retention prune. Only game
+    channels: anything else a moderator put there is never deleted. Returns
+    how many were adopted."""
+    games = [c for c in category.channels if names.is_game_channel(getattr(c, "name", ""))]
     if not games:
         return 0
     rows = await db.fetchall("SELECT channel_id FROM archived_channels")
@@ -243,11 +253,12 @@ async def adopt_untracked_games(category: discord.CategoryChannel, db: Database)
     for channel in games:
         if channel.id in tracked:
             continue
-        created = discord.utils.snowflake_time(channel.id).isoformat()
+        last = max(channel.id, getattr(channel, "last_message_id", None) or 0)
+        archived_at = discord.utils.snowflake_time(last).isoformat()
         await db.execute(
             "INSERT OR IGNORE INTO archived_channels (channel_id, name, reason, archived_at) "
             "VALUES (?, ?, ?, ?)",
-            (channel.id, channel.name, "adopted: untracked game channel in Archive", created),
+            (channel.id, channel.name, "adopted: untracked game channel in Archive", archived_at),
         )
         adopted += 1
     if adopted:

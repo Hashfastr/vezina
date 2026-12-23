@@ -1,7 +1,7 @@
 """/team: scoped moderation inside a team category (mute, unmute, purge).
 
-Usable by that team's moderators and by server moderators, only in channels of
-a team category. A mute is a member overwrite on the category and each of its
+Usable by that team's moderators (store.may_moderate) and by server moderators,
+only in channels of a team category. A mute is a member overwrite on the category and each of its
 channels denying the flags in vezina.teammods.mutes, merged into whatever
 overwrite the member already had. Mutes are stored in team_mutes and lifted by
 a 1-minute loop; a /setup step re-applies active mutes after a layout sync.
@@ -26,7 +26,7 @@ from vezina.services.replies import reply
 from vezina.services.text import NO_PINGS
 from vezina.skrum import store as skrum_store
 from vezina.teammods import store
-from vezina.teammods.channels import holds_team, log_action, overwrite_target, team_channels
+from vezina.teammods.channels import log_action, overwrite_target, team_channels
 from vezina.teammods.mutes import (
     can_act,
     due_mutes,
@@ -122,10 +122,10 @@ class TeamActions(commands.Cog):
             await reply(interaction, "Use this inside a team category.")
             return None
         db, config, user = self.bot.db, self.bot.config, interaction.user
-        # a team moderator must still hold the team role (it is self-assigned and
-        # can be swapped; the team_mods row alone is not enough)
+        # a fan-bound team moderator must still hold the team role (it is
+        # self-assigned and can be swapped); a cross-team one needn't
         error = can_act(
-            await store.is_team_mod(db, user.id, team.abbrev) and holds_team(user, team),
+            await store.may_moderate(db, user, team),
             is_server_mod(user, config),
             target_is_self=target is not None and target.id == user.id,
             target_is_bot=target is not None and target.bot,

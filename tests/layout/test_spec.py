@@ -161,6 +161,42 @@ def test_flag_names_are_discord_permissions():
                 assert allow | deny <= valid
 
 
+def test_external_apps_denied_where_members_cant_post_and_to_unverified_and_exiled():
+    """Denied, user-installed apps answer only ephemerally: no posting through one."""
+    flag = "use_external_apps"
+    for ch in (names.WELCOME, names.ANNOUNCEMENTS, names.RULES, names.STANDINGS):
+        assert not can(SPEC, ch, set(), flag)
+        assert not can(SPEC, ch, {ROLES.unverified}, flag)
+    assert not can(SPEC, names.EXILE, {ROLES.exiled}, flag)
+    assert not can(SPEC, names.TEAM_SELECT, set(), flag)
+    feed = names.team_channel(team("TOR"), "feed")
+    assert not can(SPEC, feed, {team("TOR").name}, flag)
+    # members may still use them where they may post
+    assert can(SPEC, names.GENERAL, set(), flag)
+    assert can(SPEC, names.team_channel(team("TOR"), "general"), {team("TOR").name}, flag)
+    info = overwrites(SPEC.category(names.INFORMATION).access, ROLES)
+    assert flag in info[ROLES.unverified][1]
+    exile = overwrites(SPEC.category(names.EXILE_CATEGORY).access, ROLES)
+    assert flag in exile[ROLES.exiled][1]
+
+
+def test_settable_overwrites_drops_flags_the_bot_lacks():
+    from vezina.layout.spec import settable_overwrites
+
+    mapping = overwrites(Access(read_only=True, unverified=True), ROLES)
+    assert settable_overwrites(mapping, None) == (mapping, frozenset())
+    everything = frozenset(f for a, d in mapping.values() for f in a | d)
+    assert settable_overwrites(mapping, everything) == (mapping, frozenset())
+    kept, missing = settable_overwrites(mapping, everything - {"use_external_apps"})
+    assert missing == {"use_external_apps"}
+    assert all("use_external_apps" not in a | d for a, d in kept.values())
+    assert kept[ROLES.unverified] == (frozenset({"view_channel"}), frozenset())
+    assert "send_messages" in kept[EVERYONE][1]
+    # a role left with nothing to set gets no overwrite
+    only = {ROLES.exiled: (frozenset(), frozenset({"use_external_apps"}))}
+    assert settable_overwrites(only, frozenset()) == ({}, frozenset({"use_external_apps"}))
+
+
 def test_home_category():
     assert home_category(SPEC, names.WELCOME) == names.INFORMATION
     assert home_category(SPEC, names.team_channel(team("EDM"), "memes")) == "Edmonton Oilers"

@@ -43,6 +43,33 @@ def test_invite_is_least_privilege():
     assert f"permissions={BOT_PERMISSIONS.value}" in invite_url(1)
     assert discord.Permissions(manage_roles=True, manage_webhooks=True) <= BOT_PERMISSIONS
     assert BOT_PERMISSIONS.move_members  # exile drops members from voice
+    # game events, and deleting events non-moderators add (cogs.event_perms)
+    assert BOT_PERMISSIONS.create_events and BOT_PERMISSIONS.manage_events
+
+
+def test_bot_permissions_cover_every_layout_overwrite_flag():
+    """Discord lets the bot set only permissions it holds in an overwrite: a
+    fresh invite must hold every flag the layout allows or denies."""
+    from vezina.bot import BOT_PERMISSIONS
+    from vezina.config import Config
+    from vezina.layout.materialize import granted_flags
+    from vezina.layout.spec import build_spec, overwrites
+
+    spec = build_spec(Config())
+    used = {
+        flag
+        for cat in spec.categories
+        for access in (cat.access, *(cat.channel_access(c) for c in cat.channels))
+        for allow, deny in overwrites(access, spec.role_names).values()
+        for flag in allow | deny
+    }
+    assert "use_external_apps" in used and BOT_PERMISSIONS.use_external_apps
+    # thread creation, denied in read-only channels, comes from @everyone by
+    # default; where it doesn't, /setup leaves it out and says so
+    assert used - granted_flags(BOT_PERMISSIONS) == {
+        "create_public_threads",
+        "create_private_threads",
+    }
 
 
 def _bot(guild_id=5):

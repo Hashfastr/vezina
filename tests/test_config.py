@@ -128,6 +128,7 @@ def test_links_off_by_default_and_choices_checked(tmp_path):
         ("[games]\nopen_before_minutes = -5\n", "0 or more"),
         ("[games]\nlive_poll_seconds = 0\n", "greater than 0"),
         ("[feeds]\npoll_minutes = 0\n", "greater than 0"),
+        ("[games]\nevents_reserve = 100\n", "events_reserve: must be under 100"),
         ("bot = 5\n", r"\[bot\] must be a table"),
     ],
 )
@@ -136,6 +137,19 @@ def test_wrong_types_and_ranges_fail_at_load(tmp_path, toml, match):
     p.write_text(toml)
     with pytest.raises(ValueError, match=match):
         load_config(p, env={})
+
+
+def test_game_events_leave_slots_free_by_default(tmp_path):
+    assert load_config(tmp_path / "none.toml", env={}).games.events_reserve == 10
+    p = tmp_path / "c.toml"
+    p.write_text("[games]\nevents_reserve = 99\n")
+    assert load_config(p, env={}).games.events_reserve == 99
+
+
+def test_events_reserve_unchecked_when_game_events_are_off(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[games]\nevents_enabled = false\nevents_reserve = 100\n")
+    assert load_config(p, env={}).games.events_enabled is False
 
 
 def test_ints_are_accepted_for_float_settings_and_zero_where_it_means_off(tmp_path):
@@ -190,6 +204,7 @@ def test_virustotal_off_by_default_key_from_env_and_threshold_checked(tmp_path):
     assert vt.api_key == "from-file" and vt.skip_domains == ("example.org",)
     assert load_config(p, env={"VIRUSTOTAL_API_KEY": " k "}).virustotal.api_key == "k"
     assert (vt.clean_cache_days, vt.min_malicious, vt.member_lookups_per_hour) == (1, 0, 10)
+    assert vt.member_requests_per_day == 50  # a tenth of the free daily quota
     assert vt.threshold == 10  # engines flagging it: VirusTotal's "10/94"
     # the free public API's quotas
     assert (vt.requests_per_minute, vt.requests_per_day, vt.requests_per_month) == (4, 500, 15500)
@@ -203,8 +218,19 @@ def test_virustotal_off_by_default_key_from_env_and_threshold_checked(tmp_path):
         "requests_per_minute = 0",
         "requests_per_month = 0",
         "member_lookups_per_hour = 0",
+        "member_requests_per_day = 0",
         "min_malicious = -1",
     ):
         p.write_text(f"[virustotal]\n{bad}\n")
         with pytest.raises(ValueError, match="virustotal"):
             load_config(p, env={})
+
+
+def test_repr_hides_the_discord_token_and_virustotal_key(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[virustotal]\napi_key = "vt-secret-key"\n')
+    cfg = load_config(p, env={"DISCORD_TOKEN": "discord-secret-token"})
+    assert cfg.token == "discord-secret-token"
+    assert cfg.virustotal.api_key == "vt-secret-key"
+    for text in (repr(cfg), str(cfg), repr(cfg.virustotal)):
+        assert "discord-secret-token" not in text and "vt-secret-key" not in text

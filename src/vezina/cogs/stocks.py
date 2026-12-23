@@ -11,9 +11,10 @@ price history changed since it was drawn (services.render_state, kv
 its chart still runs close to now. /setup checks the messages still exist
 (one history read) and reposts missing ones; /refresh redraws them all.
 
-Trading needs a finished onboarding and is closed on a team while its puck is
-in play and after a final until the standings count it (stocks.market.
-closed_reason). "Counted" means the team's standings games_played went past
+Trading needs a finished onboarding and is closed on a team from its puck drop
+until the standings count the result (stocks.market.closed_reason), and on
+every team while a game of a floor team (market.floor_teams) is: its result
+shifts every price. "Counted" means the team's standings games_played went past
 its count before the game: each repricing keeps the latest games_played (kv
 GAMES_PLAYED) and, for every game that has started, the count before it (kv
 PREGAME_GP), taken from the standings seen before the game ended. A finished
@@ -351,17 +352,21 @@ class Stocks(commands.Cog):
     # ---- trading checks ---------------------------------------------------
 
     async def closed(self, team: str, now: datetime) -> str | None:
-        """Why `team` can't trade now (stocks.market.closed_reason), or None.
+        """Why `team` can't trade now (stocks.market.closed_reason), or None:
+        its own games and those of the floor teams (market.floor_teams) count.
 
         A finished game counts once the team's latest standings games_played
         is past its count before the game. An archived game the bot never saw
         final is checked against the feed: it may have been postponed."""
         started, notes, latest = await self.games_played(now)
+        floor = market.floor_teams(await self.current_prices())
         for row in started:
-            if team not in (row.away, row.home):
+            playing = {row.away, row.home}
+            subjects = [team] if team in playing else sorted(playing & floor)
+            if not subjects:
                 continue
-            before = notes.get(str(row.game_id), {}).get(team)
-            counted = before is None or latest.get(team, 0) > before
+            before = notes.get(str(row.game_id), {})
+            counted = all(s not in before or latest.get(s, 0) > before[s] for s in subjects)
             over = ended(row)
             if row.state == State.ARCHIVED and not over and counted:
                 continue
@@ -376,7 +381,10 @@ class Stocks(commands.Cog):
                         continue  # archived without being played
                     over = True
             if reason := market.closed_reason(market.GameNow(over, counted, pbp)):
-                return reason
+                if team in playing:
+                    return reason
+                moves = "lowest-priced, so its result moves every price"
+                return f"{subjects[0]} ({moves}) is playing: {reason}"
         return None
 
     async def member_error(self, interaction: discord.Interaction) -> str | None:
@@ -427,7 +435,7 @@ class Stocks(commands.Cog):
         try:
             if (reason := await self.closed(team.abbrev, datetime.now(UTC))) is not None:
                 return f"{team.abbrev} isn't trading right now: {reason}."
-            price = await self.current_prices()
+            price = await self.current_prices()  # after: never a price from before a count
         except httpx.HTTPError:
             return "Couldn't reach the NHL right now; try again in a minute."
         user = interaction.user.id

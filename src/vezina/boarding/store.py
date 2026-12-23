@@ -111,13 +111,14 @@ async def replace_reactions(
     return len({user for user, _ in pairs})
 
 
-async def stats(db: Database, *, excluding: int) -> Stats:
-    """Unique-reactor counts of every reacted, unboarded post but `excluding`."""
+async def stats(db: Database, *, excluding: int, since_message_id: int) -> Stats:
+    """Unique-reactor counts of every reacted, unboarded post but `excluding`
+    posted since `since_message_id` (message ids grow with time)."""
     row = await db.fetchone(
         "SELECT COUNT(*) AS n, COALESCE(SUM(reactors), 0) AS s, "
         "COALESCE(SUM(reactors * reactors), 0) AS q FROM board_posts "
-        "WHERE boarded_at IS NULL AND reactors > 0 AND message_id != ?",
-        (excluding,),
+        "WHERE boarded_at IS NULL AND reactors > 0 AND message_id != ? AND message_id >= ?",
+        (excluding, since_message_id),
     )
     assert row is not None
     return Stats.from_sums(row["n"], row["s"], row["q"])

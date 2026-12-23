@@ -21,13 +21,15 @@ class TopRole:
         return role.position < self.position
 
 
-def perm_role(name, rid, *, managed=False, bot=False, position=1, **perms):
+def perm_role(name, rid, *, managed=False, bot=0, position=1, **perms):
+    """`bot`: the id of the bot whose integration role this is (0: none)."""
     r = fake_role(name, rid)
     r.permissions = discord.Permissions(**perms)
-    r.managed = managed or bot
+    r.managed = managed or bool(bot)
     r.position = position
     r.is_default.return_value = False
-    r.is_bot_managed.return_value = bot
+    r.is_bot_managed.return_value = bool(bot)
+    r.tags = SimpleNamespace(bot_id=bot) if bot else None
     r.edit = AsyncMock()
     return r
 
@@ -43,21 +45,34 @@ def env():
     mod = perm_role("Moderator", 3, manage_messages=True, **EVENTS)
     admins = perm_role("Owners", 4, administrator=True, create_events=True)
     managers = perm_role("Managers", 5, manage_guild=True, **EVENTS)
-    bot_role = perm_role("Vezina", 6, bot=True, position=10, **EVENTS)
+    bot_role = perm_role("Vezina", 6, bot=99, position=10, **EVENTS)
+    other_bot_role = perm_role("Sesh", 10, bot=77, **EVENTS)
     plain = perm_role("Plain", 7, send_messages=True)
     booster = perm_role("Server Booster", 8, managed=True, create_events=True)
     bettmens = perm_role("Bettmens", 9, **EVENTS)
     fan = fake_member(20, roles=[fans])
     staff = fake_member(21, roles=[mod])
     me = fake_member(99, bot=True, roles=[bot_role], top=TopRole())
+    other_bot = fake_member(77, bot=True, roles=[other_bot_role])
     lounge = fake_category("Lounge")
     lounge.id = 50
     voice = fake_channel("voice-chat", lounge, discord.VoiceChannel, channel_id=51)
     guild = fake_guild(
-        roles=[fans, high, mod, admins, managers, bot_role, plain, booster, bettmens],
+        roles=[
+            fans,
+            high,
+            mod,
+            admins,
+            managers,
+            bot_role,
+            plain,
+            booster,
+            bettmens,
+            other_bot_role,
+        ],
         categories=[lounge],
         channels=[voice],
-        members=[fan, staff, me],
+        members=[fan, staff, me, other_bot],
     )
     everyone = guild.default_role
     everyone.id = 1000
@@ -75,7 +90,7 @@ def env():
 async def test_event_perms_taken_from_everyone_and_non_staff_roles(env):
     line = await cog_mod.events_lockdown_step(env.bot, env.guild)
 
-    for role in (env.everyone, env.fans, env.booster):
+    for role in (env.everyone, env.fans, env.booster, env.other_bot_role):
         perms = role.edit.await_args.kwargs["permissions"]
         assert not perms.create_events and not perms.manage_events
     assert env.everyone.edit.await_args.kwargs["permissions"].view_channel
@@ -85,13 +100,13 @@ async def test_event_perms_taken_from_everyone_and_non_staff_roles(env):
     env.bettmens.edit.assert_not_awaited()  # the configured admin role is staff
     assert line is not None
     first, note = line.split("\n")
-    assert first == "Create/Manage Events taken from 3 roles (moderators only)"
+    assert first == "Create/Manage Events taken from 4 roles (moderators only)"
     assert note == (
         "⚠️ Remove Create Events from @Event Host yourself (Server Settings → Roles; "
         "it sits above the bot's role): only moderators may add events."
     )
     kinds = [c.args[0] for c in env.bot.journal.write.call_args_list]
-    assert kinds == ["events_lockdown"] * 3
+    assert kinds == ["events_lockdown"] * 4
 
 
 async def test_a_booster_role_is_stripped_though_managed(env):
@@ -130,21 +145,27 @@ async def test_overwrites_allowing_events_to_non_staff_are_neutralized(env):
         env.fan: discord.PermissionOverwrite(manage_events=True, connect=False),
         env.booster: discord.PermissionOverwrite(create_events=True),
         env.bettmens: discord.PermissionOverwrite(create_events=True),
+        env.other_bot_role: discord.PermissionOverwrite(create_events=True),
+        env.other_bot: discord.PermissionOverwrite(manage_events=True, create_events=False),
     }
     env.voice.overwrites = {env.plain: discord.PermissionOverwrite(speak=True)}
 
     line = await cog_mod.clear_overwrites(env.bot, env.guild, env.mod)
 
-    assert line == (3, [])
+    assert line == (5, [])
     sent = env.lounge.edit.await_args.kwargs["overwrites"]
     assert sent[env.fans].create_events is None and sent[env.fans].send_messages is True
     assert sent[env.fan].manage_events is None and sent[env.fan].connect is False
     assert sent[env.booster].create_events is None
+    assert sent[env.other_bot_role].create_events is None
+    # only the allow goes: the deny of the other flag stays
+    assert sent[env.other_bot].manage_events is None
+    assert sent[env.other_bot].create_events is False
     for kept in (env.mod, env.bot_role, env.me, env.staff, env.bettmens):
         assert sent[kept] == env.lounge.overwrites[kept]
     env.voice.edit.assert_not_awaited()
     data = env.bot.journal.write.call_args.kwargs
-    assert data["channel_id"] == 50 and data["target_ids"] == sorted([1, 8, 20])
+    assert data["channel_id"] == 50 and data["target_ids"] == sorted([1, 8, 10, 20, 77])
 
 
 async def test_an_overwrite_the_bot_cannot_edit_is_noted(env):
@@ -159,7 +180,7 @@ async def test_the_bot_needs_the_event_perms_itself(env):
     line = await cog_mod.events_lockdown_step(env.bot, env.guild)
     assert line is not None and line.endswith(cog_mod.BOT_NOTE)
     env.me.guild_permissions = discord.Permissions(administrator=True)
-    for role in (env.fans, env.everyone, env.high, env.booster):
+    for role in (env.fans, env.everyone, env.high, env.booster, env.other_bot_role):
         role.permissions = discord.Permissions()
     assert await cog_mod.events_lockdown_step(env.bot, env.guild) is None
 
@@ -172,6 +193,90 @@ async def test_the_bot_losing_its_events_with_everyone_is_noted(env):
     assert not cog_mod.bot_keeps_event_perms(env.guild, taken)
     line = await cog_mod.events_lockdown_step(env.bot, env.guild)
     assert line is not None and line.endswith(cog_mod.BOT_NOTE)
+
+
+def scheduled_event(env, creator_id, name="Watch party"):
+    event = MagicMock(spec=discord.ScheduledEvent)
+    event.id, event.name, event.creator_id, event.guild = 500, name, creator_id, env.guild
+    event.delete = AsyncMock()
+    return event
+
+
+@pytest.fixture
+def cog(env):
+    env.guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "x"))
+    return cog_mod.EventPerms(env.bot)
+
+
+@pytest.mark.parametrize("who", ["fan", "other_bot"])
+async def test_an_event_by_a_non_moderator_is_deleted_and_logged(env, cog, who):
+    member = getattr(env, who)
+    event = scheduled_event(env, member.id)
+    await cog.on_scheduled_event_create(event)
+    event.delete.assert_awaited_once_with(reason=cog_mod.EVENT_REASON)
+    kind = env.bot.journal.write.call_args.args[0]
+    data = env.bot.journal.write.call_args.kwargs
+    assert kind == "event_removed" and data["creator_id"] == member.id
+    assert data["line"] == (
+        f"🗓️ Deleted event “Watch party” by <@{member.id}>: only moderators may add events"
+    )
+
+
+async def test_events_by_the_bot_and_staff_are_kept(env, cog):
+    admin = fake_member(30, roles=[env.bettmens])  # the configured admin role, no perms
+    manager = fake_member(31, perms=discord.Permissions(manage_guild=True))
+    env.guild.members.extend([admin, manager])
+    for creator in (env.me, env.staff, admin, manager):
+        event = scheduled_event(env, creator.id)
+        await cog.on_scheduled_event_create(event)
+        event.delete.assert_not_awaited()
+    env.bot.journal.write.assert_not_called()
+
+
+async def test_an_event_by_a_creator_not_cached_is_judged_once_fetched(env, cog):
+    env.guild.fetch_member = AsyncMock(return_value=env.staff)
+    kept = scheduled_event(env, 555)
+    await cog.on_scheduled_event_create(kept)
+    kept.delete.assert_not_awaited()
+    env.guild.fetch_member = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "x"))
+    gone = scheduled_event(env, 556)  # left the server: not staff
+    await cog.on_scheduled_event_create(gone)
+    gone.delete.assert_awaited_once()
+
+
+async def test_an_event_whose_creator_is_unknown_is_left_alone(env, cog, caplog):
+    no_creator = scheduled_event(env, None)
+    await cog.on_scheduled_event_create(no_creator)
+    env.guild.fetch_member = AsyncMock(
+        side_effect=discord.HTTPException(MagicMock(status=500), "boom")
+    )
+    unreachable = scheduled_event(env, 557)
+    await cog.on_scheduled_event_create(unreachable)
+    no_creator.delete.assert_not_awaited()
+    unreachable.delete.assert_not_awaited()
+    assert "creator 557 unknown" in caplog.text
+
+
+async def test_an_event_the_bot_cannot_delete_is_reported(env, cog):
+    event = scheduled_event(env, env.fan.id)
+    event.delete.side_effect = forbidden()
+    await cog.on_scheduled_event_create(event)
+    assert env.bot.journal.write.call_args.args[0] == "event_removal_failed"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+async def test_a_link_in_the_event_name_is_not_clickable_in_the_mod_log(env, cog, fails):
+    """The member-written name is defanged on one line; the journal keeps it raw."""
+    name = "Free nitro https://example.com/x\nclaim now"
+    event = scheduled_event(env, env.fan.id, name=name)
+    if fails:
+        event.delete.side_effect = forbidden()
+    await cog.on_scheduled_event_create(event)
+    data = env.bot.journal.write.call_args.kwargs
+    assert "“Free nitro `https://example[.]com/x` claim now”" in data["line"]
+    assert "https://example.com" not in data["line"]
+    if not fails:
+        assert data["name"] == name
 
 
 def test_an_uncached_role_overwrite_is_mentioned_as_a_role():

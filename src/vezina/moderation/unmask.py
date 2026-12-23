@@ -4,19 +4,31 @@ Links are read the way a browser reads them (WHATWG URL parsing): in
 `hxxps://disc%6Frd-gift。com\\x` the host is discord-gift.com. A host is
 percent-decoded, invisible characters (soft hyphen, zero-width) are dropped,
 it is NFKC-normalised (fullwidth letters), dot lookalikes (U+3002, U+FF0E,
-U+FF61) read as ".", lowercased, trailing dots and userinfo (`user@`) dropped,
-`xn--` labels decoded, and numeric IPv4 forms (`0x7f.1`, `2130706433`)
-written as dotted quads; `[v6]` literals are compressed. Backslashes are
-slashes and `hxxp` is `http`.
+U+FF61) read as ".", lowercased (as UTS-46 non-transitional: sharp s and
+final sigma kept), trailing dots and userinfo (`user@`) dropped, `xn--`
+labels decoded, and numeric IPv4 forms (`0x7f.1`, `2130706433`) written as
+dotted quads; `[v6]` literals are compressed. Backslashes are slashes,
+`hxxp` is `http`, and a path's "." and ".." segments ("%2e" too) are
+resolved. A Discord CDN link (DISCORD_CDN_HOSTS) loses its signature
+(`?ex=&is=&hm=`, new each time Discord hands the link out): one file is one
+URL however often it is copied. Discord serves no file without a live
+signature (`ex` is when it expires, ~24 h on), so whatever fetches the file
+needs the signed form (`signed_cdn_urls`).
+
+Discord's client and Python disagree on some whitespace (NEL, the C0
+separators, U+FEFF): links are read in each split (`space_readings`), so
+`https://nhl.com<NEL>@evil.com/` gives both nhl.com and evil.com.
 
 A schemed link runs to whitespace or "<" (where Discord's autolink ends),
 less trailing punctuation and any ")" or "]" it doesn't open, and its host
 is what follows the last "@" before the first "/", "?" or "#": in
 `https://www.google.com'@evil.com/` the host is evil.com. A masked link's
 target (`[label](url)`) starts a new link. Markdown can also cut a link short
-(`||https://evil.com||@x.com`, `**...**`), so the pieces between quotes,
-brackets, pipes and asterisks are read too, and kept when they name another
-host.
+(`||https://evil.com||@x.com`, `**...**`, `__...__`), so the pieces between
+quotes, brackets, pipes, asterisks, underscores and tildes are read too, and
+kept when they name another host; not when nothing before the run's first
+scheme opens markdown: Discord links the rest of the run then
+(`https://web.archive.org/web/*/https://x.com/*` is one link).
 
     extract_urls(text, limit=None, *, schemed_only=False) -> list[str]
         Every URL in `text` (schemed, markdown, `<...>`, bare "evil.com/x" and
@@ -24,7 +36,11 @@ host.
         "https://host/path?query" strings (host lowercased, IDNA/punycode;
         bare ones get https), deduplicated, in order, at most `limit` and
         never over MAX_URLS (a 4000-character message holds a few hundred at
-        most).
+        most). `keep_signatures`: Discord CDN links keep their signature.
+    signed_cdn_urls(text) -> dict[str, str]
+        The Discord CDN links in `text` that carry a signature: each as
+        `extract_urls` writes it (unsigned) -> as posted (signed, otherwise
+        normalised alike); the last one posted for a file.
     extract_hostnames(text) -> frozenset[str]
         Every host in URLs (the same hosts `extract_urls` reads) and bare text,
         each in its Unicode, punycode and confusable-folded forms, so a list
@@ -32,6 +48,10 @@ host.
         spelt with a Cyrillic i, or "apple.com" spelt all in Cyrillic) folds to
         the Latin domain it imitates.
         Cached per text, so the phishing and piracy detectors share one pass.
+    renormalise_url(url) -> str | None
+        A URL `extract_urls` wrote (maybe an older version of it), written as
+        it writes it now. URL_FORM numbers the way it writes them: stored URLs
+        are rewritten when it changes (vezina.moderation.linkbans).
     fold_confusables(text) -> str
         Letters that look like Latin ones (Cyrillic, Greek, small capitals,
         IPA, dotless i, regional indicators, enclosed and stroked letters)
@@ -64,10 +84,18 @@ from collections.abc import Iterator
 from functools import lru_cache
 from urllib.parse import quote, unquote
 
+from vezina.services.defang import DOTS
+
 MAX_URLS = 200  # safety bound on links read from one text
 MAX_DECODES = 3  # "%2536" is "%36" is "6": unwrap a few layers
 MAX_LABEL = 63  # DNS: characters in one label (a punycode label is never shorter)
 MAX_HOST = 253  # DNS: characters in a whole host name
+# How `extract_urls` writes a URL; bumped whenever that changes. 2: dot
+# segments resolved, sharp s and final sigma kept, Discord CDN signatures dropped.
+URL_FORM = 2
+# Discord's attachment hosts and the query parameters signing an attachment's link
+DISCORD_CDN_HOSTS = frozenset({"cdn.discordapp.com", "media.discordapp.net"})
+DISCORD_SIGNATURE_PARAMS = frozenset({"ex", "is", "hm"})
 
 # Letters that look like Latin ones. Greek/Cyrillic capitals are read before
 # lowercasing (the Greek capital N's lowercase nu looks like v); escapes
@@ -121,7 +149,7 @@ _SUBSTITUTE_LETTERS = frozenset(
 )
 _TOKEN_RUN = re.compile(r"\S+")
 
-_DOTS = str.maketrans(dict.fromkeys("\u3002\uff0e\uff61\ufe52\u2024", "."))
+_DOTS = str.maketrans(dict.fromkeys(DOTS[1:], "."))
 _HXXP = re.compile(r"\bhxxp(s?)(?=:)", re.IGNORECASE)
 _TRAILING = ".,!?;:'\"*_~"
 # Host scanning, over text that _readable has deobfuscated and lowercased.
@@ -132,15 +160,42 @@ _HOST_PIECES = re.compile(r"[^\w.-]|_")
 _IPV4_PART = re.compile(r"0x[0-9a-f]{0,8}|[0-9]{1,10}")
 # URL extraction, over text with only invisible characters, backslashes and hxxp fixed.
 _LINK_RUN = re.compile(r"[^\s<]+")  # Discord autolinks a URL up to whitespace or "<"
+# Discord's client ends a link at ECMAScript whitespace, Python at Unicode's:
+# NEL and the C0 separators are Python's only, U+FEFF (a format character,
+# else dropped as invisible) ECMAScript's only. See `space_readings`.
+_PYTHON_ONLY_SPACE = re.compile("[\x1c-\x1f\x85]")
+_JS_ONLY_SPACE = "\ufeff"
 _LINK_TRAILING = _TRAILING + ">}`|"  # and markdown closing around the link
 _CLOSERS = {")": "(", "]": "["}  # trailing only when the link doesn't open them
 _MASKED_TARGET = "]("  # [label](url)
-_URL_STOP = r"\s<>()\[\]{}\"'`|^*"  # where markdown may cut a link short
+_URL_STOP = r"\s<>()\[\]{}\"'`|^*_~"  # where markdown may cut a link short
 _TOKEN = re.compile(rf"[^{_URL_STOP}]+")
+MARKDOWN_OPENER = re.compile(rf"[{_URL_STOP}]")  # also vezina.moderation.clickable
 _SCHEME = re.compile(r"(https?)://", re.IGNORECASE)
 _AUTHORITY_END = re.compile(r"[/?#]")
 _FORBIDDEN_HOST = re.compile(r"[\s#/:<>?@\[\]\\^|%]")
 _DEFAULT_PORTS = {"http": "80", "https": "443"}
+
+
+def _percent_encoded(match: re.Match[str]) -> str:
+    return quote(match.group())
+
+
+def _js_spaced(text: str) -> str:
+    """`text` split as ECMAScript whitespace splits it: U+FEFF a space, NEL and
+    the C0 separators percent-encoded (as a browser writes them in a URL, so
+    they continue a link but never make a valid host)."""
+    return _PYTHON_ONLY_SPACE.sub(_percent_encoded, text.replace(_JS_ONLY_SPACE, " "))
+
+
+def space_readings(text: str) -> list[str]:
+    """`text` once per way a client may split it into links: as Python splits
+    it (U+FEFF dropped) and, when that differs, as ECMAScript does
+    (`_js_spaced`). Which one Discord's link is can't be told, so link checks
+    read every one."""
+    if _JS_ONLY_SPACE not in text and not _PYTHON_ONLY_SPACE.search(text):
+        return [text]
+    return [text.replace(_JS_ONLY_SPACE, ""), _js_spaced(text)]
 
 
 def _drop_invisible(text: str) -> str:
@@ -206,6 +261,21 @@ def _tidy(text: str) -> str:
     return unicodedata.normalize("NFKC", _drop_invisible(text)).translate(_DOTS)
 
 
+# UTS-46 non-transitional processing (browsers' "domain to ASCII") keeps sharp
+# s (U+00DF; capital U+1E9E maps to it) and final sigma (U+03C2), where
+# casefolding reads them as "ss" and sigma: "stra\u00dfe.de" is xn--strae-oqa.de,
+# not strasse.de.
+_KEPT_CASE = {"\u00df": "\u00df", "\u1e9e": "\u00df", "\u03c2": "\u03c2"}
+
+
+def _fold_host_case(text: str) -> str:
+    """`text` casefolded as a browser lowercases a host (sharp s and final
+    sigma kept)."""
+    if text.isascii():
+        return text.lower()
+    return "".join(_KEPT_CASE.get(c) or c.casefold() for c in text)
+
+
 def _decode_host(raw: str) -> str:
     """A host as a browser reads it: percent-decoded, NFKC, dot lookalikes as
     ".", lowercased, no trailing dots, `xn--` labels decoded to Unicode."""
@@ -215,7 +285,7 @@ def _decode_host(raw: str) -> str:
         if decoded == host:
             break
         host = _tidy(decoded)
-    labels = _dns_labels(host.casefold().strip("."))
+    labels = _dns_labels(_fold_host_case(host).strip("."))
     return ".".join(_from_punycode(label) for label in labels)
 
 
@@ -239,7 +309,7 @@ def _from_punycode(label: str) -> str:
     if not label.startswith("xn--") or len(label) > MAX_LABEL:
         return label
     try:
-        return label[4:].encode("ascii").decode("punycode").casefold()
+        return _fold_host_case(label[4:].encode("ascii").decode("punycode"))
     except (UnicodeError, ValueError):
         return label
 
@@ -298,7 +368,7 @@ def _readable(text: str) -> str:
         if decoded == text:
             break
         text = _tidy(decoded)
-    return _HXXP.sub(r"http\1", text.replace("\\", "/")).casefold()
+    return _fold_host_case(_HXXP.sub(r"http\1", text.replace("\\", "/")))
 
 
 def _bare_hosts(token: str) -> list[str]:
@@ -333,22 +403,28 @@ def _bare_hosts(token: str) -> list[str]:
 @lru_cache(maxsize=64)
 def extract_hostnames(text: str) -> frozenset[str]:
     """Hostnames in URLs, markdown links and bare domains, deobfuscated, each in
-    its Unicode, punycode and confusable-folded forms."""
+    its Unicode, punycode and confusable-folded forms, in every
+    `space_readings` reading."""
     readable = _readable(text)
+    readings = [readable]
+    if _JS_ONLY_SPACE in text or _PYTHON_ONLY_SPACE.search(readable):
+        # after percent-decoding: "%C2%85" is a NEL too
+        readings.append(_js_spaced(_readable(text.replace(_JS_ONLY_SPACE, " "))))
     hosts: set[str] = set()
-    for run in _LINK_RUN.findall(readable):
-        cut = ((scheme, rest) for scheme, rest in _cut_links(run) if scheme is not None)
-        for _, rest in (*_autolinks(run), *cut):
-            host = _authority(rest)[0]
-            if host.startswith("["):
-                if (ip := _ipv6(host)) is not None:
-                    hosts.add(ip)
-            elif not _FORBIDDEN_HOST.search(host := _decode_host(host.rstrip(_TRAILING))):
-                hosts |= {h for h in host_forms(host) if "." in h}
-    for token in _HOSTISH.findall(readable):
-        for piece in token.split("_"):
-            for host in _bare_hosts(piece):
-                hosts |= {h for h in host_forms(_decode_host(host)) if "." in h}
+    for readable in readings:
+        for run in _LINK_RUN.findall(readable):
+            cut = ((scheme, rest) for scheme, rest in _cut_links(run) if scheme is not None)
+            for _, rest in (*_autolinks(run), *cut):
+                host = _authority(rest)[0]
+                if host.startswith("["):
+                    if (ip := _ipv6(host)) is not None:
+                        hosts.add(ip)
+                elif not _FORBIDDEN_HOST.search(host := _decode_host(host.rstrip(_TRAILING))):
+                    hosts |= {h for h in host_forms(host) if "." in h}
+        for token in _HOSTISH.findall(readable):
+            for piece in token.split("_"):
+                for host in _bare_hosts(piece):
+                    hosts |= {h for h in host_forms(_decode_host(host)) if "." in h}
     return frozenset(hosts)
 
 
@@ -400,9 +476,9 @@ def _ipv6(literal: str) -> str | None:
         return None
 
 
-def _normalise(scheme: str, rest: str, bare: bool) -> str | None:
+def _normalise(scheme: str, rest: str, bare: bool, keep_signature: bool = False) -> str | None:
     """ "scheme://host[:port]/path?query" for the text after "scheme://", or None
-    when it has no usable host."""
+    when it has no usable host. `keep_signature`: a Discord CDN link keeps it."""
     host, port, path = _authority(rest)
     if host.startswith("[") and not bare:
         if (ip := _ipv6(host)) is None:
@@ -421,11 +497,45 @@ def _normalise(scheme: str, rest: str, bare: bool) -> str | None:
         host = _to_ascii(host)
     if port in ("", _DEFAULT_PORTS[scheme]):
         port = ""
-    path = path.partition("#")[0]
-    if not path.startswith("/"):
-        path = "/" + path
+    path, question, query = path.partition("#")[0].partition("?")
+    if host in DISCORD_CDN_HOSTS and not keep_signature:
+        query = _unsigned(query)
+        question = "?" if query else ""
+    path = _remove_dot_segments(path) + question + query
     path = quote(path, safe=string.punctuation)  # non-ASCII percent-encoded
     return f"{scheme}://{host}{':' + port if port else ''}{path}"
+
+
+def _unsigned(query: str) -> str:
+    """`query` without Discord's signature parameters (DISCORD_SIGNATURE_PARAMS)."""
+    kept = [p for p in query.split("&") if p.partition("=")[0] not in DISCORD_SIGNATURE_PARAMS]
+    return "&".join(kept)
+
+
+def renormalise_url(url: str) -> str | None:
+    """`url` as `extract_urls` wrote it (maybe in an older URL_FORM), written
+    as it writes it now; None when it no longer reads as a URL."""
+    if (scheme := _SCHEME.match(url)) is None:
+        return None
+    return _normalise(scheme.group(1).lower(), url[scheme.end() :], bare=False)
+
+
+def _remove_dot_segments(path: str) -> str:
+    """`path` (without query) with its "." and ".." segments resolved as a
+    browser resolves them (WHATWG; "%2e" is a dot too): "/x/../a" is "/a"."""
+    segments = path.split("/")[1:] if path.startswith("/") else path.split("/")
+    kept: list[str] = []
+    for i, segment in enumerate(segments):
+        dots = segment.lower().replace("%2e", ".")
+        if dots == "..":
+            if kept:
+                kept.pop()
+        elif dots != ".":
+            kept.append(segment)
+            continue
+        if i == len(segments) - 1:
+            kept.append("")  # "/a/b/.." is "/a/"
+    return "/" + "/".join(kept)
 
 
 def _link_text(rest: str) -> str:
@@ -473,48 +583,80 @@ def _cut_links(run: str) -> Iterator[tuple[str | None, str]]:
             yield None, token
 
 
-def _bare_url(token: str) -> str | None:
+def _bare_url(token: str, keep_signature: bool) -> str | None:
     """A link without a scheme: "evil.com/x" or "www.evil.com"."""
     token = token.lstrip(_TRAILING)
     end = m.start() if (m := _AUTHORITY_END.search(token)) else len(token)
     has_path = token[end : end + 1] == "/" and len(token) > end + 1
     if not has_path and not token.casefold().startswith("www."):
         return None
-    return _normalise("https", token, bare=True)
+    return _normalise("https", token, bare=True, keep_signature=keep_signature)
 
 
 def _authority_of(url: str) -> str:
     return url.split("/", 3)[2]
 
 
-def _run_urls(run: str, schemed_only: bool) -> list[str]:
+def _run_urls(run: str, schemed_only: bool, keep_signatures: bool) -> list[str]:
     """The URLs in one run of text without whitespace or "<": its autolinks,
     then bare links (unless `schemed_only`) and links markdown may cut short
     when they name another host."""
-    urls = [u for scheme, rest in _autolinks(run) if (u := _normalise(scheme, rest, bare=False))]
+    urls = [
+        u
+        for scheme, rest in _autolinks(run)
+        if (u := _normalise(scheme, rest, bare=False, keep_signature=keep_signatures))
+    ]
     authorities = {_authority_of(u) for u in urls}
+    first = _SCHEME.search(run)
+    if first is not None and not MARKDOWN_OPENER.search(run, 0, first.start()):
+        # nothing before the first link opens markdown that could close inside
+        # it: Discord links the rest of the run, and the pieces after its scheme
+        # are part of it (web.archive.org/web/*/https://x.com/*), not links
+        run = run[: first.start()]
     for scheme, rest in _cut_links(run):
         if scheme is None:
             if schemed_only:
                 continue
-            url = _bare_url(rest)
-        elif (url := _normalise(scheme, rest, bare=False)) and _authority_of(url) in authorities:
+            url = _bare_url(rest, keep_signatures)
+        elif (
+            url := _normalise(scheme, rest, bare=False, keep_signature=keep_signatures)
+        ) and _authority_of(url) in authorities:
             continue
         if url:
             urls.append(url)
     return urls
 
 
-def extract_urls(text: str, limit: int | None = None, *, schemed_only: bool = False) -> list[str]:
+def extract_urls(
+    text: str,
+    limit: int | None = None,
+    *,
+    schemed_only: bool = False,
+    keep_signatures: bool = False,
+) -> list[str]:
     """Every URL in `text`, deobfuscated and normalised (see module docstring),
     at most `limit` (None: up to MAX_URLS). `schemed_only`: only those written
-    with their scheme, not bare "evil.com/x" or "www.evil.com"."""
+    with their scheme, not bare "evil.com/x" or "www.evil.com".
+    `keep_signatures`: Discord CDN links keep their signature."""
     cap = MAX_URLS if limit is None else min(limit, MAX_URLS)
-    readable = _HXXP.sub(r"http\1", _drop_invisible(text).replace("\\", "/"))
     urls: dict[str, None] = {}
-    for run in _LINK_RUN.findall(readable):
-        for url in _run_urls(run, schemed_only):
-            if len(urls) >= cap:
-                return list(urls)
-            urls[url] = None
+    for reading in space_readings(text):
+        readable = _HXXP.sub(r"http\1", _drop_invisible(reading).replace("\\", "/"))
+        for run in _LINK_RUN.findall(readable):
+            for url in _run_urls(run, schemed_only, keep_signatures):
+                if len(urls) >= cap:
+                    return list(urls)
+                urls[url] = None
     return list(urls)
+
+
+def signed_cdn_urls(text: str) -> dict[str, str]:
+    """The signed Discord CDN links in `text`: each as `extract_urls` writes
+    it (unsigned) -> as posted (`keep_signatures`); the last one for a file."""
+    signed: dict[str, str] = {}
+    for url in extract_urls(text, keep_signatures=True):
+        if _authority_of(url) not in DISCORD_CDN_HOSTS:
+            continue
+        if (unsigned := renormalise_url(url)) is not None and unsigned != url:
+            signed[unsigned] = url
+    return signed

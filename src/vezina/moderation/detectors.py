@@ -26,7 +26,7 @@ from functools import lru_cache
 from typing import Protocol
 
 from vezina.config import ModerationConfig
-from vezina.moderation.clickable import clickable_text
+from vezina.moderation.clickable import clickable_hostnames, clickable_text
 from vezina.moderation.filetypes import EXECUTABLE_EXTENSIONS, extensions
 from vezina.moderation.unmask import extract_hostnames
 from vezina.moderation.wordlists import Wordlists, WordMatcher, normalize
@@ -255,26 +255,31 @@ def domain_matches(host: str, domains: frozenset[str]) -> str | None:
 
 class PhishingDomainDetector:
     """A link to a listed scam domain: SECURITY (quarantined until a moderator
-    acts), as a phished or hacked account posts these. Only quoted (in code or
-    defanged, so not clickable: a member warning others): HIGH."""
+    acts) when it can be clicked (vezina.moderation.clickable; a redirect's
+    target in its query too), as a phished or hacked account posts these. Only
+    quoted (in code or defanged: a member warning others) or named without a
+    scheme ("evil.com is a scam"): HIGH."""
 
     name = "phishing_domain"
 
     def __init__(self, domains: frozenset[str]):
         self.domains = domains
 
-    def _matches(self, text: str) -> list[str]:
-        hosts = extract_hostnames(text)
+    def _matches(self, hosts: frozenset[str]) -> list[str]:
         return sorted({d for h in hosts if (d := domain_matches(h, self.domains))})
 
     def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
-        matches = self._matches(msg.content)
+        matches = self._matches(extract_hostnames(msg.content))
         if not matches:
             return None
-        if clickable := self._matches(clickable_text(msg.content)):
+        if clickable := self._matches(clickable_hostnames(msg.content)):
             reason = f"phishing domain: {clickable[0]}"
             return _verdict(self, Severity.SECURITY, reason, [msg.message_id])
-        reason = f"phishing domain (quoted: in code or defanged): {matches[0]}"
+        if self._matches(extract_hostnames(clickable_text(msg.content))):
+            how = "named, not a clickable link"
+        else:
+            how = "quoted: in code or defanged"
+        reason = f"phishing domain ({how}): {matches[0]}"
         return _verdict(self, Severity.HIGH, reason, [msg.message_id])
 
 

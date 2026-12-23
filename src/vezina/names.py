@@ -5,6 +5,8 @@ Features look channels up by these names, so renaming happens here only.
 
 from __future__ import annotations
 
+import re
+
 from vezina.nhl.teams import Team
 
 # Categories
@@ -92,3 +94,11 @@ def team_channel(team: Team, suffix: str) -> str:
 def game_channel(away: str, home: str) -> str:
     """Game channel name; the second team is the home team: 'edm-at-car'."""
     return f"{away.lower()}-at-{home.lower()}"
+
+
+_GAME_CHANNEL = re.compile(r"[a-z]{3}-at-[a-z]{3}")
+
+
+def is_game_channel(name: str) -> bool:
+    """True for a name `game_channel` makes from two team abbreviations."""
+    return _GAME_CHANNEL.fullmatch(name) is not None

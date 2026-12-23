@@ -2,9 +2,10 @@
 (vezina.moderation.linkbans). A removed link is allowed: VirusTotal doesn't
 ban it again until `/linkban add`; `/linkban list allowed:True` lists them.
 
-The cog owns the bot's one `LinkBans` (`bans`), loaded at cog_load, when
-the links `link_scans` holds as malicious are banned too (`ban_flagged_scans`);
-other cogs reach it through `link_bans(bot)`. Replies are ephemeral, links are
+The bot's one `LinkBans` is `Vezina.link_bans`, opened and loaded before any
+cog (so no cog depends on this one loading first); other cogs reach it
+through `link_bans(bot)`. At cog_load the links `link_scans` holds as
+malicious are banned too (`ban_flagged_scans`). Replies are ephemeral, links are
 defanged in code spans, and every change goes to #mod-log.
 """
 
@@ -28,7 +29,7 @@ from vezina.moderation.linkbans import (
 from vezina.modlog import record
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.defang import defang_url
-from vezina.services.text import join_lines
+from vezina.services.text import MESSAGE_MAX, clip
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -36,11 +37,13 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 COG_NAME = "LinkBans"
 PAGE_SIZE = 20
+SHOWN_LINK_MAX = 300  # characters of a link shown in a reply (one holds 2000)
+TITLE_MAX = 100  # characters kept for a /linkban list page's title
 
 
 def code(target: str) -> str:
-    """`target` defanged in a code span (nothing clickable)."""
-    return "`" + defang_url(target).replace("`", "%60") + "`"
+    """`target` defanged in a code span (nothing clickable), cut to fit a reply."""
+    return "`" + clip(defang_url(target).replace("`", "%60"), SHOWN_LINK_MAX) + "`"
 
 
 def ban_line(ban: Ban) -> str:
@@ -55,10 +58,24 @@ def allow_line(allow: Allow) -> str:
     return f"{code(allow.target)}{where} · unbanned{by} · {allow.allowed_at[:10]}"
 
 
+def pages(lines: list[str], limit: int = MESSAGE_MAX - TITLE_MAX) -> list[list[str]]:
+    """`lines` in pages of at most PAGE_SIZE lines and `limit` characters
+    (joined by newlines), so every line is on a page."""
+    paged: list[list[str]] = [[]]
+    size = -1  # no newline before a page's first line
+    for line in lines:
+        line = clip(line, limit)
+        if paged[-1] and (len(paged[-1]) >= PAGE_SIZE or size + 1 + len(line) > limit):
+            paged.append([])
+            size = -1
+        paged[-1].append(line)
+        size += 1 + len(line)
+    return paged
+
+
 def link_bans(bot: Any) -> LinkBans | None:
-    """The bot's banned links (None without the LinkBans cog)."""
-    cog = bot.get_cog(COG_NAME)
-    return cog.bans if isinstance(cog, LinkBansCog) else None
+    """The bot's banned links (`Vezina.link_bans`); None on a bot without them."""
+    return getattr(bot, "link_bans", None)
 
 
 class LinkBansCog(commands.Cog, name=COG_NAME):
@@ -71,10 +88,16 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
 
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
-        self.bans = LinkBans(skip_domains=bot.config.virustotal.skip_domains)
+        # Vezina.setup_hook opened and loaded them; a bot built without
+        # setup_hook (a test's) gets them here, loaded at cog_load
+        self.loads_bans = link_bans(bot) is None
+        if self.loads_bans:
+            bot.link_bans = LinkBans(skip_domains=bot.config.virustotal.skip_domains)
+        self.bans = bot.link_bans
 
     async def cog_load(self) -> None:
-        await self.bans.load(self.bot.db)
+        if self.loads_bans:
+            await self.bans.load(self.bot.db)
         virustotal = self.bot.config.virustotal
         try:
             await ban_flagged_scans(
@@ -88,7 +111,7 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
 
     @group.command(name="list", description="Banned links (or unbanned ones), newest first")
     @app_commands.describe(
-        page=f"Page ({PAGE_SIZE} links each)",
+        page=f"Page (up to {PAGE_SIZE} links each)",
         allowed="List the links unbanned with /linkban remove instead",
     )
     @moderator_only()
@@ -107,11 +130,12 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
         if not lines:
             await interaction.response.send_message(f"No {what.lower()}.", ephemeral=True)
             return
-        pages = -(-len(lines) // PAGE_SIZE)
-        page = min(page, pages)
-        shown = lines[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
-        title = f"**{what} ({len(lines)})** · page {page}/{pages}"
-        await interaction.response.send_message(join_lines([title, *shown]), ephemeral=True)
+        paged = pages(lines)
+        page = min(page, len(paged))
+        title = f"**{what} ({len(lines)})** · page {page}/{len(paged)}"
+        await interaction.response.send_message(
+            "\n".join([title, *paged[page - 1]]), ephemeral=True
+        )
 
     @group.command(name="add", description="Ban a link (and its whole site, unless shared)")
     @app_commands.describe(

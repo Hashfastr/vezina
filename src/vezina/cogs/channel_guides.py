@@ -9,7 +9,9 @@ their topics.
 Guides (vezina.layout.guides) are bot embeds, one per channel, pinned. The
 message id is kept in kv (`guide:<channel>`); later runs edit it in place when
 the text changed, pin it again if it was unpinned, and post a new one if it was
-deleted. The "pinned a message" notice Discord adds is deleted as housekeeping.
+deleted. With the id lost, the bot's guide already pinned in the channel is
+adopted rather than posted twice. The "pinned a message" notice Discord adds is
+deleted as housekeeping.
 A channel the bot can't post in is reported and skipped.
 """
 
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 REASON = "Vezina /setup: channel guide"
 FAILURES_SHOWN = 5  # failed channels named in the /setup reply; the rest are counted
+PIN_NOTICE_SCAN = 10  # newest messages searched for the pin notice right after pinning
 
 
 def kv_key(channel_name: str) -> str:
@@ -98,7 +101,8 @@ async def pin(bot: Any, channel: Any, message: Any) -> None:
     """Pin `message` and delete the "pinned a message" notice Discord posts."""
     await message.pin(reason=REASON)
     with contextlib.suppress(discord.HTTPException):
-        async for notice in channel.history(limit=5, after=message):
+        # newest first: the notice was just posted, however busy the channel
+        async for notice in channel.history(limit=PIN_NOTICE_SCAN):
             reference = notice.reference
             if (
                 notice.type == discord.MessageType.pins_add
@@ -110,6 +114,25 @@ async def pin(bot: Any, channel: Any, message: Any) -> None:
                 break
 
 
+async def pinned_guide(bot: Any, channel: Any, guide: Guide) -> Any | None:
+    """The bot's own `guide` already pinned in `channel`, or None (also when
+    the pins can't be read)."""
+    me = bot.user
+    if me is None:
+        return None
+    try:
+        async for message in channel.pins(limit=None):
+            if (
+                message.author.id == me.id
+                and message.embeds
+                and message.embeds[0].title == guide.title
+            ):
+                return message
+    except discord.HTTPException as exc:
+        log.warning("pins of #%s not read: %s", guide.channel, exc)
+    return None
+
+
 async def sync_guide(bot: Any, channel: Any, guide: Guide, embed: discord.Embed) -> str | None:
     """Post, update or re-pin one guide. Returns what changed ("posted",
     "updated", "pinned") or None."""
@@ -119,6 +142,9 @@ async def sync_guide(bot: Any, channel: Any, guide: Guide, embed: discord.Embed)
     if stored.get("channel") == channel.id and stored.get("message"):
         with contextlib.suppress(discord.NotFound):
             message = await channel.fetch_message(stored["message"])
+    if message is None and (message := await pinned_guide(bot, channel, guide)) is not None:
+        log.info("guide in #%s: adopted the pinned message %s", guide.channel, message.id)
+        await bot.db.kv_set(key, json.dumps({"channel": channel.id, "message": message.id}))
     if message is None:
         message = await channel.send(embed=embed, allowed_mentions=NO_PINGS)
         # stored before pinning: a failed pin is retried next run, not reposted

@@ -29,7 +29,7 @@ placeholder_gif = "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fm
 events_enabled = true     # put upcoming games on the server as Discord scheduled events
 events_days = 14          # ... every game starting within this many days (earliest first: max 100 events per server)
 events_sync_minutes = 15.0  # how often the events are checked against the NHL schedule
-events_reserve = 0        # event slots (of 100) left free for the server's own events
+events_reserve = 10       # event slots (of 100) left free for the server's own events (under 100)
 
 [standings]
 refresh_minutes = 10
@@ -85,6 +85,8 @@ enabled = true
 min_reactors = 3          # never board a post with fewer unique reactors (one per member, however many emojis)
 min_history = 20          # reacted posts needed before the server average is trusted
 max_age_days = 7          # older posts aren't boarded; who reacted is then forgotten
+min_account_days = 7      # reactors with a newer Discord account don't count (alt guard)
+min_member_days = 3       # nor do reactors who joined the server more recently
 
 [exile]
 user_ids = []             # user IDs kept in #exile (they see nothing else), e.g. [123456789012345678]; remove an ID to let them back in
@@ -100,6 +102,7 @@ min_malicious = 0         # and at least this many engines say "malicious" (0 = 
 requests_per_minute = 4
 requests_per_day = 500
 requests_per_month = 15500
-member_lookups_per_hour = 10  # new (uncached) links one member may have looked up an hour; past it: deferred, LOW report
+member_lookups_per_hour = 10  # VirusTotal requests one member's links may cost an hour (lookups, submits, polls); past it: deferred, LOW report
+member_requests_per_day = 50  # ... and in a day (rolling); past it: deferred too
 clean_cache_days = 1      # a clean result is reused this long; a malicious one forever
 skip_domains = []         # never looked up (subdomains too) on top of the built-in list (discord, youtube, nhl.com, x.com, ...)

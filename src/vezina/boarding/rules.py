@@ -1,11 +1,13 @@
 """When a post is boarded and what the #boarding posts say. Pure.
 
 A post's score is its number of unique reactors: everyone who reacted, once,
-however many emojis they added; bots and the post's author don't count.
+however many emojis they added; bots, the post's author and `established`-
+failing (new: likely alt) accounts don't count. Posts by bots aren't scored.
 It is boarded when the score is more than one standard deviation above the
-server's average score, taken over every post anyone reacted to that hasn't
-been boarded (the post itself left out). Until `min_history` such posts exist
-nothing is boarded, and never below `min_reactors`.
+server's average score, taken over every post of the last STATS_WINDOW_DAYS
+anyone reacted to that hasn't been boarded (the post itself left out). Until
+`min_history` such posts exist nothing is boarded, and never below
+`min_reactors`.
 """
 
 from __future__ import annotations
@@ -13,9 +15,28 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from vezina.services.text import MESSAGE_MAX, clip
+
+STATS_WINDOW_DAYS = 30  # the average is taken over posts this recent
+
+
+def established(
+    created_at: datetime,
+    joined_at: datetime | None,
+    now: datetime,
+    *,
+    min_account_days: int,
+    min_member_days: int,
+) -> bool:
+    """Whether a reactor counts: a Discord account and a server membership old
+    enough that a fresh alt can't pile onto a post (unknown join date: no)."""
+    if joined_at is None:
+        return False
+    return created_at <= now - timedelta(days=min_account_days) and joined_at <= now - timedelta(
+        days=min_member_days
+    )
 
 
 @dataclass(frozen=True)

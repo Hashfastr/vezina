@@ -28,16 +28,26 @@ log = logging.getLogger(__name__)
 REASON = "Vezina /fix-roles"
 
 
-def role_info(role: Any) -> RoleInfo:
+def below_actor(role: Any, guild: Any, actor: Any) -> bool:
+    """Whether `actor` (the moderator running /fix-roles) outranks `role`, or
+    owns the server: the bot must not delete or move roles for them that they
+    couldn't manage themselves."""
+    if getattr(guild, "owner_id", None) == actor.id:
+        return True
+    return actor.top_role > role
+
+
+def role_info(role: Any, guild: Any, actor: Any) -> RoleInfo:
     return RoleInfo(
         role.id,
         role.name,
         role.colour.value,
-        editable=not role.is_default() and role.is_assignable(),
+        editable=not role.is_default() and role.is_assignable() and below_actor(role, guild, actor),
     )
 
 
-def guild_plan(guild: Any, config: Any) -> FixPlan:
+def guild_plan(guild: Any, config: Any, actor: Any) -> FixPlan:
+    """The plan for `guild`; roles at or above `actor`'s top role are blocked."""
     unverified = config.roles.unverified
     members = [
         MemberInfo(
@@ -51,7 +61,8 @@ def guild_plan(guild: Any, config: Any) -> FixPlan:
     by_name = {r.name: r.id for r in guild.roles}
     team_roles = {t.abbrev: by_name[t.name] for t in TEAMS if t.name in by_name}
     protected = [r.name for r in build_spec(config).roles]
-    return plan_fix((role_info(r) for r in guild.roles), members, team_roles, protected)
+    roles = (role_info(r, guild, actor) for r in guild.roles)
+    return plan_fix(roles, members, team_roles, protected)
 
 
 async def execute(bot: Any, guild: Any, p: FixPlan) -> list[str]:
@@ -121,7 +132,7 @@ class FixRoles(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if not guild.chunked:
             await guild.chunk()  # every member, or some keep their old roles
-        p = guild_plan(guild, self.bot.config)
+        p = guild_plan(guild, self.bot.config, interaction.user)
         lines = describe_fix(p)
         if not confirm:
             tail = "Nothing to do." if p.empty else "Nothing done: rerun with `confirm:True`."

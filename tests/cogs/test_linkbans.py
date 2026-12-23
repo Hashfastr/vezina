@@ -7,6 +7,7 @@ import pytest
 from tests.fakes import fake_interaction, fake_member, fake_role, invoke, invoke_checked
 from vezina.cogs import linkbans as cog_mod
 from vezina.config import Config
+from vezina.moderation.linkbans import LinkBans
 from vezina.permissions import NOT_MODERATOR
 
 
@@ -88,9 +89,20 @@ async def test_remove_unbans_clears_the_scan_and_logs(env):
 
 async def test_load_reads_stored_bans(env):
     await env.cog.bans.add(env.db, "https://evil.com/x", source="virustotal", score="14/94")
-    again = cog_mod.LinkBansCog(env.bot)
+    fresh: Any = SimpleNamespace(config=Config(), db=env.db)
+    again = cog_mod.LinkBansCog(fresh)
     await again.cog_load()
     assert [b.url for b in again.bans.list()] == ["https://evil.com/x"]
+    assert cog_mod.link_bans(fresh) is again.bans
+
+
+async def test_the_cog_uses_the_bots_loaded_bans(env):
+    bans = LinkBans()
+    bot: Any = SimpleNamespace(config=Config(), db=env.db, link_bans=bans)
+    await env.cog.bans.add(env.db, "https://evil.com/x", source="moderator")
+    cog = cog_mod.LinkBansCog(bot)
+    await cog.cog_load()  # the bot loaded them (Vezina.setup_hook): not again
+    assert cog.bans is bans and bans.list() == []
 
 
 async def test_members_are_refused(env):
@@ -150,3 +162,31 @@ async def test_removing_a_shared_host_says_only_its_banned_links_are_allowed(env
     assert text.startswith("Unbanned 1 link(s) on `bit[.]ly`: VirusTotal won't ban those links")
     assert "other links on this shared hosting are still checked" in text
     assert [a.target for a in env.cog.bans.list_allowed()] == ["https://bit.ly/abc"]
+
+
+async def test_a_long_link_is_cut_to_fit_the_reply(env):
+    url = "https://evil.com/" + "a" * 5000
+    text = await run(env, env.cog.add, url, False)
+    assert len(text) < 400 and text.startswith("Banned `https://evil[.]com/aaa")
+    assert env.cog.bans.list()[0].url == url
+
+
+async def test_list_shows_every_ban_on_some_page_however_long_the_links(env):
+    urls = [f"https://evil{n}.com/" + "a" * 280 for n in range(cog_mod.PAGE_SIZE + 3)]
+    for url in urls:
+        await env.cog.bans.add(env.db, url, source="moderator", host_wide=False)
+    first = await run(env, env.cog.list_bans)
+    total = int(first.split("page 1/")[1].split("\n")[0])
+    assert total > 2  # by size: fewer than PAGE_SIZE of these fit a reply
+    shown = [await run(env, env.cog.list_bans, page) for page in range(1, total + 1)]
+    assert all(len(text) <= 2000 and "more" not in text for text in shown)
+    for n in range(len(urls)):
+        assert sum(f"evil{n}[.]com/" in text for text in shown) == 1, n
+
+
+def test_pages_fit_every_line():
+    lines = ["x" * 1000, "y" * 1000, "z", *("w" * 10 for _ in range(cog_mod.PAGE_SIZE))]
+    paged = cog_mod.pages(lines, 1500)
+    assert [line for page in paged for line in page] == lines
+    assert all(len("\n".join(page)) <= 1500 and len(page) <= cog_mod.PAGE_SIZE for page in paged)
+    assert cog_mod.pages(["x" * 3000], 1500) == [["x" * 1499 + "…"]]

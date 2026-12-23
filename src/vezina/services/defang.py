@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import re
 
-# Browsers read the ideographic, fullwidth and halfwidth full stops as "." in hosts.
-DOTS = ".\u3002\uff0e\uff61"
+# Browsers read the ideographic, fullwidth, halfwidth and small full stops and
+# the one dot leader as "." in hosts (also vezina.moderation.unmask).
+DOTS = ".\u3002\uff0e\uff61\ufe52\u2024"
 _DOT_TO_DEFANGED = str.maketrans(dict.fromkeys(DOTS, "[.]"))
 _DOT_TO_PLAIN = str.maketrans(dict.fromkeys(DOTS[1:], "."))
 _ESCAPE_PLAIN = str.maketrans({c: "\\" + c for c in "\\`[]<|"})

@@ -1,24 +1,30 @@
-"""/setup step: only moderators and admins may add Discord scheduled events.
+"""Only moderators and admins may add Discord scheduled events.
 
-Thin Discord layer over vezina.roles.events_lockdown: takes Create Events and
-Manage Events from @everyone and every non-staff role, neutralizes channel and
-category overwrites that allow them to anyone else, and checks the bot holds
-both itself (it posts game events).
+Thin Discord layer over vezina.roles.events_lockdown. The /setup step takes
+Create Events and Manage Events from @everyone and every non-staff role but
+the bot's own, neutralizes channel and category overwrites that allow them to
+anyone else, and checks the bot holds both itself (it posts game events). An
+event created by anyone but the bot or a server moderator (another bot
+included) is deleted as it appears, so a permission given back by hand later
+doesn't reopen the door.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 import discord
 from discord.ext import commands
 
 from vezina.modlog import record
+from vezina.modlog.format import one_line
 from vezina.permissions import is_server_mod, moderator_role
 from vezina.roles.events_lockdown import (
     EVENT_FLAGS,
     OverwriteInfo,
     RoleInfo,
+    event_verdict,
     labels,
     manual_note,
     overwrites_to_clear,
@@ -26,11 +32,14 @@ from vezina.roles.events_lockdown import (
     role_label,
     summary,
 )
+from vezina.services.defang import defang_links
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
 
+log = logging.getLogger(__name__)
 REASON = "Vezina /setup: only moderators may add events"
+EVENT_REASON = "Vezina: only moderators may add events"
 BOT_NOTE = (
     "⚠️ Give the bot Create Events and Manage Events (Server Settings → Roles) "
     "so it can post game events."
@@ -56,18 +65,22 @@ def role_info(role: Any, guild: Any, mod_role: Any, admin_name: str) -> RoleInfo
         role.name,
         event_flags(role.permissions),
         staff=is_staff_role(role, mod_role, admin_name),
-        # Server Booster and Twitch/YouTube subscriber roles are managed too, but people hold them
-        bot=role.is_bot_managed(),
+        own=is_own_role(role, me),
         editable=bool(default or me.top_role > role),
         held_by_bot=not default and any(r.id == role.id for r in me.roles),
     )
 
 
+def is_own_role(role: Any, me: Any) -> bool:
+    """The bot's own integration role (other bots' roles are stripped too)."""
+    return role.is_bot_managed() and getattr(role.tags, "bot_id", None) == me.id
+
+
 def exempt_target(target: Any, guild: Any, config: Any, mod_role: Any) -> bool:
-    """Overwrites for staff roles, bot roles, the bot, other bots and server
-    moderators keep their event permissions."""
+    """Overwrites for staff roles, the bot's own role, the bot and server
+    moderators keep their event permissions (other bots' don't)."""
     if isinstance(target, discord.Role):
-        return target.is_bot_managed() or is_staff_role(target, mod_role, config.roles.admin)
+        return is_own_role(target, guild.me) or is_staff_role(target, mod_role, config.roles.admin)
     if is_uncached_role(target):  # a deleted role: clearing its overwrite is harmless
         return False
     if target.id == guild.me.id:
@@ -75,7 +88,14 @@ def exempt_target(target: Any, guild: Any, config: Any, mod_role: Any) -> bool:
     member = target if isinstance(target, discord.Member) else guild.get_member(target.id)
     if member is None:  # not cached: clearing a moderator's redundant allow is harmless
         return False
-    return bool(member.bot) or is_server_mod(member, config)
+    return creator_is_staff(member, config, mod_role)
+
+
+def creator_is_staff(member: Any, config: Any, mod_role: Any) -> bool:
+    """A server moderator, or someone holding a staff role (the admin role)."""
+    if is_server_mod(member, config):
+        return True
+    return any(is_staff_role(r, mod_role, config.roles.admin) for r in member.roles)
 
 
 def is_uncached_role(target: Any) -> bool:
@@ -160,7 +180,8 @@ async def clear_overwrites(bot: Any, guild: discord.Guild, mod_role: Any) -> tup
                 who.append(target_mention(target))
                 allow, deny = ow.pair()
                 neutral = discord.PermissionOverwrite.from_pair(allow, deny)
-                neutral.update(**dict.fromkeys(EVENT_FLAGS, None))
+                # only the allows go: a deny of the other flag is kept
+                neutral.update(**dict.fromkeys(event_flags(allow), None))
                 updated[target] = neutral
         try:
             await channel.edit(overwrites=updated, reason=REASON)
@@ -202,6 +223,67 @@ class EventPerms(commands.Cog):
 
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_scheduled_event_create(self, event: discord.ScheduledEvent) -> None:
+        """Delete an event created by anyone but the bot or a server moderator."""
+        guild = event.guild
+        if guild is None or guild.me is None:
+            return
+        staff = await self.creator_staff(guild, event.creator_id)
+        verdict = event_verdict(event.creator_id, guild.me.id, staff)
+        if verdict == "keep":
+            return
+        if verdict == "unknown":
+            log.warning(
+                "scheduled event %s (%r): creator %s unknown; left alone",
+                event.id,
+                event.name,
+                event.creator_id,
+            )
+            return
+        creator = f"<@{event.creator_id}>"
+        # member-written: a link in the name must not be clickable in #mod-log
+        shown = defang_links(one_line(event.name or "", 100))
+        try:
+            await event.delete(reason=EVENT_REASON)
+        except discord.NotFound:
+            return
+        except discord.HTTPException as exc:
+            log.warning("scheduled event %s by %s not deleted: %s", event.id, creator, exc)
+            record(
+                self.bot,
+                "event_removal_failed",
+                f"⚠️ Couldn't delete event “{shown}” by {creator} "
+                f"({exc.text or exc}): give the bot Manage Events",
+                event_id=event.id,
+                creator_id=event.creator_id,
+            )
+            return
+        record(
+            self.bot,
+            "event_removed",
+            f"🗓️ Deleted event “{shown}” by {creator}: only moderators may add events",
+            event_id=event.id,
+            creator_id=event.creator_id,
+            name=event.name,
+        )
+
+    async def creator_staff(self, guild: discord.Guild, creator_id: int | None) -> bool | None:
+        """Whether the event's creator is staff; None when unknown (no creator
+        given, or Discord couldn't say). Someone no longer in the server isn't."""
+        if creator_id is None or creator_id == guild.me.id:
+            return None
+        member = guild.get_member(creator_id)
+        if member is None:
+            try:
+                member = await guild.fetch_member(creator_id)
+            except discord.NotFound:
+                return False
+            except discord.HTTPException:
+                return None
+        config = self.bot.config
+        return creator_is_staff(member, config, moderator_role(guild, config))
 
 
 async def setup(bot: Vezina) -> None:

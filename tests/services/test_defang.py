@@ -138,3 +138,9 @@ def test_long_hostile_input_is_fast(hostile):
     defang_links(hostile)
     defang_links(hostile, code=False)
     assert time.perf_counter() - start < 2
+
+
+def test_every_dot_a_browser_reads_in_a_host_is_defanged():
+    for dot in ("\u3002", "\uff0e", "\uff61", "\ufe52", "\u2024"):
+        assert defang_url(f"https://evil{dot}com/") == "https://evil[.]com/"
+        assert "evil[.]com" in defang_links(f"see evil{dot}com/x")

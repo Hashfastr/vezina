@@ -12,6 +12,11 @@ Rules baked into `overwrites()`:
 - Exiled is denied view unless the Access says `exiled=True` (only #exile).
   Exiled members hold no other role (cogs.exile), so no role allow undoes it.
 - `view=None` means public; a tuple restricts view to those roles (+Moderator).
+- Use External Apps is denied to @everyone in read-only channels and to
+  Unverified/Exiled wherever they may view: Discord then makes a user-installed
+  app's replies there ephemeral (seen only by its user) instead of public, so
+  they can't post through one (defence in depth for cogs.moderation, which
+  moderates such replies as the invoker's own messages).
 """
 
 from __future__ import annotations
@@ -37,6 +42,9 @@ SEND_FLAGS = (
     "create_public_threads",
     "create_private_threads",
 )
+# Denied, user-installed apps (not installed to the server) still run but only
+# answer ephemerally.
+EXTERNAL_APPS_FLAG = "use_external_apps"
 
 
 @dataclass(frozen=True)
@@ -123,7 +131,7 @@ def overwrites(access: Access, roles: RolesConfig) -> Overwrites:
         for role in access.view:
             p.allow(role, ["view_channel"])
     if access.read_only:
-        p.deny(EVERYONE, SEND_FLAGS)
+        p.deny(EVERYONE, [*SEND_FLAGS, EXTERNAL_APPS_FLAG])
         if not access.allow_reactions:
             p.deny(EVERYONE, ["add_reactions"])
         p.allow(roles.moderator, ["send_messages", "add_reactions"])
@@ -131,14 +139,32 @@ def overwrites(access: Access, roles: RolesConfig) -> Overwrites:
         p.deny(role, ["view_channel"])
     if access.unverified:
         p.allow(roles.unverified, ["view_channel"])
+        p.deny(roles.unverified, [EXTERNAL_APPS_FLAG])
     else:
         p.deny(roles.unverified, ["view_channel"])
     if access.exiled:
         p.allow(roles.exiled, ["view_channel"])
+        p.deny(roles.exiled, [EXTERNAL_APPS_FLAG])
     else:
         p.deny(roles.exiled, ["view_channel"])
     p.allow(roles.moderator, ["view_channel"])
     return p.freeze()
+
+
+def settable_overwrites(
+    mapping: Overwrites, bot_flags: frozenset[str] | None
+) -> tuple[Overwrites, frozenset[str]]:
+    """(`mapping` without the flags the bot doesn't hold, those flags). Discord
+    lets a bot allow or deny in an overwrite only permissions it holds, and
+    refuses the whole edit otherwise. `bot_flags=None` means Administrator."""
+    if bot_flags is None:
+        return mapping, frozenset()
+    used = frozenset(f for allow, deny in mapping.values() for f in allow | deny)
+    missing = used - bot_flags
+    if not missing:
+        return mapping, missing
+    kept = {r: (allow - missing, deny - missing) for r, (allow, deny) in mapping.items()}
+    return {r: (a, d) for r, (a, d) in kept.items() if a or d}, missing
 
 
 def home_category(spec: ServerSpec, channel_name: str) -> str | None:

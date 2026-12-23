@@ -315,12 +315,18 @@ async def test_remove_clears_row_and_overwrites(env):
 
 
 async def test_remove_keeps_other_overwrite_flags(env):
+    """A mute and a view deny stay; a view allow goes (it beats the Exiled deny)."""
     target = env.members[2]
-    env.category.overwrites[2] = discord.PermissionOverwrite(view_channel=True)
+    general, feed = env.category.channels
+    env.category.overwrites[2] = discord.PermissionOverwrite(send_messages=False)
+    general.overwrites[2] = discord.PermissionOverwrite(view_channel=False)
+    feed.overwrites[2] = discord.PermissionOverwrite(view_channel=True, send_messages=False)
     team = BY_ABBREV["TOR"]
     await cog_mod.set_mod_overwrites(env.guild, team, target, grant=True)
     await cog_mod.set_mod_overwrites(env.guild, team, target, grant=False)
-    assert env.category.overwrites[2] == discord.PermissionOverwrite(view_channel=True)
+    assert env.category.overwrites[2] == discord.PermissionOverwrite(send_messages=False)
+    assert general.overwrites[2] == discord.PermissionOverwrite(view_channel=False)
+    assert feed.overwrites[2] == discord.PermissionOverwrite(send_messages=False)
 
 
 async def test_list(env):
@@ -596,8 +602,6 @@ async def test_appoint_refusals(env):
     inter = interaction(env, env.members[5])
     await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "XXX")
     assert "Unknown team" in reply_text(inter)
-    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), "TOR")
-    assert "must hold the Toronto Maple Leafs role" in reply_text(inter)
     await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 4), "TOR")
     assert "Bots" in reply_text(inter)
     await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 5), None)
@@ -788,3 +792,204 @@ async def test_exiled_nominee_fails_the_close(env):
     assert await cog_mod.close_nomination(env.bot, nom) == "failed"
     assert not await store.is_any_team_mod(env.db, 2) and env.category.overwrites == {}
     assert "exile" not in env.general.sent[-1]  # announced like a nominee who left the team
+
+
+async def change_roles(env, m, *role_names):
+    """`m` now holds exactly `role_names` (and their badge); fires on_member_update."""
+    before = SimpleNamespace(roles=list(m.roles))
+    m.roles = [role(n) for n in role_names] + [r for r in m.roles if r == TEAM_MOD_ROLE]
+    m.guild = env.guild
+    await env.cog.on_member_update(before, m)
+
+
+async def test_appoint_for_a_team_whose_role_they_lack_is_cross_team(env):
+    """Team roles are one per member: server mods appoint an Edmonton fan for
+    Toronto without the role; the row is not fan-bound."""
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), "TOR")
+    assert reply_text(inter).endswith(
+        "as a Toronto Maple Leafs moderator. Cross-team: kept when they change team role."
+    )
+    assert await store.get_team_mod(env.db, 3, "TOR") == store.TeamMod("TOR", 3, False)
+    assert env.category.overwrites[3].manage_messages and has_badge(env.members[3])
+    assert env.category.overwrites[3].view_channel  # the category shows only to the team role
+    assert "<@3> was appointed a Toronto Maple Leafs moderator" in env.general.sent[-1]
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), "TOR")
+    assert "already a Toronto Maple Leafs moderator" in reply_text(inter)
+
+
+async def test_appoint_refuses_a_member_not_onboarded(env):
+    """A cross-team grant's member view allow would beat the Unverified role's deny."""
+    await env.db.execute("UPDATE user_profile SET onboarded_at = NULL WHERE user_id = 3")
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), "TOR")
+    assert "must finish onboarding first" in reply_text(inter)
+    assert not await store.is_team_mod(env.db, 3, "TOR")
+
+
+async def test_appoint_for_their_own_team_stays_fan_bound(env):
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
+    assert "Cross-team" not in reply_text(inter)
+    assert await store.get_team_mod(env.db, 2, "TOR") == store.TeamMod("TOR", 2, True)
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), None)
+    assert await store.get_team_mod(env.db, 3, "EDM") == store.TeamMod("EDM", 3, True)
+
+
+async def test_one_member_moderates_several_teams(env):
+    """A fan-bound Edmonton mod also appointed for Toronto: switching away from
+    Edmonton drops only Edmonton; Toronto (cross-team) and the badge stay."""
+    m = env.members[3]
+    assert await cog_mod.grant_team_mod(env.bot, env.guild, m, BY_ABBREV["EDM"])
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), "TOR")
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.list_mods, env.cog, inter, None)
+    assert reply_text(inter) == "Edmonton Oilers: <@3>\nToronto Maple Leafs: <@3> (cross-team)"
+    await change_roles(env, m, "Vegas Golden Knights")
+    assert await store.all_team_mods(env.db) == [store.TeamMod("TOR", 3, False)]
+    assert env.category.overwrites[3].manage_messages and has_badge(m)
+
+
+async def test_cross_team_mod_keeps_the_team_after_picking_and_dropping_it(env):
+    """A cross-team row for the team they later pick as fans stays cross-team:
+    the server mods' appointment doesn't hinge on the fan role."""
+    m = env.members[3]
+    assert await cog_mod.grant_team_mod(env.bot, env.guild, m, BY_ABBREV["TOR"], fan_bound=False)
+    await change_roles(env, m, TOR)
+    await change_roles(env, m, "Edmonton Oilers")
+    assert await store.get_team_mod(env.db, 3, "TOR") == store.TeamMod("TOR", 3, False)
+    assert env.category.overwrites[3].manage_messages
+
+
+async def test_restore_step_restores_cross_team_mods(env):
+    await store.add_team_mod(env.db, 3, "TOR", fan_bound=False)  # holds Edmonton
+    assert await cog_mod.restore_overwrites_step(env.bot, env.guild) == (
+        "Team moderator permissions restored: 1"
+    )
+    assert await store.is_team_mod(env.db, 3, "TOR")
+    assert env.category.overwrites[3].manage_messages and has_badge(env.members[3])
+
+
+async def test_cross_team_mods_still_revoked_on_leave_exile_and_remove(env):
+    from vezina.exile import store as exile_store
+
+    for uid in (1, 2, 3):
+        await store.add_team_mod(env.db, uid, "TOR", fan_bound=False)
+    await env.cog.on_member_remove(SimpleNamespace(id=1, guild=env.guild))
+    assert not await store.is_team_mod(env.db, 1, "TOR")
+    await exile_store.add(env.db, 2, "", None)
+    assert await cog_mod.revoke_exiled(env.bot, env.guild, 2) == 1
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.remove, env.cog, inter, env.members[3], "TOR")
+    assert "Removed" in reply_text(inter)
+    assert await store.all_team_mods(env.db) == []
+
+
+def tor_targets(env):
+    return [env.category, *env.category.channels]
+
+
+async def test_cross_team_mod_may_view_the_team_category(env):
+    """The team category shows only to the team role: a cross-team mod gets a
+    view_channel allow there, and no send flag (the read-only feed stays so).
+    A fan-bound mod sees it through the role and gets no view allow."""
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), "TOR")
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
+    for target in tor_targets(env):
+        assert target.overwrites[3] == discord.PermissionOverwrite(
+            view_channel=True, manage_messages=True, manage_threads=True
+        )
+        assert target.overwrites[2].view_channel is None and target.overwrites[2].manage_messages
+
+
+async def test_restore_step_gives_cross_team_mods_view(env):
+    await store.add_team_mod(env.db, 3, "TOR", fan_bound=False)
+    await store.add_team_mod(env.db, 2, "TOR")
+    await cog_mod.restore_overwrites_step(env.bot, env.guild)
+    assert all(t.overwrites[3].view_channel for t in tor_targets(env))
+    assert not any(t.overwrites[2].view_channel for t in tor_targets(env))
+
+
+async def test_cross_team_view_cleared_on_remove_exile_and_leave(env):
+    """A leftover member view allow would beat the Exiled role's deny."""
+    from vezina.exile import store as exile_store
+
+    tor = BY_ABBREV["TOR"]
+    for uid in (1, 2, 3):
+        await cog_mod.grant_team_mod(env.bot, env.guild, env.members[uid], tor, fan_bound=False)
+    assert all(t.overwrites[uid].view_channel for t in tor_targets(env) for uid in (1, 2, 3))
+    env.members[1].guild = env.guild
+    await env.cog.on_member_remove(env.members[1])
+    await exile_store.add(env.db, 2, "", None)
+    await cog_mod.revoke_exiled(env.bot, env.guild, 2)
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.remove, env.cog, inter, env.members[3], "TOR")
+    assert all(t.overwrites == {} for t in tor_targets(env))
+
+
+async def test_fan_bound_revoke_clears_a_leftover_view_allow(env):
+    m = env.members[2]
+    await cog_mod.grant_team_mod(env.bot, env.guild, m, BY_ABBREV["TOR"])
+    env.category.overwrites[2].view_channel = True  # e.g. left by an earlier cross-team grant
+    await change_roles(env, m, "Edmonton Oilers")
+    assert not await store.is_team_mod(env.db, 2, "TOR")
+    assert 2 not in env.category.overwrites
+
+
+async def test_departed_or_exiled_users_view_allow_is_cleared_by_id(env):
+    """clear_departed_overwrites also rewrites a channel holding only a view allow."""
+    view = discord.PermissionOverwrite(view_channel=True)
+    feed = FakeDiscordTarget("maple-leafs-feed", overwrites={77: view, 99: view})
+    category = FakeDiscordTarget(TOR, [feed], overwrites={77: view})
+    guild = SimpleNamespace(categories=[category], get_member=lambda uid: None)
+    await cog_mod.revoke_exiled(env.bot, guild, 77)
+    assert category.ows == {} and set(feed.ows) == {99}
+
+
+async def test_grant_waits_for_a_concurrent_exile(env):
+    """grant_team_mod checks the exile list under exile_lock: an /exile holding
+    it (adding the row, then revoke_exiled) is seen once it lets go."""
+    import asyncio
+
+    from vezina.exile import store as exile_store
+    from vezina.exile.locks import exile_lock
+
+    lock = exile_lock(3)
+    async with lock:
+        grant = asyncio.create_task(
+            cog_mod.grant_team_mod(
+                env.bot, env.guild, env.members[3], BY_ABBREV["TOR"], fan_bound=False
+            )
+        )
+        await asyncio.sleep(0)
+        assert not grant.done()
+        await exile_store.add(env.db, 3, "", None)
+    assert not await grant
+    assert not await store.is_any_team_mod(env.db, 3)
+    assert all(t.overwrites == {} for t in tor_targets(env))
+
+
+async def test_appoint_of_a_member_exiled_meanwhile_grants_nothing(env, monkeypatch):
+    """grant_team_mod refuses (False) a member exiled after appoint's own check:
+    no success reply, announcement or closed nomination (vezina-d9z)."""
+    await nominate(env)
+    monkeypatch.setattr(cog_mod, "grant_team_mod", AsyncMock(return_value=False))
+    sent = len(env.general.sent)
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
+    assert "exiled" in reply_text(inter)
+    assert len(env.general.sent) == sent
+    assert (await nomination(env.db, 1)).status == store.OPEN
+
+
+async def test_close_whose_grant_is_refused_fails_the_nomination(env, monkeypatch):
+    """Exiled between the close's check and the grant: the claimed "passed" is
+    turned into "failed" and announced like a nominee who left the team (vezina-d9z)."""
+    nom = await open_poll(env, yes=[1, 10, 11])
+    monkeypatch.setattr(cog_mod, "grant_team_mod", AsyncMock(return_value=False))
+    assert await cog_mod.close_nomination(env.bot, nom) == "failed"
+    assert (await nomination(env.db, nom.id)).status == "failed"
+    assert "failed" in env.general.sent[-1]
+    assert "no longer a fan of the team" in env.general.sent[-1]

@@ -1,8 +1,15 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from vezina.boarding.rules import Stats, copy_content, fit_attachments, header, qualifies
+from vezina.boarding.rules import (
+    Stats,
+    copy_content,
+    established,
+    fit_attachments,
+    header,
+    qualifies,
+)
 
 
 def test_stats_from_sums():
@@ -54,3 +61,13 @@ def test_fit_attachments():
     assert fit_attachments([5, 5, 5], 10) == [True, True, False]
     assert fit_attachments([20, 5], 10) == [False, True]
     assert fit_attachments([1] * 11, 100) == [True] * 10 + [False]
+
+
+def test_established_needs_an_old_enough_account_and_membership():
+    now = datetime(2025, 1, 10, tzinfo=UTC)
+    days = lambda n: now - timedelta(days=n)  # noqa: E731
+    gate = {"min_account_days": 7, "min_member_days": 3}
+    assert established(days(7), days(3), now, **gate)
+    assert not established(days(6), days(30), now, **gate)  # fresh account (alt)
+    assert not established(days(30), days(2), now, **gate)  # just joined
+    assert not established(days(30), None, now, **gate)  # join date unknown

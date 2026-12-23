@@ -14,12 +14,14 @@ from discord.ext import commands
 
 from vezina import changelog
 from vezina.permissions import MODERATOR, moderator_only
+from vezina.services.text import clip
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 COLOUR = 0x0B1F3A
 CHOICE_NAME_MAX = 100  # Discord's limit on an autocomplete choice's name
+SHOWN_VERSION_MAX = 40  # of an unknown version echoed back (a reply holds 2000)
 MAX_CHOICES = 25
 
 
@@ -39,7 +41,8 @@ class ChangeLog(commands.Cog):
             section = notes.find(version)
             if section is None:
                 known = ", ".join(notes.versions()) or "none"
-                return f"No version {version!r} in the change log (versions: {known})."
+                shown = clip(version, SHOWN_VERSION_MAX)
+                return f"No version {shown!r} in the change log (versions: {known})."
             sections: tuple[changelog.Section, ...] = (section,)
         else:
             sections = notes.since_baseline()

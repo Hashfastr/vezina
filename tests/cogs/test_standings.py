@@ -244,7 +244,6 @@ async def test_unchanged_standings_are_posted_to_a_recreated_channel(make_bot, d
 async def test_concurrent_refreshes_post_one_message(make_bot, db, monkeypatch):
     import asyncio
 
-    monkeypatch.setattr(cog_mod, "_lock", asyncio.Lock())
     fake_render(monkeypatch)
     ch = fake_channel()
     bot, guild = make_bot([ch])

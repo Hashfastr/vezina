@@ -60,3 +60,24 @@ def test_roles_above_the_bot_or_the_caller_are_refused():
     assert team_role_refusal(role, guild, CFG, actor) is None
     role.is_assignable.return_value = False
     assert team_role_refusal(role, guild, CFG) == "it's at or above the bot's top role"
+
+
+def test_roles_whose_overwrites_allow_dangerous_permissions_are_refused():
+    """Stripping role-level permissions leaves channel overwrites: Manage
+    Messages (or Manage Permissions) in one channel would go to every member
+    who picks the team. A View Channel allow alone (an old team channel) passes."""
+    from tests.fakes import fake_category, fake_channel
+
+    role = fake_role("Leafs", 11)
+    role.permissions = discord.Permissions.none()
+    team_chat, mods = fake_channel("leafs-chat"), fake_channel("mod-chat")
+    old = fake_category("Old")
+    team_chat.overwrites = {role: discord.PermissionOverwrite(view_channel=True)}
+    mods.overwrites = {role: discord.PermissionOverwrite(manage_messages=True)}
+    old.overwrites = {role: discord.PermissionOverwrite(manage_roles=True)}
+    guild = fake_guild(roles=[role], channels=[team_chat])
+    assert team_role_refusal(role, guild, CFG) is None
+    guild = fake_guild(roles=[role], categories=[old], channels=[team_chat, mods])
+    assert team_role_refusal(role, guild, CFG) == (
+        "its overwrites allow Manage Messages, Manage Permissions in #Old, #mod-chat"
+    )

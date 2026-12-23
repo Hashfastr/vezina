@@ -5,11 +5,14 @@ Two loops share one lock:
   next `games.events_days` days and the guild's events, and create, edit or
   delete events so they match (`sched_events.plan`). Per run: one schedule
   call per 7 days from today (Eastern) through the window's last day (three
-  for 14 days: today plus 14 days is 15 days) and one event list.
+  for 14 days: today plus 14 days is 15 days) and one event list. The lock
+  is taken per create, not across them: up to MAX_CREATES rate-limited
+  creates mustn't hold up the quick pass.
 - `quick_loop` (every minute, no NHL calls): start events at puck drop, so
   Discord shows them live, push back the end of a game still on (Discord
-  ends an external event at its end time), and delete a game's event as soon
-  as its channels are archived (the games table and the channel cache say so).
+  documents that an external event is set COMPLETED at its scheduled end
+  time), and delete a game's event as soon as its channels are archived (the
+  games table and the channel cache say so).
 
 The bot needs Manage Events (and Create Events); without it the loops log
 once and skip until it is granted.
@@ -42,7 +45,7 @@ from vezina.games.sched_events import (
     game_done,
     plan,
 )
-from vezina.games.store import GameRow, _rescheduled
+from vezina.games.store import GameRow, rescheduled
 from vezina.modlog import record
 from vezina.nhl.models import ScheduledGame
 from vezina.services.guild import main_guild
@@ -119,12 +122,12 @@ class GameEvents(commands.Cog):
         guild = main_guild(self.bot)
         if guild is None:
             return None
+        try:
+            schedule = await self.fetch_schedule(now)
+        except Exception:
+            log.warning("NHL schedule unavailable; game events not synced", exc_info=True)
+            return None
         async with self.lock:
-            try:
-                schedule = await self.fetch_schedule(now)
-            except Exception:
-                log.warning("NHL schedule unavailable; game events not synced", exc_info=True)
-                return None
             try:
                 events = {e.id: e for e in await guild.fetch_scheduled_events()}
             except discord.Forbidden:
@@ -152,9 +155,15 @@ class GameEvents(commands.Cog):
                 await self.apply(guild, todo, events)
             except Blocked:
                 return todo
-            if todo.waiting:
-                log.info("game events: %s game(s) wait for a free event slot", todo.waiting)
-            return todo
+        for create in todo.creates:
+            async with self.lock:
+                try:
+                    await self.create(guild, create.spec)
+                except Blocked:
+                    return todo
+        if todo.waiting:
+            log.info("game events: %s game(s) wait for a free event slot", todo.waiting)
+        return todo
 
     async def adopt(
         self,
@@ -193,8 +202,9 @@ class GameEvents(commands.Cog):
         todo: Plan,
         events: Mapping[int, discord.ScheduledEvent],
     ) -> None:
-        """Carry out a plan: frees slots (deletes) before using them (creates).
-        One event failing is logged and skipped; a 403 stops the run (Blocked)."""
+        """Carry out a plan but its creates (`create`, called after: slots are
+        freed before they are used). One event failing is logged and skipped;
+        a 403 stops the run (Blocked)."""
         db = self.bot.db
         for dismiss in todo.dismisses:
             await event_store.dismiss(db, dismiss.game_id)
@@ -235,22 +245,23 @@ class GameEvents(commands.Cog):
             )
             if await self._try(f"edit event of game {spec.game_id}", edit, gone=spec.game_id):
                 await event_store.save(db, update.event_id, spec)
-        for create in todo.creates:
-            spec = create.spec
-            made = guild.create_scheduled_event(
-                name=spec.name,
-                start_time=spec.start,
-                end_time=spec.end,
-                entity_type=discord.EntityType.external,
-                privacy_level=discord.PrivacyLevel.guild_only,
-                location=spec.location,
-                description=spec.description,
-                reason=REASON,
-            )
-            event = await self._try(f"create event of game {spec.game_id}", made)
-            if isinstance(event, discord.ScheduledEvent):
-                await event_store.save(db, event.id, spec)
-                log.info("game %s: event created (%s)", spec.game_id, spec.name)
+
+    async def create(self, guild: discord.Guild, spec: EventSpec) -> None:
+        """Create a game's event and track it. A 403 raises Blocked."""
+        made = guild.create_scheduled_event(
+            name=spec.name,
+            start_time=spec.start,
+            end_time=spec.end,
+            entity_type=discord.EntityType.external,
+            privacy_level=discord.PrivacyLevel.guild_only,
+            location=spec.location,
+            description=spec.description,
+            reason=REASON,
+        )
+        event = await self._try(f"create event of game {spec.game_id}", made)
+        if isinstance(event, discord.ScheduledEvent):
+            await event_store.save(self.bot.db, event.id, spec)
+            log.info("game %s: event created (%s)", spec.game_id, spec.name)
 
     async def _try(self, what: str, call: Any, *, gone: int | None = None) -> Any:
         """Await a Discord call: its result (True for None), or False when it
@@ -344,11 +355,11 @@ def _event_starts(tracked: list[Tracked]) -> dict[int, datetime]:
 
 def _reopening(row: GameRow, game: ScheduledGame | None, event_start: datetime | None) -> bool:
     """An archived game postponed before it was played (no final_at) and now
-    rescheduled (`store._rescheduled`): the games cog opens it again, so it
+    rescheduled (`store.rescheduled`): the games cog opens it again, so it
     isn't done. Without its schedule entry (the quick pass), an event made for
     another start than the row's says it was rescheduled."""
     if game is not None:
-        return _rescheduled(row, game)
+        return rescheduled(row, game)
     return (
         row.state == State.ARCHIVED
         and row.final_at is None

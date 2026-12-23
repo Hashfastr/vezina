@@ -42,6 +42,19 @@ BOT_CHANNEL_PERMS = (
 # Manage Roles already lets it edit overwrites.
 
 
+def granted_flags(perms: discord.Permissions) -> frozenset[str]:
+    """Every flag name `perms` grants, aliases included (iterating Permissions
+    yields only canonical names: read_messages, never the spec's view_channel)."""
+    return frozenset(flag for flag in discord.Permissions.VALID_FLAGS if getattr(perms, flag))
+
+
+def bot_flags(guild: discord.Guild) -> frozenset[str] | None:
+    """The server-wide permissions the bot holds (None: Administrator, so all):
+    the only ones Discord lets it grant to a role or set in an overwrite."""
+    me = guild.me.guild_permissions
+    return None if me.administrator else granted_flags(me)
+
+
 def guild_roles(guild: discord.Guild, config: Any) -> dict[str, discord.Role]:
     """{spec role name: guild role}. The moderator name maps to the role
     `moderator_role` resolves (never to a same-named lookalike); it is absent

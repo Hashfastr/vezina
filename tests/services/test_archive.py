@@ -12,6 +12,7 @@ from vezina.services.archive import (
     ArchiveIt,
     DeleteVoice,
     Relocate,
+    adopt_untracked_games,
     archive_channel,
     archive_overwrites,
     channel_kind,
@@ -41,6 +42,7 @@ def make_channel(name, category=None, kind=discord.ChannelType.text, channel_id=
     ch = MagicMock(spec=discord.VoiceChannel if voice else discord.TextChannel)
     ch.name, ch.id, ch.type, ch.category = name, channel_id, kind, category
     ch.overwrites = {}
+    ch.last_message_id = None
     ch.edit = AsyncMock()
     ch.delete = AsyncMock()
     return ch
@@ -52,10 +54,13 @@ def make_role(name, role_id=0) -> Any:
     return role
 
 
-def make_guild(categories=(), roles=(), channels=()) -> Any:
+ADMINISTRATOR = discord.Permissions.all()
+
+
+def make_guild(categories=(), roles=(), channels=(), bot_permissions=ADMINISTRATOR) -> Any:
     guild: Any = Obj(categories=list(categories), roles=list(roles))
     guild.default_role = Obj(name="@everyone")
-    guild.me = Obj(name="vezina")
+    guild.me = Obj(name="vezina", guild_permissions=bot_permissions)
     guild.self_role = None
     by_id = {c.id: c for c in channels}
     guild.get_channel = by_id.get
@@ -222,6 +227,29 @@ async def test_relocate_read_only_channel_stays_read_only(db):
     assert ow[guild.default_role].send_messages is False
     assert ow[mod].send_messages is True
     assert ow[guild.self_role].send_messages is True  # the bot isn't locked out
+
+
+async def test_relocate_leaves_out_overwrite_flags_the_bot_lacks(db):
+    """A bot without Use External Apps (or thread creation) server-wide can't set
+    them in an overwrite: Discord would refuse the whole move (403), so they're
+    left out as /setup leaves them out, and the rest of the spec is applied."""
+    from vezina.bot import BOT_PERMISSIONS
+
+    mod = make_role("Moderator")
+    info, games = make_category(names.INFORMATION), make_category("Games")
+    perms = discord.Permissions(BOT_PERMISSIONS.value)
+    perms.update(use_external_apps=False)
+    guild = make_guild(categories=[info, games], roles=[mod], bot_permissions=perms)
+    ch = make_channel(names.RULES, category=games)
+
+    await archive_channel(guild, ch, db, config=CFG, spec=SPEC, reason="r")
+
+    ow = ch.edit.await_args.kwargs["overwrites"]
+    everyone = ow[guild.default_role]
+    assert everyone.send_messages is False and everyone.view_channel is None
+    assert everyone.use_external_apps is None
+    assert everyone.create_public_threads is None  # not in BOT_PERMISSIONS either
+    assert ow[mod].send_messages is True
 
 
 @pytest.mark.parametrize("parked", [names.LEGACY, names.ARCHIVE])
@@ -395,3 +423,22 @@ async def test_full_archive_of_untracked_game_channels_makes_room(db):
     keepsake.delete.assert_not_awaited()
     rows = await db.fetchall("SELECT channel_id FROM archived_channels")
     assert keepsake.id not in {r["channel_id"] for r in rows}
+
+
+async def test_untracked_game_channel_is_dated_by_its_last_message(db):
+    """An adopted game channel's archive date is its last message's, not its
+    creation's: one archived lately isn't pruned as if it were old."""
+    archive = make_category(names.ARCHIVE)
+    created = discord.utils.time_snowflake(NOW - timedelta(days=30))
+    last = discord.utils.time_snowflake(NOW - timedelta(days=2))
+    talked = make_channel("abc-at-xyz", archive, channel_id=created)
+    talked.last_message_id = last
+    quiet = make_channel("def-at-xyz", archive, channel_id=created + 1)
+    archive.channels = [talked, quiet]
+
+    assert await adopt_untracked_games(archive, db) == 2
+
+    rows = await db.fetchall("SELECT channel_id, archived_at FROM archived_channels")
+    dates = {r["channel_id"]: r["archived_at"] for r in rows}
+    assert dates[talked.id] == discord.utils.snowflake_time(last).isoformat()
+    assert dates[quiet.id] == discord.utils.snowflake_time(quiet.id).isoformat()

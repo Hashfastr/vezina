@@ -159,6 +159,35 @@ async def test_sync_creates_events_then_is_idempotent(env, db):
         ev.delete.assert_not_awaited()
 
 
+async def test_sync_takes_the_lock_per_create_not_across_them(env, db):
+    """Up to MAX_CREATES rate-limited creates mustn't hold up the quick pass
+    (nor the NHL schedule fetch): the lock is taken once for the plan, then
+    once per create."""
+    cog, m = env
+    m.games.extend([game(1, 5), game(2, 30), game(3, 50)])
+    held_during_fetch: list[bool] = []
+    schedule = m.nhl.schedule.side_effect
+    m.nhl.schedule.side_effect = lambda day: (
+        held_during_fetch.append(cog.lock.locked()) or (schedule(day))
+    )
+    takes = 0
+    acquire = cog.lock.acquire
+
+    async def counted() -> bool:
+        nonlocal takes
+        takes += 1
+        return await acquire()
+
+    cog.lock.acquire = counted  # type: ignore[method-assign]
+
+    todo = await cog.sync(NOW)
+
+    assert todo is not None and len(todo.creates) == 3
+    assert takes == 1 + 3
+    assert not any(held_during_fetch)
+    assert not cog.lock.locked()
+
+
 async def test_sync_applies_plan(env, db):
     cog, m = env
     by_hand = game(1, 10)

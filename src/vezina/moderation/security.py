@@ -10,7 +10,8 @@ until a moderator acts, messages deleted, evidence kept, moderators pinged.
 - `disguised_file`: a file whose bytes are a program or archive its name hides
   (vezina.moderation.filetypes; the cog sniffs each attachment's first bytes).
 - `dangerous_link`: a link whose path (never the host: ".com" is a TLD and a
-  program) ends in a program or archive extension. A few extensions that are
+  program) ends in a program or archive extension; SECURITY clickable, HIGH
+  quoted (in code or defanged) or named without a scheme. A few extensions that are
   routinely part of ordinary web paths are ignored in links (LINK_IGNORED):
   GitHub repos are named "Chart.js", archive.org paths end in "nhl.com".
 - `phishing_domain` (detectors.py): a link to a listed scam domain.
@@ -25,51 +26,31 @@ until a moderator acts, messages deleted, evidence kept, moderators pinged.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from urllib.parse import unquote
 
-from vezina.moderation.detectors import (
-    MessageInfo,
-    Severity,
-    UserHistory,
-    Verdict,
-    has_link,
-)
-from vezina.moderation.evidence import defang
+from vezina.moderation.clickable import clickable_text, clickable_urls
+from vezina.moderation.detectors import MessageInfo, Severity, UserHistory, Verdict
 from vezina.moderation.filetypes import (
     ARCHIVE_EXTENSIONS,
     EXECUTABLE_EXTENSIONS,
     dangerous_kind,
     last_extension,
 )
+from vezina.moderation.unmask import extract_urls
+from vezina.services.defang import defang_url
 
 LINK_IGNORED = frozenset({".js", ".com", ".app", ".url"})
-_URL_STOP = r"\s<>()\[\]{}\"'`|\\^"
-_SCHEME_URL = re.compile(rf"https?://[^{_URL_STOP}]+", re.IGNORECASE)
 _EMBEDDED_URL = re.compile(r"https?://", re.IGNORECASE)
-_TOKEN_SPLIT = re.compile(rf"[{_URL_STOP}]+")
-_TRAILING = ".,;:!?*_~"
 _QUERY_OR_FRAGMENT = re.compile(r"[?#]")
 MAX_DECODES = 3
 
 
-def extract_urls(text: str) -> list[str]:
-    """Every link in `text`, in order, once: scheme URLs, then www. hosts and
-    bare domains with a path (discord.gg/x), trailing punctuation dropped."""
-    urls: list[str] = []
-
-    def take(match: re.Match[str]) -> str:
-        urls.append(match.group())
-        return " "
-
-    rest = _SCHEME_URL.sub(take, text)
-    urls += [t for t in _TOKEN_SPLIT.split(rest) if t and has_link(t)]
-    return list(dict.fromkeys(u.rstrip(_TRAILING) for u in urls if u.rstrip(_TRAILING)))
-
-
 def link_file_name(url: str) -> str:
-    """The last path segment of `url`, percent-decoded, without query or
-    fragment; "" when the URL has no path or ends in "/". A URL inside the path
-    (web.archive.org/web/2020/https://nhl.com) is judged by its own path."""
+    """The last path segment of `url` (as `unmask.extract_urls` writes it),
+    percent-decoded, without query or fragment; "" when the URL has no path or
+    ends in "/". A URL inside the path (web.archive.org/web/2020/https://nhl.com)
+    is judged by its own path."""
     match = _EMBEDDED_URL.match(url)
     rest = url[match.end() :] if match else url
     rest = _QUERY_OR_FRAGMENT.split(rest, maxsplit=1)[0]
@@ -150,15 +131,40 @@ class DisguisedFileDetector:
         return None
 
 
+def dangerous_link(urls: Iterable[str]) -> tuple[str, str] | None:
+    """(url, extension) of the first of `urls` to a program or archive."""
+    for url in urls:
+        ext = last_extension(link_file_name(url))
+        if ext in LINK_IGNORED:
+            continue
+        if ext in EXECUTABLE_EXTENSIONS or ext in ARCHIVE_EXTENSIONS:
+            return url, ext
+    return None
+
+
 class DangerousLinkDetector:
+    """A link to a program or archive: SECURITY when it can be clicked
+    (vezina.moderation.clickable), as a hacked account spreading malware posts
+    these. Only quoted (in code or defanged) or named without a scheme
+    ("x.example/setup.msi", which Discord doesn't link): HIGH."""
+
     name = "dangerous_link"
 
     def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
-        for url in extract_urls(msg.content):
-            ext = last_extension(link_file_name(url))
-            if ext in LINK_IGNORED:
-                continue
-            if ext in EXECUTABLE_EXTENSIONS or ext in ARCHIVE_EXTENSIONS:
-                reason = f"link to a {ext} file: `{defang(url)[:200]}`"  # code: never a live link
-                return _verdict(self.name, reason, [msg.message_id])
-        return None
+        found = dangerous_link(extract_urls(msg.content))
+        if found is None and "\\" not in msg.content:  # a link's escapes read: clickable_urls
+            return None
+        if (clickable := dangerous_link(clickable_urls(msg.content))) is not None:
+            url, ext = clickable
+            # in code: never a live link
+            reason = f"link to a {ext} file: `{defang_url(url)[:200]}`"
+            return _verdict(self.name, reason, [msg.message_id])
+        if found is None:
+            return None
+        if dangerous_link(extract_urls(clickable_text(msg.content))) is not None:
+            how = "named, not a clickable link"
+        else:
+            how = "quoted: in code or defanged"
+        url, ext = found
+        reason = f"link to a {ext} file ({how}): `{defang_url(url)[:200]}`"
+        return Verdict(Severity.HIGH, reason, self.name, (msg.message_id,))

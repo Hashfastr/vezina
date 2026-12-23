@@ -20,7 +20,13 @@ from vezina import names
 from vezina.cutover import store as cutover_store
 from vezina.cutover.role_guard import team_role_refusal
 from vezina.cutover.team_roles import RoleRename, team_role_renames
-from vezina.layout.materialize import PermissionOverwrites, guild_roles, materialize
+from vezina.layout.materialize import (
+    PermissionOverwrites,
+    bot_flags,
+    granted_flags,
+    guild_roles,
+    materialize,
+)
 from vezina.layout.reconcile import (
     Action,
     CreateCategory,
@@ -33,7 +39,7 @@ from vezina.layout.reconcile import (
     SyncRolePermissions,
     reconcile,
 )
-from vezina.layout.spec import Overwrites, build_spec
+from vezina.layout.spec import Overwrites, build_spec, settable_overwrites
 from vezina.modlog import record
 from vezina.permissions import ADMIN
 from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel
@@ -111,10 +117,6 @@ def snapshot_guild(guild: discord.Guild, config: Any) -> GuildSnapshot:
     return GuildSnapshot(roles, categories, locations, role_perms, role_colours)
 
 
-def granted_flags(perms: discord.Permissions) -> frozenset[str]:
-    return frozenset(flag for flag, on in perms if on)
-
-
 def permission_label(flag: str) -> str:
     """'manage_guild' -> 'Manage Server' (Discord's names where they differ)."""
     special = {"manage_guild": "Manage Server", "moderate_members": "Timeout Members"}
@@ -127,6 +129,9 @@ class Applier:
     def __init__(self, guild: discord.Guild, config: Any) -> None:
         self.guild = guild
         self.notes: list[str] = []  # what an admin must do by hand
+        self.bot_flags = bot_flags(guild)
+        # overwrite flags left out because the bot doesn't hold them
+        self.unsettable: set[str] = set()
         self.roles = guild_roles(guild, config)
         self.categories = {c.name: c for c in guild.categories}
         # every non-category channel is movable; the filter only narrows the type
@@ -135,7 +140,22 @@ class Applier:
         }
 
     def _ow(self, mapping: Overwrites) -> PermissionOverwrites:
+        # an install invited before the spec used a flag (Use External Apps) gets
+        # the rest of the overwrite rather than a 403 for the whole sync
+        mapping, missing = settable_overwrites(mapping, self.bot_flags)
+        if missing - self.unsettable:
+            log.warning("bot lacks %s: left out of channel overwrites", sorted(missing))
+        self.unsettable |= missing
         return materialize(mapping, self.roles, self.guild.self_role)
+
+    def unsettable_note(self) -> str | None:
+        if not self.unsettable:
+            return None
+        flags = ", ".join(sorted(permission_label(f) for f in self.unsettable))
+        return (
+            f"⚠️ Give the bot's role {flags} (Server Settings → Roles) and re-run /setup: "
+            "without it, /setup can't set it in channel permissions."
+        )
 
     async def apply(self, action: Action) -> bool:
         """Apply one action. Returns False when nothing needed changing."""
@@ -207,9 +227,7 @@ class Applier:
         if role is None:
             return False
         held = granted_flags(role.permissions)
-        me = self.guild.me.guild_permissions
-        mine = granted_flags(me) if not me.administrator else wanted
-        grant = (wanted - held) & mine
+        grant = wanted - held if self.bot_flags is None else (wanted - held) & self.bot_flags
         manual = set(wanted - held - grant)
         changed = False
         if grant:
@@ -266,6 +284,8 @@ async def apply_actions(
     finally:
         if notes is not None:
             notes.extend(applier.notes)
+            if note := applier.unsettable_note():
+                notes.append(note)
     return counts
 
 
@@ -363,8 +383,8 @@ async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | Non
         except Exception as exc:
             log.exception("setup step %s failed", getattr(step, "__name__", step))
             line = f"⚠️ {getattr(step, '__name__', 'step')} failed: {type(exc).__name__}"
-        if line:
-            extra.append(line)
+        if line:  # one line each: an over-long reply drops whole lines, not whole steps
+            extra.extend(line.splitlines())
     return summarize(counts, extra)
 
 

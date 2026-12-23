@@ -47,7 +47,7 @@ class GameRow:
         )
 
 
-def _rescheduled(row: GameRow | None, game: ScheduledGame) -> bool:
+def rescheduled(row: GameRow | None, game: ScheduledGame) -> bool:
     """True if `row` was archived without being played (postponed after its
     channels opened) and the NHL now lists it again, to be played at a new time:
     the game keeps its id when it is rescheduled."""
@@ -65,7 +65,7 @@ async def upsert(db: Database, game: ScheduledGame) -> None:
     """Insert a scheduled game, or refresh its teams/start time. State is kept,
     except that a postponed game archived before it was played is made fresh
     again (reset_for_reopen) once it is rescheduled, so it opens on its new date."""
-    if _rescheduled(await get(db, game.id), game):
+    if rescheduled(await get(db, game.id), game):
         await reset_for_reopen(db, game.id)
     await db.execute(
         "INSERT INTO games (game_id, away, home, start_utc, state) VALUES (?, ?, ?, ?, ?) "

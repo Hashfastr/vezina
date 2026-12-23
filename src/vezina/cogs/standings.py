@@ -31,6 +31,7 @@ from vezina import names
 from vezina.games import standings_image
 from vezina.games.render import LOGO_DIR
 from vezina.games.standings import render_standings
+from vezina.games.standings_lock import standings_lock
 from vezina.nhl.models import StandingRow
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services import render_state
@@ -49,9 +50,6 @@ REDRAW_AFTER = timedelta(hours=6)  # redraw unchanged standings this often anywa
 Outcome = Literal["drawn", "unchanged"]
 Images = list[tuple[str, bytes]]  # (division, png)
 FOOTER = "Standings as of"  # + the drawing's timestamp
-# the loop, /standings refresh, /refresh and /setup refresh one at a time, so
-# two of them can't both post a new message
-_lock = asyncio.Lock()
 
 
 def _stored_message_id(channel: Any, stored: str | None) -> int | None:
@@ -148,7 +146,7 @@ async def refresh_standings(
         dispatch("standings_updated", rows)
     if channel is None:
         return None
-    async with _lock:
+    async with standings_lock():  # the loop, /standings refresh, /refresh, /setup
         return await _update(bot, guild, channel, rows, force, verify)
 
 

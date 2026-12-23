@@ -5,14 +5,16 @@ import pytest
 from vezina.moderation.detectors import MessageInfo, Severity, UserHistory
 from vezina.moderation.linkbans import (
     SHARED_HOSTS,
+    URL_FORM_KV_KEY,
     BannedLinkDetector,
     LinkBans,
     ban_flagged_scans,
-    clickable_link_urls,
     mentioned_hosts,
     normalise_target,
+    renormalise_stored_urls,
     site_url,
 )
+from vezina.moderation.unmask import URL_FORM
 from vezina.moderation.virustotal import SKIP_DOMAINS
 
 
@@ -269,14 +271,6 @@ async def test_detector_ignores_a_banned_host_inside_another_urls_path_or_query(
         assert detector.check(info(text), UserHistory()) is None, text
 
 
-def test_clickable_link_urls_need_a_scheme_outside_code():
-    text = (
-        "a https://a.com/x b <https://b.com/y> [c](https://c.com/z) d.com/w www.e.com "
-        "`https://f.com/` hxxps://g.com/"
-    )
-    assert clickable_link_urls(text) == ["https://a.com/x", "https://b.com/y", "https://c.com/z"]
-
-
 def test_mentioned_hosts_skip_words_holding_a_url():
     assert "evil.com" in mentioned_hosts("evil.com is down, see https://status.com/?q=other.com")
     assert "other.com" not in mentioned_hosts("see https://status.com/?q=other.com")
@@ -417,3 +411,322 @@ async def test_an_ipv6_link_can_be_banned(db):
     verdict = BannedLinkDetector(bans).check(info("https://[2001:db8::1]/y"), UserHistory())
     assert verdict is not None and verdict.severity == Severity.SECURITY
     assert bans.match(["https://[2001:db8::2]/y"]) is None
+
+
+async def test_a_sites_allow_never_covers_shared_hosting_under_it(db):
+    bans = LinkBans()
+    await bans.add(db, "https://googleapis.com/x", source="moderator", host_wide=False)
+    await bans.add(db, "https://storage.googleapis.com/b/bad", source="virustotal", score="9/94")
+    assert await bans.remove(db, "googleapis.com", by=7) == 2
+    assert bans.allowed("https://googleapis.com/y") and bans.allowed("https://www.googleapis.com/")
+    # the shared host's unbanned link is allowed by itself, its other links aren't
+    assert bans.allowed("https://storage.googleapis.com/b/bad")
+    assert not bans.allowed("https://storage.googleapis.com/b/other")
+    ban = await bans.add(db, "https://storage.googleapis.com/b/other", source="virustotal")
+    assert ban is not None and not ban.host_wide
+    assert {(a.target, a.host_wide) for a in bans.list_allowed()} == {
+        ("googleapis.com", True),
+        ("https://storage.googleapis.com/b/bad", False),
+    }
+
+
+async def test_a_moderator_ban_on_shared_hosting_keeps_the_parent_sites_allow(db):
+    bans = LinkBans()
+    await bans.add(db, "https://googleapis.com/x", source="moderator")
+    await bans.remove(db, "googleapis.com")
+    await bans.add(db, "https://storage.googleapis.com/b/bad", source="moderator")
+    assert bans.allowed("https://googleapis.com/y")
+
+
+async def test_a_virustotal_root_ban_is_link_only_on_a_site_with_an_allowed_link(db):
+    bans = LinkBans()
+    await bans.add(db, "https://evil.com/good", source="moderator", host_wide=False)
+    await bans.remove(db, "https://evil.com/good")
+    ban = await bans.add(db, "https://evil.com/", source="virustotal", score="14/94")
+    assert ban is not None and not ban.host_wide
+    assert bans.find(["https://evil.com/good"]) is None
+    assert bans.find(["https://evil.com/"]) is ban
+    # a moderator's whole-site ban still overrides the allow
+    ban = await bans.add(db, "https://evil.com/", source="moderator", host_wide=True)
+    assert ban is not None and ban.host_wide and bans.list_allowed() == []
+
+
+async def test_load_keeps_a_virustotal_root_ban_link_only_beside_an_allowed_link(db):
+    await db.execute(
+        "INSERT INTO link_bans (url, host, source, score, banned_by, banned_at, host_wide) "
+        "VALUES ('https://evil.com/', 'evil.com', 'virustotal', NULL, NULL, '2026-01-01', 1)"
+    )
+    await db.execute(
+        "INSERT INTO link_allows (url, host, host_wide, allowed_by, allowed_at) "
+        "VALUES ('https://cdn.evil.com/ok', 'cdn.evil.com', 0, NULL, '2026-01-01')"
+    )
+    bans = LinkBans()
+    await bans.load(db)
+    (ban,) = bans.list()
+    assert not ban.host_wide and bans.find(["https://cdn.evil.com/ok"]) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://web.archive.org/web/*/https://evil.com/*",
+        "https://web.archive.org/web/2020*/https://evil.com/x*",
+    ],
+)
+async def test_detector_does_not_quarantine_a_banned_link_inside_an_archive_link(db, text):
+    bans = LinkBans()
+    await bans.add(db, "https://evil.com/", source="moderator")
+    verdict = BannedLinkDetector(bans).check(info(text), UserHistory())
+    assert verdict is None or verdict.severity is not Severity.SECURITY
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://evil.com/x?hxxp",
+        "[hxxp](https://evil.com/x)",
+        "\\`https://evil.com/x\\`",
+        "__https://evil.com/x__@google.com",
+    ],
+)
+async def test_detector_quarantines_a_clickable_link_despite_decoys(db, text):
+    bans = LinkBans()
+    await bans.add(db, "https://evil.com/", source="moderator")
+    verdict = BannedLinkDetector(bans).check(info(text), UserHistory())
+    assert verdict is not None and verdict.severity is Severity.SECURITY, text
+
+
+async def test_a_parent_sites_ban_never_covers_shared_hosting_under_it(db):
+    bans = LinkBans()
+    ban = await bans.add(db, "https://googleapis.com/", source="moderator")
+    assert ban is not None and ban.host_wide and not bans.is_shared("googleapis.com")
+    assert bans.match(["https://evil.googleapis.com/x"]) == ban
+    assert bans.match(["https://storage.googleapis.com/b/anything"]) is None
+    assert bans.match([], ["storage.googleapis.com"]) is None
+    on_shared = await bans.add(db, "https://storage.googleapis.com/b/bad", source="moderator")
+    assert bans.match(["https://storage.googleapis.com/b/bad"]) == on_shared
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://www.google.com/url?q=https://evil.com/login",
+        "https://good.com/out?to=https%3A%2F%2Fevil.com%2Flogin",
+    ],
+)
+async def test_detector_catches_a_banned_link_behind_a_redirect_as_high(db, text):
+    bans = LinkBans()
+    await bans.add(db, "https://evil.com/login", source="virustotal", score="14/94")
+    verdict = BannedLinkDetector(bans).check(info(text), UserHistory())
+    assert verdict is not None and verdict.severity is Severity.HIGH, text
+    assert verdict.reason.startswith("banned link (inside another link): "), text
+    assert bans.find_in_text(text) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://evil.com/x/../payload",
+        "https://evil.com/./payload",
+        "https://evil.com/%2e/payload",
+        "https://evil.com/x/%2E%2E/payload",
+    ],
+)
+async def test_detector_resolves_dot_segments_before_matching_a_link_ban(db, text):
+    bans = LinkBans()
+    await bans.add(db, "https://evil.com/payload", source="moderator", host_wide=False)
+    verdict = BannedLinkDetector(bans).check(info(text), UserHistory())
+    assert verdict is not None and verdict.severity == Severity.SECURITY, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://nhl.com\x85@evil.com/",  # NEL: no whitespace to Discord's client
+        "https://evil.com\ufeff.youtube.com",  # U+FEFF: whitespace to it
+        "https://evil.com\\@nhl.com",  # a browser reads "\" as "/"
+        "https://nhl.com\\@evil.com",  # read with the escape dropped
+    ],
+)
+async def test_detector_checks_every_host_a_link_may_open(db, text):
+    bans = LinkBans()
+    await bans.add(db, "https://evil.com/", source="moderator")
+    verdict = BannedLinkDetector(bans).check(info(text), UserHistory())
+    assert verdict is not None and verdict.severity == Severity.SECURITY, text
+
+
+# --- stored links rewritten in today's form (renormalise_stored_urls) ----------
+
+T0 = "2026-01-01T00:00:00+00:00"
+T1 = "2026-02-01T00:00:00+00:00"
+
+
+async def stored_ban(db, url, host, source="virustotal", at=T0, host_wide=False, score="14/94"):
+    await db.execute(
+        "INSERT INTO link_bans (url, host, source, score, banned_by, banned_at, host_wide) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (url, host, source, score if source == "virustotal" else None, None, at, host_wide),
+    )
+
+
+async def stored_allow(db, url, host, at=T0, host_wide=False):
+    await db.execute(
+        "INSERT INTO link_allows (url, host, host_wide, allowed_by, allowed_at) "
+        "VALUES (?, ?, ?, 7, ?)",
+        (url, host, host_wide, at),
+    )
+
+
+async def stored_scan(db, url, malicious, at=T0):
+    await db.execute(
+        "INSERT INTO link_scans (url, malicious, suspicious, harmless, undetected, checked_at) "
+        "VALUES (?, ?, 0, 80, 0, ?)",
+        (url, malicious, at),
+    )
+
+
+async def stored_check(db, url, created, attempts, next_try, member, messages):
+    await db.execute(
+        "INSERT INTO link_checks_pending (url, created_at, attempts, next_try_at, charge_member) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (url, created, attempts, next_try, member),
+    )
+    await db.executemany(
+        "INSERT INTO link_check_posts (url, guild_id, channel_id, message_id, author_id, "
+        "posted_at, staff) VALUES (?, 1, 2, ?, ?, ?, 0)",
+        [(url, message, member, created) for message in messages],
+    )
+
+
+async def rows(db, sql):
+    return [tuple(r) for r in await db.fetchall(sql)]
+
+
+async def test_load_rewrites_old_form_bans_so_they_match_again(db):
+    await stored_ban(db, "https://files.example/abc/./malware.zip", "files.example")
+    await stored_ban(
+        db,
+        "https://cdn.discordapp.com/attachments/1/2/a.exe?ex=1&is=2&hm=3",
+        "cdn.discordapp.com",
+    )
+    await stored_allow(db, "https://ok.example/x/../fine", "ok.example")
+    bans = LinkBans()
+    await bans.load(db)
+    assert bans.find_in_text("get https://files.example/abc/malware.zip") is not None
+    repost = "https://cdn.discordapp.com/attachments/1/2/a.exe?ex=9&is=8&hm=7"
+    assert bans.find_in_text(repost) is not None  # another signature, the same file
+    assert bans.allowed("https://ok.example/fine")
+    assert await rows(db, "SELECT url, host FROM link_bans ORDER BY url") == [
+        ("https://cdn.discordapp.com/attachments/1/2/a.exe", "cdn.discordapp.com"),
+        ("https://files.example/abc/malware.zip", "files.example"),
+    ]
+    assert await rows(db, "SELECT url FROM link_allows") == [("https://ok.example/fine",)]
+
+
+async def test_merged_bans_keep_the_whole_site_one_then_a_moderator_s_then_the_oldest(db):
+    await stored_ban(db, "https://a.example/x/../p", "a.example", at=T0)
+    await stored_ban(db, "https://a.example/p", "a.example", source="moderator", at=T1)
+    await stored_ban(db, "https://b.example/./q", "b.example", at=T0)
+    await stored_ban(db, "https://b.example/q", "b.example", at=T1, host_wide=True)
+    await stored_ban(db, "https://c.example/./r", "c.example", at=T0, score="20/94")
+    await stored_ban(db, "https://c.example/r", "c.example", at=T1, score="11/94")
+    assert await renormalise_stored_urls(db) == 3
+    assert await rows(
+        db, "SELECT url, source, score, banned_at, host_wide FROM link_bans ORDER BY url"
+    ) == [
+        ("https://a.example/p", "moderator", None, T1, 0),
+        ("https://b.example/q", "virustotal", "14/94", T1, 1),
+        ("https://c.example/r", "virustotal", "20/94", T0, 0),
+    ]
+
+
+async def test_merged_allows_and_scans_keep_the_stronger_row(db):
+    await stored_allow(db, "https://evil.com/./", "evil.com", at=T0)
+    await stored_allow(db, "https://evil.com/", "evil.com", at=T1, host_wide=True)
+    await stored_allow(db, "https://ok.example/./a", "ok.example", at=T1)
+    await stored_allow(db, "https://ok.example/a", "ok.example", at=T0)
+    await stored_scan(db, "https://x.example/./a", 14, at=T0)
+    await stored_scan(db, "https://x.example/a", 0, at=T1)  # newer but clean
+    await stored_scan(db, "https://y.example/./a", 0, at=T0)
+    await stored_scan(db, "https://y.example/a", 0, at=T1)
+    assert await renormalise_stored_urls(db) == 4
+    assert await rows(db, "SELECT url, host_wide, allowed_at FROM link_allows ORDER BY url") == [
+        ("https://evil.com/", 1, T1),
+        ("https://ok.example/a", 0, T0),
+    ]
+    assert await rows(db, "SELECT url, malicious, checked_at FROM link_scans ORDER BY url") == [
+        ("https://x.example/a", 14, T0),
+        ("https://y.example/a", 0, T1),
+    ]
+
+
+async def test_merged_deferred_checks_keep_every_post(db):
+    later = "2026-01-03T00:00:00+00:00"
+    await stored_check(db, "https://evil.com/./a", T0, 3, later, 5, [10, 11])
+    await stored_check(db, "https://evil.com/a", T1, 1, T1, 6, [11, 12])
+    await stored_check(db, "https://other.example/a", T0, 0, T0, 5, [13])
+    assert await renormalise_stored_urls(db) == 1
+    assert await rows(
+        db,
+        "SELECT url, created_at, attempts, next_try_at, charge_member "
+        "FROM link_checks_pending ORDER BY url",
+    ) == [
+        ("https://evil.com/a", T0, 1, later, 5),
+        ("https://other.example/a", T0, 0, T0, 5),
+    ]
+    assert await rows(db, "SELECT url, message_id FROM link_check_posts ORDER BY message_id") == [
+        ("https://evil.com/a", 10),
+        ("https://evil.com/a", 11),
+        ("https://evil.com/a", 12),
+        ("https://other.example/a", 13),
+    ]
+
+
+async def test_merged_deferred_checks_keep_the_newest_signed_link(db):
+    file = "https://cdn.discordapp.com/attachments/1/2/a.exe"
+    await stored_check(db, "https://cdn.discordapp.com/attachments/1/./2/a.exe", T0, 0, T0, 5, [])
+    await stored_check(db, file, T1, 0, T1, 5, [])
+    await stored_check(db, "https://cdn.discordapp.com/attachments/1/2/./a.exe", T1, 0, T1, 5, [])
+    await db.execute("UPDATE link_checks_pending SET signed_url = url || '?ex=1&is=2&hm=3'")
+    await db.execute(
+        "UPDATE link_checks_pending SET signed_url = ? WHERE url = ?", (f"{file}?ex=9", file)
+    )
+    await db.execute(
+        "UPDATE link_checks_pending SET signed_url = NULL WHERE url LIKE '%/2/./a.exe'"
+    )
+    assert await renormalise_stored_urls(db) == 2
+    assert await rows(db, "SELECT url, signed_url FROM link_checks_pending") == [
+        (file, f"{file}?ex=9")
+    ]
+
+
+async def test_stored_links_are_rewritten_once_per_url_form(db):
+    await stored_ban(db, "https://evil.com/./a", "evil.com")
+    assert await renormalise_stored_urls(db) == 1
+    assert await db.kv_get(URL_FORM_KV_KEY) == str(URL_FORM)
+    assert await renormalise_stored_urls(db) == 0
+    await stored_ban(db, "https://late.example/./a", "late.example")
+    assert await renormalise_stored_urls(db) == 0  # this form's rewrite is done
+    await db.kv_set(URL_FORM_KV_KEY, str(URL_FORM - 1))
+    assert await renormalise_stored_urls(db) == 1
+    assert await rows(db, "SELECT url FROM link_bans ORDER BY url") == [
+        ("https://evil.com/a",),
+        ("https://late.example/a",),
+    ]
+
+
+async def test_a_failed_rewrite_leaves_every_row_and_still_loads(db, monkeypatch, caplog):
+    import vezina.moderation.linkbans as linkbans
+
+    await stored_ban(db, "https://evil.com/./a", "evil.com", source="moderator", host_wide=True)
+
+    async def broken(db):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(linkbans, "_renormalise_link_scans", broken)
+    bans = LinkBans()
+    await bans.load(db)
+    assert "rewriting stored links" in caplog.text
+    assert await rows(db, "SELECT url FROM link_bans") == [("https://evil.com/./a",)]
+    assert await db.kv_get(URL_FORM_KV_KEY) is None
+    assert bans.find(["https://evil.com/other"]) is not None  # host-wide: still loaded

@@ -238,3 +238,50 @@ def test_cheap_on_long_messages():
     start = time.perf_counter()
     assert check(text, detector) is None
     assert time.perf_counter() - start < 0.5
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["https://dlscord.com/x?hxxp", "[hxxp](https://dlscord.com/x)", "\\`https://dlscord.com/x\\`"],
+)
+def test_defang_decoys_beside_a_clickable_link_are_security(text):
+    verdict = check(text)
+    assert verdict is not None and verdict.severity is Severity.SECURITY, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "see you in the discord.Anyway, go leafs",
+        "Discord.js is great",
+        "head to our discord.Link in bio",
+        "discordapp.Thanks",
+        "I'm on discord.it's easier",
+        "check out discord.js/discord.py",
+        "posted it in discord.so whatever",
+    ],
+)
+def test_a_missing_space_after_discord_is_no_lookalike(text):
+    assert check(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("dlscord.com is a scam", LOOKALIKE),  # misspelt
+        ("discord-nitro.com lol", "discord + 'nitro'"),  # bait
+        ("discord.gg.xyz.cc", EMBEDDED),  # embedded official domain
+        ("go to d\u0456scord.xyz", LOOKALIKE),  # "discord" with a Cyrillic i
+    ],
+)
+def test_a_fake_written_without_a_scheme_is_still_high(text, why):
+    verdict = check(text)
+    assert verdict is not None and verdict.severity is Severity.HIGH, text
+    assert verdict.reason.endswith(f"({why})")
+
+
+def test_the_exact_brand_with_a_scheme_is_still_a_lookalike():
+    assert judge_host("discord.ru", bare=True) is None
+    for text in ("https://discord.ru/x", "`https://discord.ru/x`"):
+        verdict = check(text)
+        assert verdict is not None and verdict.reason.endswith(f"({LOOKALIKE})"), text

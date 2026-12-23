@@ -9,8 +9,8 @@ unzip and every OS can open. It is weak crypto, and meant to be: the point is
 to keep the files inert, not secret. Entry names stay readable.
 
 The ZIP is capped at the guild's upload limit; files that don't fit are listed
-by name, size and SHA-256 instead. Links are never posted live: `defang`
-replaces every "." with "[.]".
+by name, size and SHA-256 instead. Links are never posted live: every "."
+becomes "[.]" (`vezina.services.defang.defang_url`).
 """
 
 from __future__ import annotations
@@ -221,12 +221,7 @@ def build_evidence(
         entries.append(entry)
         stored.append(record)
     zip_bytes = _archive(entries) if entries else None
-    return Evidence(zip_bytes, tuple(stored), tuple(left_out), tuple(defang(u) for u in links))
-
-
-def defang(url: str) -> str:
-    """A link nobody can click: every "." becomes "[.]" (vezina.services.defang)."""
-    return defang_url(url)
+    return Evidence(zip_bytes, tuple(stored), tuple(left_out), tuple(map(defang_url, links)))
 
 
 def _file_line(record: FileRecord) -> str:

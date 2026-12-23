@@ -15,6 +15,7 @@ from vezina import cogs
 from vezina.config import Config
 from vezina.db import Database
 from vezina.exile import store as exile_store
+from vezina.moderation.linkbans import LinkBans
 from vezina.modlog.journal import Journal, journal_path
 from vezina.nhl.client import NHLClient
 from vezina.services.cooldowns import cooldown_text
@@ -53,6 +54,11 @@ BOT_PERMISSIONS = discord.Permissions(
     view_audit_log=True,  # #mod-log: who banned, timed out, deleted, renamed
     connect=True,
     set_voice_channel_status=True,
+    create_events=True,  # game events (cogs.game_events)
+    manage_events=True,  # ... starting, editing and deleting them, and others' (cogs.event_perms)
+    # never used: /setup denies it in overwrites (layout.spec), which Discord
+    # allows only for permissions the bot holds
+    use_external_apps=True,
 )
 
 
@@ -206,10 +212,11 @@ def _home_guild(client: Any) -> int:
 
 
 class Vezina(commands.Bot):
-    """The bot. Holds config and shared services (db, nhl) for cogs."""
+    """The bot. Holds config and shared services (db, nhl, link_bans) for cogs."""
 
     db: Database
     nhl: NHLClient
+    link_bans: LinkBans
 
     def __init__(self, config: Config) -> None:
         pacer = RetryAfterPacer()
@@ -335,6 +342,9 @@ class Vezina(commands.Bot):
         self.db = await Database.open(self.config.bot.db_path)
         await exile_store.load_cache(self.db)  # before the gate admits anything
         self.nhl = NHLClient()
+        # before the cogs: moderation checks every message against it
+        self.link_bans = LinkBans(skip_domains=self.config.virustotal.skip_domains)
+        await self.link_bans.load(self.db)
         for name in cog_modules():
             await self.load_extension(name)
             log.info("loaded cog %s", name)

@@ -12,6 +12,8 @@ from vezina.moderation.unmask import (
     fold_confusables,
     fold_word_confusables,
     host_forms,
+    renormalise_url,
+    signed_cdn_urls,
 )
 
 PHISHING = frozenset({"discord-gift.com", "dlscord.gift", "discord.com"})
@@ -154,6 +156,9 @@ def test_extract_urls_has_no_small_cap_for_decoys_to_fill():
         ("||https://evil.com||@google.com", "https://evil.com/"),
         ("**https://evil.com**@google.com", "https://evil.com/"),
         ("||https://google.com||https://evil.com/x", "https://evil.com/x"),
+        ("__https://evil.com__@google.com", "https://evil.com/"),
+        ("~~https://evil.com~~@google.com", "https://evil.com/"),
+        ("**see:https://evil.com**@google.com", "https://evil.com/"),
     ],
 )
 def test_extract_urls_reads_the_host_the_browser_opens(text, expected):
@@ -165,17 +170,32 @@ def test_extract_urls_reads_the_host_the_browser_opens(text, expected):
 
 def test_extract_urls_keeps_one_url_per_link():
     assert extract_urls("[https://my.site/p](https://my.site/p)") == ["https://my.site/p"]
-    assert extract_urls("https://www.google.com'@evil.com/") == [
+    # nothing before the scheme opens markdown: Discord links the whole run
+    assert extract_urls("https://www.google.com'@evil.com/") == ["https://evil.com/"]
+    assert extract_urls('"https://www.google.com"@evil.com/') == [
         "https://evil.com/",
-        "https://www.google.com/",  # as markdown might cut it: skip-listed anyway
+        "https://www.google.com/",  # as the quote might cut it: skip-listed anyway
     ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://web.archive.org/web/*/https://evil.com/*",
+        "https://web.archive.org/web/2020*/evil.com/x*",
+        "https://web.archive.org/web/'https://evil.com/'",
+        "https://my_site.example/a_b~c",
+    ],
+)
+def test_extract_urls_reads_one_link_when_nothing_opens_markdown_before_it(text):
+    # Discord's autolink runs to whitespace: the pieces after its scheme are its path
+    assert len(extract_urls(text)) == 1
 
 
 def test_extract_urls_schemed_only_skips_bare_links():
     text = "evil.com/x www.bad.com https://www.google.com'@evil.com/ ||https://a.com||@b.com"
     assert extract_urls(text, schemed_only=True) == [
         "https://evil.com/",
-        "https://www.google.com/",
         "https://b.com/",
         "https://a.com/",
     ]
@@ -274,3 +294,148 @@ def test_extract_urls_keeps_the_bracket_of_an_ipv6_host_but_not_markdowns():
     assert extract_urls("https://[2001:DB8:0::1]") == ["https://[2001:db8::1]/"]
     assert extract_urls("[https://evil.com]") == ["https://evil.com/"]
     assert extract_urls("(see https://x.com/a_(b))") == ["https://x.com/a_(b)"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("https://evil.com/x/../payload", "https://evil.com/payload"),
+        ("https://evil.com/./payload", "https://evil.com/payload"),
+        ("https://evil.com/%2e/payload", "https://evil.com/payload"),
+        ("https://evil.com/x/%2E%2E/payload", "https://evil.com/payload"),
+        ("https://evil.com/x/.%2e/payload", "https://evil.com/payload"),
+        ("https://evil.com/../../payload", "https://evil.com/payload"),
+        ("https://evil.com/a/b/..?q", "https://evil.com/a/?q"),  # a last ".." keeps "/"
+        ("https://evil.com/a/.#x", "https://evil.com/a/"),
+        ("https://evil.com\\x\\..\\payload", "https://evil.com/payload"),
+        ("evil.com/x/../payload", "https://evil.com/payload"),
+        # the query keeps its dots; "..." and ".x" are names, not dot segments
+        ("https://evil.com/a/../b?to=/../c", "https://evil.com/b?to=/../c"),
+        ("https://evil.com/.../.x/payload", "https://evil.com/.../.x/payload"),
+    ],
+)
+def test_extract_urls_resolves_dot_segments_like_a_browser(text, expected):
+    assert extract_urls(text) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "https://cdn.discordapp.com/attachments/1/2/setup.exe?ex=6a1b&is=6a0a&hm=9f3c&",
+            "https://cdn.discordapp.com/attachments/1/2/setup.exe",
+        ),
+        (
+            "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3&width=400",
+            "https://media.discordapp.net/attachments/1/2/a.png?width=400",
+        ),
+        # only Discord's CDN: elsewhere the parameters are the site's own
+        ("https://evil.com/x?ex=1&is=2&hm=3", "https://evil.com/x?ex=1&is=2&hm=3"),
+    ],
+)
+def test_extract_urls_drops_discord_cdn_signatures(text, expected):
+    assert extract_urls(text) == [expected]
+
+
+def test_extract_urls_keep_signatures_keeps_discord_cdn_signatures():
+    text = "hxxps://CDN.discordapp.com/attachments/1/2/./setup.exe?ex=6a1b&is=6a0a&hm=9f3c#x"
+    signed = "https://cdn.discordapp.com/attachments/1/2/setup.exe?ex=6a1b&is=6a0a&hm=9f3c"
+    assert extract_urls(text, keep_signatures=True) == [signed]
+
+
+def test_signed_cdn_urls_maps_each_file_to_its_last_signed_link():
+    file = "https://cdn.discordapp.com/attachments/1/2/setup.exe"
+    text = (
+        f"{file}?ex=1&is=2&hm=old and {file}?ex=5&is=6&hm=new "
+        f"https://media.discordapp.net/attachments/1/2/a.zip?ex=1&is=2&hm=3&width=400 "
+        f"{file.replace('setup', 'unsigned')} https://evil.com/x?ex=1&is=2&hm=3"
+    )
+    assert signed_cdn_urls(text) == {
+        file: f"{file}?ex=5&is=6&hm=new",
+        "https://media.discordapp.net/attachments/1/2/a.zip?width=400": (
+            "https://media.discordapp.net/attachments/1/2/a.zip?ex=1&is=2&hm=3&width=400"
+        ),
+    }
+    # each key is what extract_urls writes for the link
+    assert set(signed_cdn_urls(text)) <= set(extract_urls(text))
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        # forms of an older extract_urls
+        ("https://files.example/abc/./malware.zip", "https://files.example/abc/malware.zip"),
+        ("https://evil.com/x/%2e%2e/payload", "https://evil.com/payload"),
+        (
+            "https://cdn.discordapp.com/attachments/1/2/a.exe?ex=1&is=2&hm=3",
+            "https://cdn.discordapp.com/attachments/1/2/a.exe",
+        ),
+        # today's forms stay as they are
+        ("https://xn--strae-oqa.de/x", "https://xn--strae-oqa.de/x"),
+        ("https://strasse.de/x", "https://strasse.de/x"),
+        ("https://[2001:db8::1]/a?b=%20c", "https://[2001:db8::1]/a?b=%20c"),
+        ("http://evil.com:8080/a_(b)", "http://evil.com:8080/a_(b)"),
+        ("not a url", None),
+    ],
+)
+def test_renormalise_url_writes_a_stored_url_in_today_s_form(stored, expected):
+    assert renormalise_url(stored) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://EVIL.com/a/../b?q=1",
+        "hxxps://disc%6Frd-gift。com\\x",
+        "https://straße.de/x/é",
+        "evil.com/x/../payload",
+        "https://cdn.discordapp.com/attachments/1/2/a.zip?ex=1&is=2&hm=3",
+    ],
+)
+def test_renormalise_url_leaves_extract_urls_output_alone(text):
+    (url,) = extract_urls(text)
+    assert renormalise_url(url) == url
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # UTS-46 non-transitional (browsers): sharp s and final sigma stay
+        ("https://straße.de/x", "https://xn--strae-oqa.de/x"),
+        ("https://STRAẞE.de/x", "https://xn--strae-oqa.de/x"),
+        ("https://xn--strae-oqa.de/x", "https://xn--strae-oqa.de/x"),
+        ("https://evil\u03c2.com/", "https://xn--evil-jod.com/"),
+        ("https://EVIL\u03a3.com/", "https://xn--evil-ood.com/"),  # capital sigma is sigma
+    ],
+)
+def test_hosts_are_lowercased_as_a_browser_does(text, expected):
+    assert extract_urls(text) == [expected]
+
+
+def test_hostnames_keep_sharp_s_and_also_fold_it_for_lists():
+    assert {"xn--strae-oqa.de", "strasse.de"} <= extract_hostnames("https://straße.de/x")
+
+
+@pytest.mark.parametrize(
+    ("text", "host"),
+    [
+        # Python splits at NEL and the C0 separators, Discord's client
+        # (ECMAScript whitespace) doesn't: "nhl.com<NEL>" is userinfo then
+        ("https://nhl.com\x85@evil.com/", "evil.com"),
+        ("https://nhl.com\x1c@evil.com/", "evil.com"),
+        ("https://nhl.com\x1f@evil.com/", "evil.com"),
+        ("https://nhl.com%C2%85@evil.com/", "evil.com"),
+        # ECMAScript splits at U+FEFF, which Python drops as invisible
+        ("https://evil.com\ufeff.youtube.com", "evil.com"),
+        ("https://evil.com\ufeff.youtube.com", "evil.com.youtube.com"),
+    ],
+)
+def test_every_whitespace_reading_of_a_link_is_read(text, host):
+    assert f"https://{host}/" in extract_urls(text)
+    assert host in extract_hostnames(text)
+
+
+def test_a_whitespace_reading_makes_no_host_of_a_separator():
+    urls = extract_urls("https://evil.com\x85/x and https://ok.com\x1c.evil.com/")
+    assert urls == ["https://evil.com/", "https://ok.com/"]  # no "evil.com%c2%85" host
+    assert extract_urls("plain text\x85more text\ufeffhere") == []

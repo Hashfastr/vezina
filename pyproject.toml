@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Discord bot for an NHL fan community"
 requires-python = ">=3.12"
 dependencies = [
-    "discord.py>=2.4",
+    "discord.py>=2.4,<2.8",
     "httpx>=0.27",
     "aiosqlite>=0.20",
     "feedparser>=6.0",

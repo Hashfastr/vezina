@@ -240,7 +240,8 @@ def test_domain_matches_exact_and_subdomain():
     [
         "free nitro https://dlscord.gift/abc",
         "[discord.com](https://login.steamcommunlty.com/trade)",
-        "go to steamcommunlty.com now",
+        "https://redirect.example/?to=https://dlscord.gift/abc",  # a redirect's target
+        "https://dlscord.gift/abc?hxxp",  # a marker in the query defangs nothing
     ],
 )
 def test_phishing_detector_hits(lists, history, text):
@@ -261,6 +262,15 @@ def test_phishing_detector_quoted_link_is_high_not_security(lists, history, text
     v = PhishingDomainDetector(lists.phishing_domains).check(msg(text), history)
     assert v is not None and v.severity is Severity.HIGH  # a warning: no quarantine
     assert "quoted" in v.reason
+
+
+@pytest.mark.parametrize(
+    "text", ["go to steamcommunlty.com now", "dlscord.gift/abc", "www.dlscord.gift"]
+)
+def test_phishing_detector_bare_domain_is_high_not_security(lists, history, text):
+    v = PhishingDomainDetector(lists.phishing_domains).check(msg(text), history)
+    assert v is not None and v.severity is Severity.HIGH  # Discord links no bare domain
+    assert "named, not a clickable link" in v.reason
 
 
 def test_phishing_detector_clickable_copy_beside_a_quoted_one_is_security(lists, history):

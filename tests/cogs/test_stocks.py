@@ -14,6 +14,7 @@ from vezina.games import store as games
 from vezina.nhl.models import GameClock, PlayByPlay, ScheduledGame, parse_standings
 from vezina.onboarding import store as profiles
 from vezina.services.refs import message_in
+from vezina.stocks import market
 from vezina.stocks import store as stocks
 
 
@@ -24,6 +25,23 @@ def ticker_channel():
     ch.send = AsyncMock(side_effect=lambda **kw: SimpleNamespace(id=1000 + ch.send.await_count))
     ch.get_partial_message = MagicMock(return_value=SimpleNamespace(edit=AsyncMock()))
     return ch
+
+
+NOW = datetime(2026, 11, 24, 12, tzinfo=UTC)
+
+
+class FrozenDatetime(datetime):
+    """The cog's clock, held at NOW: a test reading "today" itself would
+    otherwise disagree with the cog's across midnight UTC."""
+
+    @classmethod
+    def now(cls, tz=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+        return NOW if tz is None else NOW.astimezone(tz)
+
+
+@pytest.fixture
+def frozen(monkeypatch):
+    monkeypatch.setattr(cog_mod, "datetime", FrozenDatetime)
 
 
 @pytest.fixture
@@ -146,9 +164,9 @@ async def test_buy_and_sell_through_the_commands(env):
     assert "Unknown team" in await reply(env, env.cog.buy, "Nowhere", 1)
 
 
-async def live_game(env, *, intermission):
+async def live_game(env, *, intermission, away="CHI", home="MIN"):
     now = datetime.now(UTC)
-    await games.upsert(env.db, ScheduledGame(9, "CHI", "MIN", now - timedelta(minutes=40), "LIVE"))
+    await games.upsert(env.db, ScheduledGame(9, away, home, now - timedelta(minutes=40), "LIVE"))
     clock = GameClock(2, "REG", "10:00", not intermission, intermission)
     env.bot.nhl.play_by_play.return_value = dataclasses.replace(env.feed, state="LIVE", clock=clock)
 
@@ -157,7 +175,7 @@ async def test_no_trading_while_the_puck_is_in_play(env):
     await onboard(env.db)
     await live_game(env, intermission=False)
     text = await reply(env, env.cog.buy, "CHI", 1)
-    assert "isn't trading right now" in text and "in play" in text
+    assert "isn't trading right now" in text and "game is on" in text
     assert "Bought" in await reply(env, env.cog.buy, "TOR", 1)  # other teams still trade
 
 
@@ -171,10 +189,21 @@ async def test_leaderboard_error_is_private(env):
     assert "Couldn't reach the NHL" in call.args[0] and call.kwargs["ephemeral"] is True
 
 
-async def test_trading_reopens_in_intermission(env):
+async def test_no_trading_in_intermission_either(env):
     await onboard(env.db)
-    await live_game(env, intermission=True)
-    assert "Bought" in await reply(env, env.cog.buy, "MIN", 1)
+    await live_game(env, intermission=True)  # the score so far is known
+    assert "game is on" in await reply(env, env.cog.buy, "MIN", 1)
+
+
+async def test_a_floor_team_game_closes_every_team(env):
+    """VAN has the fixture's fewest points (price 1): its result shifts every
+    price, so no team trades until the standings count it."""
+    await onboard(env.db)
+    assert market.floor_teams(await env.cog.current_prices()) == {"VAN"}
+    await live_game(env, intermission=False, away="VAN", home="SEA")
+    text = await reply(env, env.cog.buy, "TOR", 1)
+    assert "isn't trading right now" in text and "VAN (lowest-priced" in text
+    assert "game is on" in await reply(env, env.cog.sell, "SEA", None)
 
 
 async def test_portfolio_and_leaderboard(env):
@@ -233,7 +262,7 @@ async def test_backfill_loads_two_weeks_once(env):
     assert await env.cog.backfill_once(date(2026, 11, 24)) == 0  # only once
 
 
-async def test_setup_step_backfills_and_draws_every_ticker(env):
+async def test_setup_step_backfills_and_draws_every_ticker(env, frozen):
     async def standings(day=None):
         return env.rows
 
@@ -241,7 +270,7 @@ async def test_setup_step_backfills_and_draws_every_ticker(env):
     env.bot.get_cog = lambda name: env.cog
     text = await cog_mod.tickers_step(env.bot, cast(Any, env.bot.get_guild(1)))
     assert text is not None and "32 tickers redrawn" in text
-    assert await env.db.kv_get(cog_mod.BACKFILLED) == datetime.now(UTC).date().isoformat()
+    assert await env.db.kv_get(cog_mod.BACKFILLED) == NOW.date().isoformat()
 
 
 async def test_ticker_command_is_private_and_defaults_to_the_channels_team(env):
@@ -266,13 +295,13 @@ async def test_ticker_command_is_private_and_defaults_to_the_channels_team(env):
     assert "Which team?" in elsewhere.followup.send.await_args.args[0]
 
 
-async def test_first_reprice_loads_the_past_prices_by_itself(env):
+async def test_first_reprice_loads_the_past_prices_by_itself(env, frozen):
     """No /setup needed: the first standings refresh backfills the history."""
 
     async def standings(day=None):
         if day is None:
             return env.rows
-        n = (datetime.now(UTC).date() - day).days  # MIN a point lower per day back
+        n = (NOW.date() - day).days  # MIN a point lower per day back
         return [
             dataclasses.replace(r, points=r.points - n) if r.abbrev == "MIN" else r
             for r in env.rows
@@ -283,7 +312,7 @@ async def test_first_reprice_loads_the_past_prices_by_itself(env):
     assert result.backfilled > 0
     history = await stocks.history(env.db, "MIN")
     assert len(history) == 15  # 14 past days + today
-    assert history[0][0].date() == datetime.now(UTC).date() - timedelta(days=14)
+    assert history[0][0].date() == NOW.date() - timedelta(days=14)
     assert (await env.cog.reprice(env.rows)).backfilled == 0  # once only
 
 
@@ -341,6 +370,20 @@ async def test_after_a_final_trading_waits_until_the_standings_count_it(env):
     assert await env.cog.closed("CHI", later + timedelta(minutes=10)) is None
     assert await env.cog.closed("MIN", later + timedelta(minutes=10)) is None
     env.bot.nhl.play_by_play.assert_not_awaited()  # the bot saw the final: no feed needed
+
+
+async def test_after_a_floor_team_final_every_team_waits_for_its_count(env):
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
+    await games.upsert(env.db, ScheduledGame(9, "VAN", "SEA", START, "FUT"))
+    await env.cog.reprice(env.rows, T0)
+    await env.cog.reprice(env.rows, START + timedelta(minutes=5))
+    final_at = START + timedelta(hours=2, minutes=30)
+    await games.update(env.db, 9, state="final", final_at=final_at)
+    after = final_at + timedelta(minutes=10)
+    await env.cog.reprice(env.rows, after)
+    assert "VAN (lowest-priced" in (await env.cog.closed("TOR", after) or "")
+    await env.cog.reprice(played(env.rows, "VAN", "SEA"), after + timedelta(minutes=5))
+    assert await env.cog.closed("TOR", after + timedelta(minutes=5)) is None
 
 
 async def test_a_game_that_ended_while_the_bot_was_offline_stays_closed(env):

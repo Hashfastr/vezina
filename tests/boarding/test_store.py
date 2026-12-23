@@ -40,8 +40,15 @@ async def test_stats_skip_boarded_unreacted_and_the_post_itself(db):
         await store.replace_reactions(db, mid, 5, [(u, "x") for u in range(n)])
     await store.replace_reactions(db, 7, 5, [])  # all reactions removed: not history
     assert await store.claim(db, 5)  # boarded: not history
-    s = await store.stats(db, excluding=6)
+    s = await store.stats(db, excluding=6, since_message_id=0)
     assert s.count == 4 and s.mean == 4 and s.std == pytest.approx(2**0.5)
+
+
+async def test_stats_only_count_posts_since_the_window_start(db):
+    for mid, n in ((1, 40), (10, 2), (11, 4)):
+        await store.replace_reactions(db, mid, 5, [(u, "x") for u in range(n)])
+    s = await store.stats(db, excluding=0, since_message_id=10)
+    assert s.count == 2 and s.mean == 3
 
 
 async def test_claim_once_and_release(db):

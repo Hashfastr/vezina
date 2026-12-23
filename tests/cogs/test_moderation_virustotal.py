@@ -3,7 +3,7 @@ deleted and reported (HIGH) when quoted or reposted."""
 
 import dataclasses
 import logging
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -12,25 +12,40 @@ import discord
 import httpx
 import pytest
 
-from tests.cogs.test_moderation import T0, WORDS, fake_message
+from tests.cogs.test_moderation import T0, WORDS, fake_interaction, fake_message, staff
 from tests.cogs.test_moderation import env as base_env  # noqa: F401 (fixture)
-from tests.fakes import fake_member
+from tests.fakes import fake_channel, fake_member
 from vezina.cogs import linkbans as linkbans_cog
 from vezina.cogs import moderation as mod
 from vezina.config import Config
 from vezina.moderation import quarantine
 from vezina.moderation import virustotal as vt
 from vezina.moderation.actions import QUARANTINE_MINUTES
+from vezina.moderation.detectors import Severity
+from vezina.moderation.reports import create_report
 from vezina.moderation.virustotal import RequestBudget, VirusTotalClient, url_id
 from vezina.services.quiet_deletes import QuietDeletes
 
 EVIL = "https://evil.example/login"
 STATS = {"malicious": 25, "suspicious": 6, "harmless": 50, "undetected": 13}  # 31/94
 CLEAN = {"harmless": 90}
+VT_NOW = datetime(2026, 12, 23, 12, 0, tzinfo=UTC)  # the scanner's clock, not the wall clock
+
+
+class Now:
+    """The scanner's wall clock and its quota's day: VT_NOW until moved."""
+
+    def __init__(self) -> None:
+        self.at = VT_NOW
+
+    def __call__(self) -> datetime:
+        return self.at
 
 
 def vt_answer(stats: dict[str, int]) -> dict[str, Any]:
-    attributes = {"last_analysis_stats": stats, "last_analysis_date": 2_000_000_000}
+    """VirusTotal's report of a URL, analysed at VT_NOW (fresh)."""
+    analysed = int(VT_NOW.timestamp())
+    attributes = {"last_analysis_stats": stats, "last_analysis_date": analysed}
     return {"data": {"attributes": attributes}}
 
 
@@ -53,20 +68,23 @@ def env(base_env, tmp_path):  # noqa: F811
     base_env.cog = cog
     base_env.lookups = []
     base_env.down = False  # VirusTotal answers 500
+    base_env.evil_ids = {url_id(EVIL)}  # the URLs VirusTotal flags, by their id
 
     def handler(request: httpx.Request) -> httpx.Response:
         base_env.lookups.append(request.url.path)
         if base_env.down:
             return httpx.Response(500)
-        evil = request.url.path.endswith(url_id(EVIL))
+        evil = request.url.path.rsplit("/", 1)[-1] in base_env.evil_ids
         return httpx.Response(200, json=vt_answer(STATS if evil else CLEAN))
 
     assert cog.link_scanner is not None
+    base_env.now = now = Now()
+    cog.link_scanner._now = now
     base_env.budget = RequestBudget(
         100,
         500,
         on_spent=cog.on_virustotal_quota_spent,
-        today=lambda: date(2026, 12, 23),
+        today=lambda: now.at.date(),
     )
     cog.link_scanner.client = VirusTotalClient(
         "secret", base_env.budget, httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -120,6 +138,26 @@ async def test_flagged_link_deletes_quarantines_and_alerts(env):
     dm = env.author.send.await_args.args[0]
     assert "flagged as unsafe" in dm and "not a punishment" in dm and "/feedback" in dm
     assert "evil" not in dm and "2FA" in dm
+
+
+async def test_discord_attachment_is_looked_up_by_its_signed_link(env):
+    file = "https://cdn.discordapp.com/attachments/1/2/notes.pdf"  # an .exe: dangerous_link
+    expires = int((VT_NOW + timedelta(hours=20)).timestamp())
+    signed = f"{file}?ex={expires:x}&is={expires - 86400:x}&hm=ab12"
+    env.evil_ids = {url_id(signed)}
+    msg = post(env, env.author, f"the notes {signed}")
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert env.lookups == [f"/api/v3/urls/{url_id(signed)}"]
+    assert deleted(env) == [msg.id]
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+    # judged and cached as the file (unsigned): a repost is caught without a request
+    resigned = f"{file}?ex={expires + 60:x}&is={expires - 86340:x}&hm=cd34"
+    await env.cog.on_message(post(env, member(env, 4242), f"try {resigned}"))
+    await settle(env)
+    assert len(env.lookups) == 1
+    row = await env.bot.db.fetchone("SELECT url FROM link_scans")
+    assert row["url"] == file
 
 
 async def test_clean_and_skipped_links_stay_up(env):
@@ -274,9 +312,52 @@ async def test_member_over_their_link_budget_gets_a_low_report(env):
     report = env.reports.send.await_args.kwargs
     detected = report["embed"].fields[0].value
     assert "unchecked_links" in detected and "the rest deferred" in detected
+    assert "2 link(s) over the member's VirusTotal requests (3 an hour, 50 a day)" in detected
+    assert "link_flood" not in detected  # deferred, not given up
     assert report["content"] is None  # LOW: no ping
     env.general.get_partial_message.assert_not_called()
     env.author.timeout.assert_not_awaited()
+
+
+async def test_links_past_a_message_s_cap_get_a_link_flood_report(env):
+    links = " ".join(f"https://site{i}.example/" for i in range(vt.MESSAGE_LINKS_MAX + 5))
+    await env.cog.on_message(post(env, env.author, links))
+    await settle(env)
+    assert len(env.lookups) == 3  # member_lookups_per_hour
+    detected = env.reports.send.await_args.kwargs["embed"].fields[0].value
+    assert "link_flood" in detected
+    assert "5 link(s) never checked on VirusTotal: over 20 new links in one message" in detected
+    assert "unchecked_links" in detected and "17 link(s) over the member's" in detected
+    pending = await env.bot.db.fetchone("SELECT COUNT(*) AS n FROM link_checks_pending")
+    assert pending["n"] == vt.MESSAGE_LINKS_MAX - 3  # deferred; the 5 others given up
+    env.author.timeout.assert_not_awaited()  # LOW
+
+
+async def deferred_count(env, member_id: int) -> int:
+    row = await env.bot.db.fetchone(
+        "SELECT COUNT(*) AS n FROM link_checks_pending WHERE charge_member = ?", (member_id,)
+    )
+    return row["n"]
+
+
+async def test_quarantine_drops_the_member_s_deferred_link_checks(env):
+    await defer_while_down(env, post(env, env.author, "https://later.example/x"))
+    assert await deferred_count(env, env.author.id) == 1
+    await env.cog.on_message(post(env, env.author, f"free skins {EVIL}"))
+    await settle(env)
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+    assert await deferred_count(env, env.author.id) == 0  # no more quota spent on them
+
+
+async def test_ban_button_drops_the_member_s_deferred_link_checks(env):
+    await defer_while_down(env, post(env, env.author, "https://later.example/x"))
+    assert await deferred_count(env, env.author.id) == 1
+    env.bot.get_cog = lambda name: env.cog if name == mod.COG_NAME else None
+    rid = await create_report(env.bot.db, env.author.id, Severity.LOW, "x", 1)
+    banner = fake_interaction(env, staff(8, env.role, administrator=True))
+    await mod.handle_report_action(banner, "ban", rid, env.author.id)
+    env.guild.ban.assert_awaited_once()
+    assert await deferred_count(env, env.author.id) == 0
 
 
 async def test_spent_daily_quota_is_noted_in_mod_log(env, monkeypatch):
@@ -381,8 +462,7 @@ async def defer_while_down(env, msg) -> None:
 async def retry_deferred(env) -> None:
     """Past the deferred check's retry time: it runs."""
     scanner: Any = env.cog.link_scanner
-    later = datetime.now(UTC) + vt.RETRY_FIRST + timedelta(minutes=1)
-    scanner._now = lambda: later
+    env.now.at += vt.RETRY_FIRST + timedelta(minutes=1)
     scanner.resume()
     await settle(env)
 
@@ -404,8 +484,7 @@ async def test_spent_quota_defers_the_link_and_checks_it_after_the_reset(env, ca
     env.general.fetch_message = AsyncMock(return_value=msg)
     env.budget.per_day = 500  # a new day
     scanner: Any = env.cog.link_scanner
-    later = datetime.now(UTC) + timedelta(days=1, minutes=1)
-    scanner._now = lambda: later
+    env.now.at += timedelta(days=1, minutes=1)
     scanner.resume()
     await settle(env)
     assert len(env.lookups) == 2
@@ -451,13 +530,82 @@ async def test_deferred_flag_on_a_gone_message_bans_the_link_and_reports(env, ca
     report = env.reports.send.await_args.kwargs
     assert report.get("content") is None  # LOW: no ping
     detected = report["embed"].fields[0].value
-    assert "after a deferred check" in detected and "already gone" in detected
+    assert "already gone or the link edited out" in detected
     assert "`https://evil[.]example/login`" in detected and "evil.example" not in detected
     assert f"/1/{env.general.id}/{msg.id})" in report["embed"].description
     assert (
         f"VirusTotal flagged https://evil[.]example/login: member {env.author.id} "
         f"(message {msg.id}, gone) -> reported only" in caplog.messages
     )
+
+
+def assert_gone_report(env) -> None:
+    """Nothing deleted, no one muted: a LOW report on the message as gone."""
+    assert deleted(env) == []
+    env.author.timeout.assert_not_awaited()
+    report = env.reports.send.await_args.kwargs
+    assert report.get("content") is None  # LOW: no ping
+    assert "already gone or the link edited out" in report["embed"].fields[0].value
+
+
+async def test_deferred_flag_on_a_message_with_the_link_edited_out_is_gone(env, caplog):
+    caplog.set_level(logging.INFO)
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await defer_while_down(env, msg)
+    edited = post(env, env.author, "never mind")
+    edited.id = msg.id
+    env.general.fetch_message = AsyncMock(return_value=edited)
+    await retry_deferred(env)
+    assert_gone_report(env)
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)
+    assert any(
+        m.endswith(
+            f"message {msg.id} in channel {env.general.id} by {env.author.id}: link edited out"
+        )
+        for m in caplog.messages
+    )
+
+
+async def test_flag_on_a_message_with_the_link_edited_out_meanwhile_is_gone(env):
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await env.cog.on_message(msg)
+    msg.content = "never mind"  # the cached message, edited before the verdict
+    await settle(env)
+    assert len(env.lookups) == 1
+    assert_gone_report(env)
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)
+
+
+async def test_flag_on_a_redirect_still_carrying_the_link_acts(env):
+    msg = post(env, env.author, f"free skins https://www.google.com/url?q={EVIL}")
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert deleted(env) == [msg.id]  # the nested link: still there, acted on
+    env.author.timeout.assert_awaited()
+
+
+async def test_deferred_flag_in_an_archived_thread_fetches_the_thread(env):
+    msg = post(env, env.author, f"free skins {EVIL}")
+    thread: Any = fake_channel("archived", cls=discord.Thread, channel_id=77)  # type: ignore[arg-type]
+    msg.channel = thread
+    await defer_while_down(env, msg)
+    thread.fetch_message = AsyncMock(return_value=msg)
+    env.bot.fetch_channel = AsyncMock(return_value=thread)  # not cached: archived
+    await retry_deferred(env)
+    env.bot.fetch_channel.assert_awaited_once_with(77)
+    thread.get_partial_message.assert_called_once_with(msg.id)
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+
+
+async def test_deferred_flag_in_a_deleted_thread_is_gone(env):
+    msg = post(env, env.author, f"free skins {EVIL}")
+    msg.channel = fake_channel("deleted", channel_id=78)
+    await defer_while_down(env, msg)
+    env.bot.fetch_channel = AsyncMock(
+        side_effect=discord.NotFound(MagicMock(status=404), "Unknown Channel")
+    )
+    await retry_deferred(env)
+    assert_gone_report(env)
 
 
 async def test_unchecked_links_are_logged_by_url(env, caplog):
@@ -491,11 +639,11 @@ async def test_cog_load_resumes_deferred_checks_once_ready(env):
     await defer_while_down(env, msg)
     env.general.fetch_message = AsyncMock(return_value=msg)
     scanner: Any = env.cog.link_scanner
-    later = datetime.now(UTC) + vt.RETRY_FIRST + timedelta(minutes=1)
+    env.now.at += vt.RETRY_FIRST + timedelta(minutes=1)
     restarted = mod.Moderation(env.bot, WORDS)  # a restart: a new scanner, same database
     assert restarted.link_scanner is not None
     restarted.link_scanner.client = scanner.client
-    restarted.link_scanner._now = lambda: later
+    restarted.link_scanner._now = env.now
     env.bot.wait_until_ready = AsyncMock()
     await restarted.cog_load()
     restarted.prune.cancel()

@@ -4,9 +4,14 @@ Every reaction is recorded (vezina.boarding.store) and a post's score is its
 unique reactors (see vezina.boarding.rules for the bar). Once a post clears
 the bar, its reactions are re-read from Discord (so a missed event can't board
 it, or keep it off), then the #boarding webhook posts a Vezina header (how many
-reacted, with what, who, where, when) followed by a copy of the post as its
-author. The original is never touched; if it is deleted later (by its author
-or a moderator), the #boarding posts go too.
+reacted, with what, who, where, when) followed by a copy of the post under the
+author's name marked BOARDED_SUFFIX. Posts by bots and webhooks (role
+selectors, feeds; link-fixer reposts stand for their member) are never scored,
+nor are reactors too new to count (alt guard, rules.established). Reactions on
+posts past max_age_days are ignored, removals too: their reactors are pruned,
+so a recount would zero a score that stays in the average. The original is
+never touched; if it is deleted later (by its author or a moderator), the
+#boarding posts go too.
 
 Only posts every member can see are boarded: channels @everyone and the minor
 role may view, not NSFW, not private threads, not parked (Archive/Legacy) and
@@ -43,6 +48,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 WEBHOOK_KEY = "boarding.webhook"
 REASON = "Vezina #boarding"
+BOARDED_SUFFIX = " (boarded)"  # the copy's name: a repost, not the member speaking
 
 
 def boardable(channel: Any, guild: Any, minor_role_name: str) -> bool:
@@ -94,9 +100,26 @@ class Boarding(commands.Cog):
     def config(self) -> Any:
         return self.bot.config.boarding
 
-    async def author_id(self, message_id: int, fallback: int | None) -> int | None:
-        """Who wrote the post; for a link-fixer repost (a webhook message), the member."""
-        return await linkfix_store.author_of(self.bot.db, message_id) or fallback
+    def counts(self, member: Any, now: datetime) -> bool:
+        """Whether `member`'s reactions count: a member, not a bot, not too new."""
+        if member is None or member.bot:
+            return False
+        return rules.established(
+            member.created_at,
+            member.joined_at,
+            now,
+            min_account_days=self.config.min_account_days,
+            min_member_days=self.config.min_member_days,
+        )
+
+    def bot_authored(self, guild: Any, author_id: int | None) -> bool:
+        """The author is Vezina or a bot member (seen from the reaction event;
+        webhook posts are caught once fetched, see board)."""
+        bot_user = self.bot.user
+        if bot_user is not None and author_id == bot_user.id:
+            return True
+        member = guild.get_member(author_id) if author_id else None
+        return member is not None and member.bot
 
     # --- reaction tracking -------------------------------------------------
 
@@ -104,16 +127,19 @@ class Boarding(commands.Cog):
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         if not self.config.enabled or payload.guild_id is None:
             return
-        if payload.member is None or payload.member.bot:
+        now = datetime.now(UTC)
+        if not self.counts(payload.member, now):
             return
         guild = self.bot.get_guild(payload.guild_id)
         channel = guild.get_channel_or_thread(payload.channel_id) if guild else None
         if channel is None or not boardable(channel, guild, self.bot.config.roles.minor):
             return
-        if too_old(payload.message_id, datetime.now(UTC), self.config.max_age_days):
+        if too_old(payload.message_id, now, self.config.max_age_days):
             return
-        author = await self.author_id(payload.message_id, payload.message_author_id)
-        if payload.user_id == author:
+        reposted_by = await linkfix_store.author_of(self.bot.db, payload.message_id)
+        if reposted_by is None and self.bot_authored(guild, payload.message_author_id):
+            return
+        if payload.user_id == (reposted_by or payload.message_author_id):
             return  # reacting to your own post doesn't count
         post = await store.add_reaction(
             self.bot.db, payload.message_id, channel.id, payload.user_id, str(payload.emoji)
@@ -123,19 +149,29 @@ class Boarding(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        if self.frozen(payload.message_id):
+            return
         await store.remove_reaction(
             self.bot.db, payload.message_id, payload.user_id, str(payload.emoji)
         )
 
     @commands.Cog.listener()
     async def on_raw_reaction_clear(self, payload: discord.RawReactionClearEvent) -> None:
+        if self.frozen(payload.message_id):
+            return
         await store.clear_reactions(self.bot.db, payload.message_id)
 
     @commands.Cog.listener()
     async def on_raw_reaction_clear_emoji(
         self, payload: discord.RawReactionClearEmojiEvent
     ) -> None:
+        if self.frozen(payload.message_id):
+            return
         await store.clear_reactions(self.bot.db, payload.message_id, str(payload.emoji))
+
+    def frozen(self, message_id: int) -> bool:
+        """Past max_age_days a post's score is final (its reactors were pruned)."""
+        return too_old(message_id, datetime.now(UTC), self.config.max_age_days)
 
     # --- boarding ----------------------------------------------------------
 
@@ -152,7 +188,12 @@ class Boarding(commands.Cog):
         arriving together board it once; a failure releases it for a later try."""
         if post.reactors < self.config.min_reactors:
             return  # most reactions: no need to read the history
-        stats = await store.stats(self.bot.db, excluding=post.message_id)
+        window = datetime.now(UTC) - timedelta(days=rules.STATS_WINDOW_DAYS)
+        stats = await store.stats(
+            self.bot.db,
+            excluding=post.message_id,
+            since_message_id=discord.utils.time_snowflake(window),
+        )
         if not self.qualifies(post.reactors, stats):
             return
         if not await store.claim(self.bot.db, post.message_id):
@@ -170,12 +211,14 @@ class Boarding(commands.Cog):
         if not posted:
             await store.release(self.bot.db, post.message_id)
 
-    async def recount(self, message: Any, author_id: int | None) -> int:
-        """Re-read every reaction from Discord; stores and returns unique reactors."""
+    async def recount(self, guild: Any, message: Any, author_id: int | None) -> int:
+        """Re-read every reaction from Discord; stores and returns unique reactors
+        (those who count: see counts)."""
+        now = datetime.now(UTC)
         pairs = set()
         for reaction in message.reactions:
             async for user in reaction.users():
-                if not user.bot and user.id != author_id:
+                if user.id != author_id and self.counts(guild.get_member(user.id), now):
                     pairs.add((user.id, str(reaction.emoji)))
         return await store.replace_reactions(self.bot.db, message.id, message.channel.id, pairs)
 
@@ -186,8 +229,12 @@ class Boarding(commands.Cog):
             log.warning("#%s missing; run /setup", names.BOARDING)
             return False
         message = await channel.fetch_message(message_id)
-        author_id = await self.author_id(message.id, message.author.id)
-        reactors = await self.recount(message, author_id)
+        reposted_by = await linkfix_store.author_of(self.bot.db, message.id)
+        if reposted_by is None and (message.author.bot or message.webhook_id is not None):
+            await store.forget(self.bot.db, [message.id])  # out of the average too
+            return False
+        author_id = reposted_by or message.author.id
+        reactors = await self.recount(guild, message, author_id)
         if not self.qualifies(reactors, stats):
             return False
         member = guild.get_member(author_id) if author_id else None
@@ -226,7 +273,7 @@ class Boarding(commands.Cog):
                     self.bot,
                     url,
                     content=rules.copy_content(message.content, extras),
-                    username=member_webhook_name(who.display_name, ""),
+                    username=member_webhook_name(who.display_name, BOARDED_SUFFIX),
                     avatar_url=who.display_avatar.url,
                     files=files,
                     embeds=embeds,

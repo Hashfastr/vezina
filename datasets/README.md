@@ -25,9 +25,13 @@ news (crimes, history) are allowed.
 | `nsfw.txt` | Removed + warning (WARN). Sexually explicit terms and language harsher than "fuck". | `pg13_word` |
 | `profanity.txt` | Nothing on its own. A message with `[moderation] excess_cussing` (4) or more occurrences (repeats count) is removed + warning (WARN). | `excess_cussing` |
 | `report.txt` | Quiet report, the message stays (LOW). Threats, self-harm baiting, fighting talk. | `report_word` |
-| `phishing_domains.txt` | Links to these domains (or subdomains): mute, delete (HIGH). | `phishing_domain` |
+| `phishing_domains.txt` | A clickable link to these domains (or subdomains): quarantine (SECURITY: muted until a moderator acts). Only quoted (in code, defanged) or named without `https://`: mute, delete (HIGH). | `phishing_domain` |
 | `piracy_domains.txt` | Links to these domains: removed + warning (WARN). | `piracy_link` |
 | `custom.txt` | Local changes, see below. Git-ignored. | `pg13_word` |
+
+Banned links are not a dataset: moderators manage them with `/linkban`
+(stored in the database, `vezina.moderation.linkbans`), and VirusTotal adds
+the links it flags.
 
 Each word list holds one term per line; `#` starts a comment, blank lines
 are ignored. A plain term is matched as a whole word (plus "s", "es" or "z")

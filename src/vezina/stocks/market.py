@@ -9,9 +9,11 @@ and has less than FLOOR cash (they sold out at a loss) is topped back up to
 FLOOR. Shares held are never covered: an account rides its stocks down and up
 like anyone else's, so the top-up is a fresh start, not insurance.
 
-A team's stock trades at any time except while its puck is in play: before
-puck drop, during intermissions, and once the standings count the result (the
-team's standings games_played went past its count before the game).
+A team's stock trades before its puck drop and once the standings count the
+result (the team's standings games_played went past its count before the
+game), not in between: intermissions included, as the score so far is known.
+The lowest team (`floor_teams`, price 1) sets every price, so while one of
+its games is closed, every team is (see cogs.stocks.Stocks.closed).
 """
 
 from __future__ import annotations
@@ -32,6 +34,12 @@ def prices(rows: Iterable[StandingRow]) -> dict[str, int]:
         return {}
     lowest = min(r.points for r in rows)
     return {r.abbrev: r.points - lowest + 1 for r in rows}  # exact: no float average
+
+
+def floor_teams(price: Mapping[str, int]) -> set[str]:
+    """The teams tied for the lowest points (price 1): only their results move
+    the shift, and so every other team's price (points never go down)."""
+    return {team for team, p in price.items() if p == 1}
 
 
 def holdings_value(holdings: Mapping[str, int], price: Mapping[str, int]) -> int:
@@ -63,9 +71,9 @@ class GameNow:
 def closed_reason(game: GameNow | None) -> str | None:
     """Why a team's stock can't trade right now, or None when it can.
 
-    Closed while the puck is in play, and after the final until the standings
-    (and so the price) include the result: otherwise anyone watching the game
-    could trade on a known result before the price moves.
+    Closed from puck drop (intermissions too) until the standings (and so the
+    price) include the result: otherwise anyone watching the game could trade
+    on a known score or result before the price moves.
     """
     if game is None:
         return None
@@ -75,9 +83,6 @@ def closed_reason(game: GameNow | None) -> str | None:
         return None
     if game.pbp is None or game.pbp.state in PRE_GAME_STATES:
         return None  # puck not dropped yet
-    clock = game.pbp.clock
-    if clock is None:
+    if game.pbp.clock is None:
         return None  # puck not dropped yet
-    if clock.in_intermission:
-        return None
-    return "the puck is in play; trading reopens at the next intermission"
+    return "the game is on; trading reopens once the standings count it"

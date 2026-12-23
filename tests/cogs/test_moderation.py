@@ -11,7 +11,7 @@ from tests.fakes import fake_channel, fake_member, fake_role
 from vezina.cogs import moderation as mod
 from vezina.config import Config
 from vezina.linkfix import store as linkfix_store
-from vezina.moderation.detectors import Severity
+from vezina.moderation.detectors import HISTORY_SECONDS, Severity
 from vezina.moderation.reports import create_report
 from vezina.moderation.wordlists import Wordlists
 from vezina.services.quiet_deletes import QuietDeletes
@@ -274,8 +274,13 @@ async def test_cog_load_registers_dynamic_items(env):
     env.cog.prune.cancel()
 
 
-async def test_prune_loop(env):
+async def test_prune_loop(env, monkeypatch):
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, "meh"))
+    now = T0  # the message's time: kept
+    monkeypatch.setattr(discord.utils, "utcnow", lambda: now)
+    await env.cog.prune.coro(env.cog)
+    assert len(env.cog.history.recent(42, 10, T0)) == 1
+    now = T0 + timedelta(seconds=HISTORY_SECONDS + 1)  # past the history's age: dropped
     await env.cog.prune.coro(env.cog)
     assert env.cog.history.recent(42, 10, T0) == []
 

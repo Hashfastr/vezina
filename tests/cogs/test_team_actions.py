@@ -251,6 +251,24 @@ async def test_team_mod_who_switched_teams_is_refused(env):
     assert await store.all_mutes(env.db) == []
 
 
+async def test_cross_team_mod_acts_without_the_team_role(env):
+    """A cross-team appointment (fan_bound=0) needs no team role; a fan-bound
+    row in the same state is refused (above)."""
+    env.members[7] = member(7, "Edmonton Oilers")
+    await store.add_team_mod(env.db, 7, "TOR", fan_bound=False)
+    inter = await mute(env, 7, 2)
+    assert "Muted" in done(inter)
+    assert await store.get_mute(env.db, "TOR", 2) is not None
+
+
+async def test_cross_team_mod_is_protected_like_a_team_mod(env):
+    env.members[7] = member(7, "Edmonton Oilers")
+    await store.add_team_mod(env.db, 7, "TOR", fan_bound=False)
+    inter = await mute(env, 1, 7)
+    assert "can't mute each other" in denied(inter)
+    assert await store.all_mutes(env.db) == []
+
+
 async def test_team_mod_cannot_unmute_self_or_server_mod_target(env):
     await mute(env, 3, 1)  # server mod mutes team mod 1
     inter = interaction(env, 1)

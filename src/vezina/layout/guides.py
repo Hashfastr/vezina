@@ -126,11 +126,13 @@ MODERATORS = Guide(
 
 **Content**
 `/wordlist add` · `/wordlist remove` · `/wordlist check`
+`/linkban add` · `/linkban remove` · `/linkban list`: links quarantined on sight
 `/feed add` · `/feed remove` · `/feed list` · `/feed backfill`
 `/post`: publish or update the announcement or rules
 
 **Bot**
 `/refresh`: run the periodic updates now
+`/change-log`: what changed in Vezina since the last release
 `/standings refresh` · `/game open`
 `/gamesim start` · `/gamesim stop` · `/gamesim clear` (in {#game-sim})""",
 )

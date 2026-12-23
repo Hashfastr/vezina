@@ -20,7 +20,10 @@ dots, punycode and lookalike letters undone) is judged by `judge_host`:
      ("discordia", "mydiscord"), not a misspelling: only a near "discordapp"
      (discordap, discordapps) counts. Compounds are rule 4's job.
    A non-ASCII host whose lookalike letters fold to an official domain
-   (discord.com spelt with a Cyrillic o) is a lookalike too.
+   (discord.com spelt with a Cyrillic o) is a lookalike too. Written without
+   a scheme, a name that is exactly "discord" or "discordapp" is no
+   lookalike: "see you in the discord.Anyway" and "Discord.js" only miss a
+   space (one spelt in lookalike letters still is).
 4. The registrable name has "discord" (or a rule-3 lookalike) and a bait word
    (BAIT_WORDS: nitro, gift, free, ...): "discord + 'nitro'".
 5. Known third-party Discord sites (ALLOWED_THIRD_PARTY, plus `[moderation]
@@ -42,7 +45,7 @@ import re
 from collections.abc import Iterable
 from functools import lru_cache
 
-from vezina.moderation.clickable import clickable_text
+from vezina.moderation.clickable import clickable_text, clickable_urls
 from vezina.moderation.detectors import (
     MessageInfo,
     Severity,
@@ -50,7 +53,7 @@ from vezina.moderation.detectors import (
     Verdict,
     domain_matches,
 )
-from vezina.moderation.linkbans import SHARED_HOSTS, clickable_link_urls, mentioned_hosts
+from vezina.moderation.linkbans import SHARED_HOSTS, mentioned_hosts
 from vezina.moderation.unmask import extract_hostnames, extract_urls, fold_confusables
 from vezina.moderation.virustotal import host_of
 from vezina.services.defang import defang_url
@@ -280,17 +283,25 @@ def _bait(name: str) -> str | None:
 
 
 @lru_cache(maxsize=4096)
-def judge_host(host: str, allowed: frozenset[str] = ALLOWED_THIRD_PARTY) -> str | None:
+def judge_host(
+    host: str, allowed: frozenset[str] = ALLOWED_THIRD_PARTY, *, bare: bool = False
+) -> str | None:
     """Why `host` (lowercased, as `extract_hostnames` gives it) pretends to be
     Discord, or None: "embedded official domain", "lookalike of discord" or
-    "discord + 'nitro'"."""
+    "discord + 'nitro'". `bare`: written without a scheme, where a name that
+    is exactly "discord" or "discordapp" ("discord.Anyway", "Discord.js": a
+    missing space) is no lookalike."""
     if any(label.startswith("xn--") for label in host.split(".")):
         return None  # its Unicode form is judged
     if not host.isascii():
         # discord.com with a Cyrillic o; extract_hostnames gives the folded
         # form too, judged as itself
-        if domain_matches(fold_confusables(host), OFFICIAL_DOMAINS):
+        folded = fold_confusables(host)
+        if domain_matches(folded, OFFICIAL_DOMAINS):
             return "lookalike of discord"
+        name = registrable_name(host)
+        if bare and name and not name.isascii() and registrable_name(folded) in BRANDS:
+            return "lookalike of discord"  # the name itself spelt in lookalike letters
         return None
     if domain_matches(host, OFFICIAL_DOMAINS) or domain_matches(host, allowed):
         return None
@@ -308,7 +319,7 @@ def judge_host(host: str, allowed: frozenset[str] = ALLOWED_THIRD_PARTY) -> str 
         return "lookalike of discord"
     if (bait := _bait(name)) is not None:
         return f"discord + '{bait}'"
-    return "lookalike of discord" if lookalikes else None
+    return "lookalike of discord" if lookalikes and not bare else None
 
 
 def _url_hosts(urls: Iterable[str]) -> set[str]:
@@ -329,26 +340,31 @@ class DiscordLookalikeDetector:
     def __init__(self, allow: Iterable[str] = ()) -> None:
         self.allowed = ALLOWED_THIRD_PARTY | frozenset(allow)
 
-    def _first(self, hosts: Iterable[str]) -> tuple[str, str] | None:
+    def _first(self, hosts: Iterable[str], *, bare: bool = False) -> tuple[str, str] | None:
         """(host, why) for the first host that pretends to be Discord, in a
         stable order (ASCII forms first)."""
         for host in sorted(hosts, key=lambda h: (not h.isascii(), h)):
-            if (why := judge_host(host, self.allowed)) is not None:
+            if (why := judge_host(host, self.allowed, bare=bare)) is not None:
                 return host, why
         return None
 
     def _named(self, text: str) -> tuple[str, str] | None:
         """A host pretending to be Discord in a URL of `text` or written bare,
-        not one only inside another URL's path or query."""
+        not one only inside another URL's path or query; one written without a
+        scheme is judged `bare`."""
         if self._first(extract_hostnames(text)) is None:  # cheap: most messages stop here
             return None
-        return self._first(_url_hosts(extract_urls(text)) | mentioned_hosts(text))
+        schemed = _url_hosts(extract_urls(text, schemed_only=True))
+        if (found := self._first(schemed)) is not None:
+            return found
+        bare = _url_hosts(extract_urls(text)) | mentioned_hosts(text)
+        return self._first(bare - schemed, bare=True)
 
     def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
         named = self._named(msg.content)
         if named is None:
             return None
-        if (clickable := self._first(_url_hosts(clickable_link_urls(msg.content)))) is not None:
+        if (clickable := self._first(_url_hosts(clickable_urls(msg.content)))) is not None:
             return Verdict(Severity.SECURITY, _reason(*clickable), self.name, (msg.message_id,))
         if self._named(clickable_text(msg.content)) is not None:
             how = "named, not a clickable link"

@@ -7,13 +7,14 @@ import discord
 import pytest
 
 from tests.fakes import fake_role
-from vezina.boarding import store
+from vezina.boarding import rules, store
 from vezina.cogs import boarding as cog_mod
 from vezina.config import BoardingConfig, Config
 
 NOW = datetime.now(UTC)
 MSG = discord.utils.time_snowflake(NOW - timedelta(minutes=5))
 AUTHOR = 7
+HISTORY = [discord.utils.time_snowflake(NOW - timedelta(days=d)) for d in (3, 2, 1)]
 
 
 async def got(db, message_id) -> store.Post:
@@ -34,8 +35,10 @@ class Reaction:
         return gen()
 
 
-def user(uid, bot=False):
-    return SimpleNamespace(id=uid, bot=bot)
+def user(uid, bot=False, days=30):
+    """A member who reacts: `days` old on Discord and in the server."""
+    since = NOW - timedelta(days=days)
+    return SimpleNamespace(id=uid, bot=bot, created_at=since, joined_at=since)
 
 
 def text_channel(name, cid, *, public=True, minors=True):
@@ -68,7 +71,8 @@ async def env(db, monkeypatch):
     guild.text_channels = [source, board]
     channels = {10: source, 20: board}
     guild.get_channel_or_thread = MagicMock(side_effect=channels.get)
-    guild.get_member = MagicMock(side_effect=lambda uid: author if uid == AUTHOR else None)
+    members: dict[int, Any] = {AUTHOR: author}
+    guild.get_member = MagicMock(side_effect=members.get)
     reactions: list[Reaction] = []
     message = SimpleNamespace(
         id=MSG,
@@ -81,6 +85,7 @@ async def env(db, monkeypatch):
         created_at=NOW,
         jump_url="https://discord.com/channels/1/10/1",
         channel=source,
+        webhook_id=None,
     )
     source.fetch_message = AsyncMock(return_value=message)
     sent: list[dict] = []
@@ -96,35 +101,38 @@ async def env(db, monkeypatch):
     config = Config(boarding=BoardingConfig(min_history=3, min_reactors=3))
     bot: Any = SimpleNamespace(db=db, config=config, get_guild=lambda _: guild, user=None)
     cog = cog_mod.Boarding(bot)
-    for mid in (1, 2, 3):  # history: three posts with one reactor each
+    for mid in HISTORY:  # history: three recent posts with one reactor each
         await store.replace_reactions(db, mid, 10, [(50, "x")])
     return SimpleNamespace(
         cog=cog, db=db, guild=guild, source=source, board=board, board_msg=board_msg,
-        message=message, reactions=reactions, sent=sent, minor=minor,
+        message=message, reactions=reactions, sent=sent, minor=minor, members=members,
     )  # fmt: skip
 
 
-def payload(uid, emoji="😂", *, bot=False, channel_id=10, message_id=MSG):
+def payload(
+    uid, emoji="😂", *, bot=False, days=30, channel_id=10, message_id=MSG, author_id=AUTHOR
+):
     return SimpleNamespace(
         guild_id=1,
         channel_id=channel_id,
         message_id=message_id,
         user_id=uid,
-        member=SimpleNamespace(id=uid, bot=bot),
-        message_author_id=AUTHOR,
+        member=user(uid, bot, days),
+        message_author_id=author_id,
         emoji=emoji,
     )
 
 
 async def react(env, uid, emoji="😂", **kw):
     """A member reacts: Discord's list and the event, like the gateway."""
+    who = env.members.setdefault(uid, user(uid, kw.get("bot", False), kw.get("days", 30)))
     for r in env.reactions:
         if r.emoji == emoji:
-            r._users.append(user(uid, kw.get("bot", False)))
+            r._users.append(who)
             r.count += 1
             break
     else:
-        env.reactions.append(Reaction(emoji, [user(uid, kw.get("bot", False))]))
+        env.reactions.append(Reaction(emoji, [who]))
     await env.cog.on_raw_reaction_add(payload(uid, emoji, **kw))
 
 
@@ -137,7 +145,7 @@ async def test_boards_a_post_well_above_average_without_touching_it(env):
     assert head["username"] == "Vezina"
     assert head["content"].startswith("🛫 **3 people** reacted 😂 🔥")
     assert f"<@{AUTHOR}> in <#10>" in head["content"] and "[Jump](" in head["content"]
-    assert copy["username"] == "Alice" and copy["avatar_url"] == "a.png"
+    assert copy["username"] == "Alice (boarded)" and copy["avatar_url"] == "a.png"
     assert copy["content"] == "what a goal"
     for sent in env.sent:
         assert sent["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
@@ -183,7 +191,9 @@ async def test_boarding_itself_and_old_posts_are_skipped(env):
 
 
 async def db_rows(env):
-    return await env.db.fetchall("SELECT * FROM board_reactions WHERE message_id > 3")
+    return await env.db.fetchall(
+        "SELECT * FROM board_reactions WHERE message_id NOT IN (?, ?, ?)", HISTORY
+    )
 
 
 async def test_discord_recount_wins(env):
@@ -246,3 +256,62 @@ async def test_prune_forgets_old_reactors(env):
     await store.add_reaction(env.db, old, 10, 101, "😂")
     await env.cog.prune.coro(env.cog)
     assert await env.db.fetchall("SELECT * FROM board_reactions WHERE message_id = ?", (old,)) == []
+
+
+async def test_new_accounts_and_new_members_dont_count(env):
+    await react(env, 101)
+    await react(env, 102)
+    await react(env, 103, days=1)  # a fresh alt: neither its event nor the recount count it
+    assert env.sent == [] and (await got(env.db, MSG)).reactors == 2
+    await react(env, 104)  # the recount leaves the alt out too
+    assert len(env.sent) == 2
+    assert env.sent[0]["content"].startswith("🛫 **3 people**")
+
+
+async def test_old_posts_ignore_removals_so_their_score_stays_in_the_average(env):
+    old = discord.utils.time_snowflake(NOW - timedelta(days=8))
+    await store.replace_reactions(env.db, old, 10, [(101, "x"), (102, "x")])
+    await env.cog.prune.coro(env.cog)  # who reacted is forgotten, the score kept
+    await env.cog.on_raw_reaction_remove(payload(101, "x", message_id=old))
+    await env.cog.on_raw_reaction_clear(SimpleNamespace(message_id=old))
+    await env.cog.on_raw_reaction_clear_emoji(SimpleNamespace(message_id=old, emoji="x"))
+    assert (await got(env.db, old)).reactors == 2
+
+
+async def test_average_only_covers_recent_posts(env):
+    await env.db.execute("DELETE FROM board_posts")
+    long_ago = NOW - timedelta(days=rules.STATS_WINDOW_DAYS + 1)
+    for minutes in (1, 2, 3):  # enough history, but all outside the window
+        mid = discord.utils.time_snowflake(long_ago - timedelta(minutes=minutes))
+        await store.replace_reactions(env.db, mid, 10, [(50, "x")])
+    for uid in (101, 102, 103, 104):
+        await react(env, uid)
+    assert env.sent == []
+
+
+async def test_posts_by_vezina_or_bots_arent_scored(env):
+    env.cog.bot.user = SimpleNamespace(id=AUTHOR + 1)
+    env.members[AUTHOR + 2] = user(AUTHOR + 2, bot=True)
+    for author_id in (AUTHOR + 1, AUTHOR + 2):  # Vezina's role selectors, another bot
+        await env.cog.on_raw_reaction_add(payload(101, author_id=author_id))
+    assert await db_rows(env) == []
+
+
+async def test_webhook_posts_are_dropped_once_fetched(env):
+    env.message.author = SimpleNamespace(id=555, bot=True)
+    env.message.webhook_id = 555
+    for uid in (101, 102, 103):
+        await react(env, uid, author_id=555)
+    assert env.sent == [] and await store.get(env.db, MSG) is None
+
+
+async def test_link_fixer_reposts_are_boarded_as_their_member(env, monkeypatch):
+    monkeypatch.setattr(cog_mod.linkfix_store, "author_of", AsyncMock(return_value=AUTHOR))
+    env.message.author = SimpleNamespace(id=555, bot=True)
+    env.message.webhook_id = 555
+    await react(env, AUTHOR, author_id=555)  # the member's own repost: doesn't count
+    for uid in (101, 102, 103):
+        await react(env, uid, author_id=555)
+    head, copy = env.sent
+    assert head["content"].startswith("🛫 **3 people**") and f"<@{AUTHOR}>" in head["content"]
+    assert copy["username"] == "Alice (boarded)"

@@ -32,15 +32,20 @@ def pbp(nhl_fixture, state="LIVE", **clock):
     )
 
 
-def test_trading_pauses_only_while_the_puck_is_in_play(nhl_fixture):
+def test_trading_pauses_from_puck_drop_intermissions_included(nhl_fixture):
     closed = market.closed_reason
     assert closed(None) is None  # no game
     assert closed(market.GameNow(False, False, None)) is None  # no feed yet
     pre = dataclasses.replace(pbp(nhl_fixture), state="PRE")
     assert closed(market.GameNow(False, False, pre)) is None  # before puck drop
-    assert "in play" in (closed(market.GameNow(False, False, pbp(nhl_fixture))) or "")
-    intermission = pbp(nhl_fixture, in_intermission=True)
-    assert closed(market.GameNow(False, False, intermission)) is None
+    assert "game is on" in (closed(market.GameNow(False, False, pbp(nhl_fixture))) or "")
+    intermission = pbp(nhl_fixture, in_intermission=True)  # the score so far is known
+    assert "game is on" in (closed(market.GameNow(False, False, intermission)) or "")
+
+
+def test_floor_teams_are_those_at_price_one():
+    assert market.floor_teams({"CHI": 1, "SJS": 1, "TOR": 9}) == {"CHI", "SJS"}
+    assert market.floor_teams({}) == set()
 
 
 def test_after_the_final_trading_waits_for_the_standings(nhl_fixture):

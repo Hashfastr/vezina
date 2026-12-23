@@ -19,10 +19,52 @@ async def test_team_mod_rows(db):
     assert await store.is_team_mod(db, 5, "TOR")
     assert not await store.is_team_mod(db, 5, "EDM")
     assert await store.team_mods_for(db, "TOR") == [3, 5]
-    assert await store.all_team_mods(db) == [("EDM", 9), ("TOR", 3), ("TOR", 5)]
+    assert await store.all_team_mods(db) == [
+        store.TeamMod("EDM", 9),
+        store.TeamMod("TOR", 3),
+        store.TeamMod("TOR", 5),
+    ]
     assert await store.remove_team_mod(db, 5, "TOR")
     assert not await store.remove_team_mod(db, 5, "TOR")
     assert await store.team_mods_for(db, "TOR") == [3]
+
+
+async def test_cross_team_rows_keep_their_flag(db):
+    """One member may moderate several teams; a re-add never flips fan_bound."""
+    await store.add_team_mod(db, 5, "TOR")
+    await store.add_team_mod(db, 5, "EDM", fan_bound=False)
+    await store.add_team_mod(db, 5, "EDM")  # ignored: the row exists
+    await store.add_team_mod(db, 5, "TOR", fan_bound=False)  # ignored too
+    assert await store.all_team_mods(db) == [
+        store.TeamMod("EDM", 5, fan_bound=False),
+        store.TeamMod("TOR", 5, fan_bound=True),
+    ]
+    assert await store.get_team_mod(db, 5, "EDM") == store.TeamMod("EDM", 5, False)
+    assert await store.get_team_mod(db, 5, "VGK") is None
+
+
+async def test_may_moderate(db):
+    from vezina.nhl.teams import BY_ABBREV
+
+    tor, edm = BY_ABBREV["TOR"], BY_ABBREV["EDM"]
+    leafs_fan = SimpleNamespace(id=5, roles=[SimpleNamespace(name=tor.name)])
+    no_role = SimpleNamespace(id=5, roles=[])
+    assert not await store.may_moderate(db, leafs_fan, tor)  # no row
+    await store.add_team_mod(db, 5, "TOR")
+    await store.add_team_mod(db, 5, "EDM", fan_bound=False)
+    assert await store.may_moderate(db, leafs_fan, tor)
+    assert not await store.may_moderate(db, no_role, tor)  # fan-bound: needs the role
+    assert await store.may_moderate(db, leafs_fan, edm)  # cross-team: no role needed
+    assert await store.may_moderate(db, no_role, edm)
+
+
+async def test_set_status_from_a_closed_status(db):
+    nid = await store.create_nomination(db, "TOR", 2, 1, NOW, now=NOW)
+    assert not await store.set_status(db, nid, "failed", current="passed")  # still open
+    assert await store.set_status(db, nid, "passed")
+    assert await store.set_status(db, nid, "failed", current="passed")
+    nom = await store.get_nomination(db, nid)
+    assert nom is not None and nom.status == "failed"
 
 
 async def test_nomination_lifecycle(db):

@@ -328,8 +328,10 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
             continue
         async with member_lock(member.id):  # see current_screen
             # re-read: they may have finished onboarding since `onboarded` was
-            # read, and gating them now would take the roles they just got
-            if is_onboarded(await store.get_profile(bot.db, member.id)):
+            # read, and gating them now would take the roles they just got; or
+            # been exiled (cogs.exile strips roles under this lock too), and
+            # Unverified would show them #welcome
+            if not await still_ungated(bot, member):
                 continue
             try:
                 if newly:
@@ -426,8 +428,9 @@ UNVERIFIED_RETRY_DELAYS = (5.0, 30.0, 120.0)
 
 
 async def still_ungated(bot: Any, member: discord.Member) -> bool:
-    """Whether a retried Unverified add still applies: the member is still here,
-    not exiled (cogs.exile owns their roles) and hasn't finished onboarding."""
+    """Whether an Unverified add (a retry, or the gate sweep's) still applies:
+    the member is still here, not exiled (cogs.exile owns their roles) and
+    hasn't finished onboarding. Called under member_lock before adding it."""
     if member.guild.get_member(member.id) is None:
         return False
     if await exile_store.is_exiled(bot.db, member.id):

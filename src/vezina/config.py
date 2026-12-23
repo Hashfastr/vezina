@@ -23,6 +23,8 @@ DEPRECATED: dict[str, frozenset[str]] = {
     "teammods": frozenset({"poll_hours"}),  # polls now close at midnight (poll_timezone)
 }
 
+EVENT_CAP = 100  # Discord's limit of scheduled + active events per guild
+
 PLACEHOLDER_GIF = (
     "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fmedia.tenor.com"
     "%2FRJbxIevMtuIAAAAC%2Fhockey-hockey-slide.gif"
@@ -63,7 +65,19 @@ class GamesConfig:
     events_enabled: bool = True
     events_days: int = 14  # games starting within this many days get an event
     events_sync_minutes: float = 15.0
-    events_reserve: int = 0  # of the guild's 100 event slots, keep this many free for people
+    # of the guild's 100 event slots (EVENT_CAP), keep this many free for the server's own
+    events_reserve: int = 10
+
+    def __post_init__(self) -> None:
+        if (
+            self.events_enabled
+            and isinstance(self.events_reserve, int)
+            and self.events_reserve >= EVENT_CAP
+        ):
+            raise ValueError(
+                f"[games] events_reserve: must be under {EVENT_CAP} (a server's event slots), "
+                f"got {self.events_reserve}; set events_enabled = false to post no game events"
+            )
 
 
 @dataclass(frozen=True)
@@ -200,13 +214,16 @@ class BoardingConfig:
     min_reactors: int = 3  # never board a post with fewer unique reactors
     min_history: int = 20  # reacted posts needed before the average means anything
     max_age_days: int = 7  # older posts aren't boarded; who reacted is then forgotten
+    # alt-account guards: newer reactors don't count toward a post's score
+    min_account_days: int = 7  # Discord account age
+    min_member_days: int = 3  # time in this server
 
 
 @dataclass(frozen=True)
 class VirusTotalConfig:
     # links members post are looked up on VirusTotal (vezina.moderation.virustotal);
-    # "" = off. Env VIRUSTOTAL_API_KEY, when set, wins over this.
-    api_key: str = ""
+    # "" = off. Env VIRUSTOTAL_API_KEY, when set, wins over this. Kept out of repr().
+    api_key: str = field(default="", repr=False)
     # engines flagging a link (malicious + suspicious; the "10" of VirusTotal's
     # "10/94") at or above this quarantines the poster
     threshold: int = 10
@@ -216,7 +233,8 @@ class VirusTotalConfig:
     requests_per_minute: int = 4
     requests_per_day: int = 500
     requests_per_month: int = 15_500
-    member_lookups_per_hour: int = 10  # new links one member may have looked up an hour
+    member_lookups_per_hour: int = 10  # VirusTotal requests one member's links may cost an hour
+    member_requests_per_day: int = 50  # ... and in a day (a tenth of the free daily quota)
     clean_cache_days: int = 1  # a clean result is trusted this long; a malicious one forever
     skip_domains: tuple[
         str, ...
@@ -238,7 +256,7 @@ class VirusTotalConfig:
 
 @dataclass(frozen=True)
 class Config:
-    token: str = ""
+    token: str = field(default="", repr=False)  # secret: kept out of repr()
     bot: BotConfig = field(default_factory=BotConfig)
     roles: RolesConfig = field(default_factory=RolesConfig)
     games: GamesConfig = field(default_factory=GamesConfig)
@@ -276,6 +294,7 @@ POSITIVE = frozenset(
         "virustotal.requests_per_day",
         "virustotal.requests_per_month",
         "virustotal.member_lookups_per_hour",
+        "virustotal.member_requests_per_day",
     }
 )
 

@@ -11,7 +11,6 @@ from vezina.moderation.evidence import (
     LIMIT_MARGIN,
     Download,
     build_evidence,
-    defang,
     encrypted_zip,
     evidence_dir,
     evidence_text,
@@ -105,10 +104,6 @@ def test_build_evidence_without_files_has_no_zip():
 )
 def test_safe_name(name, expected):
     assert safe_name(1, name) == expected
-
-
-def test_defang_replaces_every_dot():
-    assert defang("https://a.b.c/d.exe?x=1.2") == "https://a[.]b[.]c/d[.]exe?x=1[.]2"
 
 
 def test_evidence_text_never_has_a_live_link():

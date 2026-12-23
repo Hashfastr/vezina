@@ -134,16 +134,18 @@ def test_disguised_file(history):
 # --- links ---
 
 
-def test_extract_urls():
+def test_extract_urls_is_unmasks():
+    # one extractor for every link check: backslashes are slashes, as a browser reads them
     text = (
         "see <https://a.example/x.zip>, [here](https://b.example/y?q=1) and "
-        "www.c.example/z. also discord.gg/abc! not e.g. this"
+        "www.c.example/z. also discord.gg/abc! not e.g. this https://d.example\\e.exe"
     )
     assert extract_urls(text) == [
         "https://a.example/x.zip",
         "https://b.example/y?q=1",
-        "www.c.example/z",
-        "discord.gg/abc",
+        "https://www.c.example/z",
+        "https://discord.gg/abc",
+        "https://d.example/e.exe",
     ]
 
 
@@ -171,13 +173,37 @@ def test_link_file_name(url, name):
         "https://x.example/a/b/stream.ZIP?dl=1",
         "<https://x.example/tool%2Ebat>",
         "[click](https://x.example/game.apk)",
-        "x.example/setup.msi",
+        "https://x.example\\setup.exe",  # a browser reads "\\" as "/"
+        "https://x.example/dl\\tool%2Escr",
     ],
 )
 def test_dangerous_link(history, text):
     verdict = DangerousLinkDetector().check(msg(text), history)
     assert verdict is not None and verdict.severity is Severity.SECURITY
     assert "x.example" not in verdict.reason and "cdn.example" not in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("text", "how"),
+    [
+        ("x.example/setup.msi", "named, not a clickable link"),  # Discord doesn't link it
+        ("is `https://x.example/setup.exe` safe?", "quoted: in code or defanged"),
+        ("hxxps://x.example/payload.zip", "quoted: in code or defanged"),
+        ("```\nhttps://x.example/a.scr\n```", "quoted: in code or defanged"),
+    ],
+)
+def test_quoted_or_named_dangerous_link_is_high(history, text, how):
+    verdict = DangerousLinkDetector().check(msg(text), history)
+    assert verdict is not None and verdict.severity is Severity.HIGH, text
+    assert f"file ({how}): `" in verdict.reason, verdict.reason
+    assert "x.example" not in verdict.reason
+
+
+def test_clickable_dangerous_link_beside_a_quoted_one_is_security(history):
+    text = "`https://x.example/a.exe` and https://y.example/b.exe"
+    verdict = DangerousLinkDetector().check(msg(text), history)
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+    assert "y[.]example/b[.]exe" in verdict.reason
 
 
 @pytest.mark.parametrize(
@@ -214,3 +240,16 @@ def test_edits_rerun_link_but_not_hop_detectors():
     detectors = build_detectors(ModerationConfig(), WORDS)
     verdicts = evaluate_edit(detectors, msg("https://x.example/a.exe"))
     assert [v.detector for v in verdicts] == ["dangerous_link"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://x.example/setup.exe\\?q=1",  # read with the escape dropped: setup.exe
+        "https://x.example/a\\b/setup.exe",  # a browser reads "\" as "/"
+        "https://x.example/setup.exe\ufeff",  # U+FEFF: whitespace to Discord's client
+    ],
+)
+def test_dangerous_link_read_in_every_way_a_client_may_open_it(history, text):
+    verdict = DangerousLinkDetector().check(msg(text), history)
+    assert verdict is not None and verdict.severity is Severity.SECURITY, text

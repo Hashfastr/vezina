@@ -1,6 +1,7 @@
 """/cutover: move an existing server onto Vezina's layout (administrators: /cutover
-run runs /setup, and map-role makes a role anyone can self-assign; the other
-subcommands only plan, and moderators may use them).
+run runs /setup, map/unmap choose which old channels (and their history) take a
+Vezina channel's access, and map-role makes a role anyone can self-assign;
+moderators may use /cutover plan and unmap-role).
 
 1. `/cutover map old:#general new:hockey-general` for each old channel that should live
    on as a Vezina channel (history kept). `/cutover unmap` undoes one.
@@ -178,6 +179,7 @@ async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
         except discord.HTTPException as exc:
             failed.append(f"⚠️ #{channel.name} not renamed to #{move.new_name}: {exc.text or exc}")
     adopted: list[int] = []
+    kept: list[str] = []  # "#old → #new": the reply and #mod-log show what was mapped
     for a in p.adopt:
         channel = guild.get_channel(a.id)
         if not isinstance(channel, MOVABLE_CHANNELS):
@@ -187,6 +189,7 @@ async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
             if channel.name != a.target or kwargs:
                 await channel.edit(name=a.target, reason=REASON, **kwargs)
             adopted.append(channel.id)
+            kept.append(f"#{a.name} → #{a.target}")
             category_id = None if a.parked or channel.category is None else channel.category.id
             expected[channel.id] = (a.target, category_id)
         except discord.HTTPException as exc:
@@ -204,6 +207,7 @@ async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
     lines = [
         "**Cutover done**",
         f"Kept with history: {len(adopted)}",
+        *(f"• {mapping}" for mapping in kept),
         f"Renamed out of the way (left in place): {len(renamed)}",
         f"Left as they are: {p.left_alone}",
         f"Old categories renamed to old-<name>: {categories}",
@@ -213,8 +217,10 @@ async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
         bot,
         "cutover",
         f"🚚 Cutover: {len(adopted)} kept, {len(renamed)} renamed to old-<name>, "
-        f"{p.left_alone} left as they are, {categories} categories renamed to old-<name>",
+        f"{p.left_alone} left as they are, {categories} categories renamed to old-<name>"
+        + (f"; kept: {', '.join(kept)}" if kept else ""),
         adopted=adopted,
+        kept=kept,
         renamed=renamed,
         failed=failed,
     )
@@ -310,7 +316,7 @@ class Cutover(commands.Cog):
 
     @group.command(name="map", description="Keep an old channel (and its history) as a new one")
     @app_commands.describe(old="The old channel", new="The Vezina channel it becomes")
-    @moderator_only()
+    @admin_only()  # /cutover run then gives the old channel (and its history) Vezina's access
     async def map_channel(
         self,
         interaction: discord.Interaction,
@@ -338,7 +344,7 @@ class Cutover(commands.Cog):
     map_channel.autocomplete("new")(target_autocomplete)
 
     @group.command(name="unmap", description="Forget a /cutover map choice")
-    @moderator_only()
+    @admin_only()
     async def unmap(
         self, interaction: discord.Interaction, old: discord.TextChannel | discord.VoiceChannel
     ) -> None:

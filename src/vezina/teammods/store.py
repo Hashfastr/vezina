@@ -1,8 +1,8 @@
 """Team-moderator persistence (team_mods, nominations, nomination_votes,
 team_mutes) and lookups.
 
-Other features (scoped mutes, GIF proposals) use is_team_mod, team_mods_for
-and team_for_channel to check team-moderator rights.
+Other features (scoped mutes, GIF proposals) use may_moderate, is_team_mod,
+team_mods_for and team_for_channel to check team-moderator rights.
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import discord
 from vezina import names
 from vezina.db import Database
 from vezina.nhl.teams import TEAMS, Team
+from vezina.teammods.channels import holds_team
 
 OPEN = "open"
 CLOSED_STATUSES = ("passed", "failed", "vetoed", "appointed")  # appointed: by server mods
@@ -40,11 +41,38 @@ def _nomination(row: Any) -> Nomination:
     return Nomination(**{**fields, "vote_buttons": bool(fields["vote_buttons"])})
 
 
-async def is_team_mod(db: Database, user_id: int, team_abbrev: str) -> bool:
+@dataclass(frozen=True)
+class TeamMod:
+    """A team_mods row. fan_bound: elected, or appointed for the team whose role
+    they hold, and revoked when they drop it; else a cross-team appointment by
+    the server moderators that survives team-role changes."""
+
+    team: str
+    user_id: int
+    fan_bound: bool = True
+
+
+def _team_mod(row: Any) -> TeamMod:
+    return TeamMod(row["team"], row["user_id"], bool(row["fan_bound"]))
+
+
+async def get_team_mod(db: Database, user_id: int, team_abbrev: str) -> TeamMod | None:
     row = await db.fetchone(
-        "SELECT 1 FROM team_mods WHERE team = ? AND user_id = ?", (team_abbrev, user_id)
+        "SELECT * FROM team_mods WHERE team = ? AND user_id = ?", (team_abbrev, user_id)
     )
-    return row is not None
+    return _team_mod(row) if row else None
+
+
+async def is_team_mod(db: Database, user_id: int, team_abbrev: str) -> bool:
+    return await get_team_mod(db, user_id, team_abbrev) is not None
+
+
+async def may_moderate(db: Database, member: Any, team: Team) -> bool:
+    """Whether `member` has `team`'s moderator rights now: a cross-team mod always,
+    a fan-bound one only while holding the team role (it is self-assigned and can
+    be swapped before on_member_update revokes the row)."""
+    mod = await get_team_mod(db, member.id, team.abbrev)
+    return mod is not None and (not mod.fan_bound or holds_team(member, team))
 
 
 async def is_any_team_mod(db: Database, user_id: int) -> bool:
@@ -59,15 +87,19 @@ async def team_mods_for(db: Database, team_abbrev: str) -> list[int]:
     return [r["user_id"] for r in rows]
 
 
-async def all_team_mods(db: Database) -> list[tuple[str, int]]:
-    """Every (team_abbrev, user_id) pair, ordered by team."""
-    rows = await db.fetchall("SELECT team, user_id FROM team_mods ORDER BY team, user_id")
-    return [(r["team"], r["user_id"]) for r in rows]
+async def all_team_mods(db: Database) -> list[TeamMod]:
+    """Every row, ordered by team then user."""
+    rows = await db.fetchall("SELECT * FROM team_mods ORDER BY team, user_id")
+    return [_team_mod(r) for r in rows]
 
 
-async def add_team_mod(db: Database, user_id: int, team_abbrev: str) -> None:
+async def add_team_mod(
+    db: Database, user_id: int, team_abbrev: str, fan_bound: bool = True
+) -> None:
+    """Insert the row; an existing one (and its fan_bound) is kept as it is."""
     await db.execute(
-        "INSERT OR IGNORE INTO team_mods (team, user_id) VALUES (?, ?)", (team_abbrev, user_id)
+        "INSERT OR IGNORE INTO team_mods (team, user_id, fan_bound) VALUES (?, ?, ?)",
+        (team_abbrev, user_id, int(fan_bound)),
     )
 
 
@@ -152,13 +184,14 @@ async def due_nominations(db: Database, now: datetime | None = None) -> list[Nom
     return [_nomination(r) for r in rows]
 
 
-async def set_status(db: Database, nomination_id: int, status: str) -> bool:
-    """Close an open nomination. Claim-once: only succeeds (True) while it is still
-    open, so a veto and the closing poll can't both apply."""
+async def set_status(db: Database, nomination_id: int, status: str, current: str = OPEN) -> bool:
+    """Close an open nomination. Claim-once: only succeeds (True) while it still
+    has status `current` (open by default), so a veto and the closing poll can't
+    both apply."""
     if status not in CLOSED_STATUSES:
         raise ValueError(f"unknown nomination status: {status}")
     sql = "UPDATE nominations SET status = ? WHERE id = ? AND status = ?"
-    return await db.execute_count(sql, (status, nomination_id, OPEN)) > 0
+    return await db.execute_count(sql, (status, nomination_id, current)) > 0
 
 
 async def open_nomination_for_message(db: Database, message_id: int) -> Nomination | None:

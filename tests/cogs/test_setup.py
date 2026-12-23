@@ -8,7 +8,7 @@ from tests.fakes import fake_category, fake_channel, fake_guild, fake_interactio
 from vezina.cogs import setup as setup_cog
 from vezina.config import Config, RolesConfig
 from vezina.cutover import store as cutover_store
-from vezina.layout.materialize import to_permission_overwrites
+from vezina.layout.materialize import granted_flags, to_permission_overwrites
 from vezina.layout.reconcile import (
     CreateCategory,
     CreateChannel,
@@ -18,7 +18,7 @@ from vezina.layout.reconcile import (
     SyncRoleColour,
     SyncRolePermissions,
 )
-from vezina.layout.spec import EVERYONE, build_spec
+from vezina.layout.spec import EVERYONE, build_spec, channel_overwrites
 
 CFG = Config()
 
@@ -116,6 +116,18 @@ async def test_run_setup_on_empty_guild_runs_extra_steps(db):
     assert guild.create_category.await_count == len(spec.categories)
     step.assert_awaited_once_with(bot, guild)
     assert "extra done" in summary
+
+
+async def test_a_long_multi_line_step_is_cut_line_by_line(db):
+    """A step's lines are kept one by one: an over-long reply drops its last
+    lines ("…and N more"), not the whole step's output."""
+    guild = fake_guild()
+    bot = SimpleNamespace(db=db, config=Config())
+    lines = [f"⚠️ note {i}: " + "x" * 80 for i in range(40)]
+    step = AsyncMock(return_value="\n".join(lines))
+    summary = await setup_cog.run_setup(bot, guild, [step])
+    assert len(summary) <= 2000
+    assert lines[0] in summary and "more" in summary.splitlines()[-1]
 
 
 async def test_cog_registers_and_collects_steps_at_run_time():
@@ -255,6 +267,67 @@ async def test_role_permissions_granted_where_the_bot_can_and_noted_otherwise():
     assert granted.manage_messages and granted.moderate_members and granted.send_messages
     assert not granted.manage_guild  # the bot doesn't hold it, so it can't grant it
     assert notes == ["⚠️ Give the Moderator role Manage Server yourself (Server Settings → Roles)."]
+
+
+def invited_bot(**changes: bool) -> SimpleNamespace:
+    """guild.me invited with BOT_PERMISSIONS, plus thread creation from a default
+    @everyone, with `changes` applied."""
+    from vezina.bot import BOT_PERMISSIONS
+
+    perms = discord.Permissions(BOT_PERMISSIONS.value)
+    perms.update(create_public_threads=True, create_private_threads=True, **changes)
+    return SimpleNamespace(guild_permissions=perms)
+
+
+def test_granted_flags_include_aliases():
+    flags = granted_flags(discord.Permissions(view_channel=True, manage_roles=True))
+    assert {"view_channel", "read_messages", "manage_roles", "manage_permissions"} <= flags
+    assert "send_messages" not in flags
+
+
+async def test_overwrite_flags_the_bot_lacks_are_left_out_and_noted():
+    """An install invited before Use External Apps was asked for: Discord would
+    refuse the whole overwrite edit (403), so /setup sets the rest and says so."""
+    rules = fake_channel("rules", fake_category("Information"))
+    welcome = fake_channel("welcome", fake_category("Information"))
+    guild = fake_guild(roles=[fake_role(CFG.roles.unverified)], channels=[rules, welcome])
+    guild.me = invited_bot(use_external_apps=False)
+    spec = build_spec(CFG)
+    ow = channel_overwrites(spec, "rules")
+    assert ow is not None and "use_external_apps" in ow[EVERYONE][1]
+    notes: list[str] = []
+    counts = await setup_cog.apply_actions(
+        guild,
+        [SyncOverwrites("rules", False, ow), SyncOverwrites("welcome", False, ow)],
+        CFG,
+        notes,
+    )
+    assert counts == {"SyncOverwrites": 2}
+    sent = rules.edit.await_args.kwargs["overwrites"]
+    assert sent[guild.default_role].send_messages is False
+    assert sent[guild.default_role].view_channel is None  # public; read-only
+    assert all(o.use_external_apps is None for o in sent.values())
+    unverified = next(r for r in sent if r.name == CFG.roles.unverified)
+    assert sent[unverified].view_channel is True  # the rest of its overwrite stays
+    assert notes == [  # once, however many overwrites it was left out of
+        "⚠️ Give the bot's role Use External Apps (Server Settings → Roles) and re-run "
+        "/setup: without it, /setup can't set it in channel permissions."
+    ]
+
+
+async def test_overwrite_flags_the_bot_holds_are_set():
+    rules = fake_channel("rules", fake_category("Information"))
+    guild = fake_guild(roles=[fake_role(CFG.roles.unverified)], channels=[rules])
+    guild.me = invited_bot()
+    ow = channel_overwrites(build_spec(CFG), "rules")
+    assert ow is not None
+    notes: list[str] = []
+    await setup_cog.apply_actions(guild, [SyncOverwrites("rules", False, ow)], CFG, notes)
+    sent = rules.edit.await_args.kwargs["overwrites"]
+    assert sent[guild.default_role].use_external_apps is False
+    unverified = next(r for r in sent if r.name == CFG.roles.unverified)
+    assert sent[unverified].use_external_apps is False
+    assert notes == []
 
 
 async def test_role_permissions_above_the_bot_are_noted():

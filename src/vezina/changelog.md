@@ -20,6 +20,8 @@ Plain language for members and moderators, not programmers.
 - `/schedule` links each game to its Discord event.
 - Every channel has a short description, and channels with commands have a pinned guide to them.
 - Busy commands like `/schedule`, `/contract` and `/ticker` now have a short wait between uses, so nobody can flood them.
+- Stocks: a team can't be traded from puck drop until its result counts (intermissions included). While the lowest-priced team plays, nobody trades, since its result moves every price.
+- #boarding: reactions from brand-new accounts or members who just joined don't count, and posts by bots and webhooks are never boarded.
 
 ### Safety & moderation
 - Links are now checked for scams and viruses: a dangerous one is removed as soon as it's found, and the poster is muted until a moderator takes a look.
@@ -29,7 +31,11 @@ Plain language for members and moderators, not programmers.
 - Exiled members are fully locked out: they can't use any button or command except `/feedback`, and lose any team moderator role.
 - A minor role a moderator adds by hand is now remembered, so leaving and rejoining doesn't drop it.
 - New members always stay behind the welcome questions, even if they joined while the bot was offline or busy.
-- Only moderators and admins can create server events.
+- Only moderators and admins can create server events; an event anyone else (or another bot) creates is removed.
+- Replies from apps that members installed themselves are checked as if the member wrote them.
+- Poll text, thread titles and nicknames are checked by the word and link filters too.
+- An exiled member who is given a role back has it taken away again at once.
+- A scam link hidden inside another link (like a Google redirect) is now found too.
 - A team role that carries special powers is never handed out, so picking a team can't give anyone extra control.
 
 ### For moderators
@@ -39,6 +45,9 @@ Plain language for members and moderators, not programmers.
 - `/role-order` (admins, also run by `/setup`) puts the roles in a tidy order and takes leftover powers off team roles.
 - Moving an old server over (`/cutover run` and `map-role`) is now admin-only and refuses to turn powerful roles into team roles.
 - `/change-log` shows these notes.
+- One person can now moderate several teams: `/teammod appoint` with another team makes them that team's moderator too, and they keep it when they switch their own team. `/teammod list` marks them as cross-team.
+- `/cutover map` and `unmap` are admin-only, and `/cutover run` shows the channel mappings.
+- `/fix-roles` can't touch roles at or above your own highest role.
 
 ### Behind the scenes
 - Finished game channels are archived again even when the archive is full of old channels.

@@ -14,7 +14,7 @@ from discord.ext import commands
 
 from vezina.modlog import record
 from vezina.nhl.teams import TEAMS
-from vezina.permissions import ADMIN, is_admin, moderator_role
+from vezina.permissions import ADMIN, admin_only, moderator_role
 from vezina.roles.order import (
     HIERARCHY_PERMS,
     RoleInfo,
@@ -33,7 +33,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 REASON = "Vezina /role-order"
 TEAM_NAMES = frozenset(t.name for t in TEAMS)
-NOT_ADMIN = "Only administrators can do that."
 
 
 def role_infos(guild: Any) -> list[RoleInfo]:
@@ -154,16 +153,6 @@ async def role_order_step(bot: Any, guild: discord.Guild) -> str | None:
     """/setup step: the same as `/role-order confirm:True`."""
     lines = await execute(bot, guild)
     return "\n".join(lines) if lines else None
-
-
-def admin_only() -> Any:
-    async def predicate(interaction: discord.Interaction) -> bool:
-        if is_admin(interaction.user):
-            return True
-        await interaction.response.send_message(NOT_ADMIN, ephemeral=True)
-        return False
-
-    return app_commands.check(predicate)
 
 
 class RoleOrder(commands.Cog):

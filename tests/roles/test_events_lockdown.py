@@ -4,6 +4,7 @@ from vezina.roles.events_lockdown import (
     OverwriteInfo,
     RoleInfo,
     RoleStrip,
+    event_verdict,
     labels,
     manual_note,
     overwrites_to_clear,
@@ -17,27 +18,29 @@ CREATE = frozenset({"create_events"})
 NONE: frozenset[str] = frozenset()
 
 
-def info(rid, name, flags=BOTH, *, staff=False, bot=False, editable=True, held_by_bot=False):
+def info(rid, name, flags=BOTH, *, staff=False, own=False, editable=True, held_by_bot=False):
     return RoleInfo(
-        rid, name, flags, staff=staff, bot=bot, editable=editable, held_by_bot=held_by_bot
+        rid, name, flags, staff=staff, own=own, editable=editable, held_by_bot=held_by_bot
     )
 
 
-def test_non_staff_non_bot_roles_granting_event_perms_are_stripped():
+def test_roles_granting_event_perms_are_stripped_but_staff_and_the_bots_own():
     roles = [
         info(1, "@everyone", CREATE),
         info(2, "Fans", NONE),
         info(3, "Event Host", BOTH, editable=False),
         info(4, "Moderator", staff=True),
-        info(5, "Vezina", bot=True),
+        info(5, "Vezina", own=True),
         info(6, "Server Booster", CREATE),
         info(7, "Helpers", BOTH, held_by_bot=True),
+        info(8, "Other Bot", BOTH),  # another bot's role is no exception
     ]
     assert plan_roles(roles) == [
         RoleStrip(1, "@everyone", CREATE, None),
         RoleStrip(3, "Event Host", BOTH, ABOVE_BOT),
         RoleStrip(6, "Server Booster", CREATE, None),
         RoleStrip(7, "Helpers", BOTH, HELD_BY_BOT),
+        RoleStrip(8, "Other Bot", BOTH, None),
     ]
 
 
@@ -66,3 +69,11 @@ def test_summary():
     assert summary(2, 3) == (
         "Create/Manage Events taken from 2 roles and 3 channel overwrites (moderators only)"
     )
+
+
+def test_event_verdict_keeps_the_bots_and_staff_events_only():
+    assert event_verdict(99, 99, None) == "keep"  # the bot's own game event
+    assert event_verdict(5, 99, True) == "keep"  # a moderator's
+    assert event_verdict(5, 99, False) == "delete"  # anyone else, bots included
+    assert event_verdict(None, 99, None) == "unknown"  # never deleted on a guess
+    assert event_verdict(5, 99, None) == "unknown"

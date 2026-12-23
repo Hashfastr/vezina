@@ -235,3 +235,171 @@ async def test_store_keeps_the_in_memory_list_current(db):
     await store.remove(db, 1)
     assert store.cached_is_exiled(db, 1) is False
     assert await store.exiled_ids(db) == {2}
+
+
+# --- vezina-d9z: deadline, role gains, races ----------------------------------
+
+
+async def test_add_and_remove_defer_before_the_slow_work(env, monkeypatch):
+    """revoke_exiled walks every team category and release gives roles back:
+    both can outlast Discord's 3 s deadline, so the command acknowledges first."""
+    i = inter(env)
+
+    async def revoke(*_args):
+        assert i.response.done, "revoke_exiled before the defer"
+
+    monkeypatch.setattr(cog_mod, "revoke_exiled", revoke)
+    await invoke(env.cog.add, env.cog, i, user_of(env.alice), "")
+    assert i.response.deferred and "Exiled" in i.sent[-1][0]
+
+    i = inter(env)
+    real_release = cog_mod.release
+
+    async def release(*args):
+        assert i.response.done, "release before the defer"
+        return await real_release(*args)
+
+    monkeypatch.setattr(cog_mod, "release", release)
+    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
+    assert i.response.deferred and "back in" in i.sent[-1][0]
+
+
+def before_of(member):
+    return SimpleNamespace(roles=list(member.roles))
+
+
+async def test_a_role_gained_while_exiled_is_taken_off_again(env, monkeypatch):
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    await cog_mod.exile_member(env.bot, env.alice)
+    before = before_of(env.alice)
+    env.alice.roles.append(env.unverified)  # e.g. the onboarding gate raced the exile
+    await env.cog.on_member_update(before, env.alice)
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+    assert recorded.call_args.args[1] == "exile_restrip"
+
+
+async def test_a_role_gained_by_a_member_let_out_meanwhile_stays(env, monkeypatch):
+    """Listed when the update came in, let out before the re-strip took the
+    exile_lock (cog_mod.while_exiled): the release stands."""
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    answers = iter([True, False])  # before the lock, then under it
+
+    async def is_exiled(_db, _user_id):
+        return next(answers)
+
+    monkeypatch.setattr(store, "is_exiled", is_exiled)
+    before = before_of(env.alice)
+    env.alice.roles.append(env.unverified)
+    await env.cog.on_member_update(before, env.alice)
+    assert env.unverified in env.alice.roles
+    env.alice.edit.assert_not_awaited()
+    recorded.assert_not_called()
+
+
+async def test_role_gains_of_members_not_exiled_are_left_alone(env):
+    before = before_of(env.alice)
+    env.alice.roles.append(env.unverified)
+    await env.cog.on_member_update(before, env.alice)
+    assert env.unverified in env.alice.roles
+    env.alice.edit.assert_not_awaited()
+
+
+async def test_gaining_the_exiled_role_itself_changes_nothing(env):
+    """The bot's own exile edit comes back as a member update: no second edit."""
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    before = before_of(env.alice)
+    env.alice.roles[:] = [env.exiled, env.booster]
+    await env.cog.on_member_update(before, env.alice)
+    env.alice.edit.assert_not_awaited()
+
+
+async def test_a_release_during_enforce_stands(env, monkeypatch):
+    """enforce read "exiled" and is mid-way through exiling when /exile remove
+    lets the member out: the release runs after the exile, not before it, so
+    the member ends up out (enforce/release race)."""
+    import asyncio
+
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow_revoke(*_args):
+        started.set()
+        await gate.wait()
+
+    monkeypatch.setattr(cog_mod, "revoke_exiled", slow_revoke)
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    enforcing = asyncio.create_task(cog_mod.enforce(env.bot, env.guild))
+    await started.wait()
+    i = inter(env)
+    removing = asyncio.create_task(invoke(env.cog.remove, env.cog, i, user_of(env.alice)))
+    await asyncio.sleep(0)
+    gate.set()
+    await asyncio.gather(enforcing, removing)
+    assert "back in" in i.sent[-1][0]
+    assert not await store.is_exiled(env.bot.db, env.alice.id)
+    assert env.exiled not in env.alice.roles
+
+
+async def test_onboarding_gate_rechecks_exile_under_the_lock(env, monkeypatch):
+    """The gate reads the exiled list once per pass: a member exiled since must
+    not get Unverified (it would show them #welcome)."""
+    from vezina.exile import store as exile_store
+
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    await cog_mod.exile_member(env.bot, env.alice)
+
+    async def stale(_db):  # read before /exile add
+        return set()
+
+    monkeypatch.setattr(exile_store, "exiled_ids", stale)
+    assert await onboarding.gate_unonboarded(env.bot, env.guild) == 0
+    assert env.unverified not in env.alice.roles
+
+
+# --- vezina-3nb: a kept managed role that allows a view -----------------------
+
+
+def booster_lounge(env):
+    """#lounge allows the (member-held) booster role View Channel."""
+    env.booster.is_bot_managed = MagicMock(return_value=False)
+    env.booster.permissions = discord.Permissions.none()
+    lounge = MagicMock()
+    lounge.name = "lounge"
+    lounge.overwrites_for = lambda r: discord.PermissionOverwrite(view_channel=r is env.booster)
+    env.guild.channels = [lounge]
+    return lounge
+
+
+async def test_setup_reports_exiled_members_a_managed_role_still_shows_channels(env):
+    booster_lounge(env)
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    line = await cog_mod.enforce_step(env.bot, env.guild) or ""
+    assert "Members exiled: 1" in line
+    assert "<@10>: @Booster (#lounge)" in line
+    assert set(env.alice.roles) == {env.exiled, env.booster}  # still can't be taken
+
+
+async def test_add_notes_a_managed_role_that_still_shows_channels(env):
+    booster_lounge(env)
+    i = inter(env)
+    await invoke(env.cog.add, env.cog, i, user_of(env.alice), "")
+    assert "can't take off: @Booster (#lounge)" in i.sent[-1][0]
+
+
+async def test_gaining_a_managed_role_while_exiled_is_reported(env, monkeypatch):
+    """A boost while exiled: the role can't be taken, so #mod-log hears of it."""
+    booster_lounge(env)
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    env.alice.roles[:] = [env.exiled]
+    before = before_of(env.alice)
+    env.alice.roles.append(env.booster)
+    await env.cog.on_member_update(before, env.alice)
+    assert env.booster in env.alice.roles
+    env.alice.edit.assert_not_awaited()
+    assert recorded.call_args.args[1] == "exile_escape"
+    assert "#lounge" in recorded.call_args.args[2]

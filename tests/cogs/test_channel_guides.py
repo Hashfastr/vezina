@@ -13,6 +13,8 @@ from vezina.config import Config
 from vezina.layout.guides import HOCKEY_GENERAL, STOCKS_CHAT
 from vezina.services.quiet_deletes import QuietDeletes
 
+BOT_USER = SimpleNamespace(id=99)
+MEMBER = SimpleNamespace(id=42)
 HOCKEY = SimpleNamespace(name=names.HOCKEY)
 STOCKS = SimpleNamespace(name=names.STOCKS)
 
@@ -21,6 +23,7 @@ class GuideMessage(FakeMessage):
     def __init__(self, message_id: int, channel: "GuideChannel", **kwargs) -> None:
         super().__init__(message_id, **kwargs)
         self.pinned = False
+        self.author = BOT_USER
         self.type = discord.MessageType.default
         self.reference: Any = None
         self.pin = AsyncMock(side_effect=lambda **kw: channel.pinned(self))
@@ -49,9 +52,25 @@ class GuideChannel(FakeChannel):
         self.messages[notice.id] = notice
 
     async def history(self, *, limit=None, after=None):
-        for message_id in sorted(self.messages):
-            if after is None or message_id > after.id:
-                yield self.messages[message_id]
+        """Like Discord's: newest first, or the oldest after `after`."""
+        ids = sorted(self.messages) if after else sorted(self.messages, reverse=True)
+        ids = [i for i in ids if after is None or i > after.id]
+        for message_id in ids[:limit]:
+            yield self.messages[message_id]
+
+    async def pins(self, *, limit=50):
+        newest = [self.messages[i] for i in sorted(self.messages, reverse=True)]
+        pinned = [m for m in newest if getattr(m, "pinned", False)]
+        for message in pinned[:limit]:
+            yield message
+
+    def chatter(self, count: int) -> None:
+        """`count` members' messages, newest last."""
+        for _ in range(count):
+            message = GuideMessage(self.next_id, self)
+            message.author = MEMBER
+            self.messages[message.id] = message
+            self.next_id += 1
 
 
 @pytest.fixture
@@ -60,7 +79,7 @@ def env(db):
     stocks = GuideChannel(names.STOCKS_CHAT, 2, STOCKS)
     team_select = GuideChannel(names.TEAM_SELECT, 3, SimpleNamespace(name=names.ROLES))
     guild: Any = SimpleNamespace(text_channels=[general, stocks, team_select])
-    bot = SimpleNamespace(db=db, config=Config(), quiet_deletes=QuietDeletes())
+    bot = SimpleNamespace(db=db, config=Config(), quiet_deletes=QuietDeletes(), user=BOT_USER)
     return SimpleNamespace(bot=bot, guild=guild, general=general, stocks=stocks)
 
 
@@ -119,6 +138,37 @@ async def test_unpinned_guide_is_pinned_again(env):
     guide_message(env.general).pinned = False
     assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides pinned: 1"
     assert guide_message(env.general).pinned
+
+
+async def test_repin_in_a_busy_channel_still_removes_the_pin_notice(env):
+    await cog_mod.guides_step(env.bot, env.guild)
+    message = guide_message(env.general)
+    message.pinned = False
+    env.general.chatter(20)  # many messages since the guide
+    assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides pinned: 1"
+    notices = [m for m in env.general.messages.values() if m.type.name == "pins_add"]
+    assert len(notices) == 2
+    for notice in notices:
+        notice.delete.assert_awaited_once()
+
+
+async def test_lost_guide_id_adopts_the_pinned_guide(env):
+    await cog_mod.guides_step(env.bot, env.guild)
+    message = guide_message(env.general)
+    await env.bot.db.kv_set(cog_mod.kv_key(names.GENERAL), "{}")
+    assert await cog_mod.guides_step(env.bot, env.guild) is None  # nothing posted
+    assert [m for m in env.general.messages.values() if m.embeds] == [message]
+    assert await stored(env, names.GENERAL) == {"channel": 1, "message": message.id}
+
+
+async def test_lost_guide_id_ignores_others_pins(env):
+    env.general.chatter(1)
+    other = env.general.messages[max(env.general.messages)]
+    other.author = MEMBER
+    other.embeds = [discord.Embed(title=HOCKEY_GENERAL.title)]
+    other.pinned = True  # a member's message with the same title
+    assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides posted: 2"
+    assert (await stored(env, names.GENERAL))["message"] != other.id
 
 
 async def test_missing_permission_is_reported_and_others_continue(env):

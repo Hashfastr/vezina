@@ -81,6 +81,13 @@ async def test_notes_instead_of_embeds(cog):
     assert i.sent == [("No changes since 1.1.", {"ephemeral": True})]
 
 
+async def test_an_unknown_long_version_is_cut_to_fit_a_reply(cog):
+    i = staff_interaction(cog)
+    await invoke(cog.change_log, cog, i, "9" * 6000)
+    ((content, _),) = i.sent
+    assert len(content) < 200 and content.startswith("No version '999")
+
+
 async def test_long_notes_are_split_across_messages(cog):
     lines = "\n".join(f"- change {n} " + "x" * 200 for n in range(250))
     cog.changelog = changelog.parse(f"<!-- baseline: 1.0 -->\n## 1.1\n{lines}\n## 1.0\n")

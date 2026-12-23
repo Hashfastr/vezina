@@ -13,26 +13,26 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Teams | 32 logo emojis; react on the two `#team-select` messages to pick one team, unlocking its category. | — |
 | Onboarding | New members see only `#welcome` (and read-only `#announcements`, `#rules`) until they answer age (hidden minor role) and gender (locked). A member who finished onboarding and rejoins gets those roles and their team back at once. Members already in the server at the first `/setup` skip onboarding: they count as adults, gender Unspecified (a `/gender-request` changes it), with the team of the team role they hold (or none: they pick one in `#team-select`). The bot never takes the minor role away after the age answer, so a moderator may add it by hand to a member who lied about their age. A `/gender-request` goes to `#mod-approvals`; a moderator deleting that post denies it (the member is told, and the 1-hour cooldown applies), but a moderator can still overrule that with "Approve anyway". | `/gender-request`, `/women-in-hockey`, `/newsfeed` |
 | Standings | One message in `#standings` with one table image per division, redrawn every `[standings] refresh_minutes` (10). | `/standings refresh` |
-| Games | `away-at-home` text + voice channels `[games] open_before_minutes` (30) before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (defaults bundled in `src/vezina/games/data/`: `goal.gif`, `powerplay.gif`, `win.gif`; a team's approved GIF replaces them), archived `[games] archive_after_minutes` (30) after the final. | `/game open` (debug) |
+| Games | `away-at-home` text + voice channels `[games] open_before_minutes` (30) before puck drop, pre-game stats via webhook, period / time left in the VC status every minute (15-min intermission countdown after the 1st/2nd), period only in the text channel topic, period starts, live goals (edited in place when assists arrive) / power plays / periods / result with GIFs (defaults bundled in `src/vezina/games/data/`: `goal.gif`, `powerplay.gif`, `win.gif`; a team's approved GIF replaces them), archived `[games] archive_after_minutes` (30) after the final. Each game starting within `[games] events_days` (14) is also a Discord scheduled event, leaving `events_reserve` (10; under 100) of the server's 100 event slots for its own (`events_enabled = false`: none). | `/game open` (debug) |
 | Game sim | Replays a finished game (default: the latest) into the mods-only `#game-sim`: pre-game, every live post with GIFs, summary. No real channels touched; `/gamesim clear` wipes the channel. | `/gamesim start/stop/clear` |
-| Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, spam (programs, archives, unsafe links and channel-hopping: see Quarantine). Removed with a warning (and a quiet report): slurs and language beyond PG-13 ([datasets/README.md](datasets/README.md)), a pile of swearing in one message (`[moderation] excess_cussing`, default 4), piracy links (`datasets/piracy_domains.txt`: domains, or host/path like `reddit.com/r/piracy`) and vertical spam (`[moderation] vertical_blank_lines` extra blank lines, a single blank between paragraphs not counted, or `vertical_short_lines` lines of 1-5 words; code blocks ignored, and list lines don't count: lineups `Hyman - McDavid - Draisaitl`, `Nurse / Bouchard`, stats `GP: 30`, numbered `1. McDavid`). Quiet reports for milder issues. Report buttons: unmute / keep / ban (ban: administrators only). | `/wordlist add/remove/check`, `/linkban add/remove/list` (server mods) |
+| Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, spam (programs, archives, unsafe links and channel-hopping: see Quarantine). Removed with a warning (and a quiet report): slurs and language beyond PG-13 ([datasets/README.md](datasets/README.md)), a pile of swearing in one message (`[moderation] excess_cussing`, default 4), piracy links (`datasets/piracy_domains.txt`: domains, or host/path like `reddit.com/r/piracy`) and vertical spam (`[moderation] vertical_blank_lines` extra blank lines, a single blank between paragraphs not counted, or `vertical_short_lines` lines of 1-5 words; code blocks ignored, and list lines don't count: lineups `Hyman - McDavid - Draisaitl`, `Nurse / Bouchard`, stats `GP: 30`, numbered `1. McDavid`). Quiet reports for milder issues. Scanned: message text, forwarded messages, poll questions and answers; a user-installed app's public reply counts as the message of the member who ran it; thread titles (as the thread creator's) and nicknames get the content checks: a flagged one is renamed back or reset (a worse one also mutes) and reported. Report buttons: unmute / keep / ban (ban: administrators only). | `/wordlist add/remove/check`, `/linkban add/remove/list` (server mods) |
 | Quarantine | Security alerts mute a member until a moderator acts (Discord's 28-day timeout, renewed hourly and on rejoin): posting in `[moderation] hop_channels` (3) channels with `hop_messages` (3) messages within `hop_window_seconds` (10) (game channels and their threads don't count, so a goal posted everywhere at once doesn't trip it; `hop_ignore_game_channels = false` counts them), any program or archive attachment (by name, or by its real type: the bot reads each file's first 64 KiB, so `cat.png` that is a program counts; Office/OpenDocument files only under their own names), or a link whose path ends in one (`.exe`, `.zip`, ...; not `.js`/`.com`/`.app`/`.url`, common in web paths), a link to a known phishing domain (`datasets/phishing_domains.txt`), a link pretending to be Discord (see [Fake Discord links](#fake-discord-links)), or, with a `[virustotal] api_key` (see [VirusTotal](#virustotal-link-checks)), a link VirusTotal flags. A link quarantine's DM is a friendly note: the link was flagged as unsafe, chatting is paused until a moderator looks, what to do if the account was hacked. The messages are deleted, the moderator role is always pinged ("Security alert"), and before deleting, every attached file goes into a ZIP with password `infected` (open it in a sandbox only), posted after the report with each file's SHA-256 and every link defanged (`.` → `[.]`); files over the server's upload limit are listed by hash. The ZIP is also saved in `evidence/` beside the database. Unmute or Ban on the report (or removing the timeout by hand) ends it; Keep muted keeps it. | — |
 | Link fixing | Off unless `[links] enabled = true`. Links members post get embed proxies (x.com → fxtwitter.com or `[links] twitter_proxy`, instagram.com → kkinstagram.com, tiktok.com → tnktok.com, bsky.app → bskx.app) and lose tracking parameters (`utm_*`, `si`, `fbclid`, Amazon `ref` paths, ...). `[links] mode = "repost"` deletes the message and re-sends it fixed through a webhook as the member, marked "(fixed link)", no pings (falls back to reply for replies, thread starters, stickers/polls, big attachments); `"reply"` answers with just the fixed links. Messages moderation deletes are never fixed; ones it only flags (a quiet #mod-reports report) are fixed by reply even in repost mode, so the report still jumps to the original. Moderation deleting an original deletes its fixed copy; edits aren't fixed. | "Delete fixed link" (message menu: the poster or anyone with Manage Messages there) |
 | Skrum | Moves up to 5 members' last 5 min of messages from a channel into `#skrum` (webhook as each member, no pings), mutes them in the source channel for N min, pings them in `#skrum`. Server mods. | `/skrum` |
-| Team mods | Fans nominate; the poll closes at midnight (`[teammods] poll_timezone`, Eastern) ending the day after it opens and counts only established fans of that team (see `[teammods]`). Votes are Approve/Reject buttons stored by the bot, so a team mod can't remove votes, and a deleted poll is reposted with its votes intact. Team mods can mute/purge in their category and propose or reset their team's GIFs, which server mods approve with ✅/❌ in `#mod-approvals`. A GIF is an uploaded file or a direct link to one (.gif, .mp4, .webp or .png; GIF pages such as klipy.com/gifs/... are refused). The whole file is decoded to check it, and MP4/WebP are converted to GIF so the live posts show them. GIFs whose stored file moderators never saw (approved before proposals kept their bytes) are posted to `#mod-approvals` by `/setup` for a re-review of that file: ✅ keeps it, ❌ resets it to the default. Limitation: team mods get Discord's own Manage Messages in their category, so they can still delete anyone's message there by hand, server mods' included (only `/team purge` spares server mods); server mods can review deletions in the audit log and `/teammod remove` the mod. Server mods can `/teammod appoint` a fan without a vote. | `/nominate`, `/team`, `/teamgif`, `/gifs`, `/teammod` (server mods) |
+| Team mods | Fans nominate; the poll closes at midnight (`[teammods] poll_timezone`, Eastern) ending the day after it opens and counts only established fans of that team (see `[teammods]`). Votes are Approve/Reject buttons stored by the bot, so a team mod can't remove votes, and a deleted poll is reposted with its votes intact. Team mods can mute/purge in their category and propose or reset their team's GIFs, which server mods approve with ✅/❌ in `#mod-approvals`. A GIF is an uploaded file or a direct link to one (.gif, .mp4, .webp or .png; GIF pages such as klipy.com/gifs/... are refused). The whole file is decoded to check it, and MP4/WebP are converted to GIF so the live posts show them. GIFs whose stored file moderators never saw (approved before proposals kept their bytes) are posted to `#mod-approvals` by `/setup` for a re-review of that file: ✅ keeps it, ❌ resets it to the default. Limitation: team mods get Discord's own Manage Messages in their category, so they can still delete anyone's message there by hand, server mods' included (only `/team purge` spares server mods); server mods can review deletions in the audit log and `/teammod remove` the mod. Server mods can `/teammod appoint` a fan without a vote. Team roles are one per member, so a team mod is bound to their fan role (dropping it revokes them), except that server mods can `/teammod appoint member team:` for a team whose role the member doesn't hold: such a cross-team mod (marked in `/teammod list`) keeps that team through team-role changes, so one member can moderate several teams. Every team mod is still revoked on leaving the server, exile, or `/teammod remove`. | `/nominate`, `/team`, `/teamgif`, `/gifs`, `/teammod` (server mods) |
 | Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`; /setup subscribes every team to its NHL.com news. `/feed backfill` posts the last 1-7 days a channel is missing. A channel skips a headline it already showed in the last 48 h, so a story NHL.com publishes twice (on the team's site and league-wide, under different links) posts once. | `/feed add/remove/list/backfill` |
-| Stocks | `Stocks` category with `#stocks-chat` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; a member who holds no shares and has under 100 cash (sold out at a loss) is topped back up to 100; shares held are never covered. A team can't be traded while its puck is in play (open before puck drop, in intermissions, and once the standings count the result). | `/stocks buy/sell/portfolio/leaderboard/prices/chart`, `/ticker [team]` (just for you; defaults to the channel's team) |
+| Stocks | `Stocks` category with `#stocks-chat` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; a member who holds no shares and has under 100 cash (sold out at a loss) is topped back up to 100; shares held are never covered. A team can't be traded from puck drop until the standings count the result (intermissions included); while the lowest-priced team (price 1) plays, no team trades, since its result moves every price. | `/stocks buy/sell/portfolio/leaderboard/prices/chart`, `/ticker [team]` (just for you; defaults to the channel's team) |
 | Schedule | Upcoming games, visible only to the caller: in a team's channel (or a thread there) that team's next 5 games, anywhere else every game in the next 2 days. Live games marked, times in each reader's time zone; a game with a Discord event links to it. | `/schedule` |
 | Contracts | An NHL player's contract, posted in the channel: cap hit, term and total, how it ends (UFA/RFA), clauses, a year-by-year table (cap hit, salary, signing bonus, clause) and any signed extension. Names come from every NHL roster (rebuilt daily, kept in the database), so suggestions appear as you type and typed names are matched forgivingly: case, accents, dots (`jt miller`), last name alone (`mcdavid`), initials (`q hughes`), short first names (`zach bolduc`), typos (`quin hughs`). When several players fit (`hughes`), only the caller sees the list. A name on no roster is looked up as typed. Data from [CapWages](https://capwages.com) (its JSON API; PuckPedia and Spotrac block bots), cached for an hour. | `/contract <player>` |
-| Cutover | Moves an existing server onto the layout. Map old channels onto new ones to keep their history (old `#general` → `#hockey-general`). Every other old channel is left where it is, as it is, for you to manage by hand; only one whose name the layout uses is renamed in place to `old-<name>` (else `/setup`, which finds channels by name, would take it over). Old categories are kept, renamed to `old-<name>` (even ones the mapping empties), then `/setup` runs. The server's own team roles are kept, members and all: `/setup` renames a role named a team's abbreviation or nickname ("TOR", "Maple Leafs") to the team's full name; `/cutover map-role` names any other ("Leafs"). Rerunnable. | `/cutover map/unmap/unmap-role/plan` (server mods), `/cutover map-role/run` (admins) |
+| Cutover | Moves an existing server onto the layout. Map old channels onto new ones to keep their history (old `#general` → `#hockey-general`). Every other old channel is left where it is, as it is, for you to manage by hand; only one whose name the layout uses is renamed in place to `old-<name>` (else `/setup`, which finds channels by name, would take it over). Old categories are kept, renamed to `old-<name>` (even ones the mapping empties), then `/setup` runs. The server's own team roles are kept, members and all: `/setup` renames a role named a team's abbreviation or nickname ("TOR", "Maple Leafs") to the team's full name; `/cutover map-role` names any other ("Leafs"). Rerunnable. | `/cutover plan/unmap-role` (server mods), `/cutover map/unmap/map-role/run` (admins) |
 | Mod log | `#mod-log`: one short line per event, batched into plain messages (no embeds, no pings): joins (account age, 🆕 if new), leaves, deleted messages with their text, and from Discord's audit log bans, kicks, timeouts, renames, role changes, purges, channel/permission changes, AutoMod, plus team mod, `/skrum`, exile and `/wordlist` actions. Everything, plus edits (before/after) and bulk deletes, goes to a JSON Lines journal (`[modlog] path`, default `modlog.jsonl` beside the database; `jq`/`grep` it). Needs the bot's View Audit Log. Age/gender roles stay out of both. | — |
 | Feedback | Anyone sends an anonymous note to the mods-only `#feedback` (a modal; 5-minute cooldown kept in memory only; the activity log skips it). When auto-moderation mutes or deletes, the member gets a DM saying why (never the matched word) and pointing to `/feedback`. | `/feedback` |
-| Exile | Listed users hold only the `Exiled` role and see only `#exile`: applied on join (before onboarding), at startup and by `/setup`. List them in `config.toml` `[exile] user_ids` (taking an ID out lets them back in at the next start or `/setup`), or with `/exile add` (a user ID works for someone not in the server). `#exile` shows `content/exile.md`, which `/setup` posts and updates. They may only run `/feedback`. Letting someone out gives back their roles (or onboarding). | `/exile add/remove/list` (server mods, optional) |
+| Exile | Listed users hold only the `Exiled` role and see only `#exile`: applied on join (before onboarding), at startup and by `/setup`; a role they gain is taken off again at once. A role the bot can't take off (Server Booster, ...) that still shows them a channel is reported. List them in `config.toml` `[exile] user_ids` (taking an ID out lets them back in at the next start or `/setup`), or with `/exile add` (a user ID works for someone not in the server). `#exile` shows `content/exile.md`, which `/setup` posts and updates. They may only run `/feedback`. Letting someone out gives back their roles (or onboarding). | `/exile add/remove/list` (server mods, optional) |
 | Posts | `content/announcement.md` → `#announcements`, `content/rules.md` → `#rules`, `content/exile.md` → `#exile` (also posted by `/setup`). Edit the file, deploy, rerun: posted messages are edited in place. A line of `---` starts a new message; `{#channel}` becomes a link; `<!-- -->` comments aren't posted. | `/post announcement\|rules` (server mods) |
 | Channel guides | `/setup` gives every layout text channel a one-line topic (`layout/spec.py`) and pins a short guide of the commands that fit its scope (`layout/guides.py`): each team's general channel (team moderators, team commands), `#hockey-general` (league-wide commands), `#stocks-chat`, `#news-feed`, `#women-in-hockey` and the staff `#moderators` reference. Changed guides are edited in place; deleted ones reposted. | — |
-| Boarding | `#boarding` (Community, read-only, reactions allowed) is the starboard. A post's score is its unique reactors: each member once however many emojis, the author and bots not counted. When it beats the server average by more than one standard deviation (average over every reacted post not yet boarded, itself left out; at least `[boarding] min_reactors` (3), and only after `min_history` (20) reacted posts), the bot re-counts from Discord, then its webhook posts a Vezina line (how many reacted, with which emojis, who, where, when, a jump link) followed by a copy of the post as its author (no pings). The original is never touched; if it is deleted, its #boarding posts go too. Only posts every member, minors included, can see are boarded (no team, staff, restricted, NSFW or private-thread channels), and only within `max_age_days` (7), after which who reacted is forgotten. | — |
+| Boarding | `#boarding` (Community, read-only, reactions allowed) is the starboard. A post's score is its unique reactors: each member once however many emojis; the author, bots and new accounts (reactors whose Discord account is under `[boarding] min_account_days` (7) old, or who joined the server under `min_member_days` (3) ago) not counted. Posts by bots and webhooks are never boarded (link-fixer reposts are, as their member's). When it beats the server average by more than one standard deviation (average over every reacted post from the last 30 days not yet boarded, itself left out; at least `[boarding] min_reactors` (3), and only after `min_history` (20) reacted posts), the bot re-counts from Discord, then its webhook posts a Vezina line (how many reacted, with which emojis, who, where, when, a jump link) followed by a copy of the post as its author, named "Name (boarded)" (no pings). The original is never touched; if it is deleted, its #boarding posts go too. Only posts every member, minors included, can see are boarded (no team, staff, restricted, NSFW or private-thread channels), and only within `max_age_days` (7), after which who reacted is forgotten. | — |
 | Refresh | Runs the periodic updates now instead of waiting: redraws standings and stock tickers, checks the game schedule (opens/archives channels as due), polls feeds (or backfills them, `backfill_days`). Reports each part. | `/refresh [all/standings/tickers/games/feeds]` |
-| Fix roles | Moves members off the server's old colorless team roles ("Jets", "Leafs", "WPG") onto Vezina's team roles and deletes the emptied old roles, plus every role ending in "news". Shows the plan unless `confirm:True`. | `/fix-roles [confirm]` |
+| Fix roles | Moves members off the server's old colorless team roles ("Jets", "Leafs", "WPG") onto Vezina's team roles and deletes the emptied old roles, plus every role ending in "news". Leaves roles at or above the bot's top role or the caller's (the owner's: none) alone. Shows the plan unless `confirm:True`. | `/fix-roles [confirm]` |
 | Role order | Orders the roles: `[roles] admin` (Bettmens), the moderator role, Vezina, Server Booster, the team roles (A→Z), other coloured roles, uncoloured ones. Strips every permission from team roles (their access comes from categories and channels). Only moves roles below the bot's own (roles above it get a note: drag them yourself), and never changes which roles a role with Administrator, Manage Roles, Kick/Ban/Timeout Members, Manage Nicknames or Manage Server outranks, nor what the top role of a member holding one outranks: those stay in place (nothing moves when @everyone holds one, or when a team role can't be stripped). Also run by `/setup`. Shows the plan unless `confirm:True`. | `/role-order [confirm]` (administrators) |
 | Change log | What changed since the last tagged release, in plain language (`src/vezina/changelog.md`, shipped with the bot; its `<!-- baseline: X -->` names that release). `announcement:True`: the short version for members; `version:`: one release. Only the caller sees it. | `/change-log [version] [announcement]` |
 
@@ -44,7 +44,7 @@ Discord hides a command from members who lack its permission
 
 | Tier | Visible with | Commands |
 |---|---|---|
-| Administrator | Administrator | `/setup`, `/role-order`, `/cutover` (moderators may still run its `plan`/`map`/`unmap`/`unmap-role`); the Ban button on reports |
+| Administrator | Administrator | `/setup`, `/role-order`, `/cutover` (moderators may still run its `plan` and `unmap-role`); the Ban button on reports |
 | Moderator | Manage Server | `/feed`, `/refresh`, `/standings`, `/game`, `/archive`, `/gamesim`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/linkban`, `/post`, `/fix-roles`, `/change-log` |
 | Team moderator | Manage Messages (their category's overwrite) | `/team`, `/teamgif` (only inside their team's category) |
 | Everyone | — | `/nominate`, `/gifs`, `/schedule`, `/contract`, `/period`, `/stocks`, `/ticker`, `/gender-request`, `/newsfeed`, `/women-in-hockey`, `/feedback` |
@@ -57,11 +57,13 @@ overrides under Server Settings → Integrations take precedence over these defa
 
 Only moderators and admins may add scheduled events: `/setup` takes Create
 Events and Manage Events from `@everyone` and every other role (staff roles,
-`[roles] admin` included, and bot roles aside; Server Booster and other
-integration roles are stripped too) and clears channel/category overwrites that
-allow them to anyone else (`cogs.event_perms`). It names roles above the bot's,
-and roles the bot holds itself, for you to fix by hand, and asks for both
-permissions on the bot when it lacks them.
+`[roles] admin` included, and the bot's own role aside; other bots' roles,
+Server Booster and other integration roles are stripped too) and clears
+channel/category overwrites that allow them to anyone else
+(`cogs.event_perms`). An event created by anyone else (a role edited by hand
+later, another bot) is deleted as it appears and noted in `#mod-log`. It names
+roles above the bot's, and roles the bot holds itself, for you to fix by hand,
+and asks for both permissions on the bot when it lacks them.
 
 ## Running
 
@@ -147,9 +149,16 @@ at the same time: two processes on one token double every action.
   permissions the bot uses (`vezina.bot.BOT_PERMISSIONS`; the bot logs a ready-made
   invite link when it isn't in the configured guild): Manage Roles, Manage
   Channels, Manage Expressions, Manage Webhooks, Manage Messages, Manage Threads,
-  Moderate Members, Move Members (exile disconnects from voice), Ban Members, View Audit Log (for `#mod-log`), plus view/send/embed/attach/react/history,
-  Connect and Set Voice Channel Status. Move the bot role above all team roles.
+  Moderate Members, Move Members (exile disconnects from voice), Ban Members, View Audit Log (for `#mod-log`),
+  Create Events and Manage Events (game events; deleting members' events), Use
+  External Apps (unused: Discord lets the bot deny only permissions it holds), plus
+  view/send/embed/attach/react/history, Connect and Set Voice Channel Status. Move the bot role above all team roles.
   `/setup` gives the bot role access to the channels it hides from `@everyone`.
+  `/setup` denies Use External Apps to `@everyone` in read-only channels and to
+  Unverified and Exiled where they can look, so a user-installed app's reply there
+  is shown only to the member who ran it. A bot invited without that permission
+  leaves it out and says so in the `/setup` reply: give the bot's role Use
+  External Apps and re-run `/setup`.
   **Don't grant Administrator**: a leaked token would then control the server.
 - Unboosted servers have 50 static emoji slots; 32 are used for team logos.
 
@@ -172,18 +181,19 @@ Instead of step 1 on a server with history:
 1. Invite the bot (it needs to see every old channel to move it; give its role
    View Channels/Manage Channels on private ones). Set `moderator_id` to the
    existing staff role.
-2. `/cutover map old:#general new:hockey-general` for every old channel to keep
-   (history stays). `/cutover plan` shows the result, including the team roles
+2. As an administrator, `/cutover map old:#general new:hockey-general` for
+   every old channel to keep (history stays; it takes the new channel's access). `/cutover plan` shows the result, including the team roles
    that will be reused: a role named a team's abbreviation or nickname ("TOR",
    "Maple Leafs") is found by itself; `/cutover map-role old:@Leafs team:TOR` for
-   any other. Do this before the first `/setup`: that is when existing members'
+   any other (a role with moderation permissions, on the role or in a channel
+   overwrite, is refused). Do this before the first `/setup`: that is when existing members'
    teams are read from their roles.
    The plan also warns about every channel, category and role the bot can't
    see, manage or rename (an old overwrite denying its role, a hidden
    category, a role above the bot's): fix those first, or give the bot
    Administrator just for the cutover.
-3. `/cutover run confirm:True`. Mapped channels become their new channel;
-   `/setup` builds the rest. Unmapped old channels stay where they are with
+3. `/cutover run confirm:True`. Mapped channels become their new channel (the
+   reply and `#mod-log` list them); `/setup` builds the rest. Unmapped old channels stay where they are with
    their permissions (a name clash becomes `#old-<name>`): hide, move or delete
    them yourself. Until you do, every member who can see them now still can.
    Members still in onboarding and exiled members can't: every `/setup` denies
@@ -230,9 +240,19 @@ or reposted later, it is deleted and reported as HIGH instead (a member warning
 others shouldn't be quarantined). Known phishing domains get the same quoted
 rule. Results are cached in the database (clean ones `clean_cache_days`, 1;
 malicious ones for good) and one link posted many times is looked up once.
-Every link of a message is answered from the cache; links it can't answer
-cost their poster one of `member_lookups_per_hour` (10). Past that the rest are
-deferred and a LOW report says so (once an hour per member); the links checked
+Every link of a message is answered from the cache. A link nested in another
+(an open redirect's destination: `google.com/url?q=https://evil.com`, up to 3
+layers deep) is checked too, even inside a never-looked-up link.
+`member_lookups_per_hour` (10) counts the VirusTotal requests a member's links
+cost in a rolling hour: a link the cache can't answer needs one free (its
+lookup); its submit and polls count too, as does a deferred link's retry.
+Past that the rest are deferred and a LOW report says so (once an hour per member).
+`member_requests_per_day` (50) caps a member's requests in a rolling 24 hours
+(kept in memory), and at most 20 new links of one message are looked up; the
+rest are given up and reported (LOW `link_flood`, every time). A member holds
+at most 100 deferred links: a new one pushes out their oldest (reported the
+same way), so a flood of junk links can't hide a later one. Quarantining or
+banning a member drops their deferred links. The links checked
 first are the most telling (new hosts, one per host, the message's first and
 last), so decoy links can't hide a bad one. Requests stay within
 `requests_per_minute` (4), `requests_per_day` (500, per UTC day) and
@@ -244,11 +264,11 @@ when it resets).
 
 No link goes unchecked for being backlogged: a message stays up while its links
 wait, and a link that can't be checked now (more than 200 waiting, its poster
-over their hourly lookups, the quota spent, VirusTotal's 429 pause, or no
+over their hourly requests, the quota spent, VirusTotal's 429 pause, or no
 verdict) is deferred to the database, one entry per link with every message
 that posted it, so a restart doesn't lose it. Deferred links are checked when
 there is room again (the queue drained, the member's hour passed, the quota
-reset, the pause over), oldest first; a link without a verdict is retried after
+reset, the pause over), fewest failed attempts first, then oldest; a link without a verdict is retried after
 5 minutes, doubling up to 6 hours; one still unchecked after 7 days is given
 up (logged). When a
 deferred link is flagged, each message that posted it is fetched again: one
@@ -263,8 +283,24 @@ aliases, kkinstagram, vxtiktok, bskx, rxddit; first-party hockey: nhl.com and ev
 domain, the PWHL, AHL, ECHL, CHL leagues, IIHF, Hockey Canada, USA Hockey;
 hockey and news sites like TSN,
 Sportsnet, ESPN, The Athletic, Daily Faceoff, PuckPedia, CBC, the BBC,
-Wikipedia, Google, GitHub, the link fixer's proxies) and `skip_domains` are
-never looked up.
+Wikipedia, the link fixer's proxies; of Google only `google.com`,
+`www.`, `news.` and `maps.google.com`, as its other subdomains (docs, sites,
+drive, forms) serve anyone's pages; of Tumblr only `tumblr.com` and `www.`,
+not the blogs) and `skip_domains` are never looked up. Sites that serve
+anyone's files are looked up for those files only: GitHub's pages and
+repositories are skipped, but not release downloads, raw files, source
+archives or issue attachments (`/releases/download/`, `/raw/`, `/archive/`,
+`?raw=`, `/files/`, `/user-attachments/`), nor gist, raw.githubusercontent.com
+and GitHub's other subdomains; Discord's CDN (cdn.discordapp.com,
+media.discordapp.net) is skipped for images and videos, but a program,
+archive, document, PDF, web page or file without an extension there is looked
+up. A Discord CDN link's signature (`?ex=&is=&hm=`, new each time Discord
+hands the link out) is dropped, so one file posted with different signatures is
+one link: checked, deduped and banned once. VirusTotal is still asked about
+the latest signed link posted (Discord serves the file to no other, and a
+signed one only ~24 h): a file whose signed link expired before its check ran
+is given up (logged), and a clean result for a Discord file is never cached
+(VirusTotal may have got an error page), only a flagging one.
 
 Banned links (`/linkban`, server mods): a link VirusTotal flags, or one a
 moderator adds with `/linkban add`, is banned, and a banned link is acted on
@@ -272,14 +308,18 @@ without asking VirusTotal again: posted clickable (with `https://`, `<...>`
 or a masked link) it is quarantined; quoted (in code or defanged) or only
 named (`evil.com` with no `https://`), deleted and reported with a short
 mute, never a quarantine. A host that only appears inside another link's
-path or query (`https://ok.com/?u=evil.com`) doesn't count. A VirusTotal ban
+path or query (`https://ok.com/?u=evil.com`) doesn't count, unless it is a
+redirect's destination (`?url=`/`?u=` anywhere, `?q=` on `/url` or `/redirect`,
+or after `/amp/s/`) written as a link (`evil.com/login` or with a scheme):
+that is treated as HIGH. A VirusTotal ban
 is that exact link only, unless VirusTotal flagged a site's front page
 (`https://evil.com/`); a moderator's ban covers the link's whole site and its
 subdomains (`www.` dropped) unless `whole_site:False`. Shared hosting where
 anyone can publish (GitHub/GitLab Pages, Vercel, Netlify, Google
 Sites/Docs/Drive, Dropbox, OneDrive, S3, MediaFire, MEGA, pastebins, file
-drops, site builders, Medium, Telegram, link shorteners like bit.ly, Discord's
-CDN, ... and every never-looked-up site above) is never banned as a whole.
+drops, site builders, Medium, Telegram, link shorteners like bit.ly, GitHub,
+Discord's CDN, ... and every never-looked-up site above) is never banned as a
+whole.
 Links are matched however they are spelt (percent-encoded, fullwidth dots,
 lookalike letters). `/linkban list` shows the bans (defanged); `/linkban
 remove` takes a link or a whole site (`evil.com`), forgets VirusTotal's
@@ -332,6 +372,7 @@ recorded NHL API responses in `tests/fixtures/nhl/`. Work is tracked with `bd`
 
 - [ ] `/setup` twice: the second run reports "already up to date" plus only step lines.
 - [ ] Alt account joins, sees only `#welcome`, `#announcements`, `#rules`; completes onboarding, lands in `#team-select`.
+- [ ] Before onboarding, the alt runs a user-installed app's command in `#rules`; after it, in `#standings`: both replies say "Only you can see this".
 - [ ] React with a team emoji: role granted, team category visible; switching teams swaps it.
 - [ ] Post a known phishing domain from the alt: timed out, message deleted, `@Moderator` ping in `#mod-reports`; "Unmute" works.
 - [ ] Post a mild report-list word: report without ping.

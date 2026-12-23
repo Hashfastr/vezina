@@ -31,12 +31,12 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from vezina.config import EVENT_CAP
 from vezina.games.render import broadcast_lines
 from vezina.nhl.models import FINAL_STATES, PRE_GAME_STATES, ScheduledGame
 from vezina.nhl.teams import BY_ABBREV
 from vezina.services.text import clip
 
-EVENT_CAP = 100  # Discord's limit of scheduled + active events per guild
 NAME_MAX = 100
 LOCATION_MAX = 100
 DESCRIPTION_MAX = 1000
