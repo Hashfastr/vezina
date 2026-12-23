@@ -1,0 +1,240 @@
+"""vezina.moderation.impersonation: links pretending to be Discord's."""
+
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from vezina.config import ModerationConfig
+from vezina.moderation.detectors import (
+    CONTENT_DETECTORS,
+    MessageInfo,
+    Severity,
+    UserHistory,
+    build_detectors,
+    evaluate_edit,
+)
+from vezina.moderation.impersonation import (
+    ALLOWED_THIRD_PARTY,
+    OFFICIAL_DOMAINS,
+    DiscordLookalikeDetector,
+    damerau_levenshtein,
+    judge_host,
+    registrable_name,
+)
+from vezina.moderation.wordlists import Wordlists
+
+T0 = datetime(2026, 11, 1, 20, 0, tzinfo=UTC)
+EMBEDDED = "embedded official domain"
+LOOKALIKE = "lookalike of discord"
+
+
+def msg(content: str) -> MessageInfo:
+    return MessageInfo(
+        message_id=1,
+        author_id=2,
+        channel_id=3,
+        content=content,
+        attachment_filenames=(),
+        created_at=T0,
+        account_created_at=T0 - timedelta(days=365),
+    )
+
+
+def check(text: str, detector: DiscordLookalikeDetector | None = None):
+    return (detector or DiscordLookalikeDetector()).check(msg(text), UserHistory())
+
+
+@pytest.mark.parametrize(
+    ("host", "why"),
+    [
+        # rule 2: an official domain with more after it
+        ("discord.gg.xyz.cc", EMBEDDED),
+        ("discord.com.evil.ru", EMBEDDED),
+        ("discordapp.com-gift.ru", EMBEDDED),
+        ("cdn.discordapp.com.evil.io", EMBEDDED),
+        ("discord.gift-nitro.ru", EMBEDDED),
+        ("discord.giftnitro.ru", EMBEDDED),
+        ("dis.gd.evil.ru", EMBEDDED),
+        # rule 3: "discord" or "discordapp" misspelt
+        ("dlscord.com", LOOKALIKE),
+        ("disc0rd.gift", LOOKALIKE),
+        ("discorcl.gg", LOOKALIKE),
+        ("discrod.com", LOOKALIKE),
+        ("d1scord-nitro.com", LOOKALIKE),  # the misspelt brand names it, not the bait
+        ("dicsord.gift", LOOKALIKE),
+        ("discordd.com", LOOKALIKE),
+        ("discord-app.com", LOOKALIKE),
+        ("discordapp.co", LOOKALIKE),
+        ("discord.ru", LOOKALIKE),
+        ("discord.co.uk", EMBEDDED),  # discord.co, then more
+        ("dlscord.com.br", LOOKALIKE),  # a two-label public suffix
+        ("discordapps.com", LOOKALIKE),
+        ("x-discord.com", LOOKALIKE),  # not discord.co + "m"
+        # rule 4: "discord" (or a lookalike) and a bait word
+        ("discord-nitro.com", "discord + 'nitro'"),
+        ("discordgift.site", "discord + 'gift'"),
+        ("discordgifts.site", "discord + 'gifts'"),
+        ("freediscordnitro.xyz", "discord + 'nitro'"),
+        ("discrodnitro.com", "discord + 'nitro'"),
+        ("discord-c1aim.com", "discord + 'claim'"),
+        ("steam-discord-login.ru", "discord + 'steam'"),
+        ("discord-nitro.pages.dev", "discord + 'nitro'"),  # shared hosting is a suffix
+    ],
+)
+def test_fake_discord_hosts_are_flagged_with_their_reason(host, why):
+    assert judge_host(host) == why
+    verdict = check(f"free nitro https://{host}/claim")
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+    assert verdict.detector == "discord_lookalike"
+    shown = host.replace(".", "[.]")
+    assert verdict.reason == f"pretends to be Discord: `{shown}` ({why})"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://discord.com/channels/1/2",
+        "https://ptb.discord.com/app",
+        "https://cdn.discordapp.com/attachments/1/2/x.png",
+        "https://media.discordapp.net/attachments/1/2/x.png",
+        "join discord.gg/abc",
+        "https://discord.gg/abc",
+        "https://dis.gd/x",
+        "https://discord.gift/abc",
+        "https://support.discord.com/hc",
+    ],
+)
+def test_official_domains_and_subdomains_pass(text):
+    assert check(text) is None
+
+
+@pytest.mark.parametrize("host", sorted(OFFICIAL_DOMAINS | ALLOWED_THIRD_PARTY))
+def test_official_and_known_third_party_hosts_pass(host):
+    assert judge_host(host) is None
+    assert check(f"https://{host}/x and https://www.{host}/") is None
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "record.com",
+        # Discordia (the goddess, Discordianism) is a word, not a misspelling:
+        # "discord" plus two or more letters is a compound, judged by bait words
+        "discordia.org",
+        "accord.com",
+        "disco.com",
+        "scord.io",
+        "discard.com",
+        "discos.com",
+        "discern.net",
+        "concord.com",
+        "discount.com",
+        "discordant.com",
+        "mydiscord.com",  # a compound without bait
+        "discordsrv.com",
+        "paradis.gdansk.pl",  # dis.gd only at a label's start ...
+        "dis.gdansk.pl",  # ... followed by a new label or "-"
+        "notdiscord.com",
+        "freedom.com",
+        "discord.example.org",  # a subdomain named discord: the owner's choice
+    ],
+)
+def test_ordinary_names_are_not_flagged(host):
+    assert judge_host(host) is None
+    assert check(f"see https://{host}/") is None
+
+
+def test_homograph_is_flagged():
+    cyrillic_o = "disc\u043erd.gg.xyz.cc"
+    verdict = check(f"https://{cyrillic_o}/nitro")
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+    assert verdict.reason == f"pretends to be Discord: `discord[.]gg[.]xyz[.]cc` ({EMBEDDED})"
+    # a homograph of discord.com itself folds to the official domain: still fake
+    verdict = check("https://disc\u043erd.com/login")
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+    assert verdict.reason.endswith(f"({LOOKALIKE})")
+    punycode = check("https://xn--dicord-4hf.com/x")  # discord.com with a Cyrillic s
+    assert punycode is not None and punycode.severity is Severity.SECURITY
+
+
+def test_disguised_spelling_is_read():
+    for text in ("https://discord%2Egg.xyz.cc/a", "https://discord\uff0egg\uff0exyz\uff0ecc/a"):
+        verdict = check(text)
+        assert verdict is not None and verdict.severity is Severity.SECURITY
+
+
+@pytest.mark.parametrize(
+    ("text", "how"),
+    [
+        ("is `https://discord.gg.xyz.cc/a` a scam?", "quoted: in code or defanged"),
+        ("don't click hxxps://discord.gg.xyz.cc/a", "quoted: in code or defanged"),
+        ("careful:\n```\nhttps://discord-nitro.com/a\n```", "quoted: in code or defanged"),
+        ("dlscord.com is a scam", "named, not a clickable link"),
+    ],
+)
+def test_quoted_defanged_or_named_is_high(text, how):
+    verdict = check(text)
+    assert verdict is not None and verdict.severity is Severity.HIGH
+    assert verdict.reason.startswith(f"pretends to be Discord ({how}): `")
+
+
+def test_clickable_copy_beside_a_quoted_one_is_security():
+    verdict = check("`dlscord.com` see https://dlscord.com/x")
+    assert verdict is not None and verdict.severity is Severity.SECURITY
+
+
+def test_host_inside_another_urls_query_is_not_a_mention():
+    assert check("https://google.com/search?q=discord.gg.xyz.cc") is None
+
+
+def test_config_allow_extends_the_built_in_list():
+    assert check("https://discord-hockey.ca/x") is not None  # a "discord" part
+    detector = DiscordLookalikeDetector(["discord-hockey.ca"])
+    assert check("https://discord-hockey.ca/x", detector) is None
+    assert check("https://api.discord-hockey.ca/x", detector) is None  # subdomains too
+    assert check("https://dlscord.com/x", detector) is not None
+
+
+def test_config_allow_is_validated_and_normalised():
+    config = ModerationConfig(discord_lookalike_allow=(" Discord-Hockey.CA. ",))  # type: ignore[arg-type]
+    assert config.discord_lookalike_allow == ("discord-hockey.ca",)
+    for bad in ("", "not a domain", "nodots", 5):
+        with pytest.raises(ValueError, match="discord_lookalike_allow"):
+            ModerationConfig(discord_lookalike_allow=(bad,))  # type: ignore[arg-type]
+
+
+def test_registered_and_rechecked_on_edit():
+    lists = Wordlists(severe=frozenset(), report=frozenset(), phishing_domains=frozenset())
+    config = ModerationConfig(discord_lookalike_allow=("discord-hockey.ca",))
+    detectors = build_detectors(config, lists)
+    detector = next(d for d in detectors if d.name == "discord_lookalike")
+    assert isinstance(detector, DiscordLookalikeDetector)
+    assert "discord-hockey.ca" in detector.allowed
+    assert "discord_lookalike" in CONTENT_DETECTORS
+    verdicts = evaluate_edit(detectors, msg("edited: https://discord.gg.xyz.cc/a"))
+    assert [v.detector for v in verdicts] == ["discord_lookalike"]
+
+
+def test_registrable_name():
+    assert registrable_name("a.b.evil.com") == "evil"
+    assert registrable_name("shop.evil.co.uk") == "evil"
+    assert registrable_name("me.github.io") == "me"
+    assert registrable_name("com") is None
+    assert registrable_name("co.uk") is None
+    assert registrable_name("1.2.3.4") is None
+
+
+def test_damerau_levenshtein():
+    assert damerau_levenshtein("discord", "discord") == 0
+    assert damerau_levenshtein("discrod", "discord") == 1  # a swap is one edit
+    assert damerau_levenshtein("disco", "discord") == 2
+    assert damerau_levenshtein("", "abc") == 3
+
+
+def test_cheap_on_long_messages():
+    text = " ".join(f"https://site{i}.example/x word discord" for i in range(200))
+    detector = DiscordLookalikeDetector()
+    start = time.perf_counter()
+    assert check(text, detector) is None
+    assert time.perf_counter() - start < 0.5

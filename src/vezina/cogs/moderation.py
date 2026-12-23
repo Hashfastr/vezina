@@ -41,8 +41,9 @@ never looked up again, and if VirusTotal flags it anyway (a check already
 under way) it isn't banned and its posts are only reported (LOW).
 
 Staff (moderators, administrators, the owner) skip every detector and action,
-but their links are still checked: against the banned links at once, and on
-VirusTotal like anyone's. A banned or flagged staff link is never deleted,
+but their links are still checked: against the banned links and for fake
+Discord links (vezina.moderation.impersonation) at once, and on VirusTotal
+like anyone's. A banned, fake or flagged staff link is never deleted,
 muted or quarantined: it only gets a LOW report in #mod-reports (no DM, no
 ping). A flagged link is still banned: it is malicious whoever posted it.
 
@@ -97,6 +98,7 @@ from vezina.moderation.evidence import (
 )
 from vezina.moderation.fetch import AttachmentFetcher
 from vezina.moderation.filetypes import is_dangerous_name, sniff
+from vezina.moderation.impersonation import DiscordLookalikeDetector
 from vezina.moderation.linkbans import BannedLinkDetector, LinkBans
 from vezina.moderation.notice import action_notice, warning_notice
 from vezina.moderation.reports import (
@@ -557,9 +559,9 @@ class Moderation(commands.Cog, name=COG_NAME):
 
     async def check_staff_links(self, message: discord.Message, info: MessageInfo) -> bool:
         """A staff member's message: no detectors, no actions, but a banned link
-        in it is reported at once (report only) and its links are queued for
-        VirusTotal (`on_malicious_link` reports a flagged one). Returns whether
-        a report was filed."""
+        or a fake Discord link in it is reported at once (report only) and its
+        links are queued for VirusTotal (`on_malicious_link` reports a flagged
+        one). Returns whether a report was filed."""
         urls = unmask.extract_urls(info.content)
         if urls:
             log.info(
@@ -569,6 +571,7 @@ class Moderation(commands.Cog, name=COG_NAME):
             )
         bans = self.link_bans()
         ban = None
+        verdicts: list[Verdict] = []
         if bans is not None:
             ban = bans.find_in_text(info.content)
         if ban is not None:
@@ -581,18 +584,26 @@ class Moderation(commands.Cog, name=COG_NAME):
                 ban.origin,
                 describe_message(message),
             )
-            verdict = Verdict(Severity.LOW, reason, BannedLinkDetector.name, (message.id,))
-            await self.report_staff_link(message, verdict)
+            verdicts.append(Verdict(Severity.LOW, reason, BannedLinkDetector.name, (message.id,)))
+        lookalike = next(
+            (d for d in self.detectors if d.name == DiscordLookalikeDetector.name), None
+        )
+        if lookalike is not None and (found := lookalike.check(info, UserHistory())) is not None:
+            log.info("fake Discord link in %s -> reported only (staff)", describe_message(message))
+            reason = f"staff link {found.reason}"
+            verdicts.append(Verdict(Severity.LOW, reason, found.detector, (message.id,)))
+        if verdicts:
+            await self.report_staff_link(message, *verdicts)
         if urls:
             self.scan_links(message, info)
-        return ban is not None
+        return bool(verdicts)
 
-    async def report_staff_link(self, message: discord.Message, verdict: Verdict) -> None:
+    async def report_staff_link(self, message: discord.Message, *verdicts: Verdict) -> None:
         """A LOW report on a staff member's link (or an unbanned one): never a
         delete, timeout, quarantine, DM or ping. Not throttled: each one is
         worth a look."""
-        response = plan_response([verdict], self.bot.config.moderation.timeout_minutes)
-        await self.post_report(message, [verdict], response, [])
+        response = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
+        await self.post_report(message, list(verdicts), response, [])
 
     def posted_link(self, message: discord.Message) -> PostedLink:
         """What a deferred VirusTotal check keeps of `message` to find it again."""

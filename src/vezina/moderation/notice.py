@@ -34,11 +34,14 @@ WHY = {
     "phishing_domain": "a known scam link",
     "malicious_link": "a link virus scanners flag as unsafe",
     "banned_link": "a link known to be unsafe",
+    "discord_lookalike": "a fake Discord link (a common scam)",
     "spam_rate": "posting too fast",
 }
 
 # quarantines for one of these get the link notice: the link itself is the danger
-LINK_DETECTORS = frozenset({"phishing_domain", "dangerous_link", "malicious_link", "banned_link"})
+LINK_DETECTORS = frozenset(
+    {"phishing_domain", "dangerous_link", "malicious_link", "banned_link", "discord_lookalike"}
+)
 
 # WARN: what the member is told, by detector (first match wins)
 WARNINGS = {

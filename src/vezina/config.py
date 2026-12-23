@@ -93,6 +93,19 @@ class ModerationConfig:
     excess_cussing: int = 4  # this many mild swears in one message is removed
     vertical_blank_lines: int = 5  # removed: this many extra empty lines (moderation.vertical) ...
     vertical_short_lines: int = 8  # ... or this many lines of at most 5 words
+    # sites with Discord-like names that aren't fakes (subdomains too), besides
+    # the built-in list (vezina.moderation.impersonation.ALLOWED_THIRD_PARTY)
+    discord_lookalike_allow: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        domains = tuple(self.discord_lookalike_allow)
+        for domain in domains:
+            if not isinstance(domain, str) or "." not in domain or len(domain.split()) != 1:
+                raise ValueError(
+                    f"[moderation] discord_lookalike_allow: expected domains, got {domain!r}"
+                )
+        normalised = tuple(d.strip().strip(".").lower() for d in domains)
+        object.__setattr__(self, "discord_lookalike_allow", normalised)
 
 
 @dataclass(frozen=True)

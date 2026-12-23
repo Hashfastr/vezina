@@ -341,6 +341,7 @@ class NewAccountLinkDetector:
 def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Detector]:
     """The standard detector set, configured from `[moderation]` and the data files."""
     from vezina.moderation import security  # it imports this module
+    from vezina.moderation.impersonation import DiscordLookalikeDetector  # imports this module
     from vezina.moderation.piracy import PiracyLinkDetector  # imports this module
     from vezina.moderation.vertical import VerticalSpamDetector
 
@@ -362,6 +363,7 @@ def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Dete
         CrossChannelBurstDetector(config.burst_channels, config.burst_window_seconds),
         ExecutableAttachmentDetector(),
         PhishingDomainDetector(wordlists.phishing_domains),
+        DiscordLookalikeDetector(config.discord_lookalike_allow),
         SpamRateDetector(config.spam_messages, config.spam_window_seconds),
         NewAccountLinkDetector(config.new_account_days),
         PiracyLinkDetector(wordlists.piracy_domains),
@@ -377,6 +379,7 @@ CONTENT_DETECTORS = frozenset(
     | {"piracy_link", "vertical_spam"}
     | {"archive_attachment", "disguised_file", "dangerous_link"}
     | {"banned_link"}  # vezina.moderation.linkbans
+    | {"discord_lookalike"}  # vezina.moderation.impersonation
 )
 
 

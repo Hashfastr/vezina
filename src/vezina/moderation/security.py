@@ -14,6 +14,8 @@ until a moderator acts, messages deleted, evidence kept, moderators pinged.
   routinely part of ordinary web paths are ignored in links (LINK_IGNORED):
   GitHub repos are named "Chart.js", archive.org paths end in "nhl.com".
 - `phishing_domain` (detectors.py): a link to a listed scam domain.
+- `discord_lookalike` (impersonation.py): a link pretending to be Discord's
+  (discord.gg.xyz.cc, dlscord.com, discord-nitro.com).
 - `malicious_link` (the cog, from vezina.moderation.virustotal): a link enough
   VirusTotal engines flag, found in the background after the message is up.
 - `banned_link` (vezina.moderation.linkbans): a link VirusTotal flagged before

@@ -342,6 +342,7 @@ def test_build_detectors_uses_config(lists):
         "cross_channel_burst",
         "executable_attachment",
         "phishing_domain",
+        "discord_lookalike",
         "spam_rate",
         "new_account_link",
         "piracy_link",
@@ -356,8 +357,9 @@ def test_evaluate_records_history_and_sorts_high_first(lists, history):
     young = T0 - timedelta(days=1)
     m = msg("kys https://dlscord.gift/x", account=young)
     verdicts = evaluate(detectors, m, history)
-    assert [v.severity for v in verdicts] == [Severity.SECURITY, Severity.LOW, Severity.LOW]
-    assert verdicts[0].detector == "phishing_domain"
+    severities = [Severity.SECURITY, Severity.SECURITY, Severity.LOW, Severity.LOW]
+    assert [v.severity for v in verdicts] == severities
+    assert [v.detector for v in verdicts[:2]] == ["phishing_domain", "discord_lookalike"]
     assert history.recent(m.author_id, 1, m.created_at) == [m]
 
 

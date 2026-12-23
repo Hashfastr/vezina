@@ -25,6 +25,7 @@ Plain language for members and moderators, not programmers.
 - Links are now checked for scams and viruses: a dangerous one is removed as soon as it's found, and the poster is muted until a moderator takes a look.
 - Someone muted for a bad link gets a friendly private message: it's a safety step, not a punishment, with tips in case their account was hacked.
 - Disguised links and look-alike letters from other alphabets no longer slip past the link checks or the word filter.
+- Fake Discord links (like discord.gg.something.cc or dlscord.com) are removed and the poster is muted until a moderator looks.
 - Exiled members are fully locked out: they can't use any button or command except `/feedback`, and lose any team moderator role.
 - A minor role a moderator adds by hand is now remembered, so leaving and rejoining doesn't drop it.
 - New members always stay behind the welcome questions, even if they joined while the bot was offline or busy.

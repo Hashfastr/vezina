@@ -27,7 +27,7 @@ def test_nothing_done_no_notice():
 
 
 def test_link_quarantine_notice_is_friendly_and_never_shows_the_link():
-    for detector in ("phishing_domain", "dangerous_link", "malicious_link"):
+    for detector in ("phishing_domain", "dangerous_link", "malicious_link", "discord_lookalike"):
         text = action_notice("Freaks", "#general", [detector], QUARANTINE_MINUTES, 2)
         assert text == link_quarantine_notice("Freaks", "#general")
     text = link_quarantine_notice("Freaks", "#general")
@@ -43,3 +43,9 @@ def test_quoted_link_hint_only_for_link_mutes():
     text = action_notice("S", "#c", ["malicious_link"], 60, 1)
     assert text is not None and "without the link itself" in text and "http" not in text
     assert QUOTED_LINK_HINT not in (action_notice("S", "#c", ["severe_word"], 60, 1) or "")
+
+
+def test_fake_discord_link_mute_says_why():
+    text = action_notice("Freaks", "#general", ["discord_lookalike"], 60, 1)
+    assert text is not None and "a fake Discord link (a common scam)" in text
+    assert QUOTED_LINK_HINT in text

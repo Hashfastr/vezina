@@ -50,6 +50,7 @@ hop_ignore_game_channels = true  # game channels (and their threads) don't count
 excess_cussing = 4        # a message with this many mild swears is removed (warning)
 vertical_blank_lines = 5  # a message with this many extra empty lines (beyond one between paragraphs) is removed (warning) ...
 vertical_short_lines = 8  # ... or with this many lines of at most 5 words (list lines like "A - B - C", "GP: 30", "1. X" excluded)
+discord_lookalike_allow = []  # real sites with Discord-like names (and their subdomains) never treated as fake Discord links, e.g. ["discord-hockey.example"]; top.gg, disboard.org, discord.me and the like are built in
 
 [teammods]
 poll_timezone = "America/New_York"  # polls close at midnight ending the day after they open
