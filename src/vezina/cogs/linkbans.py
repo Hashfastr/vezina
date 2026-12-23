@@ -1,5 +1,6 @@
 """/linkban: moderators list, add and remove banned links
-(vezina.moderation.linkbans).
+(vezina.moderation.linkbans). A removed link is allowed: VirusTotal doesn't
+ban it again until `/linkban add`; `/linkban list allowed:True` lists them.
 
 The cog owns the bot's one `LinkBans` (`bans`), loaded at cog_load, when
 the links `link_scans` holds as malicious are banned too (`ban_flagged_scans`);
@@ -16,7 +17,14 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from vezina.moderation.linkbans import Ban, LinkBans, ban_flagged_scans, normalise_target
+from vezina.moderation.linkbans import (
+    Allow,
+    Ban,
+    LinkBans,
+    ban_flagged_scans,
+    normalise_target,
+    site_url,
+)
 from vezina.modlog import record
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.defang import defang_url
@@ -39,6 +47,12 @@ def ban_line(ban: Ban) -> str:
     where = " (whole site)" if ban.host_wide else ""
     by = f" by <@{ban.banned_by}>" if ban.banned_by else ""
     return f"{code(ban.target)}{where} · {ban.origin}{by} · {ban.banned_at[:10]}"
+
+
+def allow_line(allow: Allow) -> str:
+    where = " (whole site)" if allow.host_wide else ""
+    by = f" by <@{allow.allowed_by}>" if allow.allowed_by else ""
+    return f"{code(allow.target)}{where} · unbanned{by} · {allow.allowed_at[:10]}"
 
 
 def link_bans(bot: Any) -> LinkBans | None:
@@ -72,28 +86,42 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
         except Exception:
             log.exception("banning the links VirusTotal flagged before failed")
 
-    @group.command(name="list", description="Banned links, newest first")
-    @app_commands.describe(page=f"Page ({PAGE_SIZE} links each)")
+    @group.command(name="list", description="Banned links (or unbanned ones), newest first")
+    @app_commands.describe(
+        page=f"Page ({PAGE_SIZE} links each)",
+        allowed="List the links unbanned with /linkban remove instead",
+    )
     @moderator_only()
     async def list_bans(
-        self, interaction: discord.Interaction, page: app_commands.Range[int, 1] = 1
+        self,
+        interaction: discord.Interaction,
+        page: app_commands.Range[int, 1] = 1,
+        allowed: bool = False,
     ) -> None:
-        bans = self.bans.list()
-        if not bans:
-            await interaction.response.send_message("No banned links.", ephemeral=True)
-            return
-        pages = -(-len(bans) // PAGE_SIZE)
-        page = min(page, pages)
-        shown = bans[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
-        title = f"**Banned links ({len(bans)})** · page {page}/{pages}"
-        await interaction.response.send_message(
-            join_lines([title, *map(ban_line, shown)]), ephemeral=True
+        lines = (
+            list(map(allow_line, self.bans.list_allowed()))
+            if allowed
+            else list(map(ban_line, self.bans.list()))
         )
+        what = "Unbanned links" if allowed else "Banned links"
+        if not lines:
+            await interaction.response.send_message(f"No {what.lower()}.", ephemeral=True)
+            return
+        pages = -(-len(lines) // PAGE_SIZE)
+        page = min(page, pages)
+        shown = lines[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+        title = f"**{what} ({len(lines)})** · page {page}/{pages}"
+        await interaction.response.send_message(join_lines([title, *shown]), ephemeral=True)
 
     @group.command(name="add", description="Ban a link (and its whole site, unless shared)")
-    @app_commands.describe(url="The link, or a site (evil.com) to ban all of it")
+    @app_commands.describe(
+        url="The link, or a site (evil.com) to ban all of it",
+        whole_site="Ban every link on its site too (never on shared hosting)",
+    )
     @moderator_only()
-    async def add(self, interaction: discord.Interaction, url: str) -> None:
+    async def add(
+        self, interaction: discord.Interaction, url: str, whole_site: bool = True
+    ) -> None:
         link, host = normalise_target(url)
         if host is None:
             await interaction.response.send_message("That isn't a link.", ephemeral=True)
@@ -106,14 +134,23 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
             )
             return
         ban = await self.bans.add(
-            self.bot.db, link or f"https://{host}/", source="moderator", by=interaction.user.id
+            self.bot.db,
+            link or site_url(host),
+            source="moderator",
+            by=interaction.user.id,
+            host_wide=whole_site,
         )
         if ban is None:
             await interaction.response.send_message(
                 f"{code(link or host)} is already banned.", ephemeral=True
             )
             return
-        where = " and its whole site" if ban.host_wide else " (shared hosting: this link only)"
+        if ban.host_wide:
+            where = " and its whole site"
+        elif self.bans.is_shared(ban.host):
+            where = " (shared hosting: this link only)"
+        else:
+            where = " (this link only)"
         record(
             self.bot,
             "linkban",
@@ -126,7 +163,7 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
         )
         await interaction.response.send_message(f"Banned {code(ban.url)}{where}.", ephemeral=True)
 
-    @group.command(name="remove", description="Unban a link, or every ban on a site")
+    @group.command(name="remove", description="Unban a link, or every ban on a site, for good")
     @app_commands.describe(target="The banned link exactly, or a site (evil.com)")
     @moderator_only()
     async def remove(self, interaction: discord.Interaction, target: str) -> None:
@@ -134,7 +171,7 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
         if host is None:
             await interaction.response.send_message("That isn't a link.", ephemeral=True)
             return
-        removed = await self.bans.remove(self.bot.db, target)
+        removed = await self.bans.remove(self.bot.db, target, by=interaction.user.id)
         what = link or host
         if not removed:
             note = ""
@@ -153,8 +190,16 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
             removed=removed,
             by=interaction.user.id,
         )
+        if link is None and self.bans.is_shared(host):
+            allowed = (
+                "VirusTotal won't ban those links again, but other links on this shared "
+                "hosting are still checked"
+            )
+        else:
+            allowed = "VirusTotal won't check or ban it again"
         await interaction.response.send_message(
-            f"Unbanned {removed} link(s) on {code(what)}; VirusTotal will check it afresh.",
+            f"Unbanned {removed} link(s) on {code(what)}: {allowed} "
+            "(`/linkban add` bans it again).",
             ephemeral=True,
         )
 

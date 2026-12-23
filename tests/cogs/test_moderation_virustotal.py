@@ -506,3 +506,42 @@ async def test_cog_load_resumes_deferred_checks_once_ready(env):
     await restarted.link_scanner.wait_idle()
     assert deleted(env) == [msg.id]
     assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+
+
+async def load_link_bans(env) -> Any:
+    """The LinkBans cog loaded beside Moderation; its bans."""
+    bans_cog = linkbans_cog.LinkBansCog(env.bot)
+    await bans_cog.cog_load()
+    cogs = {mod.COG_NAME: env.cog, linkbans_cog.COG_NAME: bans_cog}
+    env.bot.get_cog = cogs.get
+    return bans_cog.bans
+
+
+async def test_unbanned_link_is_never_looked_up_again(env, caplog):
+    caplog.set_level(logging.INFO)
+    bans = await load_link_bans(env)
+    await bans.add(env.bot.db, EVIL, source="virustotal", score="31/94")
+    await bans.remove(env.bot.db, EVIL, by=11)
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert env.lookups == []
+    assert deleted(env) == [] and env.reports.send.await_count == 0
+    assert any("unbanned by a moderator" in m for m in caplog.messages)
+
+
+async def test_unbanned_link_flagged_anyway_is_reported_only_not_banned(env):
+    bans = await load_link_bans(env)
+    await bans.add(env.bot.db, EVIL, source="virustotal", score="31/94")
+    await bans.remove(env.bot.db, EVIL, by=11)  # while a check of it is under way
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await env.cog.on_malicious_link(EVIL, vt.Score(25, 6, 50, 13), [msg])
+    assert deleted(env) == []
+    env.author.timeout.assert_not_awaited()
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)
+    assert bans.find([EVIL]) is None  # not banned again
+    report = env.reports.send.await_args.kwargs
+    assert report["content"] is None  # LOW: no ping
+    detected = report["embed"].fields[0].value
+    assert "but unbanned by a moderator (/linkban remove)" in detected
+    assert "`https://evil[.]example/login`" in detected and "evil.example" not in detected

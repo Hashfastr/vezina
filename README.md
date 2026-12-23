@@ -34,6 +34,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Refresh | Runs the periodic updates now instead of waiting: redraws standings and stock tickers, checks the game schedule (opens/archives channels as due), polls feeds (or backfills them, `backfill_days`). Reports each part. | `/refresh [all/standings/tickers/games/feeds]` |
 | Fix roles | Moves members off the server's old colorless team roles ("Jets", "Leafs", "WPG") onto Vezina's team roles and deletes the emptied old roles, plus every role ending in "news". Shows the plan unless `confirm:True`. | `/fix-roles [confirm]` |
 | Role order | Orders the roles: `[roles] admin` (Bettmens), the moderator role, Vezina, Server Booster, the team roles (A→Z), other coloured roles, uncoloured ones. Strips every permission from team roles (their access comes from categories and channels). Only moves roles below the bot's own (roles above it get a note: drag them yourself), and never changes which roles a role with Administrator, Manage Roles, Kick/Ban/Timeout Members, Manage Nicknames or Manage Server outranks, nor what the top role of a member holding one outranks: those stay in place (nothing moves when @everyone holds one, or when a team role can't be stripped). Also run by `/setup`. Shows the plan unless `confirm:True`. | `/role-order [confirm]` (administrators) |
+| Change log | What changed since the last tagged release, in plain language (`src/vezina/changelog.md`, shipped with the bot; its `<!-- baseline: X -->` names that release). `announcement:True`: the short version for members; `version:`: one release. Only the caller sees it. | `/change-log [version] [announcement]` |
 
 ## Who sees which commands
 
@@ -44,7 +45,7 @@ Discord hides a command from members who lack its permission
 | Tier | Visible with | Commands |
 |---|---|---|
 | Administrator | Administrator | `/setup`, `/role-order`, `/cutover` (moderators may still run its `plan`/`map`/`unmap`/`unmap-role`); the Ban button on reports |
-| Moderator | Manage Server | `/feed`, `/refresh`, `/standings`, `/game`, `/archive`, `/gamesim`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/linkban`, `/post`, `/fix-roles` |
+| Moderator | Manage Server | `/feed`, `/refresh`, `/standings`, `/game`, `/archive`, `/gamesim`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/linkban`, `/post`, `/fix-roles`, `/change-log` |
 | Team moderator | Manage Messages (their category's overwrite) | `/team`, `/teamgif` (only inside their team's category) |
 | Everyone | — | `/nominate`, `/gifs`, `/schedule`, `/contract`, `/period`, `/stocks`, `/ticker`, `/gender-request`, `/newsfeed`, `/women-in-hockey`, `/feedback` |
 
@@ -267,16 +268,25 @@ never looked up.
 
 Banned links (`/linkban`, server mods): a link VirusTotal flags, or one a
 moderator adds with `/linkban add`, is banned, and a banned link is acted on
-like a phishing domain (clickable: quarantine; quoted: delete and report)
-without asking VirusTotal again. A ban covers the link's whole site and its
-subdomains (`www.` dropped), except on shared hosting where anyone can
-publish (GitHub Pages, Vercel, Netlify, Google Sites/Docs/Drive, Dropbox,
-OneDrive, S3, link shorteners like bit.ly, Discord's CDN, ... and every
-never-looked-up site above): there only that exact link is banned. Links are
-matched however they are spelt (percent-encoded, fullwidth dots, lookalike
-letters). `/linkban list` shows the bans (defanged), `/linkban remove` takes a
-link or a whole site (`evil.com`) and also forgets VirusTotal's cached result
-for it, so it is checked afresh. Every change goes to #mod-log.
+without asking VirusTotal again: posted clickable (with `https://`, `<...>`
+or a masked link) it is quarantined; quoted (in code or defanged) or only
+named (`evil.com` with no `https://`), deleted and reported with a short
+mute, never a quarantine. A host that only appears inside another link's
+path or query (`https://ok.com/?u=evil.com`) doesn't count. A VirusTotal ban
+is that exact link only, unless VirusTotal flagged a site's front page
+(`https://evil.com/`); a moderator's ban covers the link's whole site and its
+subdomains (`www.` dropped) unless `whole_site:False`. Shared hosting where
+anyone can publish (GitHub/GitLab Pages, Vercel, Netlify, Google
+Sites/Docs/Drive, Dropbox, OneDrive, S3, MediaFire, MEGA, pastebins, file
+drops, site builders, Medium, Telegram, link shorteners like bit.ly, Discord's
+CDN, ... and every never-looked-up site above) is never banned as a whole.
+Links are matched however they are spelt (percent-encoded, fullwidth dots,
+lookalike letters). `/linkban list` shows the bans (defanged); `/linkban
+remove` takes a link or a whole site (`evil.com`), forgets VirusTotal's
+cached result for it and allows it for good: it isn't looked up or banned by
+VirusTotal again (a check already under way only files a quiet report) until
+a moderator bans it with `/linkban add`. `/linkban list allowed:True` shows
+the unbanned links. Every change goes to #mod-log.
 
 Staff (moderators, administrators, the owner) skip every other check, but
 their links are still checked against the banned links (at once) and on

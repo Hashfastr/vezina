@@ -1,0 +1,55 @@
+<!--
+Vezina's change log, shown to moderators by /change-log (vezina.changelog).
+Plain language for members and moderators, not programmers.
+
+- One "## <version>" section per release, newest first; the version is the
+  heading's first word.
+- "### Announcement" in a section is the short member-facing version
+  (/change-log announcement:True), ready to paste into #announcements.
+- The baseline marker below names the last tagged release: /change-log shows
+  every section above it. On tagging a release, point it at that version.
+-->
+<!-- baseline: 1.0 -->
+
+# Vezina change log
+
+## 1.1 (release candidate, date to be decided)
+
+### New for everyone
+- Upcoming NHL games now appear as Discord events, with the matchup, arena and TV channels.
+- `/schedule` links each game to its Discord event.
+- Every channel has a short description, and channels with commands have a pinned guide to them.
+- Busy commands like `/schedule`, `/contract` and `/ticker` now have a short wait between uses, so nobody can flood them.
+
+### Safety & moderation
+- Links are now checked for scams and viruses: a dangerous one is removed as soon as it's found, and the poster is muted until a moderator takes a look.
+- Someone muted for a bad link gets a friendly private message: it's a safety step, not a punishment, with tips in case their account was hacked.
+- Disguised links and look-alike letters from other alphabets no longer slip past the link checks or the word filter.
+- Exiled members are fully locked out: they can't use any button or command except `/feedback`, and lose any team moderator role.
+- A minor role a moderator adds by hand is now remembered, so leaving and rejoining doesn't drop it.
+- New members always stay behind the welcome questions, even if they joined while the bot was offline or busy.
+- Only moderators and admins can create server events.
+- A team role that carries special powers is never handed out, so picking a team can't give anyone extra control.
+
+### For moderators
+- `/linkban` keeps a list of banned links: they are removed on sight, and links found to be dangerous are added automatically.
+- Links posted by staff are never removed or muted: a dangerous one only gets a quiet report.
+- Reports, #mod-log and feedback show links written safely (like `evil[.]com`), so nobody clicks a bad one by accident.
+- `/role-order` (admins, also run by `/setup`) puts the roles in a tidy order and takes leftover powers off team roles.
+- Moving an old server over (`/cutover run` and `map-role`) is now admin-only and refuses to turn powerful roles into team roles.
+- `/change-log` shows these notes.
+
+### Behind the scenes
+- Finished game channels are archived again even when the archive is full of old channels.
+- A faulty custom word-filter entry can no longer slow the bot down.
+
+### Announcement
+**Vezina 1.1 is here!**
+- 📅 Upcoming NHL games now show up as Discord events, and `/schedule` links to them.
+- 📌 Every channel has a short description, and many have a pinned guide to the commands you can use there.
+- 🛡️ Links are checked for scams and viruses, and dangerous ones are removed automatically.
+- 💬 If a link of yours gets caught, you'll get a friendly message explaining why; a moderator will take a look soon.
+- ⏱️ A few commands now have a short wait between uses to keep things running smoothly.
+
+## 1.0
+The first release: the starting point for these notes.

@@ -35,7 +35,10 @@ gets a LOW report (links deferred), once an hour. Every log line about a
 message's links names them (defanged).
 A flagged link is banned (vezina.moderation.linkbans, the LinkBans cog), so
 its next post, or an edit adding it, is caught at once by `banned_link`
-(SECURITY clickable, HIGH quoted) and never looked up again.
+(SECURITY clickable, HIGH quoted or named without its scheme) and never
+looked up again. A link a moderator unbanned (`/linkban remove`) is allowed:
+never looked up again, and if VirusTotal flags it anyway (a check already
+under way) it isn't banned and its posts are only reported (LOW).
 
 Staff (moderators, administrators, the owner) skip every detector and action,
 but their links are still checked: against the banned links at once, and on
@@ -540,7 +543,16 @@ class Moderation(commands.Cog, name=COG_NAME):
         if self.link_scanner is None:
             self.log_unchecked(message, info, "VirusTotal off (no api key)")
             return
-        if urls := unmask.extract_urls(info.content):
+        urls = unmask.extract_urls(info.content)
+        bans = self.link_bans() if urls else None
+        if bans is not None and (allowed := [u for u in urls if bans.allowed(u)]):
+            log.info(
+                "VirusTotal: not checking %s (%s): unbanned by a moderator",
+                shown_links(allowed),
+                describe_message(message),
+            )
+            urls = [u for u in urls if u not in allowed]
+        if urls:
             self.link_scanner.submit(message, urls, member=message.author.id)
 
     async def check_staff_links(self, message: discord.Message, info: MessageInfo) -> bool:
@@ -558,7 +570,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         bans = self.link_bans()
         ban = None
         if bans is not None:
-            ban = bans.match(urls, unmask.extract_hostnames(info.content))
+            ban = bans.find_in_text(info.content)
         if ban is not None:
             shown = defang(ban.target).replace("`", "")[:200]  # in code: never a live link
             whole = " (whole site)" if ban.host_wide else ""
@@ -576,8 +588,9 @@ class Moderation(commands.Cog, name=COG_NAME):
         return ban is not None
 
     async def report_staff_link(self, message: discord.Message, verdict: Verdict) -> None:
-        """A LOW report on a staff member's link: never a delete, timeout,
-        quarantine, DM or ping. Not throttled: each one is worth a look."""
+        """A LOW report on a staff member's link (or an unbanned one): never a
+        delete, timeout, quarantine, DM or ping. Not throttled: each one is
+        worth a look."""
         response = plan_response([verdict], self.bot.config.moderation.timeout_minutes)
         await self.post_report(message, [verdict], response, [])
 
@@ -672,6 +685,10 @@ class Moderation(commands.Cog, name=COG_NAME):
         with it deleted; staff who posted it are only reported, bots skipped.
         `gone`: deferred posts of it already deleted, reported only."""
         shown = defang(url).replace("`", "")[:200]  # in code: never a live link
+        bans = self.link_bans()
+        if bans is not None and bans.allowed(url):
+            await self.report_allowed_link(shown, score, messages, gone or [])
+            return
         await self.ban_flagged_link(url, score)
         await self.report_gone_link_posts(shown, score, gone or [])
         members, staff = [], []
@@ -711,6 +728,37 @@ class Moderation(commands.Cog, name=COG_NAME):
                 response_action(response),
             )
             await self.apply(posted[-1], [verdict], response)
+
+    async def report_allowed_link(
+        self,
+        shown: str,
+        score: Score,
+        messages: list[discord.Message],
+        gone: list[PostedLink],
+    ) -> None:
+        """VirusTotal flags a link (`shown`, defanged) a moderator unbanned: not
+        banned again, and each poster only gets a LOW report (bots skipped)."""
+        log.info("VirusTotal flagged %s: unbanned by a moderator: reported only", shown)
+        await self.report_gone_link_posts(shown, score, gone)
+        by_author: dict[int, list[discord.Message]] = {}
+        for message in messages:
+            if not message.author.bot:
+                by_author.setdefault(message.author.id, []).append(message)
+        for author_id, posted in by_author.items():
+            ids = tuple(sorted({m.id for m in posted}))
+            reason = (
+                f"link flagged by VirusTotal {score}, but unbanned by a moderator "
+                f"(/linkban remove): `{shown}`; left up"
+            )
+            log.info(
+                "VirusTotal flagged %s: member %s (%s) -> reported only (unbanned link)",
+                shown,
+                author_id,
+                ", ".join(f"message {i}" for i in ids),
+            )
+            await self.report_staff_link(
+                posted[-1], Verdict(Severity.LOW, reason, MALICIOUS_LINK, ids)
+            )
 
     async def report_flagged_staff_links(
         self, shown: str, score: Score, messages: list[discord.Message]
@@ -789,7 +837,8 @@ class Moderation(commands.Cog, name=COG_NAME):
             log.warning("could not post report #%s: %s", report_id, exc)
 
     async def ban_flagged_link(self, url: str, score: Score) -> None:
-        """Ban `url` VirusTotal flagged (its whole site unless shared hosting)."""
+        """Ban `url` VirusTotal flagged: the link only, its whole site when it is
+        the site's root (not on shared hosting)."""
         bans = self.link_bans()
         if bans is None:
             log.info("VirusTotal flagged %s: not banned: no LinkBans cog", defang(url))

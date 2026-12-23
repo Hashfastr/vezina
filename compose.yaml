@@ -16,8 +16,8 @@ services:
     build:
       context: .
       dockerfile: Containerfile
-    image: localhost/vezina:dev
-    container_name: vezina-dev
+    image: localhost/vezina:latest
+    container_name: vezina
     restart: unless-stopped
     env_file: .env
     environment:

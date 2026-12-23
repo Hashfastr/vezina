@@ -6,18 +6,31 @@ percent-decoded, invisible characters (soft hyphen, zero-width) are dropped,
 it is NFKC-normalised (fullwidth letters), dot lookalikes (U+3002, U+FF0E,
 U+FF61) read as ".", lowercased, trailing dots and userinfo (`user@`) dropped,
 `xn--` labels decoded, and numeric IPv4 forms (`0x7f.1`, `2130706433`)
-written as dotted quads. Backslashes are slashes and `hxxp` is `http`.
+written as dotted quads; `[v6]` literals are compressed. Backslashes are
+slashes and `hxxp` is `http`.
 
-    extract_urls(text) -> list[str]
+A schemed link runs to whitespace or "<" (where Discord's autolink ends),
+less trailing punctuation and any ")" or "]" it doesn't open, and its host
+is what follows the last "@" before the first "/", "?" or "#": in
+`https://www.google.com'@evil.com/` the host is evil.com. A masked link's
+target (`[label](url)`) starts a new link. Markdown can also cut a link short
+(`||https://evil.com||@x.com`, `**...**`), so the pieces between quotes,
+brackets, pipes and asterisks are read too, and kept when they name another
+host.
+
+    extract_urls(text, limit=None, *, schemed_only=False) -> list[str]
         Every URL in `text` (schemed, markdown, `<...>`, bare "evil.com/x" and
-        "www.evil.com"), as normalised "https://host/path?query" strings (host
-        lowercased, IDNA/punycode; bare ones get https), deduplicated, in
-        order, at most MAX_URLS.
+        "www.evil.com" unless `schemed_only`), as normalised
+        "https://host/path?query" strings (host lowercased, IDNA/punycode;
+        bare ones get https), deduplicated, in order, at most `limit` and
+        never over MAX_URLS (a 4000-character message holds a few hundred at
+        most).
     extract_hostnames(text) -> frozenset[str]
-        Every host in URLs and bare text, each in its Unicode, punycode and
-        confusable-folded forms, so a list entry matches however the link
-        spells it and a homograph ("discord.com" spelt with a Cyrillic i, or
-        "apple.com" spelt all in Cyrillic) folds to the Latin domain it imitates.
+        Every host in URLs (the same hosts `extract_urls` reads) and bare text,
+        each in its Unicode, punycode and confusable-folded forms, so a list
+        entry matches however the link spells it and a homograph ("discord.com"
+        spelt with a Cyrillic i, or "apple.com" spelt all in Cyrillic) folds to
+        the Latin domain it imitates.
         Cached per text, so the phishing and piracy detectors share one pass.
     fold_confusables(text) -> str
         Letters that look like Latin ones (Cyrillic, Greek, small capitals,
@@ -43,13 +56,15 @@ longer than DNS allows (63 characters) are dropped before any punycode work.
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import re
 import string
 import unicodedata
+from collections.abc import Iterator
 from functools import lru_cache
 from urllib.parse import quote, unquote
 
-MAX_URLS = 20
+MAX_URLS = 200  # safety bound on links read from one text
 MAX_DECODES = 3  # "%2536" is "%36" is "6": unwrap a few layers
 MAX_LABEL = 63  # DNS: characters in one label (a punycode label is never shorter)
 MAX_HOST = 253  # DNS: characters in a whole host name
@@ -110,14 +125,17 @@ _DOTS = str.maketrans(dict.fromkeys("\u3002\uff0e\uff61\ufe52\u2024", "."))
 _HXXP = re.compile(r"\bhxxp(s?)(?=:)", re.IGNORECASE)
 _TRAILING = ".,!?;:'\"*_~"
 # Host scanning, over text that _readable has deobfuscated and lowercased.
-_URL_HOST = re.compile(r"https?://(?:[^\s/@<>()\[\]]*@)?([^\s/:?#<>()\[\]]+)")
 _HOSTISH = re.compile(r"[\w.-]+")  # split on "_" afterwards: hosts have none
 _LABEL = re.compile(r"\w(?:[\w-]*\w)?")
 _TLD = re.compile(r"[^\W\d][\w-]*\w")
 _HOST_PIECES = re.compile(r"[^\w.-]|_")
 _IPV4_PART = re.compile(r"0x[0-9a-f]{0,8}|[0-9]{1,10}")
 # URL extraction, over text with only invisible characters, backslashes and hxxp fixed.
-_URL_STOP = r"\s<>()\[\]{}\"'`|^"
+_LINK_RUN = re.compile(r"[^\s<]+")  # Discord autolinks a URL up to whitespace or "<"
+_LINK_TRAILING = _TRAILING + ">}`|"  # and markdown closing around the link
+_CLOSERS = {")": "(", "]": "["}  # trailing only when the link doesn't open them
+_MASKED_TARGET = "]("  # [label](url)
+_URL_STOP = r"\s<>()\[\]{}\"'`|^*"  # where markdown may cut a link short
 _TOKEN = re.compile(rf"[^{_URL_STOP}]+")
 _SCHEME = re.compile(r"(https?)://", re.IGNORECASE)
 _AUTHORITY_END = re.compile(r"[/?#]")
@@ -318,13 +336,20 @@ def extract_hostnames(text: str) -> frozenset[str]:
     its Unicode, punycode and confusable-folded forms."""
     readable = _readable(text)
     hosts: set[str] = set()
-    for raw in _URL_HOST.findall(readable):
-        hosts |= host_forms(_decode_host(raw.rstrip(_TRAILING)))
+    for run in _LINK_RUN.findall(readable):
+        cut = ((scheme, rest) for scheme, rest in _cut_links(run) if scheme is not None)
+        for _, rest in (*_autolinks(run), *cut):
+            host = _authority(rest)[0]
+            if host.startswith("["):
+                if (ip := _ipv6(host)) is not None:
+                    hosts.add(ip)
+            elif not _FORBIDDEN_HOST.search(host := _decode_host(host.rstrip(_TRAILING))):
+                hosts |= {h for h in host_forms(host) if "." in h}
     for token in _HOSTISH.findall(readable):
         for piece in token.split("_"):
             for host in _bare_hosts(piece):
-                hosts |= host_forms(_decode_host(host))
-    return frozenset(h for h in hosts if "." in h)
+                hosts |= {h for h in host_forms(_decode_host(host)) if "." in h}
+    return frozenset(hosts)
 
 
 def _valid_bare_host(host: str) -> bool:
@@ -337,42 +362,119 @@ def _valid_bare_host(host: str) -> bool:
     )
 
 
+def _is_port(port: str) -> bool:
+    return port == "" or (port.isascii() and port.isdigit())
+
+
 def _split_port(authority: str) -> tuple[str, str]:
-    """(host, port) with userinfo dropped; port "" when absent."""
+    """(host, port) with userinfo (up to the last "@") dropped; port "" when
+    absent. An IPv6 host keeps its brackets."""
     host = authority.rpartition("@")[2]
+    if host.startswith("["):
+        literal, close, after = host.partition("]")
+        if close and (after == "" or (after[0] == ":" and _is_port(after[1:]))):
+            return literal + close, after[1:]
+        return host, ""
     head, colon, port = host.rpartition(":")
-    if colon and (port == "" or (port.isascii() and port.isdigit())):
+    if colon and _is_port(port):
         return head, port
     return host, ""
+
+
+def _authority(rest: str) -> tuple[str, str, str]:
+    """(host, port, path) of the text after "scheme://": the authority ends at
+    the first "/", "?" or "#" (backslashes are slashes by now)."""
+    rest = rest.lstrip("/")  # "https:///evil.com" is https://evil.com/
+    end = m.start() if (m := _AUTHORITY_END.search(rest)) else len(rest)
+    host, port = _split_port(rest[:end])
+    return host, port, rest[end:]
+
+
+def _ipv6(literal: str) -> str | None:
+    """The address in "[v6]" as a browser writes it (compressed), or None."""
+    if not (literal.startswith("[") and literal.endswith("]")) or "%" in literal:
+        return None  # zone ids ("%eth0") are no URL host
+    try:
+        return ipaddress.IPv6Address(literal[1:-1]).compressed
+    except ValueError:
+        return None
 
 
 def _normalise(scheme: str, rest: str, bare: bool) -> str | None:
     """ "scheme://host[:port]/path?query" for the text after "scheme://", or None
     when it has no usable host."""
-    rest = rest.lstrip("/")  # "https:///evil.com" is https://evil.com/
-    end = m.start() if (m := _AUTHORITY_END.search(rest)) else len(rest)
-    host, port = _split_port(rest[:end])
-    host = _decode_host(host)
-    if bare:  # "see:evil.com/x": the host is the last host-like piece
-        host = _HOST_PIECES.split(host)[-1].lstrip("-")
-        if not _valid_bare_host(host):
+    host, port, path = _authority(rest)
+    if host.startswith("[") and not bare:
+        if (ip := _ipv6(host)) is None:
             return None
-    elif (ip := _ipv4(host)) is not None:
-        host = ip
-    if not host or _FORBIDDEN_HOST.search(host):
-        return None
+        host = f"[{ip}]"
+    else:
+        host = _decode_host(host)
+        if bare:  # "see:evil.com/x": the host is the last host-like piece
+            host = _HOST_PIECES.split(host)[-1].lstrip("-")
+            if not _valid_bare_host(host):
+                return None
+        elif (ip := _ipv4(host)) is not None:
+            host = ip
+        if not host or _FORBIDDEN_HOST.search(host):
+            return None
+        host = _to_ascii(host)
     if port in ("", _DEFAULT_PORTS[scheme]):
         port = ""
-    path = rest[end:].partition("#")[0]
+    path = path.partition("#")[0]
     if not path.startswith("/"):
         path = "/" + path
     path = quote(path, safe=string.punctuation)  # non-ASCII percent-encoded
-    return f"{scheme}://{_to_ascii(host)}{':' + port if port else ''}{path}"
+    return f"{scheme}://{host}{':' + port if port else ''}{path}"
 
 
-def _url_in_token(token: str) -> str | None:
-    if m := _SCHEME.search(token):
-        return _normalise(m.group(1).lower(), token[m.end() :], bare=False)
+def _link_text(rest: str) -> str:
+    """`rest` without what ends Discord's autolink: trailing punctuation and
+    closing parens or brackets it doesn't open ("(see https://x.com/a_(b))",
+    "[https://x.com]"; "https://[2001:db8::1]" keeps its "]")."""
+    unopened = {close: rest.count(close) - rest.count(open_) for close, open_ in _CLOSERS.items()}
+    end = len(rest)
+    while end:
+        char = rest[end - 1]
+        if char in unopened:
+            if unopened[char] <= 0:
+                break
+            unopened[char] -= 1
+        elif char not in _LINK_TRAILING:
+            break
+        end -= 1
+    return rest[:end]
+
+
+def _autolinks(run: str) -> list[tuple[str, str]]:
+    """(scheme, text after "scheme://") of the links in a run of text without
+    whitespace or "<": the first link runs to the end of the run, the target
+    of each markdown "](" starts another."""
+    links = []
+    pieces = run.split(_MASKED_TARGET)
+    for i, piece in enumerate(pieces):
+        if not (m := _SCHEME.search(piece)):
+            continue
+        rest = piece[m.end() :]
+        if i == 0 and len(pieces) > 1 and not _AUTHORITY_END.search(rest.lstrip("/")):
+            rest = run[m.end() :]  # the authority runs past "](": "https://x.com](y)@evil.com"
+        links.append((m.group(1).lower(), _link_text(rest)))
+    return links
+
+
+def _cut_links(run: str) -> Iterator[tuple[str | None, str]]:
+    """The run's pieces between _URL_STOP characters: (scheme, text after
+    "scheme://") for one with a link, else (None, piece) to read as bare."""
+    for token in _TOKEN.findall(run):
+        token = token.rstrip(_TRAILING)
+        if m := _SCHEME.search(token):
+            yield m.group(1).lower(), token[m.end() :]
+        elif token:
+            yield None, token
+
+
+def _bare_url(token: str) -> str | None:
+    """A link without a scheme: "evil.com/x" or "www.evil.com"."""
     token = token.lstrip(_TRAILING)
     end = m.start() if (m := _AUTHORITY_END.search(token)) else len(token)
     has_path = token[end : end + 1] == "/" and len(token) > end + 1
@@ -381,14 +483,38 @@ def _url_in_token(token: str) -> str | None:
     return _normalise("https", token, bare=True)
 
 
-def extract_urls(text: str) -> list[str]:
-    """Every URL in `text`, deobfuscated and normalised (see module docstring)."""
+def _authority_of(url: str) -> str:
+    return url.split("/", 3)[2]
+
+
+def _run_urls(run: str, schemed_only: bool) -> list[str]:
+    """The URLs in one run of text without whitespace or "<": its autolinks,
+    then bare links (unless `schemed_only`) and links markdown may cut short
+    when they name another host."""
+    urls = [u for scheme, rest in _autolinks(run) if (u := _normalise(scheme, rest, bare=False))]
+    authorities = {_authority_of(u) for u in urls}
+    for scheme, rest in _cut_links(run):
+        if scheme is None:
+            if schemed_only:
+                continue
+            url = _bare_url(rest)
+        elif (url := _normalise(scheme, rest, bare=False)) and _authority_of(url) in authorities:
+            continue
+        if url:
+            urls.append(url)
+    return urls
+
+
+def extract_urls(text: str, limit: int | None = None, *, schemed_only: bool = False) -> list[str]:
+    """Every URL in `text`, deobfuscated and normalised (see module docstring),
+    at most `limit` (None: up to MAX_URLS). `schemed_only`: only those written
+    with their scheme, not bare "evil.com/x" or "www.evil.com"."""
+    cap = MAX_URLS if limit is None else min(limit, MAX_URLS)
     readable = _HXXP.sub(r"http\1", _drop_invisible(text).replace("\\", "/"))
     urls: dict[str, None] = {}
-    for token in _TOKEN.findall(readable):
-        token = token.rstrip(_TRAILING)
-        if token and (url := _url_in_token(token)):
+    for run in _LINK_RUN.findall(readable):
+        for url in _run_urls(run, schemed_only):
+            if len(urls) >= cap:
+                return list(urls)
             urls[url] = None
-            if len(urls) >= MAX_URLS:
-                break
     return list(urls)

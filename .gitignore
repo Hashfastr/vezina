@@ -30,3 +30,7 @@ data/team_gifs/
 grapes
 .beads/issues.jsonl
 datasets/custom.txt
+
+# Local-only: dev compose overrides, agent prompts
+compose.override.yaml
+prompt.md

@@ -88,12 +88,14 @@ async def test_flagged_link_is_banned_and_its_next_post_caught_at_once(env):  # 
     await settle(env)
     assert len(env.lookups) == 1
     ban: Any = bans.find([EVIL])
-    assert (ban.source, ban.score, ban.host_wide) == ("virustotal", "31/94", True)
+    # the link only: one bad page says little about the rest of its site
+    assert (ban.source, ban.score, ban.host_wide) == ("virustotal", "31/94", False)
+    assert bans.find(["https://evil.example/elsewhere"]) is None
     row = await env.bot.db.fetchone("SELECT source, score FROM link_bans")
     assert row is not None and (row["source"], row["score"]) == ("virustotal", "31/94")
 
     other = member(env, 43)
-    again = post(env, other, "https://www.evil.example/elsewhere", minutes=1)
+    again = post(env, other, f"again {EVIL}", minutes=1)
     await env.cog.on_message(again)
     assert again.id in deleted(env)
     assert await quarantine.is_quarantined(env.bot.db, other.id)
@@ -125,7 +127,7 @@ async def test_staff_posting_a_banned_link_is_reported_only(env):  # noqa: F811
     report = env.reports.send.await_args.kwargs
     assert msg.jump_url in report["embed"].description
     detected = report["embed"].fields[0].value
-    assert "staff posted a banned link: `bad[.]example` (whole site) (virustotal 14/94)" in detected
+    assert "staff posted a banned link: `https://bad[.]example/x` (virustotal 14/94)" in detected
     # stays up and still fixed, but its report keeps pointing at it
     env.bot.dispatch.assert_called_once_with(mod.CLEAN_MESSAGE, msg, flagged=True)
     await settle(env)
@@ -158,3 +160,24 @@ async def test_staff_link_flagged_by_virustotal_is_banned(env):  # noqa: F811
     await env.cog.on_message(again)
     assert deleted(env) == [again.id]
     assert await quarantine.is_quarantined(env.bot.db, other.id)
+
+
+async def test_bare_mention_of_a_banned_site_is_high_not_quarantine(env):  # noqa: F811
+    bans = await with_bans(env)
+    await bans.add(env.bot.db, "https://bad.example/x", source="moderator")
+    msg = post(env, env.author, "bad.example is down again")
+    await env.cog.on_message(msg)
+    assert deleted(env) == [msg.id]
+    assert env.author.timeout.await_args.args[0].total_seconds() == 60 * 60  # HIGH
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)
+    detected = env.reports.send.await_args.kwargs["embed"].fields[0].value
+    assert "banned link (named, not a clickable link)" in detected
+
+
+async def test_banned_site_inside_another_links_query_is_not_acted_on(env):  # noqa: F811
+    bans = await with_bans(env)
+    await bans.add(env.bot.db, "https://bad.example/x", source="moderator")
+    msg = post(env, env.author, "https://ok.example/?ref=bad.example")
+    await env.cog.on_message(msg)
+    assert deleted(env) == []
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)

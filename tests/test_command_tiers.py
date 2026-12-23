@@ -22,6 +22,7 @@ TIERS = {
     "feed": permissions.MODERATOR,
     "refresh": permissions.MODERATOR,
     "fix-roles": permissions.MODERATOR,
+    "change-log": permissions.MODERATOR,
     "standings": permissions.MODERATOR,
     "game": permissions.MODERATOR,
     "archive": permissions.MODERATOR,

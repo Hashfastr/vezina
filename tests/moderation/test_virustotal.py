@@ -12,6 +12,7 @@ import pytest
 
 from vezina.moderation import virustotal as vt
 from vezina.moderation.linkbans import LinkBans
+from vezina.moderation.unmask import extract_urls
 from vezina.moderation.virustotal import (
     LinkScanner,
     PostedLink,
@@ -657,6 +658,16 @@ async def test_scanner_answers_every_link_from_the_cache(db):
     await scan.wait_idle()
     assert fake.checked == [URL]  # the cache answered the decoys
     assert flagged == [(URL, BAD, ["m1"])] and over == []
+
+
+async def test_scanner_skip_listed_decoys_cannot_hide_a_link(db):
+    decoys = " ".join(f"https://www.nhl.com/news/{i}" for i in range(20))
+    fake = FakeClient({URL: BAD})
+    scan, flagged, _ = scanner(db, fake)
+    assert scan.submit("m1", extract_urls(f"{decoys} {URL}"), member=1) == 1
+    await scan.wait_idle()
+    assert fake.checked == [URL]
+    assert flagged == [(URL, BAD, ["m1"])]
 
 
 async def test_scanner_member_budget_checks_the_most_telling_links(db):

@@ -79,7 +79,7 @@ async def test_remove_unbans_clears_the_scan_and_logs(env):
     text = await run(env, env.cog.remove, "https://evil.com/other")
     assert "isn't banned" in text and "`evil[.]com`: remove that instead" in text
     text = await run(env, env.cog.remove, "evil[.]com")
-    assert text.startswith("Unbanned 1 link(s) on `evil[.]com`")
+    assert text.startswith("Unbanned 1 link(s) on `evil[.]com`: VirusTotal won't")
     assert env.cog.bans.list() == [] and await env.db.fetchall("SELECT * FROM link_scans") == []
     kind, data = env.events[-1]
     assert kind == "linkban" and data["action"] == "remove" and data["removed"] == 1
@@ -110,4 +110,43 @@ async def test_load_bans_the_links_virustotal_flagged_before(env):
     again = cog_mod.LinkBansCog(env.bot)
     await again.cog_load()
     (ban,) = again.bans.list()
-    assert (ban.url, ban.origin, ban.host_wide) == ("https://evil.com/x", "virustotal 14/94", True)
+    assert (ban.url, ban.origin, ban.host_wide) == ("https://evil.com/x", "virustotal 14/94", False)
+
+
+async def test_add_the_link_only(env):
+    text = await run(env, env.cog.add, "https://evil.com/claim", False)
+    assert text == "Banned `https://evil[.]com/claim` (this link only)."
+    assert env.cog.bans.match(["https://evil.com/claim"]) is not None
+    assert env.cog.bans.match(["https://evil.com/other"]) is None
+    assert env.events[-1][1]["host_wide"] is False
+    text = await run(env, env.cog.add, "https://evil.com/claim")  # whole_site: widened
+    assert text == "Banned `https://evil[.]com/claim` and its whole site."
+    assert env.cog.bans.match(["https://evil.com/other"]) is not None
+
+
+async def test_remove_sticks_and_add_undoes_it(env):
+    await env.cog.bans.add(env.db, "https://evil.com/x", source="virustotal", score="14/94")
+    await run(env, env.cog.remove, "https://evil.com/x")
+    assert env.cog.bans.allowed("https://evil.com/x")
+    # VirusTotal flagging it again (or its old result at startup) doesn't re-ban it
+    assert await env.cog.bans.add(env.db, "https://evil.com/x", source="virustotal") is None
+    text = await run(env, env.cog.list_bans, 1, True)
+    assert text.startswith("**Unbanned links (1)** · page 1/1")
+    assert "`https://evil[.]com/x` · unbanned by <@11> · " in text
+    assert "Banned `https://evil[.]com/x`" in await run(env, env.cog.add, "https://evil.com/x")
+    assert not env.cog.bans.allowed("https://evil.com/x")
+    assert await run(env, env.cog.list_bans, 1, True) == "No unbanned links."
+
+
+async def test_add_an_ipv6_site(env):
+    text = await run(env, env.cog.add, "https://[2001:db8::1]")
+    assert text == "Banned `https://[2001:db8::1]/` and its whole site."
+    assert env.cog.bans.match(["https://[2001:db8::1]/x"]) is not None
+
+
+async def test_removing_a_shared_host_says_only_its_banned_links_are_allowed(env):
+    await run(env, env.cog.add, "https://bit.ly/abc")
+    text = await run(env, env.cog.remove, "bit.ly")
+    assert text.startswith("Unbanned 1 link(s) on `bit[.]ly`: VirusTotal won't ban those links")
+    assert "other links on this shared hosting are still checked" in text
+    assert [a.target for a in env.cog.bans.list_allowed()] == ["https://bit.ly/abc"]

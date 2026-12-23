@@ -1,4 +1,5 @@
 import time
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -116,6 +117,75 @@ def test_extract_urls_dedupes_in_order_and_caps():
     ]
     many = " ".join(f"https://site{i}.com/" for i in range(MAX_URLS + 5))
     assert len(extract_urls(many)) == MAX_URLS
+    assert extract_urls(many, limit=3) == [f"https://site{i}.com/" for i in range(3)]
+
+
+def test_extract_urls_has_no_small_cap_for_decoys_to_fill():
+    decoys = " ".join(f"https://www.google.com/{i}" for i in range(20))
+    assert extract_urls(f"{decoys} https://evil.com/x")[-1] == "https://evil.com/x"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # userinfo runs to the last "@" before the path: the browser goes to evil.com
+        ("https://www.google.com'@evil.com/", "https://evil.com/"),
+        ('https://www.google.com"@evil.com/x', "https://evil.com/x"),
+        ("https://google.com:443@evil.com/a", "https://evil.com/a"),
+        ("https://user:pw@evil.com:8080/a", "https://evil.com:8080/a"),
+        ("https://www.google.com(@evil.com/", "https://evil.com/"),
+        ("https://google.com](x)@evil.com", "https://evil.com/"),
+        ("<https://google.com>@evil.com", "https://evil.com/"),
+        # "?" and "#" end the authority: the browser goes to google.com
+        ("https://google.com?@evil.com/", "https://google.com/?@evil.com/"),
+        ("https://google.com#@evil.com/", "https://google.com/"),
+        ("https://[2001:DB8::1]/p", "https://[2001:db8::1]/p"),
+        ("https://[2001:db8::1]:443/p", "https://[2001:db8::1]/p"),
+        ("https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443/"),
+        ("https://evil.com\\setup.exe", "https://evil.com/setup.exe"),
+        ("[click](https://evil.com/a)", "https://evil.com/a"),
+        ("[https://google.com/](https://evil.com/a)", "https://evil.com/a"),
+        ("(see https://evil.com/a).", "https://evil.com/a"),
+        ("'https://evil.com/a'!", "https://evil.com/a"),
+        ("`https://evil.com/a`", "https://evil.com/a"),
+        ("https://en.wikipedia.org/wiki/Foo_(bar)", "https://en.wikipedia.org/wiki/Foo_(bar)"),
+        ("(https://en.wikipedia.org/wiki/Foo_(bar))", "https://en.wikipedia.org/wiki/Foo_(bar)"),
+        # markdown may cut the autolink short: both readings are kept
+        ("||https://evil.com||@google.com", "https://evil.com/"),
+        ("**https://evil.com**@google.com", "https://evil.com/"),
+        ("||https://google.com||https://evil.com/x", "https://evil.com/x"),
+    ],
+)
+def test_extract_urls_reads_the_host_the_browser_opens(text, expected):
+    urls = extract_urls(text)
+    assert expected in urls, urls
+    host = urlsplit(expected).hostname
+    assert host in extract_hostnames(text)  # the same host as the URL path
+
+
+def test_extract_urls_keeps_one_url_per_link():
+    assert extract_urls("[https://my.site/p](https://my.site/p)") == ["https://my.site/p"]
+    assert extract_urls("https://www.google.com'@evil.com/") == [
+        "https://evil.com/",
+        "https://www.google.com/",  # as markdown might cut it: skip-listed anyway
+    ]
+
+
+def test_extract_urls_schemed_only_skips_bare_links():
+    text = "evil.com/x www.bad.com https://www.google.com'@evil.com/ ||https://a.com||@b.com"
+    assert extract_urls(text, schemed_only=True) == [
+        "https://evil.com/",
+        "https://www.google.com/",
+        "https://b.com/",
+        "https://a.com/",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text", ["https://google.com%40evil.com/", "https://[nope]/p", "https://[fe80::1%25eth0]/"]
+)
+def test_extract_urls_skips_hosts_no_browser_opens(text):
+    assert extract_urls(text) == []
 
 
 def test_piracy_domains_match_obfuscated_links():
@@ -133,6 +203,13 @@ def test_piracy_domains_match_obfuscated_links():
         "https://" * 500,
         "x\u200b." * 2000,
         ("\u0430" * 3 + ".") * 1000,
+        "](https://" * 400,
+        "[a](https://x" * 300,
+        "https://x/" + ")" * 4000,
+        "(" * 2000 + "https://x" + ")" * 1990,
+        "https://" + "a@" * 2000,
+        "https://[" * 400,
+        "|https://a.com" * 280,
     ],
 )
 def test_unmask_is_linear_on_adversarial_text(text):
@@ -191,3 +268,9 @@ def test_extract_hostnames_is_cached_per_text():
 )
 def test_fold_word_confusables_only_folds_disguised_latin(text, expected):
     assert fold_word_confusables(text) == expected
+
+
+def test_extract_urls_keeps_the_bracket_of_an_ipv6_host_but_not_markdowns():
+    assert extract_urls("https://[2001:DB8:0::1]") == ["https://[2001:db8::1]/"]
+    assert extract_urls("[https://evil.com]") == ["https://evil.com/"]
+    assert extract_urls("(see https://x.com/a_(b))") == ["https://x.com/a_(b)"]

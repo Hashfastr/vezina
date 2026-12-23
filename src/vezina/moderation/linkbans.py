@@ -3,23 +3,29 @@ and never looked up on VirusTotal again.
 
 A ban comes from VirusTotal (a link it flagged) or from a moderator
 (`/linkban add`). Each is stored in `link_bans` under the URL as
-`vezina.moderation.unmask.extract_urls` writes it. A ban also covers the
-URL's whole host and its subdomains (`host_wide`), unless the host is shared
+`vezina.moderation.unmask.extract_urls` writes it. A ban may also cover the
+URL's whole host and its subdomains (`host_wide`): a moderator's does unless
+they ask for the link only (`whole_site`), VirusTotal's only when it flagged
+the site's root (one bad file says little about the rest of a site). Shared
 hosting (SHARED_HOSTS, VirusTotal's SKIP_DOMAINS, `[virustotal]
-skip_domains`, and their subdomains), where one bad page says nothing about
-the rest: there only the exact URL is banned. A leading "www." is dropped
-from the host, so a ban on www.evil.com covers evil.com too.
+skip_domains`, and their subdomains), where anyone can publish, is never
+banned as a whole. A leading "www." is dropped from the host, so a ban on
+www.evil.com covers evil.com too. `load` holds stored bans to these rules
+(VirusTotal's to today's, a moderator's choice unless the host became
+shared).
 
-`LinkBans` keeps every ban in memory (loaded once, `load`), so `match` is a
+`LinkBans` keeps every ban in memory (loaded once, `load`), so `find` is a
 dict lookup per URL plus a set lookup per host label: cheap enough for
-on_message. `remove` also drops the `link_scans` rows of what it unbans, so
-VirusTotal checks the link afresh instead of re-banning it from its cache.
+on_message. `remove` also drops the `link_scans` rows of what it unbans and
+records it in `link_allows`: an allowed link (`allowed`) is never banned by
+VirusTotal again, until a moderator bans it (`add` drops the allow entry).
 `ban_flagged_scans` turns the malicious results `link_scans` already holds
 into bans (at startup: results from before bans existed).
 
 `BannedLinkDetector` is the moderation detector: a banned link posted where
-it can be clicked is SECURITY; quoted (in code or defanged), HIGH, as
-`PhishingDomainDetector` does.
+it can be clicked (with its scheme, outside code, not defanged) is SECURITY;
+quoted (in code or defanged) or only named ("evil.com", no scheme), HIGH. A
+host only inside another URL's path or query is no mention of it.
 """
 
 from __future__ import annotations
@@ -27,7 +33,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -48,8 +54,9 @@ log = logging.getLogger(__name__)
 
 type BanSource = Literal["virustotal", "moderator"]
 
-# Hosting where anyone can publish under the host (pages, files, short links,
-# Discord's CDN): a ban there covers the exact URL only. Subdomains included.
+# Hosting where anyone can publish under the host (pages, files, pastes, site
+# builders, short links, Discord's CDN): a ban there covers the exact URL only.
+# Subdomains included.
 SHARED_HOSTS = frozenset(
     {
         "github.io",
@@ -86,13 +93,64 @@ SHARED_HOSTS = frozenset(
         "blob.core.windows.net",
         "notion.site",
         "canva.site",
+        "mediafire.com",
+        "mega.nz",
+        "mega.io",
+        "gitlab.com",
+        "gitlab.io",
+        "bitbucket.org",
+        "sourceforge.net",
+        "archive.org",
+        "pastebin.com",
+        "hastebin.com",
+        "ghostbin.com",
+        "gofile.io",
+        "catbox.moe",
+        "litter.catbox.moe",
+        "files.catbox.moe",
+        "prnt.sc",
+        "imgbb.com",
+        "ibb.co",
+        "postimg.cc",
+        "wetransfer.com",
+        "we.tl",
+        "transfer.sh",
+        "anonfiles.com",
+        "workupload.com",
+        "000webhostapp.com",
+        "wixstudio.io",
+        "framer.website",
+        "webflow.io",
+        "carrd.co",
+        "godaddysites.com",
+        "square.site",
+        "jimdosite.com",
+        "site123.me",
+        "tumblr.com",
+        "medium.com",
+        "substack.com",
+        "telegra.ph",
+        "t.me",
         "linktr.ee",
+        "beacons.ai",
         "bit.ly",
         "t.co",
         "tinyurl.com",
         "is.gd",
         "cutt.ly",
         "rebrand.ly",
+        "rb.gy",
+        "shorturl.at",
+        "tiny.cc",
+        "ow.ly",
+        "t.ly",
+        "buff.ly",
+        "goo.gl",
+        "lnkd.in",
+        "v.gd",
+        "bit.do",
+        "s.id",
+        "qrco.de",
         "discord.com",
         "discord.gg",
         "cdn.discordapp.com",
@@ -129,6 +187,35 @@ class Ban:
         return f"{self.source} {self.score}" if self.score else self.source
 
 
+@dataclass(frozen=True)
+class Allow:
+    """One row of `link_allows`: a link (or site) a moderator unbanned."""
+
+    url: str
+    host: str
+    host_wide: bool
+    allowed_by: int | None
+    allowed_at: str
+
+    @property
+    def target(self) -> str:
+        """What is allowed: the URL, or the host for a whole site."""
+        return self.host if self.host_wide else self.url
+
+
+def is_site_root(url: str) -> bool:
+    """Whether `url` (as `extract_urls` writes it) is a site's front page:
+    no path, no query."""
+    parts = urlsplit(url)
+    return parts.path in ("", "/") and not parts.query
+
+
+def site_url(host: str) -> str:
+    """The root URL of `host` (as `host_of` gives it): "https://evil.com/",
+    "https://[2001:db8::1]/"."""
+    return f"https://[{host}]/" if ":" in host else f"https://{host}/"
+
+
 def ban_host(host: str) -> str:
     """The host a ban is stored under: lowercased, no trailing dot or "www."."""
     host = host.casefold().rstrip(".")
@@ -152,21 +239,50 @@ def normalise_target(target: str) -> tuple[str | None, str | None]:
         return None, None
     url = urls[0]
     host = host_of(url)
-    if not host or "." not in host:
+    if not host or ("." not in host and ":" not in host):  # ":": an IPv6 address
         return None, None
-    parts = urlsplit(url)
-    if parts.path in ("", "/") and not parts.query:
+    if is_site_root(url):
         return None, ban_host(host)
     return url, ban_host(host)
 
 
+def clickable_link_urls(text: str) -> list[str]:
+    """The URLs Discord makes clickable in `text`: written with their scheme
+    (plain, `<url>` or masked `[text](url)`), outside code, not defanged.
+    "evil.com/x" or "www.evil.com" without one is plain text."""
+    return extract_urls(clickable_text(text), schemed_only=True)
+
+
+def _url_hosts(url: str) -> Iterable[str]:
+    """The host of `url` and, for an IDNA (`xn--`) one, its Unicode and
+    confusable-folded forms (`extract_hostnames`): a homograph (evil.com
+    spelt with a Cyrillic e) is read as evil.com."""
+    host = host_of(url)
+    if not host:
+        return ()
+    if "xn--" not in host:
+        return (host,)
+    return (host, *extract_hostnames(host))
+
+
+def mentioned_hosts(text: str) -> frozenset[str]:
+    """Hosts written bare ("evil.com is down") in `text`, as
+    `extract_hostnames` gives them: none from a word holding a URL, so a host
+    only in another URL's path or query ("https://a.com/?to=evil.com") isn't
+    one."""
+    if not extract_hostnames(text):
+        return frozenset()
+    return extract_hostnames(" ".join(w for w in text.split() if not extract_urls(w)))
+
+
 class LinkBans:
-    """Every banned link, in memory; the database is written first."""
+    """Every banned and allowed link, in memory; the database is written first."""
 
     def __init__(self, *, skip_domains: Iterable[str] = ()) -> None:
         self._shared = SHARED_HOSTS | SKIP_DOMAINS | frozenset(skip_domains)
         self._by_url: dict[str, Ban] = {}
         self._hosts: dict[str, Ban] = {}  # host-wide bans by host (the first one)
+        self._allows: dict[str, Allow] = {}  # by url ("https://host/" for a whole site)
 
     def is_shared(self, host: str) -> bool:
         """Whether `host` is shared hosting: never banned as a whole."""
@@ -189,26 +305,63 @@ class LinkBans:
             "ORDER BY banned_at"
         )
         self._by_url, self._hosts = {}, {}
+        changed: list[Ban] = []
         for row in rows:
-            self._index(
-                Ban(
-                    row["url"],
-                    row["host"],
-                    row["source"],
-                    row["score"],
-                    row["banned_by"],
-                    row["banned_at"],
-                    bool(row["host_wide"]),
-                )
+            ban = Ban(
+                row["url"],
+                row["host"],
+                row["source"],
+                row["score"],
+                row["banned_by"],
+                row["banned_at"],
+                bool(row["host_wide"]),
             )
-        log.info("loaded %d banned link(s), %d host-wide", len(self._by_url), len(self._hosts))
+            # today's rules: VirusTotal's whole-site bans are for a site's root
+            # only; a moderator's choice stands; shared hosts are never whole
+            stored = None if ban.source == "virustotal" else ban.host_wide
+            wide = self._host_wide(ban.url, ban.host, ban.source, stored)
+            if wide != ban.host_wide:
+                log.info(
+                    "banned link %s (%s): whole site %s -> %s",
+                    defang_url(ban.url),
+                    ban.origin,
+                    ban.host_wide,
+                    wide,
+                )
+                ban = replace(ban, host_wide=wide)
+                changed.append(ban)
+            self._index(ban)
+        if changed:
+            await db.executemany(
+                "UPDATE link_bans SET host_wide = ? WHERE url = ?",
+                [(ban.host_wide, ban.url) for ban in changed],
+            )
+        rows = await db.fetchall(
+            "SELECT url, host, host_wide, allowed_by, allowed_at FROM link_allows"
+        )
+        self._allows = {
+            row["url"]: Allow(
+                row["url"],
+                row["host"],
+                bool(row["host_wide"]),
+                row["allowed_by"],
+                row["allowed_at"],
+            )
+            for row in rows
+        }
+        log.info(
+            "loaded %d banned link(s), %d host-wide; %d allowed",
+            len(self._by_url),
+            len(self._hosts),
+            len(self._allows),
+        )
 
     def match_host(self, host: str) -> Ban | None:
         """The host-wide ban covering `host` (or a parent domain of it)."""
         if not self._hosts:
             return None
         labels = ban_host(host).split(".")
-        for i in range(len(labels) - 1):
+        for i in range(max(1, len(labels) - 1)):  # an IPv6 address is one "label"
             if (ban := self._hosts.get(".".join(labels[i:]))) is not None:
                 return ban
         return None
@@ -219,8 +372,9 @@ class LinkBans:
         for url in urls:
             if (ban := self._by_url.get(url)) is not None:
                 return ban
-            if (host := host_of(url)) and (ban := self.match_host(host)) is not None:
-                return ban
+            for host in _url_hosts(url):
+                if (ban := self.match_host(host)) is not None:
+                    return ban
         for host in hosts:
             if (ban := self.match_host(host)) is not None:
                 return ban
@@ -233,6 +387,53 @@ class LinkBans:
             log.info("banned link matched: %s (%s)", ban.label, ban.origin)
         return ban
 
+    def find_in_text(self, text: str) -> Ban | None:
+        """The first ban covering a link in `text`, clickable or not, or a host
+        it names bare (`mentioned_hosts`)."""
+        urls = extract_urls(text)
+        if (ban := self.find(urls)) is not None:
+            return ban
+        hosts = extract_hostnames(text)
+        if not hosts or self.find((), hosts) is None:  # cheap: most messages stop here
+            return None
+        return self.find((), mentioned_hosts(text))
+
+    def allowed_entry(self, url: str) -> Allow | None:
+        """The allow entry covering `url`: its own, or its site's (a parent
+        domain's too)."""
+        if (allow := self._allows.get(url)) is not None:
+            return allow
+        host = host_of(url)
+        if not host or not self._allows:
+            return None
+        host = ban_host(host)
+        for allow in self._allows.values():
+            if allow.host_wide and _on_host(host, allow.host) and not self.is_shared(allow.host):
+                return allow
+        return None
+
+    def allowed(self, url: str) -> bool:
+        """Whether a moderator unbanned `url` (or its site): VirusTotal doesn't
+        ban it again."""
+        return self.allowed_entry(url) is not None
+
+    def _host_wide(self, url: str, host: str, source: BanSource, host_wide: bool | None) -> bool:
+        if self.is_shared(host):
+            return False
+        if host_wide is not None:
+            return host_wide
+        return source == "moderator" or is_site_root(url)
+
+    def _contradicted_allows(self, url: str, host: str, host_wide: bool) -> list[str]:
+        """The allow entries a ban of `url` (on `host`) goes against."""
+        return [
+            allow.url
+            for allow in self._allows.values()
+            if allow.url == url
+            or (allow.host_wide and _on_host(host, allow.host))
+            or (host_wide and _on_host(allow.host, host))
+        ]
+
     async def add(
         self,
         db: Database,
@@ -241,42 +442,85 @@ class LinkBans:
         source: BanSource,
         score: str | None = None,
         by: int | None = None,
+        host_wide: bool | None = None,
     ) -> Ban | None:
-        """Ban `url` (as `extract_urls` writes it), host-wide unless the host is
-        shared; None when it was banned already (or has no host)."""
+        """Ban `url` (as `extract_urls` writes it). `host_wide`: its whole site
+        too; by default a moderator's ban is, VirusTotal's only for a site's
+        root; never on shared hosting. A moderator's ban drops the allow
+        entries it goes against. None when it was banned already (a link-only
+        ban asked to cover its site is widened), has no host, or VirusTotal
+        flagged a link a moderator allowed."""
         host = host_of(url)
-        if not host or self.find([url]) is not None:
+        if not host:
             return None
         host = ban_host(host)
-        ban = Ban(url, host, source, score, by, utcnow(), not self.is_shared(host))
-        await db.execute(
-            "INSERT OR IGNORE INTO link_bans "
-            "(url, host, source, score, banned_by, banned_at, host_wide) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (ban.url, ban.host, ban.source, ban.score, ban.banned_by, ban.banned_at, ban.host_wide),
-        )
+        wide = self._host_wide(url, host, source, host_wide)
+        existing = self.find([url])
+        if existing is not None and not (wide and not existing.host_wide):
+            return None
+        if source == "virustotal" and (allow := self.allowed_entry(url)) is not None:
+            log.info(
+                "not banning %s (%s): unbanned by a moderator (%s)",
+                defang_url(url),
+                score,
+                defang_url(allow.target),
+            )
+            return None
+        ban = Ban(url, host, source, score, by, utcnow(), wide)
+        cleared = self._contradicted_allows(url, host, wide) if source == "moderator" else []
+        async with db.transaction() as tx:
+            await tx.execute(
+                "INSERT OR REPLACE INTO link_bans "
+                "(url, host, source, score, banned_by, banned_at, host_wide) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (ban.url, ban.host, ban.source, ban.score, ban.banned_by, ban.banned_at, wide),
+            )
+            await tx.executemany("DELETE FROM link_allows WHERE url = ?", [(u,) for u in cleared])
+        for allowed_url in cleared:
+            del self._allows[allowed_url]
         self._index(ban)
+        if existing is not None:
+            self._reindex_hosts()
         log.info("banned link added: %s (%s)", ban.label, ban.origin)
         return ban
 
-    async def remove(self, db: Database, url_or_host: str) -> int:
+    async def remove(self, db: Database, url_or_host: str, *, by: int | None = None) -> int:
         """Unban a URL (exactly), or a host (every ban on it and its subdomains),
-        and forget their `link_scans` results; returns how many bans went."""
+        forget their `link_scans` results and allow what was unbanned, so
+        VirusTotal doesn't ban it again; returns how many bans went. Shared
+        hosting is never allowed as a whole (as it is never banned as one):
+        there only the unbanned URLs are."""
         url, host = normalise_target(url_or_host)
         if host is None:
             return 0
+        now = utcnow()
+        whole_site = url is None and not self.is_shared(host)
         if url is not None:
             gone = [url] if url in self._by_url else []
         else:
             gone = [u for u, ban in self._by_url.items() if _on_host(ban.host, host)]
+        if not gone:
+            allows = []
+        elif whole_site:
+            allows = [Allow(site_url(host), host, True, by, now)]
+        else:
+            allows = [Allow(u, self._by_url[u].host, False, by, now) for u in gone]
         async with db.transaction() as tx:
             await tx.executemany("DELETE FROM link_bans WHERE url = ?", [(u,) for u in gone])
-            if url is not None:
-                await tx.execute("DELETE FROM link_scans WHERE url = ?", (url,))
-            else:
+            if whole_site:
                 await _forget_scans_on_host(tx, host)
+            else:
+                forget = gone if url is None else [url]
+                await tx.executemany("DELETE FROM link_scans WHERE url = ?", [(u,) for u in forget])
+            await tx.executemany(
+                "INSERT OR REPLACE INTO link_allows "
+                "(url, host, host_wide, allowed_by, allowed_at) VALUES (?, ?, ?, ?, ?)",
+                [(a.url, a.host, a.host_wide, a.allowed_by, a.allowed_at) for a in allows],
+            )
         for u in gone:
             del self._by_url[u]
+        for allow in allows:
+            self._allows[allow.url] = allow
         self._reindex_hosts()
         log.info("banned link(s) removed: %d for %s", len(gone), url or host)
         return len(gone)
@@ -284,6 +528,10 @@ class LinkBans:
     def list(self) -> list[Ban]:
         """Every ban, newest first."""
         return sorted(self._by_url.values(), key=lambda b: b.banned_at, reverse=True)
+
+    def list_allowed(self) -> list[Allow]:
+        """Every allow entry, newest first."""
+        return sorted(self._allows.values(), key=lambda a: a.allowed_at, reverse=True)
 
 
 def _on_host(host: str, parent: str) -> bool:
@@ -320,8 +568,9 @@ async def ban_flagged_scans(
 
 class BannedLinkDetector:
     """A banned link: SECURITY (quarantined until a moderator acts) where it
-    can be clicked; only quoted (in code or defanged: a member warning
-    others), HIGH."""
+    can be clicked; quoted (in code or defanged: a member warning others) or
+    only named without its scheme ("evil.com is down"), HIGH: never a
+    quarantine."""
 
     name = "banned_link"
     severity = Severity.SECURITY
@@ -329,18 +578,19 @@ class BannedLinkDetector:
     def __init__(self, bans: LinkBans) -> None:
         self.bans = bans
 
-    def _find(self, text: str) -> Ban | None:
-        return self.bans.find(extract_urls(text), extract_hostnames(text))
-
     def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
-        ban = self._find(msg.content)
+        ban = self.bans.find_in_text(msg.content)
         if ban is None:
             return None
-        clickable = self._find(clickable_text(msg.content))
+        clickable = self.bans.find(clickable_link_urls(msg.content))
         found = clickable or ban
         log.info("banned link posted by %s: %s (%s)", msg.author_id, found.label, found.origin)
         if clickable is not None:
             reason = f"banned link: {clickable.label} ({clickable.origin})"
             return Verdict(Severity.SECURITY, reason, self.name, (msg.message_id,))
-        reason = f"banned link (quoted: in code or defanged): {ban.label} ({ban.origin})"
+        if self.bans.find_in_text(clickable_text(msg.content)) is not None:
+            how = "named, not a clickable link"
+        else:
+            how = "quoted: in code or defanged"
+        reason = f"banned link ({how}): {ban.label} ({ban.origin})"
         return Verdict(Severity.HIGH, reason, self.name, (msg.message_id,))
