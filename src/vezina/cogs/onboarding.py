@@ -1,31 +1,40 @@
-"""Onboarding cog: Unverified on join (and, on startup and /setup, for anyone who
-never finished onboarding; members from before the bot are grandfathered in
-instead, see grandfather_existing), the #welcome "Get started" flow, and the
-self-service /women-in-hockey and /newsfeed role toggles. A member who finished
-onboarding and rejoins gets their completion roles back instead (on join, or on
-startup for rejoins while offline); a profile purged after the retention period
-(see vezina.privacy) means onboarding afresh.
+"""Onboarding cog: Unverified on join (retried with backoff if it fails), and on
+startup, every GATE_SWEEP_MINUTES and by /setup for anyone who never finished
+onboarding (joins while the bot was down; members from before the bot are
+grandfathered in instead, see grandfather_existing), the #welcome "Get started"
+flow, and the self-service /women-in-hockey and /newsfeed role toggles. A member
+who finished onboarding and rejoins gets their completion roles back instead (on
+join, or on startup for rejoins while offline); a profile purged after the
+retention period (see vezina.privacy) means onboarding afresh.
 
 The flow runs in ephemeral messages. Every button has a stable custom_id and
 every callback re-reads the profile from the DB (see vezina.onboarding.flow), so
 the views survive restarts and stale clicks simply re-show the current step.
-The minor role is never named in any message, public or ephemeral.
+The minor role is never named in any message, public or ephemeral. A minor role
+added by hand is remembered in the profile (store.mark_minor), so a rejoin
+restores it; one a moderator takes off is forgotten (store.clear_minor).
+A team role that grants permissions is never handed out here (see apply_roles).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.bot import bot_of
+from vezina.cogs.roles import privileged_team_role
+from vezina.cutover.role_guard import dangerous_flags
 from vezina.db import utcnow
 from vezina.exile import store as exile_store
+from vezina.modlog import record
 from vezina.nhl import teams
 from vezina.onboarding import store
 from vezina.onboarding.flow import (
@@ -40,9 +49,12 @@ from vezina.onboarding.flow import (
     may_join_women_in_hockey,
     next_step,
 )
+from vezina.onboarding.locks import member_lock
 from vezina.permissions import is_server_mod
 from vezina.services import render_state
+from vezina.services.cooldowns import per_member
 from vezina.services.guild import main_guild
+from vezina.services.loops import survive
 from vezina.services.members import change_roles
 
 if TYPE_CHECKING:
@@ -63,14 +75,31 @@ GENDER_LOCK_NOTE = (
 # --- Discord helpers ---------------------------------------------------------
 
 
+TEAMS_BY_NAME = {t.name: t for t in teams.TEAMS}
+
+
+def privileged_team_add(member: discord.Member, name: str) -> bool:
+    """Whether `name` is a team role granting permissions (cogs.roles
+    privileged_team_role), so it must not be handed to `member`: logged."""
+    team = TEAMS_BY_NAME.get(name)
+    role = privileged_team_role(member.guild, team) if team is not None else None
+    if role is None:
+        return False
+    flags = dangerous_flags(role.permissions)
+    what = f"dangerous permissions ({', '.join(flags)})" if flags else "permissions"
+    log.warning("not giving team role %r to %s: it grants %s; run /setup", name, member.id, what)
+    return True
+
+
 async def apply_roles(member: discord.Member, change: RoleChange) -> bool:
-    """Add/remove roles by name, skipping roles the guild lacks (change_roles
-    skips the no-ops). Returns whether any role changed."""
+    """Add/remove roles by name, skipping roles the guild lacks and team roles
+    that grant permissions (change_roles skips the no-ops). Returns whether any
+    role changed."""
     by_name = {r.name: r for r in member.guild.roles}
     for name in (*change.add, *change.remove):
         if name not in by_name:
             log.warning("onboarding role %r does not exist; run /setup", name)
-    add = [by_name[n] for n in change.add if n in by_name]
+    add = [by_name[n] for n in change.add if n in by_name and not privileged_team_add(member, n)]
     remove = [by_name[n] for n in change.remove if n in by_name]
     return await change_roles(member, add, remove, reason=REASON)
 
@@ -109,9 +138,10 @@ async def current_screen(bot: Any, member: discord.Member) -> tuple[str, discord
     if step is Step.GENDER:
         return "**Step 2 of 2:** What is your gender? This cannot be changed later.", GenderView()
     assert profile is not None
-    await apply_roles(member, completion_roles(profile, bot.config.roles))
-    if step is Step.COMPLETE:  # only once the roles are in place: a failure retries
-        await store.complete_onboarding(bot.db, member.id)
+    async with member_lock(member.id):  # the gate must not re-add Unverified meanwhile
+        await apply_roles(member, completion_roles(profile, bot.config.roles))
+        if step is Step.COMPLETE:  # only once the roles are in place: a failure retries
+            await store.complete_onboarding(bot.db, member.id)
     return done_text(member.guild, profile, just_finished=step is Step.COMPLETE), None
 
 
@@ -292,15 +322,22 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
         skip = member.id in onboarded or member.id in exiled
         if member.bot or skip or is_server_mod(member, bot.config):
             continue
-        try:
-            newly = unverified not in member.roles
-            if newly:
-                await store.ensure_profile(bot.db, member.id)
-            held = [r for r in member.roles if r.name in forbidden]
-            await change_roles(member, [unverified], held, reason=REASON)
-            gated += newly
-        except discord.HTTPException:
-            log.exception("could not gate %s behind onboarding", member)
+        newly = unverified not in member.roles
+        held = [r for r in member.roles if r.name in forbidden]
+        if not newly and not held:
+            continue
+        async with member_lock(member.id):  # see current_screen
+            # re-read: they may have finished onboarding since `onboarded` was
+            # read, and gating them now would take the roles they just got
+            if is_onboarded(await store.get_profile(bot.db, member.id)):
+                continue
+            try:
+                if newly:
+                    await store.ensure_profile(bot.db, member.id)
+                await change_roles(member, [unverified], held, reason=REASON)
+                gated += newly
+            except discord.HTTPException:
+                log.exception("could not gate %s behind onboarding", member)
     if gated:
         log.info("gated %d member(s) who had not finished onboarding", gated)
     return gated
@@ -369,14 +406,68 @@ async def restore_onboarded(bot: Any, guild: discord.Guild) -> int:
     return restored
 
 
-async def admit(bot: Any, member: discord.Member) -> None:
+async def remember_minors(bot: Any, guild: discord.Guild) -> int:
+    """Record every holder of the minor role as a minor (store.mark_minor):
+    catches up on minor roles moderators added while the bot was offline.
+    Returns how many profiles changed."""
+    role = discord.utils.get(guild.roles, name=bot.config.roles.minor)
+    if role is None:
+        return 0
+    marked = 0
+    for member in guild.members:
+        if not member.bot and role in member.roles:
+            marked += await store.mark_minor(bot.db, member.id)
+    return marked
+
+
+# seconds between retries of a failed Unverified add on join; after the last,
+# the periodic gate sweep (GATE_SWEEP_MINUTES) takes over
+UNVERIFIED_RETRY_DELAYS = (5.0, 30.0, 120.0)
+
+
+async def still_ungated(bot: Any, member: discord.Member) -> bool:
+    """Whether a retried Unverified add still applies: the member is still here,
+    not exiled (cogs.exile owns their roles) and hasn't finished onboarding."""
+    if member.guild.get_member(member.id) is None:
+        return False
+    if await exile_store.is_exiled(bot.db, member.id):
+        return False
+    return not is_onboarded(await store.get_profile(bot.db, member.id))
+
+
+async def send_to_onboarding(
+    bot: Any, member: discord.Member, retry_delays: Sequence[float] = ()
+) -> bool:
+    """Give `member` Unverified; on failure wait each of `retry_delays` in turn
+    and try again while still_ungated. Returns whether it was applied."""
+    unverified = RoleChange(add=(bot.config.roles.unverified,))
+    for attempt, delay in enumerate((0.0, *retry_delays)):
+        if attempt:
+            if not await still_ungated(bot, member):
+                return False
+            await asyncio.sleep(delay)
+        async with member_lock(member.id):  # see current_screen
+            if attempt and not await still_ungated(bot, member):
+                return False
+            try:
+                await apply_roles(member, unverified)
+                return True
+            except discord.HTTPException:
+                log.exception(
+                    "could not send %s to onboarding (attempt %d)", member.id, attempt + 1
+                )
+    return False  # the gate sweep retries
+
+
+async def admit(bot: Any, member: discord.Member, retry_delays: Sequence[float] = ()) -> None:
     """A member joined while the bot is online. One who finished onboarding before
     (a rejoin within the retention period) gets their completion roles back, as
     restore_onboarded does for rejoins while offline; anyone else, or a rejoiner
-    whose roles can't be restored, gets Unverified and the "Get started" flow,
-    which restores a finished profile's roles on its first click. The privacy
-    cog's on_member_join clears the profile's left_at marker. Exiled members
-    are left to cogs.exile: any role here would show them channels."""
+    whose roles can't be restored, gets Unverified (see send_to_onboarding) and
+    the "Get started" flow, which restores a finished profile's roles on its
+    first click. The privacy cog's on_member_join clears the profile's left_at
+    marker. Exiled members are left to cogs.exile: any role here would show
+    them channels."""
     if await exile_store.is_exiled(bot.db, member.id):
         return
     profile = await store.get_profile(bot.db, member.id)
@@ -388,19 +479,78 @@ async def admit(bot: Any, member: discord.Member) -> None:
         except discord.HTTPException:  # roles left unnamed: the minor role is private
             log.exception("could not restore the onboarding roles of %s on rejoin", member.id)
     await store.ensure_profile(bot.db, member.id)
-    try:
-        await apply_roles(member, RoleChange(add=(bot.config.roles.unverified,)))
-    except discord.HTTPException:  # catch_up retries on the next startup or /setup
-        log.exception("could not send %s to onboarding", member.id)
+    await send_to_onboarding(bot, member, retry_delays)
 
 
 async def catch_up(bot: Any, guild: discord.Guild, *, setup: bool) -> tuple[int, int, int]:
     """Members from before the bot (`setup`: run by /setup), then joins and
     rejoins missed while offline: (grandfathered, restored, gated)."""
+    await remember_minors(bot, guild)  # before restoring: a minor's role comes back
     grandfathered = await grandfather_existing(bot, guild, setup=setup)
     if grandfathered is None:
         return 0, 0, 0
     return grandfathered, await restore_onboarded(bot, guild), await gate_unonboarded(bot, guild)
+
+
+GATE_SWEEP_MINUTES = 10
+REMOVER_LOOKBACK = timedelta(minutes=2)  # audit entries older than this are another removal
+
+
+async def role_remover(member: discord.Member, role: discord.Role) -> int | None:
+    """Who just took `role` off `member`, from the audit log; None if it can't
+    tell (no View Audit Log, or no recent entry)."""
+    since = datetime.now(UTC) - REMOVER_LOOKBACK
+    try:
+        async for entry in member.guild.audit_logs(
+            limit=10, action=discord.AuditLogAction.member_role_update
+        ):
+            if entry.created_at < since:
+                break
+            removed = getattr(entry.before, "roles", None) or ()
+            target = getattr(entry.target, "id", None)
+            if target == member.id and any(r.id == role.id for r in removed):
+                return entry.user_id
+    except discord.HTTPException:
+        log.debug("could not read the audit log for a role removal", exc_info=True)
+    return None
+
+
+async def minor_role_taken(bot: Any, before: discord.Member, after: discord.Member) -> bool:
+    """The minor role was taken off a member still in the server (Discord drops
+    roles on leave without a member update, so a rejoin keeps it). If a
+    moderator did it, the member is stored as an adult (store.clear_minor):
+    rejoins and restores no longer add it back. Not for the bot's own edits:
+    exile strips every role (the member is exiled), as would any wholesale
+    strip (a gender role went too), and the audit log shows the bot's own.
+    Returns whether the profile changed."""
+    roles = bot.config.roles
+    minor = next((r for r in before.roles if r.name == roles.minor), None)
+    if minor is None:
+        return False
+    genders = {roles.male, roles.female, roles.unspecified}
+    lost = {r.name for r in before.roles} - {r.name for r in after.roles}
+    if lost & genders or await exile_store.is_exiled(bot.db, after.id):
+        return False
+    by = await role_remover(after, minor)
+    me = getattr(getattr(bot, "user", None), "id", None)
+    if by is not None and by == me:
+        return False
+    if not await store.clear_minor(bot.db, after.id):
+        return False
+    who = f" by <@{by}>" if by is not None else ""
+    line = f"🔞 <@{after.id}>: minor role removed{who}; no longer treated as a minor"
+    record(bot, "minor_cleared", line, user_id=after.id, by=by)
+    return True
+
+
+async def gate_sweep(bot: Any, guild: discord.Guild) -> int:
+    """The periodic part of catch_up: gate_unonboarded, once members from before
+    the bot are known (see grandfather_existing). Catches joins the gateway
+    never delivered and Unverified adds that kept failing. Returns how many
+    members were newly gated."""
+    if await grandfather_existing(bot, guild, setup=False) is None:
+        return 0
+    return await gate_unonboarded(bot, guild)
 
 
 async def gate_step(bot: Any, guild: discord.Guild) -> str | None:
@@ -465,10 +615,15 @@ class Onboarding(commands.Cog):
 
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
+        self.catching_up = asyncio.Lock()  # on_ready and the sweep: one pass at a time
 
     async def cog_load(self) -> None:
         for view in (StartView(), AgeView(), GenderView()):
             self.bot.add_view(view)
+        self.sweep.start()
+
+    async def cog_unload(self) -> None:
+        self.sweep.cancel()
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -476,14 +631,50 @@ class Onboarding(commands.Cog):
         follows reconnects)."""
         guild = main_guild(self.bot)
         if guild is not None:
-            await catch_up(self.bot, guild, setup=False)
+            async with self.catching_up:
+                await catch_up(self.bot, guild, setup=False)
+
+    @tasks.loop(minutes=GATE_SWEEP_MINUTES)
+    @survive
+    async def sweep(self) -> None:
+        guild = main_guild(self.bot)
+        if guild is not None:
+            async with self.catching_up:
+                await gate_sweep(self.bot, guild)
+
+    @sweep.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
         if not member.bot:
-            await admit(self.bot, member)
+            await admit(self.bot, member, UNVERIFIED_RETRY_DELAYS)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        """A minor role added (by a moderator, usually) is remembered: Discord
+        drops roles on leave, and a rejoin restores them from the profile. One
+        a moderator takes off is forgotten (see minor_role_taken)."""
+        if after.bot:
+            return
+        minor = self.bot.config.roles.minor
+        had = any(r.name == minor for r in before.roles)
+        has = any(r.name == minor for r in after.roles)
+        if has and not had:
+            # the age button stores the profile first: only a hand-added role is new here
+            if await store.mark_minor(self.bot.db, after.id):
+                record(
+                    self.bot,
+                    "minor_marked",
+                    f"🔞 <@{after.id}>: minor role added by hand; kept across rejoins",
+                    user_id=after.id,
+                )
+        elif had and not has:
+            await minor_role_taken(self.bot, before, after)
 
     @women_in_hockey.command(name="join", description="Join Women in Hockey")
+    @per_member()
     async def wih_join(self, interaction: discord.Interaction) -> None:
         profile = await store.get_profile(self.bot.db, interaction.user.id)
         if not may_join_women_in_hockey(profile):
@@ -497,16 +688,19 @@ class Onboarding(commands.Cog):
             await interaction.response.send_message("Welcome to Women in Hockey!", ephemeral=True)
 
     @women_in_hockey.command(name="leave", description="Leave Women in Hockey")
+    @per_member()
     async def wih_leave(self, interaction: discord.Interaction) -> None:
         if await toggle_role(interaction, self.bot.config.roles.women_in_hockey, False):
             await interaction.response.send_message("You left Women in Hockey.", ephemeral=True)
 
     @newsfeed.command(name="join", description="Get access to the news feed")
+    @per_member()
     async def news_join(self, interaction: discord.Interaction) -> None:
         if await toggle_role(interaction, self.bot.config.roles.news, True):
             await interaction.response.send_message("You joined the news feed.", ephemeral=True)
 
     @newsfeed.command(name="leave", description="Hide the news feed")
+    @per_member()
     async def news_leave(self, interaction: discord.Interaction) -> None:
         if await toggle_role(interaction, self.bot.config.roles.news, False):
             await interaction.response.send_message("You left the news feed.", ephemeral=True)

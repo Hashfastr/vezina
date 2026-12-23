@@ -90,3 +90,12 @@ async def test_members_are_refused(env):
     i = fake_interaction(user=member, guild=MagicMock(), client=env.cog.bot)
     assert not await invoke_checked(env.cog.add, env.cog, i, "newword")
     assert not (env.dir / "custom.txt").exists()
+
+
+async def test_add_refuses_a_slow_regex_and_a_stored_one_is_dropped(env):
+    text = await run(env, env.cog.add, "re:(a|aa)+$")
+    assert "too long" in text and not (env.dir / "custom.txt").exists()
+    (env.dir / "custom.txt").write_text("re:(a|aa)+$\nnewword\n")  # written by hand
+    env.moderation.reload_wordlists()
+    assert verdicts(env, "a" * 40 + "!") == []
+    assert verdicts(env, "newword") == ["pg13_word"]

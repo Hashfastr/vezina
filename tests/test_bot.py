@@ -84,10 +84,13 @@ async def test_leaves_other_guilds_only_once_home_is_confirmed(monkeypatch):
     other.leave.assert_awaited_once()
 
 
-def test_interactions_from_other_guilds_and_dms_never_reach_tree_or_views():
+async def test_interactions_from_other_guilds_and_dms_never_reach_tree_or_views(db):
     """Components and modals go straight from the INTERACTION_CREATE parser to the
     view store (no Client.dispatch), so the guard must wrap that parser."""
+    import asyncio
+
     bot = _bot()
+    bot.db = db
     parsers = bot._connection.parsers
     assert parsers["INTERACTION_CREATE"] != bot._connection.parse_interaction_create  # installed
     seen = []
@@ -102,6 +105,7 @@ def test_interactions_from_other_guilds_and_dms_never_reach_tree_or_views():
         parse({**payload, "guild_id": "6"})
     assert seen == []
     parse({**button, "guild_id": "5"})
+    await asyncio.gather(*bot.interaction_tasks)
     assert seen == [{**button, "guild_id": "5"}]
 
 
@@ -166,6 +170,10 @@ async def test_setup_hook_survives_sync_403(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(bot.tree, "sync", AsyncMock(side_effect=forbidden))
     try:
         await bot.setup_hook()  # must not raise
+        # the exile list is in memory before the gate admits anything
+        from vezina.exile import store as exile_store
+
+        assert exile_store.cached_is_exiled(bot.db, 1) is False
     finally:
         await bot.db.close()
         await bot.nhl.close()
@@ -261,3 +269,187 @@ def test_exiled_members_may_only_send_feedback():
     assert not exiled_from(cfg, inter(plain, "stocks buy"))
     assert not exiled_from(None, inter(exiled, "stocks buy"))
     assert not exiled_from(cfg, SimpleNamespace(user=exiled, command=None))  # buttons, modals
+
+
+# --- exile gate on every interaction (vezina-5p9) ----------------------------
+
+
+def _member_payload(kind: int, data: dict, *, user_id: int = 42, roles=()) -> dict:
+    """A raw INTERACTION_CREATE payload from a member of guild 5."""
+    user = {"id": str(user_id), "username": "x", "discriminator": "0", "avatar": None}
+    return {
+        "id": "900",
+        "application_id": "1",
+        "type": kind,
+        "token": "tok",
+        "version": 1,
+        "guild_id": "5",
+        "attachment_size_limit": 8_000_000,
+        "member": {
+            "user": user,
+            "roles": [str(r) for r in roles],
+            "joined_at": "2024-01-01T00:00:00+00:00",
+            "deaf": False,
+            "mute": False,
+            "flags": 0,
+        },
+        "data": data,
+    }
+
+
+async def _guarded(db, monkeypatch):
+    """A bot whose INTERACTION_CREATE parser is a recorder behind the guard, and
+    whose refusals are recorded instead of sent to Discord."""
+    import asyncio
+
+    import discord
+
+    bot = _bot()
+    bot.db = db
+    seen: list = []
+    refused: list = []
+    bot._connection.parsers["INTERACTION_CREATE"] = seen.append
+    bot.guard_interactions()
+    parse = bot._connection.parsers["INTERACTION_CREATE"]
+
+    async def send_message(self, content=None, **kwargs):
+        refused.append((content, kwargs))
+
+    monkeypatch.setattr(discord.InteractionResponse, "send_message", send_message)
+    # not logged in: discord.Interaction would build the bot's own Member
+    monkeypatch.setattr(discord.Guild, "me", property(lambda self: object()))
+
+    async def run(payload):
+        parse(payload)
+        await asyncio.gather(*bot.interaction_tasks)
+
+    return bot, run, seen, refused
+
+
+ONBOARDING_START = {"custom_id": "onboarding:start", "component_type": 2}
+
+
+async def test_exiled_members_interactions_never_reach_tree_or_views(db, monkeypatch):
+    """Exile is checked against the stored list for every interaction kind, so a
+    persistent onboarding button can't hand an exiled member roles."""
+    from vezina.bot import EXILED_REFUSAL
+    from vezina.exile import store as exile_store
+
+    _, run, seen, refused = await _guarded(db, monkeypatch)
+    await exile_store.add(db, 42, "", None)
+    blocked = [
+        _member_payload(3, ONBOARDING_START),  # persistent view button
+        _member_payload(3, {"custom_id": "gender:approve:1", "component_type": 2}),  # Dynamic
+        _member_payload(3, {"custom_id": "pick", "component_type": 3, "values": ["a"]}),  # select
+        _member_payload(5, {"custom_id": "m", "components": []}),  # modal
+        _member_payload(2, {"id": "7", "name": "newsfeed", "type": 1}),  # slash command
+        _member_payload(4, {"id": "7", "name": "stocks", "type": 1}),  # autocomplete
+    ]
+    for payload in blocked:
+        await run(payload)
+    assert seen == []
+    assert [text for text, _ in refused] == [EXILED_REFUSAL] * 5  # autocomplete: no answer
+    assert all(kw["ephemeral"] for _, kw in refused)
+
+    feedback = _member_payload(2, {"id": "8", "name": "feedback", "type": 1})
+    await run(feedback)
+    assert seen == [feedback]  # what exile allows still works
+
+    other = _member_payload(3, ONBOARDING_START, user_id=43)
+    await run(other)
+    assert seen == [feedback, other]  # everyone else is untouched
+
+
+async def test_exiled_member_may_submit_only_the_feedback_modal(db, monkeypatch):
+    from vezina.cogs.feedback import FeedbackModal
+    from vezina.exile import store as exile_store
+
+    bot, run, seen, refused = await _guarded(db, monkeypatch)
+    await exile_store.add(db, 42, "", None)
+    store = bot._connection._view_store
+    feedback = FeedbackModal(cog=None)  # type: ignore[arg-type]
+    store.add_view(feedback)
+    submit = _member_payload(5, {"custom_id": feedback.custom_id, "components": []})
+    await run(submit)
+    assert seen == [submit] and refused == []
+
+
+async def test_taking_the_exiled_role_off_by_hand_opens_nothing(db, monkeypatch):
+    """The stored list decides, not the role: a member listed but without the
+    Exiled role is still refused; holding the role alone refuses too."""
+    from types import SimpleNamespace
+
+    from vezina.exile import store as exile_store
+
+    bot, run, seen, refused = await _guarded(db, monkeypatch)
+    await exile_store.add(db, 42, "", None)
+    await run(_member_payload(3, ONBOARDING_START, roles=()))
+    assert seen == [] and len(refused) == 1
+
+    exiled_role = SimpleNamespace(id=77, name=bot.config.roles.exiled)
+    monkeypatch.setattr(
+        type(bot), "get_guild", lambda self, gid: SimpleNamespace(roles=[exiled_role])
+    )
+    await run(_member_payload(3, ONBOARDING_START, user_id=43, roles=[77]))  # not listed
+    assert seen == [] and len(refused) == 2
+
+
+async def test_exile_check_failure_drops_the_interaction(db, monkeypatch, caplog):
+    """Only before the list is in memory: the database read fails, the
+    interaction is dropped (fail closed) and that is logged as a warning."""
+    import logging
+
+    _, run, seen, refused = await _guarded(db, monkeypatch)
+    await db.close()  # the check can't read the list
+    await run(_member_payload(3, ONBOARDING_START))
+    assert seen == [] and refused == []
+    failed = [r for r in caplog.records if "exile check failed" in r.getMessage()]
+    assert [r.levelno for r in failed] == [logging.WARNING]
+
+
+async def test_exile_gate_reads_the_list_from_memory_once_loaded(db, monkeypatch):
+    """Once exile.store.load_cache ran (setup_hook), the gate decides synchronously
+    without the database, and /exile add/remove (store.add/remove) keep it current."""
+    from vezina.exile import store as exile_store
+
+    bot, run, seen, refused = await _guarded(db, monkeypatch)
+    await exile_store.add(db, 42, "", None)
+    await exile_store.load_cache(db)
+    await exile_store.add(db, 44, "", None)
+    await exile_store.remove(db, 42)
+    parse = bot._connection.parsers["INTERACTION_CREATE"]
+
+    async def read_refused(*_args, **_kwargs):
+        raise AssertionError("the gate read the database")
+
+    monkeypatch.setattr(exile_store, "is_exiled", read_refused)
+    welcome = _member_payload(3, ONBOARDING_START)
+    parse(welcome)  # 42 was let out
+    assert seen == [welcome] and not bot.interaction_tasks  # parsed at once, no task
+    await run(_member_payload(3, ONBOARDING_START, user_id=44))
+    assert seen == [welcome] and len(refused) == 1
+
+
+async def test_a_failing_interaction_parser_is_logged_not_raised(db, monkeypatch, caplog):
+    from vezina.exile import store as exile_store
+
+    bot = _bot()
+    bot.db = db
+    await exile_store.load_cache(db)
+
+    def broken(_data):
+        raise RuntimeError("boom")
+
+    bot._connection.parsers["INTERACTION_CREATE"] = broken
+    bot.guard_interactions()
+    bot._connection.parsers["INTERACTION_CREATE"](_member_payload(3, ONBOARDING_START))
+    assert "handling interaction 900 failed" in caplog.text and "boom" in caplog.text
+
+
+def test_exile_modals_name_real_classes():
+    """EXILE_MODALS holds dotted paths: a rename must not silently lock exiled
+    members out of /feedback."""
+    from vezina.bot import EXILE_MODALS, modal_path
+    from vezina.cogs.feedback import FeedbackModal
+
+    assert modal_path(FeedbackModal(cog=None)) in EXILE_MODALS  # type: ignore[arg-type]

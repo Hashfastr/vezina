@@ -180,3 +180,31 @@ def test_admin_role_name_defaults_to_bettmens_and_is_configurable(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('[roles]\nadmin = "Admins"\n')
     assert load_config(p, env={}).roles.admin == "Admins"
+
+
+def test_virustotal_off_by_default_key_from_env_and_threshold_checked(tmp_path):
+    assert load_config(tmp_path / "none.toml", env={}).virustotal.api_key == ""
+    p = tmp_path / "c.toml"
+    p.write_text('[virustotal]\napi_key = "from-file"\nskip_domains = [" Example.org "]\n')
+    vt = load_config(p, env={}).virustotal
+    assert vt.api_key == "from-file" and vt.skip_domains == ("example.org",)
+    assert load_config(p, env={"VIRUSTOTAL_API_KEY": " k "}).virustotal.api_key == "k"
+    assert (vt.clean_cache_days, vt.min_malicious, vt.member_lookups_per_hour) == (1, 0, 10)
+    assert vt.threshold == 10  # engines flagging it: VirusTotal's "10/94"
+    # the free public API's quotas
+    assert (vt.requests_per_minute, vt.requests_per_day, vt.requests_per_month) == (4, 500, 15500)
+    p.write_text("[virustotal]\nmin_malicious = 5\nmember_lookups_per_hour = 20\n")
+    vt = load_config(p, env={}).virustotal
+    assert (vt.min_malicious, vt.member_lookups_per_hour) == (5, 20)
+    for bad in (
+        "threshold = 0",
+        "threshold = 0.25",
+        "threshold = true",
+        "requests_per_minute = 0",
+        "requests_per_month = 0",
+        "member_lookups_per_hour = 0",
+        "min_malicious = -1",
+    ):
+        p.write_text(f"[virustotal]\n{bad}\n")
+        with pytest.raises(ValueError, match="virustotal"):
+            load_config(p, env={})

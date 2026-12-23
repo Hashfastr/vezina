@@ -10,6 +10,7 @@ The decision is a pure function (`decide`); `archive_channel` applies it.
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -171,7 +172,12 @@ async def archive_channel(
     # its original archived_at, so re-running /archive can't extend its retention.
     already = current == names.ARCHIVE
     if not already and len(category.channels) >= CATEGORY_LIMIT:
-        await prune_archive(guild, db, retain_days=None, cap=CATEGORY_LIMIT - 1)
+        await adopt_untracked_games(category, db)
+        # channels in Archive the prune can't touch (no row) take room too
+        rows = await db.fetchall("SELECT channel_id FROM archived_channels")
+        tracked = {r["channel_id"] for r in rows}
+        untracked = sum(1 for c in category.channels if getattr(c, "id", None) not in tracked)
+        await prune_archive(guild, db, retain_days=None, cap=max(0, CATEGORY_LIMIT - 1 - untracked))
     # Passing `overwrites` replaces all existing ones, dropping per-member grants.
     await channel.edit(
         category=category, overwrites=archive_overwrites(guild, moderator), reason=reason
@@ -216,6 +222,37 @@ def select_for_pruning(
         if too_old or index >= cap:
             doomed.append(row["channel_id"])
     return doomed
+
+
+GAME_CHANNEL = re.compile(r"[a-z]{3}-at-[a-z]{3}")
+
+
+async def adopt_untracked_games(category: discord.CategoryChannel, db: Database) -> int:
+    """Track game channels sitting in Archive without an archive row (archived
+    before the database was reset, or by another copy of the bot), so the
+    retention prune can make room: a full Archive (Discord's 50) otherwise
+    stops every game from being archived. Their archive date is the channel's
+    creation time, so the oldest go first. Only game channels: anything else
+    a moderator put there is never deleted. Returns how many were adopted."""
+    games = [c for c in category.channels if GAME_CHANNEL.fullmatch(getattr(c, "name", ""))]
+    if not games:
+        return 0
+    rows = await db.fetchall("SELECT channel_id FROM archived_channels")
+    tracked = {r["channel_id"] for r in rows}
+    adopted = 0
+    for channel in games:
+        if channel.id in tracked:
+            continue
+        created = discord.utils.snowflake_time(channel.id).isoformat()
+        await db.execute(
+            "INSERT OR IGNORE INTO archived_channels (channel_id, name, reason, archived_at) "
+            "VALUES (?, ?, ?, ?)",
+            (channel.id, channel.name, "adopted: untracked game channel in Archive", created),
+        )
+        adopted += 1
+    if adopted:
+        log.info("adopted %d untracked game channels in Archive for retention", adopted)
+    return adopted
 
 
 async def prune_archive(

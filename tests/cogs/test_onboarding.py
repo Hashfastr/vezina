@@ -20,6 +20,13 @@ R = CFG.roles
 HUB_ROLES = (R.unverified, R.minor, R.male, R.female, R.unspecified, R.women_in_hockey, R.news)
 
 
+def team_role(name, permissions=None):
+    """A team role as /setup leaves it: no permissions of its own."""
+    role = fake_role(name)
+    role.permissions = permissions or discord.Permissions.none()
+    return role
+
+
 def hub_guild():
     return fake_guild(
         roles=[fake_role(n) for n in HUB_ROLES],
@@ -133,8 +140,9 @@ async def test_already_done_restores_roles_without_age(bot, member):
     assert role_names(member) == {R.minor, R.unspecified}
 
 
-async def test_views_are_persistent(bot):
+async def test_views_are_persistent(bot, monkeypatch):
     cog = ob.Onboarding(bot)
+    monkeypatch.setattr(cog.sweep, "start", lambda: None)
     await cog.cog_load()
     views = [c.args[0] for c in bot.add_view.call_args_list]
     assert len(views) == 3
@@ -399,7 +407,7 @@ def rejoined(guild):
 
 async def test_online_rejoin_restores_completion_roles(bot, caplog):
     guild = hub_guild()
-    guild.roles.append(fake_role(TOR))
+    guild.roles.append(team_role(TOR))
     await finished_profile(bot.db, 42)
     back = rejoined(guild)
     await ob.Onboarding(bot).on_member_join(back)
@@ -564,3 +572,343 @@ async def test_nobody_is_gated_before_existing_members_are_known(new_bot):
     assert await ob.gate_step(new_bot, guild) is None
     assert role_names(member) == set()
     assert await new_bot.db.kv_get(ob.GRANDFATHERED_KEY) is None
+
+
+# --- a minor role added by hand is remembered (vezina-2z4) -------------------
+
+
+def minor_role(guild):
+    return next(r for r in guild.roles if r.name == R.minor)
+
+
+async def test_minor_role_added_by_hand_survives_leave_and_rejoin(bot):
+    from vezina.cogs.teammods import standing_of
+
+    guild = hub_guild()
+    await finished_profile(bot.db, 42, minor=False, gender="male", team=None)
+    before = fake_member(guild=guild, roles=[])
+    after = fake_member(guild=guild, roles=[minor_role(guild)])
+    await ob.Onboarding(bot).on_member_update(before, after)
+    assert (await profile_of(bot.db, 42)).is_minor is True
+    assert (await standing_of(bot.db, after)).is_minor  # team moderator checks see it
+
+    back = rejoined(guild)  # Discord dropped every role
+    await ob.Onboarding(bot).on_member_join(back)
+    assert role_names(back) == {R.minor, R.male}
+
+
+async def test_minor_role_is_remembered_mid_onboarding(bot):
+    guild = hub_guild()
+    newcomer = fake_member(7, guild=guild, roles=[minor_role(guild)])
+    await ob.Onboarding(bot).on_member_update(fake_member(7, guild=guild), newcomer)
+    profile = await profile_of(bot.db, 7)
+    assert profile.is_minor is True and profile.onboarded_at is None
+    assert not await store.mark_minor(bot.db, 7)  # already recorded: no change
+
+
+def role_by(guild, name):
+    return next(r for r in guild.roles if r.name == name)
+
+
+def audit_log(*entries):
+    """guild.audit_logs(...) yielding `entries`, newest first."""
+
+    async def entries_iter(**_kwargs):
+        for entry in entries:
+            yield entry
+
+    return MagicMock(side_effect=entries_iter)
+
+
+def role_removal(by, target, role, *, ago=0.0):
+    from datetime import UTC, datetime, timedelta
+
+    return SimpleNamespace(
+        user_id=by,
+        target=SimpleNamespace(id=target),
+        before=SimpleNamespace(roles=[role]),
+        created_at=datetime.now(UTC) - timedelta(seconds=ago),
+    )
+
+
+async def test_moderator_taking_the_minor_role_off_makes_them_an_adult(bot):
+    """vezina-2z4 follow-up: the minor role a moderator removes isn't restored
+    on rejoin; #mod-log says so, with who did it."""
+    guild = hub_guild()
+    minor, male = minor_role(guild), role_by(guild, R.male)
+    guild.audit_logs = audit_log(role_removal(11, 42, minor))
+    bot.journal = MagicMock()
+    await finished_profile(bot.db, 42, minor=True, gender="male", team=None)
+    before = fake_member(guild=guild, roles=[minor, male])
+    after = fake_member(guild=guild, roles=[male])
+    await ob.Onboarding(bot).on_member_update(before, after)
+    assert (await profile_of(bot.db, 42)).is_minor is False
+    bot.journal.write.assert_called_once_with(
+        "minor_cleared",
+        line="🔞 <@42>: minor role removed by <@11>; no longer treated as a minor",
+        user_id=42,
+        by=11,
+    )
+
+    back = rejoined(guild)  # Discord dropped every role
+    await ob.Onboarding(bot).on_member_join(back)
+    assert role_names(back) == {R.male}
+
+
+async def test_minor_role_cleared_without_audit_log_access(bot):
+    guild = hub_guild()
+    minor = minor_role(guild)
+    forbidden_log = discord.Forbidden(MagicMock(status=403), "Missing Access")
+    guild.audit_logs = MagicMock(side_effect=forbidden_log)
+    bot.journal = MagicMock()
+    await finished_profile(bot.db, 42, team=None)
+    female = role_by(guild, R.female)
+    before = fake_member(guild=guild, roles=[minor, female])
+    await ob.Onboarding(bot).on_member_update(before, fake_member(guild=guild, roles=[female]))
+    assert (await profile_of(bot.db, 42)).is_minor is False
+    bot.journal.write.assert_called_once_with(
+        "minor_cleared",
+        line="🔞 <@42>: minor role removed; no longer treated as a minor",
+        user_id=42,
+        by=None,
+    )
+
+
+async def test_the_bots_own_minor_role_removals_keep_it(bot):
+    """Exile strips every role, a wholesale strip takes the gender role too, and
+    the audit log names the bot: none of them is a moderator's correction."""
+    from vezina.exile import store as exile_store
+
+    guild = hub_guild()
+    minor, female = minor_role(guild), role_by(guild, R.female)
+    bot.user = SimpleNamespace(id=999)
+    guild.audit_logs = audit_log(role_removal(999, 42, minor))
+    cog = ob.Onboarding(bot)
+    await finished_profile(bot.db, 42, team=None)
+
+    def update(after_roles):
+        before = fake_member(guild=guild, roles=[minor, female])
+        return cog.on_member_update(before, fake_member(guild=guild, roles=after_roles))
+
+    await update([female])  # the audit log says the bot did it
+    await update([])  # gender role gone too: a wholesale strip
+    await exile_store.add(bot.db, 42, "", None)
+    guild.audit_logs = audit_log()
+    await update([female])  # exiled
+    assert (await profile_of(bot.db, 42)).is_minor is True
+
+
+async def test_an_old_audit_entry_is_not_taken_for_the_remover(bot):
+    guild = hub_guild()
+    minor = minor_role(guild)
+    guild.audit_logs = audit_log(role_removal(999, 42, minor, ago=3600))
+    bot.user = SimpleNamespace(id=999)
+    await finished_profile(bot.db, 42, team=None)
+    female = role_by(guild, R.female)
+    before = fake_member(guild=guild, roles=[minor, female])
+    await ob.Onboarding(bot).on_member_update(before, fake_member(guild=guild, roles=[female]))
+    assert (await profile_of(bot.db, 42)).is_minor is False  # remover unknown, not the bot
+
+
+async def test_minor_roles_added_while_offline_are_remembered_on_ready(bot):
+    guild = hub_guild()
+    await finished_profile(bot.db, 42, minor=False, gender="male", team=None)
+    held = fake_member(42, guild=guild, roles=[minor_role(guild)])
+    held.guild_permissions = staff_perms()
+    guild.members = [held]
+    bot.guilds = [guild]
+    await ob.Onboarding(bot).on_ready()
+    assert (await profile_of(bot.db, 42)).is_minor is True
+
+
+# --- the onboarding gate holds while the bot was down (vezina-d7e) -----------
+
+
+async def no_sleep(_delay):
+    return None
+
+
+async def test_failed_unverified_on_join_is_retried_with_backoff(bot, monkeypatch):
+    sleeps = []
+
+    async def sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(ob.asyncio, "sleep", sleep)
+    guild = hub_guild()
+    member = fake_member(guild=guild)
+    guild.members = [member]
+    attempts = iter([forbidden(), forbidden(), None])  # the third try works
+
+    async def add_roles(*roles, **kw):
+        outcome = next(attempts)
+        if outcome is not None:
+            raise outcome
+        member.roles.extend(roles)
+
+    member.add_roles.side_effect = add_roles
+    await ob.Onboarding(bot).on_member_join(member)
+    assert role_names(member) == {R.unverified}
+    assert sleeps == list(ob.UNVERIFIED_RETRY_DELAYS[:2])
+
+
+async def test_unverified_retry_stops_once_it_no_longer_applies(bot, monkeypatch):
+    from vezina.exile import store as exile_store
+
+    monkeypatch.setattr(ob.asyncio, "sleep", no_sleep)
+    guild = hub_guild()
+    gone = fake_member(1, guild=guild)  # left: not in guild.members
+    gone.add_roles.side_effect = forbidden()
+    assert not await ob.send_to_onboarding(bot, gone, (1.0, 1.0))
+    assert gone.add_roles.await_count == 1
+
+    exiled = fake_member(2, guild=guild)
+    finished = fake_member(3, guild=guild)
+    guild.members = [exiled, finished]
+    for m in (exiled, finished):
+        m.add_roles.side_effect = forbidden()
+    await exile_store.add(bot.db, 2, "", None)
+    await finished_profile(bot.db, 3)
+    assert not await ob.send_to_onboarding(bot, exiled, (1.0, 1.0))
+    assert not await ob.send_to_onboarding(bot, finished, (1.0, 1.0))
+    assert exiled.add_roles.await_count == finished.add_roles.await_count == 1
+
+
+async def test_sweep_gates_members_who_joined_while_the_bot_was_down(bot):
+    from vezina.exile import store as exile_store
+
+    guild = hub_guild()
+    missed, exiled = fake_member(1, guild=guild), fake_member(2, guild=guild)
+    robot = fake_member(3, guild=guild, bot=True)
+    for m in (missed, exiled):
+        m.guild_permissions = staff_perms()
+    guild.members = [missed, exiled, robot]
+    await exile_store.add(bot.db, 2, "", None)  # cogs.exile gives them Exiled instead
+    bot.guilds = [guild]
+    cog = ob.Onboarding(bot)
+    await cog.sweep.coro(cog)
+    assert role_names(missed) == {R.unverified}
+    assert role_names(exiled) == role_names(robot) == set()
+    assert await ob.gate_sweep(bot, guild) == 0  # idempotent
+
+
+async def test_sweep_waits_for_existing_members_to_be_known(new_bot):
+    guild = hub_guild()
+    member = fake_member(1, guild=guild)
+    member.guild_permissions = staff_perms()
+    guild.members = [member]
+    assert await ob.gate_sweep(new_bot, guild) == 0
+    assert role_names(member) == set()
+
+
+async def test_gate_spares_a_member_who_finished_onboarding_meanwhile(bot, monkeypatch):
+    guild = hub_guild()
+    tor = team_role(TOR)
+    guild.roles.append(tor)
+    done = fake_member(1, guild=guild, roles=[tor])
+    done.guild_permissions = staff_perms()
+    guild.members = [done]
+    await finished_profile(bot.db, 1)
+
+    async def stale(_db):  # read before they finished
+        return {}
+
+    monkeypatch.setattr(ob.store, "onboarded_profiles", stale)
+    assert await ob.gate_unonboarded(bot, guild) == 0
+    assert role_names(done) == {TOR}
+
+
+def test_sweep_runs_every_ten_minutes():
+    assert ob.Onboarding.sweep.minutes == ob.GATE_SWEEP_MINUTES == 10
+
+
+# --- self-service role commands are paced (vezina-h7o) ------------------------
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ob.Onboarding.wih_join,
+        ob.Onboarding.wih_leave,
+        ob.Onboarding.news_join,
+        ob.Onboarding.news_leave,
+    ],
+    ids=lambda c: c.qualified_name,
+)
+async def test_role_toggles_have_a_per_member_cooldown(command):
+    from datetime import UTC, datetime
+
+    from discord import app_commands
+
+    now = datetime.now(UTC)
+    member = SimpleNamespace(user=SimpleNamespace(id=1), created_at=now)
+    other = SimpleNamespace(user=SimpleNamespace(id=2), created_at=now)
+    assert all([await check(member) for check in command.checks])
+    assert all([await check(other) for check in command.checks])
+    with pytest.raises(app_commands.CommandOnCooldown):
+        for check in command.checks:
+            await check(member)
+
+
+async def test_gate_waits_for_a_member_finishing_onboarding(bot):
+    """The sweep runs while the last click applies the completion roles (before
+    onboarding is marked done): it must not put Unverified back."""
+    import asyncio
+
+    guild = hub_guild()
+    member = fake_member(1, guild=guild, roles=[role_by(guild, R.unverified)])
+    member.guild_permissions = staff_perms()
+    guild.members = [member]
+    await store.claim_minor(bot.db, 1, False)
+    await store.set_gender(bot.db, 1, "male")
+    gate: list[asyncio.Task] = []
+    apply = member.edit.side_effect
+
+    async def edit(roles, **kw):
+        apply(roles, **kw)
+        gate.append(asyncio.create_task(ob.gate_unonboarded(bot, guild)))
+        await asyncio.sleep(0.05)  # let the sweep run as far as it can
+
+    member.edit.side_effect = edit
+    await ob.current_screen(bot, member)
+    assert await gate[0] == 0
+    assert role_names(member) == {R.male}
+
+
+# --- team roles with permissions are never handed back -----------------------
+
+
+async def test_restores_skip_a_team_role_that_grants_permissions(bot, caplog):
+    guild = hub_guild()
+    tor = team_role(TOR, discord.Permissions(manage_messages=True))
+    guild.roles.append(tor)
+    await finished_profile(bot.db, 42)
+    back = rejoined(guild)
+    await ob.admit(bot, back)  # rejoin, and an exile lifted (cogs.exile.release)
+    assert role_names(back) == {R.minor, R.female}
+    assert "not giving team role 'Toronto Maple Leafs'" in caplog.text
+    assert "manage_messages" in caplog.text
+
+    member = fake_member(7, guild=guild, roles=[role_by(guild, R.unverified)])
+    await finished_profile(bot.db, 7, minor=False, gender="male")
+    guild.members = [member]
+    assert await ob.restore_onboarded(bot, guild) == 1  # startup catch-up
+    assert role_names(member) == {R.male}
+
+
+async def test_a_hand_added_minor_role_is_mod_logged_once(bot):
+    guild = hub_guild()
+    minor, male = minor_role(guild), role_by(guild, R.male)
+    bot.journal = MagicMock()
+    await finished_profile(bot.db, 42, minor=False, gender="male", team=None)
+    before = fake_member(guild=guild, roles=[male])
+    after = fake_member(guild=guild, roles=[minor, male])
+    await ob.Onboarding(bot).on_member_update(before, after)
+    bot.journal.write.assert_called_once_with(
+        "minor_marked",
+        line="🔞 <@42>: minor role added by hand; kept across rejoins",
+        user_id=42,
+    )
+    bot.journal.write.reset_mock()
+    await ob.Onboarding(bot).on_member_update(before, after)  # already stored: quiet
+    bot.journal.write.assert_not_called()

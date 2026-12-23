@@ -3,6 +3,8 @@
 Posts/repairs the two conference messages (a /setup step) and turns reactions
 on them into team roles. Raw reaction events are used so it works on messages
 that are not in the cache. Decisions come from vezina.roles.selector.
+A team role that grants any permission (a hand-made role /setup hasn't stripped
+yet) is never self-assigned: team roles get access only through overwrites.
 """
 
 from __future__ import annotations
@@ -16,6 +18,9 @@ import discord
 from discord.ext import commands
 
 from vezina import names
+from vezina.cutover.role_guard import dangerous_flags
+from vezina.exile import store as exile_store
+from vezina.modlog import record
 from vezina.nhl.teams import Team
 from vezina.onboarding.store import get_profile
 from vezina.roles.selector import (
@@ -111,6 +116,12 @@ async def ensure_selector_messages(bot: Any, guild: Any) -> str | None:
     return f"Team selector messages posted: {posted}" if posted else None
 
 
+def privileged_team_role(guild: Any, team: Team) -> Any | None:
+    """`team`'s role if it grants any permission, else None."""
+    role = discord.utils.get(guild.roles, name=team.name)
+    return role if role is not None and role.permissions.value != 0 else None
+
+
 async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
     """Swap team roles in one request (see services.members.change_roles)."""
     remove = add = None
@@ -183,9 +194,13 @@ class Roles(commands.Cog):
                     guild, payload.channel_id, payload.message_id, payload.emoji, member
                 )
             return
-        if added and not await onboarded(self.bot.db, member.id):
-            # a team role grants view access past Unverified's deny: no team
-            # before the age question is answered
+        if added and (
+            not await onboarded(self.bot.db, member.id)
+            or await exile_store.is_exiled(self.bot.db, member.id)
+        ):
+            # a team role grants view access past Unverified's deny (and the
+            # Exiled role's): no team before the age question is answered, and
+            # none for an exiled member
             await self.remove_reaction(
                 guild, payload.channel_id, payload.message_id, payload.emoji, member
             )
@@ -197,6 +212,13 @@ class Roles(commands.Cog):
                 guild, payload.channel_id, payload.message_id, payload.emoji, member
             )
             return
+        if added and (privileged := privileged_team_role(guild, team)) is not None:
+            # self-assigning it would hand its permissions to any member
+            await self.remove_reaction(
+                guild, payload.channel_id, payload.message_id, payload.emoji, member
+            )
+            self.refuse_privileged(member, privileged)
+            return
         current = await get_user_team(self.bot.db, member.id)
         change = resolve_selection(current, team, added)
         await apply_roles(guild, member, change)
@@ -204,6 +226,21 @@ class Roles(commands.Cog):
             await set_user_team(self.bot.db, member.id, change.team)
         if added and change.remove is not None:
             await self.remove_old_reaction(guild, change.remove, member)
+
+    def refuse_privileged(self, member: Any, role: Any) -> None:
+        """Warn (log and #mod-log) that `role` was not given to `member`."""
+        flags = dangerous_flags(role.permissions)
+        what = f"dangerous permissions ({', '.join(flags)})" if flags else "permissions"
+        log.warning("not giving team role %r to %s: it grants %s", role.name, member.id, what)
+        record(
+            self.bot,
+            "team_role_refused",
+            f"⚠️ {member.mention} picked {role.name}, but its role grants {what}; "
+            "not given. Run /setup to strip team role permissions.",
+            user_id=member.id,
+            role_id=role.id,
+            flags=flags,
+        )
 
     def too_fast(self, user_id: int) -> bool:
         """True once a member made PICK_LIMIT team picks within PICK_WINDOW seconds."""

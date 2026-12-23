@@ -14,9 +14,10 @@ EVERYONE = None
 TIERS = {
     "setup": permissions.ADMIN,
     "role-order": permissions.ADMIN,
-    "cutover": permissions.MODERATOR,
+    "cutover": permissions.ADMIN,
     "exile": permissions.MODERATOR,
     "wordlist": permissions.MODERATOR,
+    "linkban": permissions.MODERATOR,
     "post": permissions.MODERATOR,
     "feed": permissions.MODERATOR,
     "refresh": permissions.MODERATOR,

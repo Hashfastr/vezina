@@ -18,6 +18,7 @@ from discord.ext import commands
 
 from vezina import names
 from vezina.cutover import store as cutover_store
+from vezina.cutover.role_guard import team_role_refusal
 from vezina.cutover.team_roles import RoleRename, team_role_renames
 from vezina.layout.materialize import PermissionOverwrites, guild_roles, materialize
 from vezina.layout.reconcile import (
@@ -33,6 +34,7 @@ from vezina.layout.reconcile import (
     reconcile,
 )
 from vezina.layout.spec import Overwrites, build_spec
+from vezina.modlog import record
 from vezina.permissions import ADMIN
 from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel
 from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
@@ -299,15 +301,27 @@ async def settle_roles(
 
 async def adopt_team_roles(bot: Any, guild: discord.Guild) -> tuple[list[str], bool]:
     """Rename the server's own team roles to Vezina's names, keeping their
-    members. Returns (report lines, whether the cache shows the renames)."""
+    members, and strip their permissions (team roles hold none: access comes
+    from overwrites). A privileged role is refused (cutover.role_guard): anyone
+    can self-assign a team role. Returns (report lines, whether the cache shows
+    the renames)."""
     lines: list[str] = []
     expected: dict[int, str] = {}
     for rename in await planned_team_roles(bot, guild):
         role = guild.get_role(rename.role_id)
         if role is None:
             continue
+        refusal = team_role_refusal(role, guild, bot.config)
+        if refusal is not None:
+            lines.append(
+                f"⚠️ @{rename.name} not made @{rename.new_name}: {refusal}. "
+                f"A new @{rename.new_name} was made instead."
+            )
+            continue
         try:
-            await role.edit(name=rename.new_name, reason=REASON)
+            await role.edit(
+                name=rename.new_name, permissions=discord.Permissions.none(), reason=REASON
+            )
         except discord.HTTPException as exc:
             lines.append(
                 f"⚠️ @{rename.name} not renamed to @{rename.new_name} ({exc.text or exc}): "
@@ -316,12 +330,22 @@ async def adopt_team_roles(bot: Any, guild: discord.Guild) -> tuple[list[str], b
             )
             continue
         expected[rename.role_id] = rename.new_name
+        record(
+            bot,
+            "team_role_adopted",
+            f"🏒 @{rename.name} became team role @{rename.new_name} (permissions cleared)",
+            role_id=role.id,
+            old_name=rename.name,
+            team=rename.team.abbrev,
+        )
     if expected:
         lines.insert(0, f"Team roles reused: {len(expected)}")
     return lines, await settle_roles(guild, expected) if expected else True
 
 
 async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | None = None) -> str:
+    """Every /setup step, including admin-only ones (team-role adoption, role
+    order): callers must have checked the member is an admin (/setup, /cutover run)."""
     steps = collect_steps(bot) if steps is None else steps
     extra, settled = await adopt_team_roles(bot, guild)
     if not settled:  # reconcile would create the renamed roles again

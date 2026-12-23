@@ -39,6 +39,29 @@ async def claim_minor(db: Database, user_id: int, is_minor: bool) -> bool:
     return await db.execute_count(sql, (int(is_minor), user_id)) > 0
 
 
+async def mark_minor(db: Database, user_id: int) -> bool:
+    """Record that `user_id` holds the minor role (e.g. added by a moderator who
+    found out their age), so a rejoin restores it and team moderator checks
+    see it. Only clear_minor undoes it. Returns whether the stored answer
+    changed."""
+    return (
+        await db.execute_count(
+            "INSERT INTO user_profile (user_id, is_minor) VALUES (?, 1) "
+            "ON CONFLICT (user_id) DO UPDATE SET is_minor = 1 "
+            "WHERE user_profile.is_minor IS NOT 1",
+            (user_id,),
+        )
+        > 0
+    )
+
+
+async def clear_minor(db: Database, user_id: int) -> bool:
+    """Record that a moderator took the minor role off `user_id`: an adult from
+    now on (rejoins no longer restore the role). Returns whether it changed."""
+    sql = "UPDATE user_profile SET is_minor = 0 WHERE user_id = ? AND is_minor = 1"
+    return await db.execute_count(sql, (user_id,)) > 0
+
+
 async def set_gender(db: Database, user_id: int, gender: str, *, force: bool = False) -> bool:
     """Store the gender. Refuses (returns False) to overwrite an existing one
     unless force=True, which the moderator-approved gender request flow uses."""

@@ -47,6 +47,11 @@ def test_leave_and_delete():
     assert len(delete_line(1, 5, "x" * 1000)) < 400
 
 
+def test_delete_line_defangs_links():
+    line = delete_line(1, 5, "free nitro [claim](https://evil.gg/x) or evil.gg")
+    assert line == "🗑️ <@1> in <#5>: free nitro claim (`https://evil[.]gg/x`) or `evil[.]gg`"
+
+
 def test_pack_fills_messages_and_clips_long_lines():
     assert pack(["a", "b"]) == ["a\nb"]
     chunks = pack(["x" * 15, "y" * 15, "z"], limit=32)

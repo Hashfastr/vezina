@@ -87,3 +87,18 @@ max_age_days = 7          # older posts aren't boarded; who reacted is then forg
 
 [exile]
 user_ids = []             # user IDs kept in #exile (they see nothing else), e.g. [123456789012345678]; remove an ID to let them back in
+
+[virustotal]              # look up links members post on VirusTotal; flagged ones quarantine the poster
+api_key = ""              # "" = off; or env VIRUSTOTAL_API_KEY (wins); free key at virustotal.com
+threshold = 10            # engines flagging a link (malicious + suspicious), the "10" of VirusTotal's "10/94": at or above it, act
+min_malicious = 0         # and at least this many engines say "malicious" (0 = off; e.g. 5 to tighten)
+# The defaults are the free public API's limits: 4 requests/min, 500/day, 15.5K/month
+# (each lookup, submit and poll is a request; day and month are UTC, counts survive restarts).
+# The free public API is for non-commercial use only: fine for this fan server, but don't
+# use the key in any business workflow or commercial product.
+requests_per_minute = 4
+requests_per_day = 500
+requests_per_month = 15500
+member_lookups_per_hour = 10  # new (uncached) links one member may have looked up an hour; past it: deferred, LOW report
+clean_cache_days = 1      # a clean result is reused this long; a malicious one forever
+skip_domains = []         # never looked up (subdomains too) on top of the built-in list (discord, youtube, nhl.com, x.com, ...)

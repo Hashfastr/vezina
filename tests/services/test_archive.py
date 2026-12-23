@@ -275,13 +275,14 @@ async def test_archive_uses_moderator_role_by_id(db):
 async def test_archive_makes_room_when_category_full(db):
     archive = make_category(names.ARCHIVE)
     old = make_channel("old", category=archive, channel_id=7)
-    archive.channels = [Obj()] * 50
+    archive.channels = [old, *(Obj(id=100 + i, name="x") for i in range(1, 50))]
     guild = make_guild(categories=[archive], channels=[old])
     await insert_row(db, 7, 60)  # the oldest is evicted
     for i in range(1, 50):
         await insert_row(db, 100 + i, 60 - i)
     await archive_channel(guild, make_channel("new"), db, config=CFG, reason="r")
     old.delete.assert_awaited_once()
+    assert len(await db.fetchall("SELECT * FROM archived_channels")) == 50  # 49 kept + new
 
 
 async def insert_row(db, channel_id, days_ago):
@@ -369,3 +370,28 @@ async def test_archiving_a_restored_channel_restamps_it(db):
     await archive_channel(guild, ch, db, config=CFG, reason="r")
     row = await db.fetchone("SELECT archived_at FROM archived_channels WHERE channel_id = 42")
     assert datetime.fromisoformat(row["archived_at"]) > datetime.now(UTC) - timedelta(minutes=1)
+
+
+async def test_full_archive_of_untracked_game_channels_makes_room(db):
+    """vezina-563: Archive full of game channels with no archive rows (database
+    reset): they're adopted by creation time and the oldest is pruned. A
+    non-game channel a moderator parked there is never adopted."""
+    archive = make_category(names.ARCHIVE)
+    base = discord.utils.time_snowflake(NOW - timedelta(days=100))
+    # created a second apart, oldest first
+    games = [
+        make_channel("abc-at-xyz", archive, channel_id=base + (i << 22) * 1000) for i in range(49)
+    ]
+    keepsake = make_channel("old-general", archive, channel_id=base - 1)
+    archive.channels = [keepsake, *games]
+    guild = make_guild(categories=[archive], channels=[keepsake, *games])
+
+    await archive_channel(
+        guild, make_channel("new-at-one", channel_id=5), db, config=CFG, reason="r"
+    )
+
+    games[0].delete.assert_awaited_once()  # the oldest game channel
+    assert not any(g.delete.await_count for g in games[1:])
+    keepsake.delete.assert_not_awaited()
+    rows = await db.fetchall("SELECT channel_id FROM archived_channels")
+    assert keepsake.id not in {r["channel_id"] for r in rows}

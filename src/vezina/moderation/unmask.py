@@ -1,0 +1,394 @@
+"""Undo obfuscation before matching text against lists or scanners. Pure.
+
+Links are read the way a browser reads them (WHATWG URL parsing): in
+`hxxps://disc%6Frd-gift。com\\x` the host is discord-gift.com. A host is
+percent-decoded, invisible characters (soft hyphen, zero-width) are dropped,
+it is NFKC-normalised (fullwidth letters), dot lookalikes (U+3002, U+FF0E,
+U+FF61) read as ".", lowercased, trailing dots and userinfo (`user@`) dropped,
+`xn--` labels decoded, and numeric IPv4 forms (`0x7f.1`, `2130706433`)
+written as dotted quads. Backslashes are slashes and `hxxp` is `http`.
+
+    extract_urls(text) -> list[str]
+        Every URL in `text` (schemed, markdown, `<...>`, bare "evil.com/x" and
+        "www.evil.com"), as normalised "https://host/path?query" strings (host
+        lowercased, IDNA/punycode; bare ones get https), deduplicated, in
+        order, at most MAX_URLS.
+    extract_hostnames(text) -> frozenset[str]
+        Every host in URLs and bare text, each in its Unicode, punycode and
+        confusable-folded forms, so a list entry matches however the link
+        spells it and a homograph ("discord.com" spelt with a Cyrillic i, or
+        "apple.com" spelt all in Cyrillic) folds to the Latin domain it imitates.
+        Cached per text, so the phishing and piracy detectors share one pass.
+    fold_confusables(text) -> str
+        Letters that look like Latin ones (Cyrillic, Greek, small capitals,
+        IPA, dotless i, regional indicators, enclosed and stroked letters)
+        become those letters, accents and invisible characters go, all
+        lowercased.
+    fold_word_confusables(text) -> str
+        `fold_confusables` for the word lists: Cyrillic/Greek lookalikes are
+        only read as Latin inside a whitespace-separated token that mixes them
+        with Latin letters ("nigger" with a Cyrillic i), is a single letter
+        ("n i g" with a Cyrillic i) or is mostly letters no Russian or Greek
+        word uses (Cyrillic dze, shha, je); real Russian/Greek words keep their
+        letters (Russian "raku" spelt in Cyrillic is not "paky").
+
+Linear time: a single regex scanning bare domains across a whole message
+backtracks quadratically on input like "a.a.a.…" (4000 chars froze the event
+loop for ~0.4 s), so text is cut into tokens and each is checked with anchored
+per-label patterns. Punycode encoding/decoding costs O(length x distinct
+characters) (one 2000-character CJK label froze the loop for ~1 s), so labels
+longer than DNS allows (63 characters) are dropped before any punycode work.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import re
+import string
+import unicodedata
+from functools import lru_cache
+from urllib.parse import quote, unquote
+
+MAX_URLS = 20
+MAX_DECODES = 3  # "%2536" is "%36" is "6": unwrap a few layers
+MAX_LABEL = 63  # DNS: characters in one label (a punycode label is never shorter)
+MAX_HOST = 253  # DNS: characters in a whole host name
+
+# Letters that look like Latin ones. Greek/Cyrillic capitals are read before
+# lowercasing (the Greek capital N's lowercase nu looks like v); escapes
+# because the lookalikes are indistinguishable on screen.
+_UPPER_LOOKALIKES = str.maketrans(
+    "\u0391\u0392\u0393\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7"
+    "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0423\u0405\u0406\u0408",
+    "abrezhikmnoptyxabekmhopctxysij",
+)
+_CYRILLIC_GREEK = str.maketrans(
+    "\u0430\u0432\u0435\u043a\u043c\u043d\u043e\u043f\u0440\u0441\u0442\u0443\u0445\u0433\u044c"
+    "\u0455\u0456\u0458\u0501\u051b\u051d\u04bb\u04cf\u04af"
+    "\u03b1\u03b2\u03b3\u03b5\u03b7\u03b9\u03ba\u03bd\u03bf\u03c1\u03c4\u03c5\u03c7\u03c9"
+    "\u03f2\u03f3",
+    "abekmhonpctyxrbsijdqwhlyabyenikvoptuxwcj",
+)
+# Latin letters with strokes/hooks (đ ł ø), small capitals, dotless i, script
+# g, enclosed (🅰 🅝) and regional indicator (🇳) letters, by name;
+# NFKD already handles accents, fullwidth, circled and mathematical letters.
+_LATIN_NAME = re.compile(
+    r"(?:LATIN (?:SMALL |CAPITAL )*LETTER (?:SMALL CAPITAL |DOTLESS |SCRIPT )?"
+    r"|REGIONAL INDICATOR SYMBOL LETTER )([A-Z])(?: WITH .+)?$"
+)
+_LETTER_BLOCKS = (
+    (0x00C0, 0x02B0),  # Latin-1, Latin Extended-A/B, IPA
+    (0x1D00, 0x1DC0),  # phonetic extensions (small capitals)
+    (0x1E00, 0x1F00),  # Latin Extended Additional
+    (0x2C60, 0x2C80),  # Latin Extended-C
+    (0xA720, 0xA800),  # Latin Extended-D
+    (0xAB30, 0xAB70),  # Latin Extended-E
+    (0x1F100, 0x1F200),  # enclosed alphanumerics, regional indicators
+)
+
+
+def _named_latin_letters() -> dict[int, str]:
+    table: dict[int, str] = {}
+    for start, stop in _LETTER_BLOCKS:
+        for code in range(start, stop):
+            if m := _LATIN_NAME.search(unicodedata.name(chr(code), "")):
+                table[code] = m.group(1).lower()
+    return table
+
+
+_NAMED_LATIN = _named_latin_letters()
+_LOWER_LOOKALIKES: dict[int, int | str] = {**_CYRILLIC_GREEK, **_NAMED_LATIN}
+# Cyrillic/Greek lookalikes that no Russian or Greek word uses (Macedonian dze,
+# Ukrainian i, je, Komi de, qa, we, shha, palochka, straight u, lunate sigma, yot):
+# a token mostly made of them is a disguised Latin word.
+_SUBSTITUTE_LETTERS = frozenset(
+    "\u0455\u0456\u0458\u0501\u051b\u051d\u04bb\u04cf\u04af\u03f2\u03f3"
+)
+_TOKEN_RUN = re.compile(r"\S+")
+
+_DOTS = str.maketrans(dict.fromkeys("\u3002\uff0e\uff61\ufe52\u2024", "."))
+_HXXP = re.compile(r"\bhxxp(s?)(?=:)", re.IGNORECASE)
+_TRAILING = ".,!?;:'\"*_~"
+# Host scanning, over text that _readable has deobfuscated and lowercased.
+_URL_HOST = re.compile(r"https?://(?:[^\s/@<>()\[\]]*@)?([^\s/:?#<>()\[\]]+)")
+_HOSTISH = re.compile(r"[\w.-]+")  # split on "_" afterwards: hosts have none
+_LABEL = re.compile(r"\w(?:[\w-]*\w)?")
+_TLD = re.compile(r"[^\W\d][\w-]*\w")
+_HOST_PIECES = re.compile(r"[^\w.-]|_")
+_IPV4_PART = re.compile(r"0x[0-9a-f]{0,8}|[0-9]{1,10}")
+# URL extraction, over text with only invisible characters, backslashes and hxxp fixed.
+_URL_STOP = r"\s<>()\[\]{}\"'`|^"
+_TOKEN = re.compile(rf"[^{_URL_STOP}]+")
+_SCHEME = re.compile(r"(https?)://", re.IGNORECASE)
+_AUTHORITY_END = re.compile(r"[/?#]")
+_FORBIDDEN_HOST = re.compile(r"[\s#/:<>?@\[\]\\^|%]")
+_DEFAULT_PORTS = {"http": "80", "https": "443"}
+
+
+def _drop_invisible(text: str) -> str:
+    """Format characters (soft hyphen, zero-width space/joiners, BOM) removed."""
+    if text.isascii():
+        return text
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _decompose(text: str) -> str:
+    """NFKD without accents or invisible characters."""
+    text = unicodedata.normalize("NFKD", _drop_invisible(text))
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def _fold_all(text: str) -> str:
+    return text.translate(_UPPER_LOOKALIKES).casefold().translate(_LOWER_LOOKALIKES)
+
+
+def fold_confusables(text: str) -> str:
+    """`text` lowercased with lookalike letters as the Latin letters they imitate,
+    accents and invisible characters dropped: "🇳🇮🇬" (regional indicators) -> "nig"."""
+    if text.isascii():
+        return text.casefold()
+    return _fold_all(_decompose(text))
+
+
+def _is_cyrillic_greek(char: str) -> bool:
+    return 0x0370 <= ord(char) < 0x0530
+
+
+def _disguised_latin(token: str) -> bool:
+    """Whether a token's Cyrillic/Greek letters stand in for Latin ones: it mixes
+    them with Latin letters, is a single letter, or is mostly substitutes."""
+    foreign = [c for c in token if c.isalpha() and _is_cyrillic_greek(c)]
+    if not foreign:
+        return False
+    if any((c.isascii() and c.isalpha()) or ord(c) in _NAMED_LATIN for c in token):
+        return True  # mixed script
+    if len(foreign) == 1 and sum(c.isalpha() for c in token) == 1:
+        return True  # a lone letter, as in "n i g" with a Cyrillic i
+    substitutes = sum(c.casefold() in _SUBSTITUTE_LETTERS for c in foreign)
+    return 2 * substitutes >= len(foreign)
+
+
+def _fold_word_token(match: re.Match[str]) -> str:
+    token = match.group()
+    if _disguised_latin(token):
+        return _fold_all(token)
+    return token.casefold().translate(_NAMED_LATIN)
+
+
+def fold_word_confusables(text: str) -> str:
+    """`fold_confusables` reading Cyrillic/Greek lookalikes as Latin only in
+    tokens that disguise a Latin word (see module docstring)."""
+    if text.isascii():
+        return text.casefold()
+    # NFKD first: fullwidth and mathematical letters become ASCII and count as Latin
+    return _TOKEN_RUN.sub(_fold_word_token, _decompose(text))
+
+
+def _tidy(text: str) -> str:
+    return unicodedata.normalize("NFKC", _drop_invisible(text)).translate(_DOTS)
+
+
+def _decode_host(raw: str) -> str:
+    """A host as a browser reads it: percent-decoded, NFKC, dot lookalikes as
+    ".", lowercased, no trailing dots, `xn--` labels decoded to Unicode."""
+    host = _tidy(raw)
+    for _ in range(MAX_DECODES):
+        decoded = unquote(host)
+        if decoded == host:
+            break
+        host = _tidy(decoded)
+    labels = _dns_labels(host.casefold().strip("."))
+    return ".".join(_from_punycode(label) for label in labels)
+
+
+def _dns_labels(host: str) -> list[str]:
+    """The labels of `host` that can form a DNS name: those after the last one
+    over MAX_LABEL characters, then at most MAX_HOST characters from the right
+    (the registrable domain lists match on); none when only a TLD would be
+    left. Bounds all later punycode work."""
+    labels = host.split(".")
+    kept: list[str] = []
+    length = -1  # no dot before the first label
+    for label in reversed(labels):
+        length += len(label) + 1
+        if len(label) > MAX_LABEL or (kept and length > MAX_HOST):
+            return kept[::-1] if len(kept) > 1 else []
+        kept.append(label)
+    return labels
+
+
+def _from_punycode(label: str) -> str:
+    if not label.startswith("xn--") or len(label) > MAX_LABEL:
+        return label
+    try:
+        return label[4:].encode("ascii").decode("punycode").casefold()
+    except (UnicodeError, ValueError):
+        return label
+
+
+def _to_ascii(host: str) -> str:
+    """IDNA (punycode) form: non-ASCII labels as `xn--...`."""
+    labels = []
+    for label in host.split("."):
+        if not label.isascii() and len(label) <= MAX_LABEL:
+            with contextlib.suppress(UnicodeError):
+                label = "xn--" + label.encode("punycode").decode("ascii")
+        labels.append(label)
+    return ".".join(labels)
+
+
+def _ipv4(host: str) -> str | None:
+    """`host` as a dotted quad when it is a numeric IPv4 address in any form a
+    browser accepts (decimal, hex `0x`, octal `0`-prefixed, 1 to 4 parts)."""
+    parts = host.split(".")
+    if not 1 <= len(parts) <= 4 or not all(_IPV4_PART.fullmatch(p) for p in parts):
+        return None
+    numbers = []
+    for part in parts:
+        if part.startswith("0x"):
+            numbers.append(int(part[2:] or "0", 16))
+        elif len(part) > 1 and part.startswith("0"):
+            if not set(part) <= set("01234567"):
+                return None
+            numbers.append(int(part, 8))
+        else:
+            numbers.append(int(part))
+    *head, last = numbers
+    if any(n > 255 for n in head) or last >= 256 ** (5 - len(numbers)):
+        return None
+    value = sum(n << (8 * (3 - i)) for i, n in enumerate(head)) + last
+    return ".".join(str(value >> shift & 255) for shift in (24, 16, 8, 0))
+
+
+def host_forms(host: str) -> set[str]:
+    """A decoded host in every form a list entry may use: Unicode, punycode,
+    and confusable-folded (plus that folded form's punycode)."""
+    host = host.strip(".")
+    if (ip := _ipv4(host)) is not None:
+        return {ip}
+    folded = fold_confusables(host)
+    return {host, _to_ascii(host), folded, _to_ascii(folded)}
+
+
+def _readable(text: str) -> str:
+    """The whole text deobfuscated for host scanning (paths may be mangled)."""
+    text = _tidy(text)
+    for _ in range(MAX_DECODES):
+        if "%" not in text:
+            break
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = _tidy(decoded)
+    return _HXXP.sub(r"http\1", text.replace("\\", "/")).casefold()
+
+
+def _bare_hosts(token: str) -> list[str]:
+    """Domains in one run of word characters, dots and hyphens: runs of valid
+    labels ending at the last label that can be a TLD (same results as a
+    backtracking domain regex)."""
+    hosts: list[str] = []
+    run: list[str] = []
+
+    def flush() -> None:
+        tld = max((i for i in range(1, len(run)) if _TLD.fullmatch(run[i].rstrip("-"))), default=0)
+        if tld:
+            hosts.append(".".join([*run[:tld], run[tld].rstrip("-")]))
+        run.clear()
+
+    for label in token.split("."):
+        if not run:
+            label = label.lstrip("-")
+        if _LABEL.fullmatch(label):
+            run.append(label)
+        elif run and _TLD.fullmatch(label.rstrip("-")):  # "evil.com-": host ends here
+            run.append(label)
+            flush()
+        else:
+            flush()
+            if _LABEL.fullmatch(label.lstrip("-")):
+                run.append(label.lstrip("-"))
+    flush()
+    return hosts
+
+
+@lru_cache(maxsize=64)
+def extract_hostnames(text: str) -> frozenset[str]:
+    """Hostnames in URLs, markdown links and bare domains, deobfuscated, each in
+    its Unicode, punycode and confusable-folded forms."""
+    readable = _readable(text)
+    hosts: set[str] = set()
+    for raw in _URL_HOST.findall(readable):
+        hosts |= host_forms(_decode_host(raw.rstrip(_TRAILING)))
+    for token in _HOSTISH.findall(readable):
+        for piece in token.split("_"):
+            for host in _bare_hosts(piece):
+                hosts |= host_forms(_decode_host(host))
+    return frozenset(h for h in hosts if "." in h)
+
+
+def _valid_bare_host(host: str) -> bool:
+    """label(.label)+ ending in a TLD-like label, as found in plain text."""
+    labels = host.split(".")
+    return (
+        len(labels) >= 2
+        and all(_LABEL.fullmatch(label) for label in labels)
+        and _TLD.fullmatch(labels[-1]) is not None
+    )
+
+
+def _split_port(authority: str) -> tuple[str, str]:
+    """(host, port) with userinfo dropped; port "" when absent."""
+    host = authority.rpartition("@")[2]
+    head, colon, port = host.rpartition(":")
+    if colon and (port == "" or (port.isascii() and port.isdigit())):
+        return head, port
+    return host, ""
+
+
+def _normalise(scheme: str, rest: str, bare: bool) -> str | None:
+    """ "scheme://host[:port]/path?query" for the text after "scheme://", or None
+    when it has no usable host."""
+    rest = rest.lstrip("/")  # "https:///evil.com" is https://evil.com/
+    end = m.start() if (m := _AUTHORITY_END.search(rest)) else len(rest)
+    host, port = _split_port(rest[:end])
+    host = _decode_host(host)
+    if bare:  # "see:evil.com/x": the host is the last host-like piece
+        host = _HOST_PIECES.split(host)[-1].lstrip("-")
+        if not _valid_bare_host(host):
+            return None
+    elif (ip := _ipv4(host)) is not None:
+        host = ip
+    if not host or _FORBIDDEN_HOST.search(host):
+        return None
+    if port in ("", _DEFAULT_PORTS[scheme]):
+        port = ""
+    path = rest[end:].partition("#")[0]
+    if not path.startswith("/"):
+        path = "/" + path
+    path = quote(path, safe=string.punctuation)  # non-ASCII percent-encoded
+    return f"{scheme}://{_to_ascii(host)}{':' + port if port else ''}{path}"
+
+
+def _url_in_token(token: str) -> str | None:
+    if m := _SCHEME.search(token):
+        return _normalise(m.group(1).lower(), token[m.end() :], bare=False)
+    token = token.lstrip(_TRAILING)
+    end = m.start() if (m := _AUTHORITY_END.search(token)) else len(token)
+    has_path = token[end : end + 1] == "/" and len(token) > end + 1
+    if not has_path and not token.casefold().startswith("www."):
+        return None
+    return _normalise("https", token, bare=True)
+
+
+def extract_urls(text: str) -> list[str]:
+    """Every URL in `text`, deobfuscated and normalised (see module docstring)."""
+    readable = _HXXP.sub(r"http\1", _drop_invisible(text).replace("\\", "/"))
+    urls: dict[str, None] = {}
+    for token in _TOKEN.findall(readable):
+        token = token.rstrip(_TRAILING)
+        if token and (url := _url_in_token(token)):
+            urls[url] = None
+            if len(urls) >= MAX_URLS:
+                break
+    return list(urls)

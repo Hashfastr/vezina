@@ -20,6 +20,7 @@ from vezina.games import event_store, schedule_view
 from vezina.games.sched_events import event_url
 from vezina.nhl.models import ScheduledGame
 from vezina.nhl.teams import Team
+from vezina.services.cooldowns import per_member
 from vezina.services.emojis import team_emoji
 from vezina.teammods.store import team_for_channel
 
@@ -39,6 +40,7 @@ class Schedule(commands.Cog):
         name="schedule",
         description="Upcoming games: this team's next 5 here, or the next 2 days elsewhere",
     )
+    @per_member()
     @app_commands.guild_only()
     async def schedule(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True, thinking=True)

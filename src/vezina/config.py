@@ -190,6 +190,40 @@ class BoardingConfig:
 
 
 @dataclass(frozen=True)
+class VirusTotalConfig:
+    # links members post are looked up on VirusTotal (vezina.moderation.virustotal);
+    # "" = off. Env VIRUSTOTAL_API_KEY, when set, wins over this.
+    api_key: str = ""
+    # engines flagging a link (malicious + suspicious; the "10" of VirusTotal's
+    # "10/94") at or above this quarantines the poster
+    threshold: int = 10
+    # and at least this many engines say "malicious" (0 = off): tightens `threshold`
+    min_malicious: int = 0
+    # the free public API's limits (non-commercial use only); per UTC day/month
+    requests_per_minute: int = 4
+    requests_per_day: int = 500
+    requests_per_month: int = 15_500
+    member_lookups_per_hour: int = 10  # new links one member may have looked up an hour
+    clean_cache_days: int = 1  # a clean result is trusted this long; a malicious one forever
+    skip_domains: tuple[
+        str, ...
+    ] = ()  # never looked up (subdomains too), besides the built-in list
+
+    def __post_init__(self) -> None:
+        if isinstance(self.threshold, bool) or not isinstance(self.threshold, int):
+            raise ValueError(
+                f"[virustotal] threshold: a whole number of engines, got {self.threshold!r}"
+            )
+        if self.threshold < 1:
+            raise ValueError(f"[virustotal] threshold: must be at least 1, got {self.threshold}")
+        domains = tuple(self.skip_domains)
+        for domain in domains:
+            if not isinstance(domain, str) or not domain.strip():
+                raise ValueError(f"[virustotal] skip_domains: expected domains, got {domain!r}")
+        object.__setattr__(self, "skip_domains", tuple(d.strip().lower() for d in domains))
+
+
+@dataclass(frozen=True)
 class Config:
     token: str = ""
     bot: BotConfig = field(default_factory=BotConfig)
@@ -206,6 +240,7 @@ class Config:
     posts: PostsConfig = field(default_factory=PostsConfig)
     boarding: BoardingConfig = field(default_factory=BoardingConfig)
     exile: ExileConfig = field(default_factory=ExileConfig)
+    virustotal: VirusTotalConfig = field(default_factory=VirusTotalConfig)
 
 
 # intervals a loop sleeps between runs: 0 would poll Discord/the NHL non-stop
@@ -224,6 +259,10 @@ POSITIVE = frozenset(
         "moderation.vertical_blank_lines",
         "moderation.vertical_short_lines",
         "boarding.max_age_days",
+        "virustotal.requests_per_minute",
+        "virustotal.requests_per_day",
+        "virustotal.requests_per_month",
+        "virustotal.member_lookups_per_hour",
     }
 )
 
@@ -297,7 +336,7 @@ def load_config(
     """Load config.toml (optional) and DISCORD_TOKEN / VEZINA_GUILD_ID /
     VEZINA_DB_PATH (the last two override [bot] guild_id / db_path; the
     container sets VEZINA_DB_PATH so the database lands on its volume whatever
-    config.toml says).
+    config.toml says) / VIRUSTOTAL_API_KEY (overrides [virustotal] api_key).
 
     Secrets come from the process environment, falling back to `env_file`
     (real environment variables win). Passing `env` skips both, for tests.
@@ -322,4 +361,8 @@ def load_config(
         built["bot"] = BotConfig(**{**built["bot"].__dict__, "guild_id": int(gid)})
     if db_path := env.get("VEZINA_DB_PATH", "").strip():
         built["bot"] = BotConfig(**{**built["bot"].__dict__, "db_path": db_path})
+    if vt_key := env.get("VIRUSTOTAL_API_KEY", "").strip():
+        built["virustotal"] = VirusTotalConfig(
+            **{**built["virustotal"].__dict__, "api_key": vt_key}
+        )
     return Config(token=env.get("DISCORD_TOKEN", ""), **built)

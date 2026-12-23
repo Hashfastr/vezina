@@ -133,3 +133,24 @@ def test_evidence_dir_and_save(tmp_path):
     assert path.read_bytes() == b"zip"
     assert path.stat().st_mode & 0o777 == 0o600 and directory.stat().st_mode & 0o777 == 0o700
     assert evidence_dir(SimpleNamespace(bot=SimpleNamespace(db_path=":memory:"))) is None
+
+
+def test_a_file_that_wont_fit_is_never_encrypted(monkeypatch):
+    """Encryption is ~1 s/MiB of pure Python: size is checked on the compressed
+    bytes first, so oversized incompressible uploads cost no cipher time."""
+    from vezina.moderation import evidence
+
+    calls = []
+    real = evidence.ZipCrypto.encrypt
+
+    def spy(self, data):
+        calls.append(len(data))
+        return real(self, data)
+
+    monkeypatch.setattr(evidence.ZipCrypto, "encrypt", spy)
+    big = os.urandom(150_000)  # incompressible, under 2x the budget
+    limit = 100_000 + LIMIT_MARGIN
+    result = build_evidence([Download("x.zip", len(big), sha256(big), big)], limit)
+    assert result.zip_bytes is None
+    assert [r.note for r in result.left_out] == ["too big"]
+    assert calls == []

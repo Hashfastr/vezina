@@ -4,8 +4,11 @@ An exiled member holds the Exiled role and no other (Discord's managed roles,
 e.g. Server Booster, can't be taken). The spec denies Exiled every channel but
 #exile (layout.spec `exiled`), and as they hold no role that allows a view,
 nothing undoes that deny. Applied on join (before onboarding: cogs.onboarding
-skips exiled members), on startup and by /setup, so a rejoin lands in #exile
-again. Exiled members may only run /feedback (bot.EXILE_COMMANDS).
+skips exiled members), on startup, every ENFORCE_MINUTES and by /setup, so a
+rejoin lands in #exile again. The list outlives a leave (privacy purges never
+touch it). Exiled members may only run /feedback; every other interaction of
+theirs (commands, buttons, selects, modals) is dropped before any cog sees it
+(bot.Vezina.guard_interactions), and role grants elsewhere refuse them too.
 
 The list: `[exile] user_ids` in config.toml (synced on startup and by /setup:
 an ID taken out of it is let back in), and /exile add/remove/list for
@@ -20,13 +23,15 @@ from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from vezina.cogs.onboarding import admit
+from vezina.cogs.teammods import revoke_exiled
 from vezina.exile import store
 from vezina.modlog import record
 from vezina.permissions import MODERATOR, is_server_mod, moderator_only
 from vezina.services.guild import main_guild
+from vezina.services.loops import survive
 from vezina.services.text import REASON_MAX, clip, join_lines
 
 if TYPE_CHECKING:
@@ -72,8 +77,9 @@ async def drop_voice(member: discord.Member) -> bool:
 
 
 async def exile_member(bot: Any, member: discord.Member) -> bool:
-    """exile_roles, then drop_voice. Returns whether the roles changed;
-    raises HTTPException only if the role change failed."""
+    """revoke_exiled (team moderation), exile_roles, then drop_voice. Returns
+    whether the roles changed; raises HTTPException only if the role change failed."""
+    await revoke_exiled(bot, member.guild, member.id)
     changed = await exile_roles(bot, member)
     await drop_voice(member)
     return changed
@@ -123,6 +129,9 @@ async def enforce(bot: Any, guild: discord.Guild) -> int:
         member = guild.get_member(user_id)
         if member is None or member.bot:
             continue
+        # re-read: an /exile remove since `ids` was read must not be undone
+        if not await store.is_exiled(bot.db, user_id):
+            continue
         try:
             changed += await exile_member(bot, member)
         except discord.HTTPException:
@@ -140,6 +149,9 @@ async def enforce_step(bot: Any, guild: discord.Guild) -> str | None:
     return "; ".join(parts) or None
 
 
+ENFORCE_MINUTES = 10  # re-exile members whose roles changed (e.g. a failed join)
+
+
 class Exile(commands.Cog):
     setup_steps = ((22, enforce_step),)  # run by /setup (cogs.setup)
     group = app_commands.Group(
@@ -152,12 +164,29 @@ class Exile(commands.Cog):
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
+    async def cog_load(self) -> None:
+        self.enforce_loop.start()
+
+    async def cog_unload(self) -> None:
+        self.enforce_loop.cancel()
+
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         guild = main_guild(self.bot)
         if guild is not None:
             await sync_config(self.bot, guild)
             await enforce(self.bot, guild)
+
+    @tasks.loop(minutes=ENFORCE_MINUTES)
+    @survive
+    async def enforce_loop(self) -> None:
+        guild = main_guild(self.bot)
+        if guild is not None:
+            await enforce(self.bot, guild)
+
+    @enforce_loop.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
@@ -187,6 +216,7 @@ class Exile(commands.Cog):
             return
         reason = clip(reason.strip(), REASON_MAX)
         new = await store.add(self.bot.db, user.id, reason, interaction.user.id)
+        await revoke_exiled(self.bot, guild, user.id)  # also for a user not in the server
         note = ""
         if member is not None:
             try:

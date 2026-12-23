@@ -166,3 +166,72 @@ async def test_config_list_exiles_and_unlisting_lets_back_in(env, monkeypatch):
     assert await store.exiled_ids(env.bot.db) == {12, 99}
     assert env.exiled not in env.alice.roles
     admitted.assert_awaited_once_with(env.bot, env.alice)
+
+
+async def test_exile_outlives_a_leave_and_a_privacy_purge(env):
+    """vezina-5p9: they must never return. Leaving and rejoining (even after the
+    profile retention ran out) lands them in #exile again, not onboarding."""
+    from datetime import UTC, datetime, timedelta
+
+    from vezina import privacy
+
+    await onboarding_store.complete_onboarding(env.bot.db, env.alice.id)
+    await store.add(env.bot.db, env.alice.id, "troll", 11)
+    await privacy.mark_left(env.bot.db, env.alice.id)
+    assert await privacy.purge_departed(env.bot.db, datetime.now(UTC) + timedelta(days=1)) == 1
+    assert await store.is_exiled(env.bot.db, env.alice.id)
+    env.alice.roles[:] = []  # Discord dropped every role
+    await env.cog.on_member_join(env.alice)
+    await onboarding.admit(env.bot, env.alice, (0.0,))
+    assert set(env.alice.roles) == {env.exiled}
+
+
+async def test_enforce_loop_re_exiles_members(env):
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    await env.cog.enforce_loop.coro(env.cog)
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+    assert cog_mod.Exile.enforce_loop.minutes == cog_mod.ENFORCE_MINUTES
+
+
+async def test_exiling_a_team_mod_revokes_them(env):
+    """Exile is absolute: a team moderator's standing goes with /exile add, the
+    join and enforce paths alike (cogs.teammods.revoke_exiled)."""
+    from vezina.teammods import store as teammods_store
+
+    await teammods_store.add_team_mod(env.bot.db, env.alice.id, "BOS")
+    await teammods_store.add_team_mod(env.bot.db, 500, "BOS")  # not in the server
+    await invoke(env.cog.add, env.cog, inter(env), user_of(env.alice), "")
+    ghost = SimpleNamespace(id=500, bot=False, mention="<@500>")
+    await invoke(env.cog.add, env.cog, inter(env), ghost, "")
+    assert not await teammods_store.is_any_team_mod(env.bot.db, env.alice.id)
+    assert not await teammods_store.is_any_team_mod(env.bot.db, 500)
+    await teammods_store.add_team_mod(env.bot.db, env.alice.id, "BOS")  # e.g. a stale row
+    assert await cog_mod.enforce(env.bot, env.guild) == 0
+    assert not await teammods_store.is_any_team_mod(env.bot.db, env.alice.id)
+
+
+async def test_enforce_skips_a_member_let_out_meanwhile(env, monkeypatch):
+    """The list is read once per pass: an /exile remove during it must not be
+    undone, so each member is re-checked before their roles change."""
+    roles_before = list(env.alice.roles)
+
+    async def stale(_db):  # read before /exile remove let alice out
+        return {env.alice.id}
+
+    monkeypatch.setattr(store, "exiled_ids", stale)
+    assert await cog_mod.enforce(env.bot, env.guild) == 0
+    assert env.alice.roles == roles_before
+
+
+async def test_store_keeps_the_in_memory_list_current(db):
+    """bot.Vezina's interaction gate reads store.cached_is_exiled: None until
+    load_cache, then every add/remove shows at once."""
+    await store.add(db, 1, "", None)
+    assert store.cached_is_exiled(db, 1) is None
+    await store.load_cache(db)
+    assert store.cached_is_exiled(db, 1) is True
+    await store.add(db, 2, "", None)
+    assert store.cached_is_exiled(db, 2) is True
+    await store.remove(db, 1)
+    assert store.cached_is_exiled(db, 1) is False
+    assert await store.exiled_ids(db) == {2}

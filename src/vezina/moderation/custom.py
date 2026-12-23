@@ -11,7 +11,6 @@ line, so the file never holds both.
 from __future__ import annotations
 
 import os
-import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +21,7 @@ from vezina.moderation.wordlists import (
     Wordlists,
     WordMatcher,
     normalize,
+    regex_problem,
 )
 
 TERM_MAX = 100
@@ -50,10 +50,10 @@ def clean_term(raw: str) -> str:
     """The term as stored: whitespace collapsed, lowercased (regexes kept as typed)."""
     term = " ".join(raw.split())
     if term.startswith(REGEX_PREFIX):
-        try:
-            re.compile(term[len(REGEX_PREFIX) :])
-        except re.error as exc:
-            raise TermError(f"Invalid regex: {exc}.") from None
+        if len(term) > TERM_MAX:  # before the (slower) probe
+            raise TermError(f"Keep it under {TERM_MAX} characters.")
+        if problem := regex_problem(term[len(REGEX_PREFIX) :]):
+            raise TermError(problem)
     else:
         term = term.casefold()
         if term.startswith(("#", "-")):

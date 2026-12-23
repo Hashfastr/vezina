@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from vezina.services.defang import defang_links
 from vezina.services.text import MESSAGE_MAX, clip
 
 CONTENT_MAX = 300  # characters of a deleted message shown
@@ -61,7 +62,9 @@ def leave_line(uid: int, name: str) -> str:
 
 
 def delete_line(author_id: int, channel_id: int, content: str, files: int = 0) -> str:
-    text = one_line(content, CONTENT_MAX) if content else ""
+    """The deleted text is shown with its links defanged: it may be the phishing
+    link the message was removed for."""
+    text = defang_links(one_line(content, CONTENT_MAX)) if content else ""
     extra = f" +{files} file{'s' if files != 1 else ''}" if files else ""
     body = f": {text}" if text else ""
     return f"🗑️ {user(author_id)} in {channel(channel_id)}{body}{extra}"

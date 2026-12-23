@@ -390,8 +390,33 @@ async def test_failed_team_role_rename_is_noted(db):
     leafs.edit = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "Missing"))
     guild = fake_guild(roles=[leafs])
     await cutover_store.set_team_role(db, 11, "TOR")
-    lines, settled = await setup_cog.adopt_team_roles(SimpleNamespace(db=db), guild)
+    bot = SimpleNamespace(db=db, config=Config())
+    lines, settled = await setup_cog.adopt_team_roles(bot, guild)
     assert settled and "@Leafs not renamed to @Toronto Maple Leafs" in lines[0]
+
+
+async def test_adopted_team_role_loses_its_permissions_and_is_logged(db):
+    leafs = renamable(fake_role("Leafs", 11))
+    guild = fake_guild(roles=[leafs])
+    await cutover_store.set_team_role(db, 11, "TOR")
+    bot = SimpleNamespace(db=db, config=Config(), journal=MagicMock())
+    lines, settled = await setup_cog.adopt_team_roles(bot, guild)
+    assert settled and lines == ["Team roles reused: 1"]
+    assert leafs.edit.await_args.kwargs["permissions"] == discord.Permissions.none()
+    assert bot.journal.write.call_args.args[0] == "team_role_adopted"
+    assert bot.journal.write.call_args.kwargs["team"] == "TOR"
+
+
+async def test_privileged_role_is_not_adopted(db):
+    mods = renamable(fake_role("Leafs", 11))
+    mods.permissions = discord.Permissions(ban_members=True)
+    guild = fake_guild(roles=[mods])
+    await cutover_store.set_team_role(db, 11, "TOR")
+    bot = SimpleNamespace(db=db, config=Config())
+    lines, settled = await setup_cog.adopt_team_roles(bot, guild)
+    assert settled and "@Leafs not made @Toronto Maple Leafs: it holds Ban Members" in lines[0]
+    mods.edit.assert_not_awaited()
+    assert mods.name == "Leafs"
 
 
 async def test_stale_role_cache_stops_setup(db, monkeypatch):

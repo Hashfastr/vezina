@@ -730,3 +730,61 @@ async def test_cheap_refusals_answer_without_deferring(env):
 @pytest.mark.parametrize("name", ["veto", "appoint", "remove", "list_mods"])
 def test_teammod_commands_are_moderator_only(env, name):
     assert getattr(env.cog, name).checks  # permissions.moderator_only
+
+
+async def test_exiled_mod_loses_every_team_and_overwrite(env):
+    """Exile is absolute: rows, role and the team-mod flags of member overwrites
+    go, also an overwrite left behind with no row (an earlier clear failed)."""
+    m = env.members[2]
+    await cog_mod.grant_team_mod(env.bot, env.guild, m, BY_ABBREV["TOR"])
+    await store.add_team_mod(env.db, 2, "EDM")
+    feed = env.category.channels[1]
+    feed.overwrites[2] = discord.PermissionOverwrite(manage_messages=True, send_messages=False)
+    category = FakeDiscordTarget(
+        TOR, overwrites={77: discord.PermissionOverwrite(manage_threads=True)}
+    )
+    assert await cog_mod.revoke_exiled(env.bot, env.guild, 2) == 2
+    assert not await store.is_any_team_mod(env.db, 2)
+    assert not has_badge(m)
+    assert env.category.overwrites == {} and env.category.channels[0].overwrites == {}
+    assert feed.overwrites[2] == discord.PermissionOverwrite(send_messages=False)  # a mute stays
+    leftover = SimpleNamespace(categories=[category], get_member=lambda uid: None)
+    assert await cog_mod.revoke_exiled(env.bot, leftover, 77) == 0  # no row, not a member
+    assert category.ows == {}
+
+
+async def test_restore_step_revokes_exiled_mods_instead_of_restoring(env):
+    from vezina.exile import store as exile_store
+
+    await store.add_team_mod(env.db, 2, "TOR")  # still holds the team role
+    await store.add_team_mod(env.db, 10, "TOR")
+    await exile_store.add(env.db, 2, "", None)
+    summary = await cog_mod.restore_overwrites_step(env.bot, env.guild)
+    assert summary == (
+        "Team moderator permissions restored: 1\nTeam moderators revoked (exiled): 1"
+    )
+    assert not await store.is_team_mod(env.db, 2, "TOR")
+    assert 2 not in env.category.overwrites and env.category.overwrites[10].manage_messages
+
+
+async def test_exiled_members_are_never_made_team_mods(env):
+    from vezina.exile import store as exile_store
+
+    await exile_store.add(env.db, 2, "", None)
+    assert not await cog_mod.grant_team_mod(env.bot, env.guild, env.members[2], BY_ABBREV["TOR"])
+    assert not await store.is_any_team_mod(env.db, 2) and env.category.overwrites == {}
+    assert "can't be a team moderator" in reply_text(await nominate(env))
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 2), "TOR")
+    assert "exiled" in reply_text(inter)
+    assert not await store.is_any_team_mod(env.db, 2)
+
+
+async def test_exiled_nominee_fails_the_close(env):
+    from vezina.exile import store as exile_store
+
+    nom = await open_poll(env, yes=[1, 10, 11])
+    await exile_store.add(env.db, 2, "", None)
+    assert await cog_mod.close_nomination(env.bot, nom) == "failed"
+    assert not await store.is_any_team_mod(env.db, 2) and env.category.overwrites == {}
+    assert "exile" not in env.general.sent[-1]  # announced like a nominee who left the team

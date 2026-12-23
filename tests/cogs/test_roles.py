@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
+import discord
 import pytest
 
 from tests.fakes import FakeChannel, FakeMessage, member, role
@@ -27,13 +29,18 @@ def selector_channel(messages=()):
     return FakeChannel("team-select", CHANNEL_ID, messages=messages, first_id=2000)
 
 
+def permissionless(r) -> Any:
+    r.permissions = discord.Permissions.none()
+    return r
+
+
 def fake_guild(channel=None, members=()):
     emojis = [FakeEmoji(t.emoji_name, i) for i, t in enumerate(TEAMS)]
     channels = [channel] if channel else []
     return SimpleNamespace(
         id=1,
         emojis=emojis,
-        roles=[role(t.name) for t in TEAMS],
+        roles=[permissionless(role(t.name)) for t in TEAMS],
         text_channels=channels,
         get_channel=lambda cid: next((c for c in channels if c.id == cid), None),
         get_member=lambda uid: next((m for m in members if m.id == uid), None),
@@ -182,6 +189,50 @@ async def test_pick_needs_finished_onboarding(env):
     newcomer.add_roles.assert_not_awaited()
     env.east.remove_reaction.assert_awaited_with(tor, newcomer)
     assert await get_user_team(env.db, 8) is None
+
+
+async def test_exiled_member_gets_no_team(env):
+    """vezina-5p9: an exiled member regains no access, onboarded or not."""
+    from vezina.exile import store as exile_store
+
+    await exile_store.add(env.db, 7, "", None)
+    tor = emoji(env.guild, "TOR")
+    await env.cog.on_raw_reaction_add(payload(EAST_ID, tor))
+    env.member.add_roles.assert_not_awaited()
+    env.east.remove_reaction.assert_awaited_with(tor, env.member)
+    assert await get_user_team(env.db, 7) is None
+
+
+async def test_team_role_with_permissions_is_not_self_assigned(env):
+    """A hand-made team role keeps its permissions until /setup strips them:
+    picking it would hand them to any member."""
+    leafs = next(r for r in env.guild.roles if r.name == "Toronto Maple Leafs")
+    leafs.permissions = discord.Permissions(manage_messages=True, attach_files=True)
+    env.cog.bot.get_cog = lambda name: None
+    tor = emoji(env.guild, "TOR")
+    await env.cog.on_raw_reaction_add(payload(EAST_ID, tor))
+    env.member.add_roles.assert_not_awaited()
+    env.member.edit.assert_not_awaited()
+    env.east.remove_reaction.assert_awaited_with(tor, env.member)
+    assert await get_user_team(env.db, 7) is None
+    leafs.permissions = discord.Permissions(attach_files=True)  # harmless, but still refused
+    await env.cog.on_raw_reaction_add(payload(EAST_ID, tor))
+    env.member.add_roles.assert_not_awaited()
+    leafs.permissions = discord.Permissions.none()
+    await env.cog.on_raw_reaction_add(payload(EAST_ID, tor))
+    env.member.add_roles.assert_awaited_once()
+
+
+def test_privileged_team_role_warning_names_dangerous_flags(caplog):
+    r = permissionless(role("Toronto Maple Leafs"))
+    r.permissions = discord.Permissions(manage_messages=True, ban_members=True)
+    journal = SimpleNamespace(write=MagicMock())
+    bot: Any = SimpleNamespace(journal=journal, get_cog=lambda name: None)
+    roles_cog.Roles(bot).refuse_privileged(member(7), r)
+    assert "ban_members, manage_messages" in caplog.text
+    kind = journal.write.call_args.args[0]
+    assert kind == "team_role_refused"
+    assert journal.write.call_args.kwargs["flags"] == ["ban_members", "manage_messages"]
 
 
 async def test_reactions_from_one_member_are_handled_one_at_a_time():

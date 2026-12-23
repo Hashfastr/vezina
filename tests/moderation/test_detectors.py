@@ -246,7 +246,27 @@ def test_domain_matches_exact_and_subdomain():
 def test_phishing_detector_hits(lists, history, text):
     v = PhishingDomainDetector(lists.phishing_domains).check(msg(text), history)
     assert v is not None
-    assert v.severity is Severity.HIGH
+    assert v.severity is Severity.SECURITY  # quarantined until a moderator acts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "is `https://dlscord.gift/abc` a scam?",
+        "careful:\n```\nhttps://dlscord.gift/abc\n```",
+        "don't click hxxps://dlscord.gift/abc",
+    ],
+)
+def test_phishing_detector_quoted_link_is_high_not_security(lists, history, text):
+    v = PhishingDomainDetector(lists.phishing_domains).check(msg(text), history)
+    assert v is not None and v.severity is Severity.HIGH  # a warning: no quarantine
+    assert "quoted" in v.reason
+
+
+def test_phishing_detector_clickable_copy_beside_a_quoted_one_is_security(lists, history):
+    text = "`https://dlscord.gift/abc` see https://dlscord.gift/abc"
+    v = PhishingDomainDetector(lists.phishing_domains).check(msg(text), history)
+    assert v is not None and v.severity is Severity.SECURITY
 
 
 def test_phishing_detector_ignores_real_domains(lists, history):
@@ -336,7 +356,7 @@ def test_evaluate_records_history_and_sorts_high_first(lists, history):
     young = T0 - timedelta(days=1)
     m = msg("kys https://dlscord.gift/x", account=young)
     verdicts = evaluate(detectors, m, history)
-    assert [v.severity for v in verdicts] == [Severity.HIGH, Severity.LOW, Severity.LOW]
+    assert [v.severity for v in verdicts] == [Severity.SECURITY, Severity.LOW, Severity.LOW]
     assert verdicts[0].detector == "phishing_domain"
     assert history.recent(m.author_id, 1, m.created_at) == [m]
 

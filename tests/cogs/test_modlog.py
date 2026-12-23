@@ -72,6 +72,12 @@ async def test_delete_is_logged_with_its_text(env):
     assert row["kind"] == "delete" and row["content"] == "secret plan" and row["quiet"] is False
 
 
+async def test_deleted_link_is_reposted_defanged_and_journaled_raw(env):
+    await env.cog.on_raw_message_delete(delete_payload(message("[hi](https://evil.gg)")))
+    assert env.cog.pending[0].endswith(": hi (`https://evil[.]gg`)")
+    assert journal(env)[0]["content"] == "[hi](https://evil.gg)"
+
+
 async def test_quiet_delete_is_journaled_only(env):
     env.bot.quiet_deletes.add(5)
     await env.cog.on_raw_message_delete(delete_payload(message()))

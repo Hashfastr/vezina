@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import pkgutil
 from typing import Any, cast
@@ -13,8 +14,10 @@ from discord.ext import commands
 from vezina import cogs
 from vezina.config import Config
 from vezina.db import Database
+from vezina.exile import store as exile_store
 from vezina.modlog.journal import Journal, journal_path
 from vezina.nhl.client import NHLClient
+from vezina.services.cooldowns import cooldown_text
 from vezina.services.quiet_deletes import QuietDeletes
 from vezina.services.ratelimit import RetryAfterPacer
 from vezina.services.replies import reply
@@ -105,10 +108,37 @@ def _payload_guild_id(data: Any) -> int | None:
     return int(gid) if gid is not None else None
 
 
+def _payload_member(data: Any) -> tuple[int | None, set[int]]:
+    """The interacting user's id and (in a guild) role ids, from the raw payload."""
+    member = data.get("member") or {}
+    user = member.get("user") or data.get("user") or {}
+    uid = user.get("id")
+    return (int(uid) if uid is not None else None), {int(r) for r in member.get("roles", ())}
+
+
+# interaction types (Discord API): app command, component, autocomplete, modal submit
+COMMAND, COMPONENT, AUTOCOMPLETE, MODAL_SUBMIT = 2, 3, 4, 5
+
+
+def modal_path(modal: Any) -> str:
+    return f"{type(modal).__module__}.{type(modal).__qualname__}"
+
+
+def exile_allows(data: Any, modal: Any = None) -> bool:
+    """Whether an exiled member's interaction may go ahead: a command in
+    EXILE_COMMANDS (or its autocomplete), or submitting a modal of a type in
+    EXILE_MODALS (`modal`: the open modal the submit answers, if any)."""
+    kind, inner = data.get("type"), data.get("data") or {}
+    if kind in (COMMAND, AUTOCOMPLETE):
+        return inner.get("name") in EXILE_COMMANDS
+    return kind == MODAL_SUBMIT and modal is not None and modal_path(modal) in EXILE_MODALS
+
+
 class GuildTree(app_commands.CommandTree):
     """Refuses app commands from outside the configured guild (e.g. ones left over
-    from an old global sync). Belt and braces: guard_interactions already drops
-    those before the tree sees them."""
+    from an old global sync), and those an Exiled role holder may not run.
+    Belt and braces: guard_interactions already drops both before the tree
+    sees them (exile by the stored list as well as the role)."""
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
         if not interaction_allowed(_home_guild(self.client), interaction.guild_id):
@@ -125,6 +155,10 @@ class GuildTree(app_commands.CommandTree):
         command = interaction.command
         if command is not None and command._has_any_error_handlers():
             return
+        if isinstance(error, app_commands.CommandOnCooldown):
+            if not interaction.response.is_done():
+                await _tell(interaction, cooldown_text(error))
+            return
         if isinstance(error, app_commands.CheckFailure):
             if not interaction.response.is_done():
                 await _tell(interaction, CHECK_FAILED)
@@ -136,6 +170,9 @@ class GuildTree(app_commands.CommandTree):
 CHECK_FAILED = "You can't use that command here."
 # what an exiled member may still run (cogs.exile): telling the moderators
 EXILE_COMMANDS = frozenset({"feedback"})
+# modals an exiled member may submit (module.qualname): the ones EXILE_COMMANDS open
+EXILE_MODALS = frozenset({"vezina.cogs.feedback.FeedbackModal"})
+EXILED_REFUSAL = "You're exiled: you can only send `/feedback` to the moderators."
 
 
 def exiled_from(config: Any, interaction: Any) -> bool:
@@ -192,15 +229,19 @@ class Vezina(commands.Bot):
         self.config = config
         self.journal = Journal(journal_path(config))  # see vezina.modlog
         self.quiet_deletes = QuietDeletes()
+        self.interaction_tasks: set[asyncio.Task[None]] = set()  # see guard_interactions
         self.guard_interactions()
 
     def guard_interactions(self) -> None:
         """Drop every interaction (app command, autocomplete, button, select, modal)
-        from outside the configured guild, DMs included. discord.py's
-        INTERACTION_CREATE parser hands components and modals to the view store
-        (persistent views, DynamicItems) and commands to the tree without going
-        through Client.dispatch, so the filter wraps that parser: one place
-        covers every cog."""
+        from outside the configured guild, DMs included, and every one from an
+        exiled member that exile_allows doesn't (see admit_interaction).
+        discord.py's INTERACTION_CREATE parser hands components and modals to
+        the view store (persistent views, DynamicItems) and commands to the tree
+        without going through Client.dispatch, so the filter wraps that parser:
+        one place covers every cog. The exile list is checked in memory
+        (exile.store.load_cache, run by setup_hook before the bot connects);
+        only if it isn't loaded is the database read, from a task."""
         parsers = self._connection.parsers
         original = parsers["INTERACTION_CREATE"]
 
@@ -208,12 +249,91 @@ class Vezina(commands.Bot):
             if not interaction_allowed(self.config.bot.guild_id, _payload_guild_id(data)):
                 log.debug("dropping interaction from guild %s", _payload_guild_id(data))
                 return
-            original(data)
+            exiled = self.exiled_in_memory(data)
+            if exiled is None:  # list not loaded yet
+                self.spawn(self.check_then_admit(data, original))
+            else:
+                self.admit_interaction(data, original, exiled)
 
         parsers["INTERACTION_CREATE"] = parse_interaction_create
 
+    def spawn(self, coro: Any) -> None:
+        task = asyncio.get_running_loop().create_task(coro)
+        self.interaction_tasks.add(task)  # held until done: the loop keeps weak refs
+        task.add_done_callback(self.interaction_tasks.discard)
+
+    def admit_interaction(self, data: Any, parse: Any, exiled: bool) -> None:
+        """Hand `data` to discord.py's parser, unless an exiled member sent it and
+        exile_allows doesn't let it through: then answer with EXILED_REFUSAL.
+        Exiled means on the stored list (exile.store, so taking the Exiled role
+        off by hand opens nothing) or holding the Exiled role. A parser error
+        is logged, not raised into the gateway."""
+        if not exiled or exile_allows(data, self.open_modal(data)):
+            try:
+                parse(data)
+            except Exception:
+                log.exception("handling interaction %s failed", data.get("id"))
+            return
+        log.debug("dropping interaction %s from an exiled member", data.get("id"))
+        if data.get("type") != AUTOCOMPLETE:
+            self.spawn(self.refuse_exiled(data))
+
+    async def check_then_admit(self, data: Any, parse: Any) -> None:
+        """admit_interaction after reading the exile list from the database (it
+        isn't in memory yet). If that read fails the interaction is dropped: an
+        exiled member must never get through."""
+        try:
+            exiled = await self.sent_by_exiled(data)
+        except Exception:
+            log.warning(
+                "exile check failed; dropping interaction %s", data.get("id"), exc_info=True
+            )
+            return
+        self.admit_interaction(data, parse, exiled)
+
+    async def refuse_exiled(self, data: Any) -> None:
+        try:
+            interaction = discord.Interaction(data=data, state=self._connection)
+            await interaction.response.send_message(EXILED_REFUSAL, ephemeral=True)
+        except discord.HTTPException:
+            log.debug("could not tell an exiled member no", exc_info=True)
+        except Exception:
+            log.exception("refusing interaction %s failed", data.get("id"))
+
+    def holds_exiled_role(self, data: Any, role_ids: set[int]) -> bool:
+        guild = self.get_guild(_payload_guild_id(data) or 0)
+        role = discord.utils.get(guild.roles, name=self.config.roles.exiled) if guild else None
+        return role is not None and role.id in role_ids
+
+    def exiled_in_memory(self, data: Any) -> bool | None:
+        """Whether the sender is exiled, without a database read; None while the
+        exile list isn't in memory (and they don't hold the Exiled role)."""
+        user_id, role_ids = _payload_member(data)
+        if user_id is None:
+            return False
+        if self.holds_exiled_role(data, role_ids):
+            return True
+        db = getattr(self, "db", None)  # set by setup_hook
+        return exile_store.cached_is_exiled(db, user_id) if db is not None else None
+
+    async def sent_by_exiled(self, data: Any) -> bool:
+        user_id, role_ids = _payload_member(data)
+        if user_id is None:
+            return False
+        if self.holds_exiled_role(data, role_ids):
+            return True
+        return await exile_store.is_exiled(self.db, user_id)
+
+    def open_modal(self, data: Any) -> Any:
+        """The open modal a modal submit answers (discord.py's view store), or None."""
+        if data.get("type") != MODAL_SUBMIT:
+            return None
+        modals = getattr(getattr(self._connection, "_view_store", None), "_modals", {})
+        return modals.get((data.get("data") or {}).get("custom_id"))
+
     async def setup_hook(self) -> None:
         self.db = await Database.open(self.config.bot.db_path)
+        await exile_store.load_cache(self.db)  # before the gate admits anything
         self.nhl = NHLClient()
         for name in cog_modules():
             await self.load_extension(name)

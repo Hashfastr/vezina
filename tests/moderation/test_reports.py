@@ -34,6 +34,17 @@ def test_excerpt_cannot_break_out_of_spoiler():
     assert out == "||a\\|\\| visible \\|\\|b||"
 
 
+def test_excerpt_cannot_inject_a_masked_link():
+    out = excerpt("[Click to appeal](https://evil.example/appeal)")
+    assert out == "||Click to appeal (`https://evil[.]example/appeal`)||"
+    assert "](" not in out
+
+
+def test_excerpt_code_span_cannot_close_the_spoiler():
+    out = excerpt("https://evil.com/||x||")
+    assert out == "||`https://evil[.]com/%7C%7Cx`\\|\\|||"
+
+
 def test_report_embed_high():
     verdicts = [
         Verdict(Severity.HIGH, "severe slur: 'badword'", "severe_word", (1, 2)),

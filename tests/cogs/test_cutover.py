@@ -10,8 +10,10 @@ from tests.fakes import (
     fake_channel,
     fake_guild,
     fake_interaction,
+    fake_member,
     fake_role,
     invoke,
+    invoke_checked,
 )
 from vezina import names
 from vezina.cogs import cutover as cog_mod
@@ -166,16 +168,23 @@ async def test_mapping_store_moves_a_target(db):
     assert await store.remove_mapping(db, 3) and not await store.remove_mapping(db, 3)
 
 
+def admin(guild, top_above=True):
+    """An administrator whose top role is above (or not above) any role."""
+    top = MagicMock()
+    top.__gt__.return_value = top_above
+    return fake_member(7, guild=guild, perms=discord.Permissions(administrator=True), top=top)
+
+
 async def test_map_role_and_plan_show_the_team_role(env):
     cog = cog_mod.Cutover(env.bot)
     leafs = fake_role("Leafs", 11)
-    leafs.is_default.return_value = False
     env.guild.roles.append(leafs)
     env.guild.get_role = {11: leafs}.get
-    i = fake_interaction(guild=env.guild)
+    user = admin(env.guild)
+    i = fake_interaction(guild=env.guild, user=user)
     await invoke(cog.map_role, cog, i, leafs, "nope")
     assert "No NHL team" in i.sent[-1][0]
-    i = fake_interaction(guild=env.guild)
+    i = fake_interaction(guild=env.guild, user=user)
     await invoke(cog.map_role, cog, i, leafs, "TOR")
     assert await store.team_role_mapping(env.bot.db) == {11: "TOR"}
     i = fake_interaction(guild=env.guild)
@@ -184,6 +193,37 @@ async def test_map_role_and_plan_show_the_team_role(env):
     i = fake_interaction(guild=env.guild)
     await invoke(cog.unmap_role, cog, i, leafs)
     assert await store.team_role_mapping(env.bot.db) == {}
+
+
+async def test_map_role_refuses_privileged_roles(env):
+    cog = cog_mod.Cutover(env.bot)
+    mods = fake_role("Mods", 12)
+    mods.permissions = discord.Permissions(manage_messages=True)
+    i = fake_interaction(guild=env.guild, user=admin(env.guild))
+    await invoke(cog.map_role, cog, i, mods, "TOR")
+    assert "can't become a team role: it holds Manage Messages" in i.sent[-1][0]
+    staff = fake_role("Moderator", 13)
+    i = fake_interaction(guild=env.guild, user=admin(env.guild))
+    await invoke(cog.map_role, cog, i, staff, "TOR")
+    assert "staff or Vezina roles" in i.sent[-1][0]
+    high = fake_role("Old VIP", 14)
+    i = fake_interaction(guild=env.guild, user=admin(env.guild, top_above=False))
+    await invoke(cog.map_role, cog, i, high, "TOR")
+    assert "at or above your top role" in i.sent[-1][0]
+    assert await store.team_role_mapping(env.bot.db) == {}
+
+
+async def test_map_role_and_run_are_for_admins_only(env):
+    cog = cog_mod.Cutover(env.bot)
+    mod = fake_member(8, guild=env.guild, perms=discord.Permissions(manage_guild=True))
+    i = fake_interaction(guild=env.guild, user=mod)
+    assert not await invoke_checked(cog.map_role, cog, i, fake_role("Leafs", 11), "TOR")
+    assert i.sent[-1][0] == "Only administrators can do that."
+    i = fake_interaction(guild=env.guild, user=mod)
+    assert not await invoke_checked(cog.run, cog, i, True)
+    env.setup.assert_not_awaited()
+    i = fake_interaction(guild=env.guild, user=mod, client=env.bot)
+    assert await invoke_checked(cog.show_plan, cog, i)  # planning stays with moderators
 
 
 async def test_team_role_store_moves_a_team(db):

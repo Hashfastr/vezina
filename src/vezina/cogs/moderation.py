@@ -14,6 +14,38 @@ detectors run; on a verdict the files are downloaded into an encrypted ZIP
 (vezina.moderation.evidence) before the messages are deleted, posted after the
 report and saved beside the database. The member stays timed out, renewed
 hourly, until Unmute or Ban on a report (or a moderator lifting the timeout).
+
+With a `[virustotal] api_key`, links in messages left up (new or edited) are
+checked on VirusTotal in the background (vezina.moderation.virustotal); a link
+scoring at least the threshold is `malicious_link`, judged per poster when the
+verdict arrives (bots skipped; staff reported only, see below):
+  SECURITY (quarantine)  the link clickable, posted first, or within LINK_WAVE
+                         of the first post (a spam wave of hacked accounts)
+  HIGH (delete, report)  the link quoted (in code or defanged: no one can
+                         click it, a member warning others), or reposted later
+                         in the burst (likely someone asking "is this a scam?")
+A clickable post over LINK_BURST after the burst's first starts a new burst.
+A link that can't be checked now (queue full, the poster over
+`member_lookups_per_hour`, quota spent, VirusTotal pausing us, no verdict) is
+deferred, kept in the database, and checked later; its message stays up
+meanwhile. When a deferred link is flagged, each message that posted it is
+fetched again: one still there is acted on as above, one gone gets a LOW
+report (the link is banned either way). A member over their hourly lookups
+gets a LOW report (links deferred), once an hour. Every log line about a
+message's links names them (defanged).
+A flagged link is banned (vezina.moderation.linkbans, the LinkBans cog), so
+its next post, or an edit adding it, is caught at once by `banned_link`
+(SECURITY clickable, HIGH quoted) and never looked up again.
+
+Staff (moderators, administrators, the owner) skip every detector and action,
+but their links are still checked: against the banned links at once, and on
+VirusTotal like anyone's. A banned or flagged staff link is never deleted,
+muted or quarantined: it only gets a LOW report in #mod-reports (no DM, no
+ping). A flagged link is still banned: it is malicious whoever posted it.
+
+Deletions that come with a report are marked quiet (services.quiet_deletes):
+#mod-log doesn't repost them, the report covers them without live links.
+Deletions without one (a throttled repeat of an incident) still show there.
 """
 
 from __future__ import annotations
@@ -22,7 +54,7 @@ import asyncio
 import contextlib
 import io
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -31,8 +63,9 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.bot import bot_of
+from vezina.cogs.linkbans import link_bans
 from vezina.linkfix import store as linkfix_store
-from vezina.moderation import quarantine
+from vezina.moderation import quarantine, unmask
 from vezina.moderation.actions import (
     QUARANTINE_MINUTES,
     IncidentThrottle,
@@ -40,7 +73,9 @@ from vezina.moderation.actions import (
     Response,
     plan_response,
 )
+from vezina.moderation.clickable import clickable_urls
 from vezina.moderation.detectors import (
+    Detector,
     MessageInfo,
     Severity,
     UserHistory,
@@ -49,9 +84,17 @@ from vezina.moderation.detectors import (
     evaluate,
     evaluate_edit,
 )
-from vezina.moderation.evidence import Evidence, build_evidence, evidence_dir, evidence_text, save
+from vezina.moderation.evidence import (
+    Evidence,
+    build_evidence,
+    defang,
+    evidence_dir,
+    evidence_text,
+    save,
+)
 from vezina.moderation.fetch import AttachmentFetcher
 from vezina.moderation.filetypes import is_dangerous_name, sniff
+from vezina.moderation.linkbans import BannedLinkDetector, LinkBans
 from vezina.moderation.notice import action_notice, warning_notice
 from vezina.moderation.reports import (
     STATUS_BY_ACTION,
@@ -62,9 +105,17 @@ from vezina.moderation.reports import (
     set_status,
 )
 from vezina.moderation.security import extract_urls
+from vezina.moderation.virustotal import (
+    PostedLink,
+    Score,
+    SpentQuota,
+    build_link_scanner,
+    shown_links,
+)
 from vezina.moderation.wordlists import Wordlists
 from vezina.modlog import record
 from vezina.permissions import is_admin, is_server_mod, moderator_role, outranks
+from vezina.services import quiet_deletes
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.text import REASON_MAX, clip
@@ -95,12 +146,53 @@ SCANNED_MAX = 5000  # remembered message scans (edits of older messages are re-s
 LOW_BUTTONS = ("mute", "dismiss", "ban")
 CHANNEL_WARNING_SECONDS = 20  # a warning posted in the channel (DMs closed) then goes
 CONTENT_MAX = 2000  # Discord's message length
+MALICIOUS_LINK = "malicious_link"  # detector name of a VirusTotal-flagged link
+UNCHECKED_LINKS = "unchecked_links"  # detector name: over the member's VirusTotal budget
+GONE_LINK_MESSAGE = "(message already gone)"  # a deferred flagged link's report: no text
+LINK_WAVE = timedelta(minutes=10)  # clickable posts this soon after the first: quarantined
+LINK_BURST = timedelta(hours=1)  # a flagged link posted this long after the first: new burst
+FIRST_POSTS_MAX = 1000  # remembered bursts of flagged links
 
 
 def message_files(message: discord.Message) -> list[Any]:
     """The message's attachments, a forwarded message's (in its snapshots) too."""
     snapshots = getattr(message, "message_snapshots", None) or ()
     return [*message.attachments, *(a for s in snapshots for a in s.attachments)]
+
+
+@dataclass(frozen=True)
+class PostAuthor:
+    """A reported poster no longer in the server: their id and mention."""
+
+    id: int
+
+    @property
+    def mention(self) -> str:
+        return f"<@{self.id}>"
+
+
+def describe_message(message: discord.Message) -> str:
+    """A message in the log: its id, channel and author (ids only)."""
+    return f"message {message.id} in channel {message.channel.id} by {message.author.id}"
+
+
+def response_action(response: Response) -> str:
+    """What `apply` does for `response`, in a word or two for the log."""
+    if response.quarantine:
+        return "quarantine"
+    if response.delete_ids and response.should_report:
+        return "delete+report"
+    if response.delete_ids:
+        return "delete (repeat: no report)"
+    if response.should_report:
+        return "report"
+    return "nothing (repeat)"
+
+
+def detected_reason(message: discord.Message, response: Response) -> str:
+    """Why a message the detectors acted on has its links left unchecked."""
+    deleted = "deleted" if message.id in response.delete_ids else "left up"
+    return f"detectors acted on it ({', '.join(response.detectors)}; {deleted})"
 
 
 def in_game_channel(channel: Any) -> bool:
@@ -269,6 +361,55 @@ class Moderation(commands.Cog, name=COG_NAME):
         self.scanned: dict[int, int] = {}  # message id -> hash of the content last scanned
         self.last_ping: datetime | None = None
         self.fetcher = AttachmentFetcher()
+        # None: no VirusTotal API key, links aren't looked up
+        virustotal = bot.config.virustotal
+        self.link_scanner = (
+            build_link_scanner(
+                virustotal,
+                bot.db,
+                self.on_flagged_link,
+                post_of=self.posted_link,
+                on_over_budget=self.on_unchecked_links,
+                on_quota_spent=self.on_virustotal_quota_spent,
+                describe=describe_message,
+                link_bans=self.link_bans,
+            )
+            if virustotal.api_key
+            else None
+        )
+        if self.link_scanner is None:
+            log.info("VirusTotal link checks off: no api key")
+        else:
+            log.info(
+                "VirusTotal link checks on (threshold %d engines, min malicious %d, "
+                "%d requests a minute / %d a day / %d a month, %d new links per member "
+                "an hour, clean results kept %d day(s))",
+                virustotal.threshold,
+                virustotal.min_malicious,
+                virustotal.requests_per_minute,
+                virustotal.requests_per_day,
+                virustotal.requests_per_month,
+                virustotal.member_lookups_per_hour,
+                virustotal.clean_cache_days,
+            )
+        # flagged url -> the first clickable post of its latest burst
+        self.first_posts: dict[str, datetime] = {}
+        self.banned_link_detector: BannedLinkDetector | None = None
+        self.resume_links: asyncio.Task[None] | None = None  # deferred checks, once ready
+
+    def link_bans(self) -> LinkBans | None:
+        """The banned links (None without the LinkBans cog)."""
+        return link_bans(self.bot)
+
+    def active_detectors(self) -> list[Detector]:
+        """`detectors` and, with the LinkBans cog loaded, `banned_link` on its
+        bans (looked up per message: the cogs load in any order)."""
+        bans = self.link_bans()
+        if bans is None:
+            return self.detectors
+        if self.banned_link_detector is None or self.banned_link_detector.bans is not bans:
+            self.banned_link_detector = BannedLinkDetector(bans)
+        return [*self.detectors, self.banned_link_detector]
 
     def reload_wordlists(self, wordlists: Wordlists | None = None) -> None:
         """Rebuild the detectors from the data files (after /wordlist add/remove)."""
@@ -279,12 +420,25 @@ class Moderation(commands.Cog, name=COG_NAME):
         self.bot.add_dynamic_items(ReportButton)
         self.prune.start()
         self.renew_quarantines.start()
+        if self.link_scanner is not None:
+            self.resume_links = asyncio.create_task(self.resume_link_checks())
+
+    async def resume_link_checks(self) -> None:
+        """Retry deferred VirusTotal checks (a restart's too) once connected: a
+        flagged one fetches its messages."""
+        await self.bot.wait_until_ready()
+        if self.link_scanner is not None:
+            self.link_scanner.resume()
 
     async def cog_unload(self) -> None:
         self.prune.cancel()
         self.renew_quarantines.cancel()
+        if self.resume_links is not None:
+            self.resume_links.cancel()
         self.bot.remove_dynamic_items(ReportButton)
         await self.fetcher.close()
+        if self.link_scanner is not None:
+            await self.link_scanner.close()
 
     def first_scan(self, info: MessageInfo) -> bool:
         """Remember what was scanned per message; False if this exact content was
@@ -297,24 +451,53 @@ class Moderation(commands.Cog, name=COG_NAME):
             self.scanned.pop(next(iter(self.scanned)))
         return True
 
+    def log_unchecked(
+        self,
+        message: discord.Message,
+        info: MessageInfo | None,
+        reason: str,
+        level: int = logging.INFO,
+    ) -> None:
+        """Log why the message's links aren't checked on VirusTotal (when it has any)."""
+        if not log.isEnabledFor(level):
+            return
+        content = (info or to_message_info(message)).content
+        if urls := unmask.extract_urls(content):
+            log.log(
+                level,
+                "VirusTotal: not checking %s (%s): %s",
+                shown_links(urls),
+                describe_message(message),
+                reason,
+            )
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         author = message.author
+        if author.bot and message.guild is not None:
+            self.log_unchecked(message, None, "author is a bot", logging.DEBUG)
         if author.bot or message.guild is None or not isinstance(author, discord.Member):
             return
         if getattr(message, "type", discord.MessageType.default) not in USER_MESSAGE_TYPES:
             return  # pins, thread notices, boosts: not something the member wrote
         if is_server_mod(author, self.bot.config):
-            self.bot.dispatch(CLEAN_MESSAGE, message)
+            info = to_message_info(message)
+            self.first_scan(info)  # its link-preview edit isn't checked again
+            if await self.check_staff_links(message, info):
+                # stays up, but its report must keep pointing at it
+                self.bot.dispatch(CLEAN_MESSAGE, message, flagged=True)
+            else:
+                self.bot.dispatch(CLEAN_MESSAGE, message)
             return
         self.index.add(message.id, message.channel.id)
         info = to_message_info(message)
         self.first_scan(info)
         if kinds := await self.sniff_kinds(message_files(message)):
             info = replace(info, attachment_kinds=kinds)
-        verdicts = evaluate(self.detectors, info, self.history)
+        verdicts = evaluate(self.active_detectors(), info, self.history)
         if not verdicts:
             self.bot.dispatch(CLEAN_MESSAGE, message)
+            self.scan_links(message, info)
             return
         planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
         response = self.throttle.admit(author.id, planned, discord.utils.utcnow())
@@ -322,6 +505,9 @@ class Moderation(commands.Cog, name=COG_NAME):
         if response.severity is Severity.LOW and not response.delete_ids:
             # stays up, so still fixed; flagged: its report must keep pointing at it
             self.bot.dispatch(CLEAN_MESSAGE, message, flagged=True)
+            self.scan_links(message, info)
+        else:
+            self.log_unchecked(message, info, detected_reason(message, response))
 
     @commands.Cog.listener()
     async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
@@ -331,17 +517,320 @@ class Moderation(commands.Cog, name=COG_NAME):
         author = message.author
         if message.guild is None or author.bot or not isinstance(author, discord.Member):
             return
-        if is_server_mod(author, self.bot.config):
-            return
         info = to_message_info(message)
         if not self.first_scan(info):
             return
-        verdicts = evaluate_edit(self.detectors, info)
+        if is_server_mod(author, self.bot.config):
+            await self.check_staff_links(message, info)
+            return
+        verdicts = evaluate_edit(self.active_detectors(), info)
         if not verdicts:
+            self.scan_links(message, info)
             return
         planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
         response = self.throttle.admit(author.id, planned, discord.utils.utcnow())
         await self.apply(message, verdicts, response)
+        if not response.delete_ids:
+            self.scan_links(message, info)
+        else:
+            self.log_unchecked(message, info, detected_reason(message, response))
+
+    def scan_links(self, message: discord.Message, info: MessageInfo) -> None:
+        """Queue the links of a message left up for VirusTotal (never waits)."""
+        if self.link_scanner is None:
+            self.log_unchecked(message, info, "VirusTotal off (no api key)")
+            return
+        if urls := unmask.extract_urls(info.content):
+            self.link_scanner.submit(message, urls, member=message.author.id)
+
+    async def check_staff_links(self, message: discord.Message, info: MessageInfo) -> bool:
+        """A staff member's message: no detectors, no actions, but a banned link
+        in it is reported at once (report only) and its links are queued for
+        VirusTotal (`on_malicious_link` reports a flagged one). Returns whether
+        a report was filed."""
+        urls = unmask.extract_urls(info.content)
+        if urls:
+            log.info(
+                "VirusTotal: checking %s (%s): staff: report only",
+                shown_links(urls),
+                describe_message(message),
+            )
+        bans = self.link_bans()
+        ban = None
+        if bans is not None:
+            ban = bans.match(urls, unmask.extract_hostnames(info.content))
+        if ban is not None:
+            shown = defang(ban.target).replace("`", "")[:200]  # in code: never a live link
+            whole = " (whole site)" if ban.host_wide else ""
+            reason = f"staff posted a banned link: `{shown}`{whole} ({ban.origin})"
+            log.info(
+                "banned link %s (%s) in %s -> reported only (staff)",
+                ban.label,
+                ban.origin,
+                describe_message(message),
+            )
+            verdict = Verdict(Severity.LOW, reason, BannedLinkDetector.name, (message.id,))
+            await self.report_staff_link(message, verdict)
+        if urls:
+            self.scan_links(message, info)
+        return ban is not None
+
+    async def report_staff_link(self, message: discord.Message, verdict: Verdict) -> None:
+        """A LOW report on a staff member's link: never a delete, timeout,
+        quarantine, DM or ping. Not throttled: each one is worth a look."""
+        response = plan_response([verdict], self.bot.config.moderation.timeout_minutes)
+        await self.post_report(message, [verdict], response, [])
+
+    def posted_link(self, message: discord.Message) -> PostedLink:
+        """What a deferred VirusTotal check keeps of `message` to find it again."""
+        return PostedLink(
+            guild_id=message.guild.id if message.guild else 0,
+            channel_id=message.channel.id,
+            message_id=message.id,
+            author_id=message.author.id,
+            posted_at=getattr(message, "edited_at", None) or message.created_at,
+            staff=is_server_mod(message.author, self.bot.config),
+        )
+
+    def staff_now(self, message: discord.Message) -> bool:
+        """The author is (by their roles now) a moderator, administrator or owner."""
+        author = message.author
+        member = message.guild.get_member(author.id) if message.guild else None
+        return is_server_mod(member or author, self.bot.config)
+
+    def link_severities(self, url: str, messages: list[discord.Message]) -> dict[int, Severity]:
+        """Message id -> what posting flagged `url` in it calls for: SECURITY when
+        clickable within LINK_WAVE of its burst's first post, else HIGH."""
+        posted = {m.id: getattr(m, "edited_at", None) or m.created_at for m in messages}
+        clickable = sorted(
+            (m for m in messages if url in clickable_urls(to_message_info(m).content)),
+            key=lambda m: posted[m.id],
+        )
+        first = self.first_posts.get(url)
+        severities = dict.fromkeys(posted, Severity.HIGH)
+        for message in clickable:
+            when = posted[message.id]
+            if first is None or when - first > LINK_BURST:
+                first = when
+            if when - first <= LINK_WAVE:
+                severities[message.id] = Severity.SECURITY
+        if first is not None:
+            self.first_posts.pop(url, None)
+            self.first_posts[url] = first
+            while len(self.first_posts) > FIRST_POSTS_MAX:
+                self.first_posts.pop(next(iter(self.first_posts)))
+        return severities
+
+    async def on_flagged_link(
+        self,
+        url: str,
+        score: Score,
+        messages: list[discord.Message],
+        posts: list[PostedLink],
+    ) -> None:
+        """VirusTotal flags `url`, posted in `messages` and in the deferred
+        `posts`: those still there are fetched and acted on with the messages,
+        the gone ones reported."""
+        known = {m.id for m in messages}
+        deferred = [p for p in posts if p.message_id not in known]
+        found, gone = await self.fetch_posts(url, deferred)
+        await self.on_malicious_link(url, score, [*messages, *found], gone)
+
+    async def fetch_posts(
+        self, url: str, posts: list[PostedLink]
+    ) -> tuple[list[discord.Message], list[PostedLink]]:
+        """The messages of `posts` (of flagged `url`) still there, and the posts
+        that are gone (or can't be read)."""
+        found, gone = [], []
+        shown = defang(url)
+        for post in posts:
+            guild = self.bot.get_guild(post.guild_id)
+            channel = guild.get_channel_or_thread(post.channel_id) if guild else None
+            if not isinstance(channel, discord.abc.Messageable):
+                log.info("VirusTotal flagged %s: %s: channel gone", shown, post)
+                gone.append(post)
+                continue
+            try:
+                found.append(await channel.fetch_message(post.message_id))
+            except discord.NotFound:
+                log.info("VirusTotal flagged %s: %s: message gone", shown, post)
+                gone.append(post)
+            except discord.HTTPException as exc:
+                log.warning("VirusTotal flagged %s: %s: could not fetch it: %s", shown, post, exc)
+                gone.append(post)
+        return found, gone
+
+    async def on_malicious_link(
+        self,
+        url: str,
+        score: Score,
+        messages: list[discord.Message],
+        gone: list[PostedLink] | None = None,
+    ) -> None:
+        """VirusTotal flags `url`: ban it, then act on each member who posted it
+        (SECURITY or HIGH, see the module docstring), every message of theirs
+        with it deleted; staff who posted it are only reported, bots skipped.
+        `gone`: deferred posts of it already deleted, reported only."""
+        shown = defang(url).replace("`", "")[:200]  # in code: never a live link
+        await self.ban_flagged_link(url, score)
+        await self.report_gone_link_posts(shown, score, gone or [])
+        members, staff = [], []
+        for message in messages:
+            if message.author.bot:
+                log.info("VirusTotal flagged %s: %s skipped: bot", shown, describe_message(message))
+            elif self.staff_now(message):
+                staff.append(message)
+            else:
+                members.append(message)
+        await self.report_flagged_staff_links(shown, score, staff)
+        messages = members
+        severities = self.link_severities(url, messages)
+        by_author: dict[int, list[discord.Message]] = {}
+        for message in messages:
+            by_author.setdefault(message.author.id, []).append(message)
+        flagged = f"VirusTotal: {score} engines flag `{shown}`"
+        for author_id, posted in by_author.items():
+            for message in posted:
+                self.index.add(message.id, message.channel.id)
+            ids = tuple(sorted({m.id for m in posted}))
+            severity = max(severities[m.id] for m in posted)
+            if severity is Severity.SECURITY:
+                reason = flagged
+            elif any(url in clickable_urls(to_message_info(m).content) for m in posted):
+                reason = f"{flagged} (reposted over {LINK_WAVE.seconds // 60} min after the first)"
+            else:
+                reason = f"{flagged} (quoted: in code or defanged)"
+            verdict = Verdict(severity, reason, MALICIOUS_LINK, ids)
+            planned = plan_response([verdict], self.bot.config.moderation.timeout_minutes)
+            response = self.throttle.admit(author_id, planned, discord.utils.utcnow())
+            log.info(
+                "VirusTotal flagged %s: member %s (%s) -> %s",
+                shown,
+                author_id,
+                ", ".join(f"message {i}" for i in ids),
+                response_action(response),
+            )
+            await self.apply(posted[-1], [verdict], response)
+
+    async def report_flagged_staff_links(
+        self, shown: str, score: Score, messages: list[discord.Message]
+    ) -> None:
+        """One report-only entry per staff member who posted the flagged link
+        (`shown`, defanged)."""
+        by_author: dict[int, list[discord.Message]] = {}
+        for message in messages:
+            by_author.setdefault(message.author.id, []).append(message)
+        for author_id, posted in by_author.items():
+            ids = tuple(sorted({m.id for m in posted}))
+            reason = f"staff link flagged by VirusTotal {score}: `{shown}`"
+            log.info(
+                "VirusTotal flagged %s: member %s (%s) -> reported only (staff)",
+                shown,
+                author_id,
+                ", ".join(f"message {i}" for i in ids),
+            )
+            await self.report_staff_link(
+                posted[-1], Verdict(Severity.LOW, reason, MALICIOUS_LINK, ids)
+            )
+
+    async def report_gone_link_posts(
+        self, shown: str, score: Score, posts: list[PostedLink]
+    ) -> None:
+        """A LOW report per poster of the flagged link (`shown`, defanged) whose
+        deferred messages are gone: nothing left to delete, no one muted."""
+        by_author: dict[int, list[PostedLink]] = {}
+        for post in posts:
+            by_author.setdefault(post.author_id, []).append(post)
+        for author_id, posted in by_author.items():
+            ids = tuple(sorted({p.message_id for p in posted}))
+            staff = "staff " if any(p.staff for p in posted) else ""
+            reason = (
+                f"{staff}link flagged by VirusTotal {score} after a deferred check: "
+                f"`{shown}`; message(s) already gone"
+            )
+            log.info(
+                "VirusTotal flagged %s: member %s (%s, gone) -> reported only",
+                shown,
+                author_id,
+                ", ".join(f"message {i}" for i in ids),
+            )
+            await self.report_gone_post(
+                posted[-1], Verdict(Severity.LOW, reason, MALICIOUS_LINK, ids)
+            )
+
+    async def report_gone_post(self, post: PostedLink, verdict: Verdict) -> None:
+        """A LOW report on a deleted message (`post`): its poster, a jump link
+        to where it was, no text."""
+        guild = self.bot.get_guild(post.guild_id)
+        channel = guild and discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
+        if guild is None or not channel:
+            log.warning("no #%s channel; report on %s dropped", names.MOD_REPORTS, post)
+            return
+        response = plan_response([verdict], self.bot.config.moderation.timeout_minutes)
+        if response.severity is None:
+            return
+        poster = guild.get_member(post.author_id) or PostAuthor(post.author_id)
+        report_id = await create_report(
+            self.bot.db, post.author_id, response.severity, verdict.reason, post.message_id
+        )
+        jump_url = (
+            f"https://discord.com/channels/{post.guild_id}/{post.channel_id}/{post.message_id}"
+        )
+        embed = report_embed(
+            poster, [verdict], response, jump_url, GONE_LINK_MESSAGE, report_id=report_id
+        )
+        try:
+            await channel.send(
+                embed=embed,
+                allowed_mentions=discord.AllowedMentions.none(),
+                view=report_view(response.severity, report_id, post.author_id),
+            )
+        except discord.HTTPException as exc:
+            log.warning("could not post report #%s: %s", report_id, exc)
+
+    async def ban_flagged_link(self, url: str, score: Score) -> None:
+        """Ban `url` VirusTotal flagged (its whole site unless shared hosting)."""
+        bans = self.link_bans()
+        if bans is None:
+            log.info("VirusTotal flagged %s: not banned: no LinkBans cog", defang(url))
+            return
+        try:
+            ban = await bans.add(self.bot.db, url, source="virustotal", score=str(score))
+        except Exception:
+            log.exception("banning the flagged link %s failed", defang(url))
+            return
+        if ban is None:
+            log.info("VirusTotal flagged %s: already banned", defang(url))
+        else:
+            log.info("VirusTotal flagged %s: banned %s (%s)", defang(url), ban.label, ban.origin)
+
+    async def on_unchecked_links(self, message: discord.Message) -> None:
+        """The member posted more new links than VirusTotal may check for them
+        now: a quiet report (the rest stay up, checked later)."""
+        per_hour = self.bot.config.virustotal.member_lookups_per_hour
+        reason = (
+            f"over {per_hour} new links within an hour: the rest deferred, "
+            "checked on VirusTotal later"
+        )
+        verdict = Verdict(Severity.LOW, reason, UNCHECKED_LINKS, (message.id,))
+        planned = plan_response([verdict], self.bot.config.moderation.timeout_minutes)
+        response = self.throttle.admit(message.author.id, planned, discord.utils.utcnow())
+        await self.apply(message, [verdict], response)
+
+    def on_virustotal_quota_spent(self, spent: SpentQuota) -> None:
+        resets = spent.resets.isoformat()
+        line = (
+            f"⚠️ VirusTotal {spent.period} quota ({spent.limit} requests) spent: "
+            f"link checks deferred until {resets} 00:00 UTC"
+        )
+        record(
+            self.bot,
+            "virustotal_quota",
+            line,
+            period=spent.period,
+            limit=spent.limit,
+            resets=resets,
+        )
 
     async def sniff_kinds(self, files: list[Any]) -> tuple[str, ...]:
         """What each attachment really is (filetypes.sniff of its first bytes),
@@ -378,7 +867,8 @@ class Moderation(commands.Cog, name=COG_NAME):
         gathered = None
         if response.quarantine:  # download first: CDN links die with the messages
             gathered = await self.gather_evidence(message, response.delete_ids)
-        await self.delete_messages(message, response.delete_ids)
+        # with a report, #mod-log needn't repost them; without one, it must
+        await self.delete_messages(message, response.delete_ids, quiet=response.should_report)
         evidence = None
         if response.quarantine:  # encrypting is slow: only once the files are gone
             evidence = await self.pack_evidence(message, gathered)
@@ -434,9 +924,12 @@ class Moderation(commands.Cog, name=COG_NAME):
         except discord.HTTPException:
             log.info("could not DM %s about an auto-moderation action", message.author.id)
 
-    async def delete_messages(self, message: discord.Message, ids: tuple[int, ...]) -> None:
+    async def delete_messages(
+        self, message: discord.Message, ids: tuple[int, ...], *, quiet: bool
+    ) -> None:
         """Delete these messages and the link fixer's reposts/replies of them (an
-        earlier message of a burst may already have been reposted)."""
+        earlier message of a burst may already have been reposted). `quiet`: a
+        report covers them, so #mod-log leaves them out."""
         if message.guild is None:
             return
         targets = [(i, self.index.channel_of(i) or message.channel.id) for i in ids]
@@ -445,10 +938,14 @@ class Moderation(commands.Cog, name=COG_NAME):
             channel = message.guild.get_channel_or_thread(channel_id)
             if not isinstance(channel, discord.abc.Messageable):
                 continue
+            if quiet:
+                quiet_deletes.mark(self.bot, message_id)
             try:
                 await channel.get_partial_message(message_id).delete()
-            except (discord.NotFound, discord.Forbidden):
-                pass
+            except discord.NotFound:
+                log.info("message %s already gone, not deleted", message_id)
+            except discord.Forbidden:
+                log.info("no permission to delete message %s", message_id)
             except discord.HTTPException as exc:
                 log.warning("could not delete message %s: %s", message_id, exc)
 

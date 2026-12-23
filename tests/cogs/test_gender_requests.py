@@ -531,3 +531,30 @@ async def test_overrule_of_a_purged_request(bot, guild, moderator):
     inter = interaction(bot, moderator)
     await gr.handle_overrule(inter, 999)
     assert "no longer exists" in reply_text(inter)
+
+
+async def test_approval_for_an_exiled_member_gives_no_role(bot, guild, requester, moderator):
+    """vezina-5p9: an exiled member regains no access; the profile still changes,
+    and their roles follow it once they are let out (cogs.exile.release)."""
+    from vezina.exile import store as exile_store
+
+    rid = await pending_id(bot, requester)
+    await exile_store.add(bot.db, 42, "", 9)
+    inter = interaction(bot, moderator, request_message(guild))
+    await gr.handle_decision(inter, rid, True)
+    assert (await profile_of(bot.db, 42)).gender == "female"
+    assert role_names(requester) == set()
+    note = inter.followup.send.await_args.args[0]
+    assert "exiled" in note
+
+
+async def test_gender_request_has_a_per_member_cooldown():
+    from discord import app_commands
+
+    now = datetime.now(UTC)
+    member = SimpleNamespace(user=SimpleNamespace(id=1), created_at=now)
+    command: Any = gr.GenderRequests.gender_request
+    assert all([await check(member) for check in command.checks])
+    with pytest.raises(app_commands.CommandOnCooldown):
+        for check in command.checks:
+            await check(member)

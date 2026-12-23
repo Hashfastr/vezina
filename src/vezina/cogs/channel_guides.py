@@ -1,0 +1,172 @@
+"""/setup steps: channel topics and pinned channel guides.
+
+Topics come from the layout spec (`ChannelSpec.topic`); Discord takes them only
+when a channel is created, so a step sets them on existing channels too,
+editing only a topic that differs (Discord allows about 2 channel edits per 10
+minutes per channel). Game channels aren't in the spec: the Live cog owns
+their topics.
+
+Guides (vezina.layout.guides) are bot embeds, one per channel, pinned. The
+message id is kept in kv (`guide:<channel>`); later runs edit it in place when
+the text changed, pin it again if it was unpinned, and post a new one if it was
+deleted. The "pinned a message" notice Discord adds is deleted as housekeeping.
+A channel the bot can't post in is reported and skipped.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+from collections import Counter
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+import discord
+from discord.ext import commands
+
+from vezina.layout.guides import COLOUR, Guide, all_guides
+from vezina.layout.spec import build_spec
+from vezina.posts import link_channels
+from vezina.services.quiet_deletes import mark
+from vezina.services.text import NO_PINGS
+
+if TYPE_CHECKING:
+    from vezina.bot import Vezina
+
+log = logging.getLogger(__name__)
+REASON = "Vezina /setup: channel guide"
+FAILURES_SHOWN = 5  # failed channels named in the /setup reply; the rest are counted
+
+
+def kv_key(channel_name: str) -> str:
+    return f"guide:{channel_name}"
+
+
+def layout_channel(guild: Any, category: str, name: str) -> Any | None:
+    """The text channel `name` in its spec category (never a parked namesake)."""
+    for channel in guild.text_channels:
+        if channel.name == name and getattr(channel.category, "name", None) == category:
+            return channel
+    return None
+
+
+def failure_line(what: str, failed: list[str]) -> str:
+    shown = ", ".join(failed[:FAILURES_SHOWN])
+    more = f" and {len(failed) - FAILURES_SHOWN} more" if len(failed) > FAILURES_SHOWN else ""
+    return f"⚠️ Couldn't {what} in {shown}{more}; see the bot log."
+
+
+async def topics_step(bot: Any, guild: discord.Guild) -> str | None:
+    """Give every spec text channel its topic, editing only those that differ."""
+    changed = 0
+    failed: list[str] = []
+    for category in build_spec(bot.config).categories:
+        for spec in category.channels:
+            if spec.kind != "text" or not spec.topic:
+                continue
+            channel = layout_channel(guild, category.name, spec.name)
+            if channel is None or (channel.topic or "") == spec.topic:
+                continue
+            try:
+                await channel.edit(topic=spec.topic, reason="Vezina /setup: channel topic")
+            except discord.HTTPException as exc:
+                log.warning("topic of #%s not set: %s", spec.name, exc)
+                failed.append(channel.mention)
+                continue
+            changed += 1
+    lines = [f"Channel topics set: {changed}"] if changed else []
+    if failed:
+        lines.append(failure_line("set the topic", failed))
+    return "\n".join(lines) or None
+
+
+def guide_embed(guide: Guide, channel_id: Callable[[str], int | None]) -> discord.Embed:
+    return discord.Embed(
+        title=guide.title, description=link_channels(guide.body, channel_id), colour=COLOUR
+    )
+
+
+def same_embed(message: Any, embed: discord.Embed) -> bool:
+    if not message.embeds:
+        return False
+    shown = message.embeds[0]
+    return (shown.title, shown.description) == (embed.title, embed.description)
+
+
+async def pin(bot: Any, channel: Any, message: Any) -> None:
+    """Pin `message` and delete the "pinned a message" notice Discord posts."""
+    await message.pin(reason=REASON)
+    with contextlib.suppress(discord.HTTPException):
+        async for notice in channel.history(limit=5, after=message):
+            reference = notice.reference
+            if (
+                notice.type == discord.MessageType.pins_add
+                and reference is not None
+                and reference.message_id == message.id
+            ):
+                mark(bot, notice.id)  # housekeeping: #mod-log skips it
+                await notice.delete()
+                break
+
+
+async def sync_guide(bot: Any, channel: Any, guide: Guide, embed: discord.Embed) -> str | None:
+    """Post, update or re-pin one guide. Returns what changed ("posted",
+    "updated", "pinned") or None."""
+    key = kv_key(guide.channel)
+    stored = json.loads(await bot.db.kv_get(key) or "{}")
+    message = None
+    if stored.get("channel") == channel.id and stored.get("message"):
+        with contextlib.suppress(discord.NotFound):
+            message = await channel.fetch_message(stored["message"])
+    if message is None:
+        message = await channel.send(embed=embed, allowed_mentions=NO_PINGS)
+        # stored before pinning: a failed pin is retried next run, not reposted
+        await bot.db.kv_set(key, json.dumps({"channel": channel.id, "message": message.id}))
+        await pin(bot, channel, message)
+        return "posted"
+    outcome = None
+    if not same_embed(message, embed):
+        await message.edit(embed=embed)
+        outcome = "updated"
+    if not message.pinned:
+        await pin(bot, channel, message)
+        outcome = outcome or "pinned"
+    return outcome
+
+
+async def guides_step(bot: Any, guild: discord.Guild) -> str | None:
+    """Post or update every channel guide that has its channel."""
+    channel_ids = {c.name: c.id for c in guild.text_channels}
+    counts: Counter[str] = Counter()
+    failed: list[str] = []
+    for guide in all_guides():
+        channel = layout_channel(guild, guide.category, guide.channel)
+        if channel is None:
+            continue
+        try:
+            outcome = await sync_guide(bot, channel, guide, guide_embed(guide, channel_ids.get))
+        except discord.HTTPException as exc:
+            log.warning("guide in #%s not posted: %s", guide.channel, exc)
+            failed.append(channel.mention)
+            continue
+        if outcome:
+            counts[outcome] += 1
+    lines = []
+    if counts:
+        lines.append("Channel guides " + ", ".join(f"{k}: {n}" for k, n in sorted(counts.items())))
+    if failed:
+        lines.append(failure_line("post or pin the guide", failed))
+    return "\n".join(lines) or None
+
+
+class ChannelGuides(commands.Cog):
+    # run by /setup after the layout, see cogs.setup.collect_steps
+    setup_steps = ((70, topics_step), (71, guides_step))
+
+    def __init__(self, bot: Vezina) -> None:
+        self.bot = bot
+
+
+async def setup(bot: Vezina) -> None:
+    await bot.add_cog(ChannelGuides(bot))

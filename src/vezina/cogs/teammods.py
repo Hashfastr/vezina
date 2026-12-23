@@ -11,7 +11,9 @@ day after they open. Passing grants manage_messages/manage_threads overwrites
 on the team category and its channels, plus the cosmetic Team Moderator role
 (roles.team_moderator, no permissions). Server moderators can veto, appoint
 (no vote), remove, list.
-A team moderator who drops the team role or leaves the server is revoked.
+A team moderator who drops the team role or leaves the server is revoked;
+one who is exiled is revoked of every team for good (revoke_exiled, called by
+cogs.exile and /setup), and no grant path makes an exiled member a moderator.
 Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
 """
 
@@ -29,6 +31,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.bot import bot_of
+from vezina.exile import store as exile_store
 from vezina.nhl.teams import BY_ABBREV, TEAMS, Team, find_team
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.roles.selector import get_user_team
@@ -195,11 +198,17 @@ async def sync_team_mod_role(db: Any, guild: Any, member: Any, config: Any) -> N
         log.exception("updating the Team Moderator role of %s failed", member.id)
 
 
-async def grant_team_mod(bot: Any, guild: Any, member: Any, team: Team) -> None:
-    """Make `member` `team`'s moderator: the row, category overwrites and role."""
+async def grant_team_mod(bot: Any, guild: Any, member: Any, team: Team) -> bool:
+    """Make `member` `team`'s moderator: the row, category overwrites and role.
+    False (nothing granted) for an exiled member: a member overwrite beats the
+    Exiled role's deny."""
+    if await exile_store.is_exiled(bot.db, member.id):
+        log.warning("not making %s a %s moderator: exiled", member.id, team.abbrev)
+        return False
     await store.add_team_mod(bot.db, member.id, team.abbrev)
     await sync_team_mod_role(bot.db, guild, member, bot.config)
     await set_mod_overwrites(guild, team, member, grant=True)
+    return True
 
 
 async def revoke_team_mod(bot: Any, guild: Any, user: Any, team: Team) -> bool:
@@ -217,13 +226,14 @@ async def revoke_team_mod(bot: Any, guild: Any, user: Any, team: Team) -> bool:
 
 
 async def clear_departed_overwrites(guild: Any, team: Team, user_id: int) -> None:
-    """set_mod_overwrites for someone no longer in the server: set_permissions
-    needs a Member/User, so each channel's overwrites are rewritten with the
-    departed user addressed as a discord.Object."""
+    """set_mod_overwrites(grant=False) by user ID, for someone who may not be in
+    the server: set_permissions needs a Member/User, so each channel holding
+    team-mod flags for them has its overwrites rewritten with the user
+    addressed as a discord.Object."""
     gone = discord.Object(user_id, type=discord.User)
     for target in team_channels(guild, team):
         overwrite = target.overwrites_for(gone)
-        if overwrite.is_empty():
+        if all(getattr(overwrite, flag) is None for flag in MOD_PERMS):
             continue
         overwrite.update(**dict.fromkeys(MOD_PERMS, None))
         overwrites = {k: v for k, v in target.overwrites.items() if k.id != user_id}
@@ -254,15 +264,47 @@ async def revoke_departed_mods(bot: Any, guild: Any) -> int:
     return revoked
 
 
+async def revoke_exiled(bot: Any, guild: Any, user_id: int) -> int:
+    """Exile is absolute: drop `user_id` as moderator of every team, take the
+    Team Moderator role, and clear the team-mod flags of their member overwrites
+    in every team category, also where no row is left (an earlier clear failed):
+    a member overwrite beats the Exiled role's deny. Returns how many teams they
+    moderated."""
+    revoked = 0
+    for abbrev, mod_id in await store.all_team_mods(bot.db):
+        if mod_id == user_id and await store.remove_team_mod(bot.db, user_id, abbrev):
+            revoked += 1
+            log.info("revoked %s as %s moderator: exiled", user_id, abbrev)
+    member = guild.get_member(user_id)
+    if member is not None:
+        await sync_team_mod_role(bot.db, guild, member, bot.config)
+    for team in TEAMS:
+        try:
+            if member is not None:
+                await set_mod_overwrites(guild, team, member, grant=False)
+            else:
+                await clear_departed_overwrites(guild, team, user_id)
+        except discord.HTTPException:
+            log.exception(
+                "clearing team-mod overwrites of exiled %s for %s failed", user_id, team.abbrev
+            )
+    return revoked
+
+
 async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
-    """/setup step: re-apply team-mod overwrites for mods who still hold the team
-    role; revoke mods who switched teams or left while the bot wasn't watching."""
+    """/setup step: revoke exiled mods (and strip their leftover overwrites);
+    re-apply team-mod overwrites for mods who still hold the team role; revoke
+    mods who switched teams or left while the bot wasn't watching."""
+    exiled_ids = await exile_store.exiled_ids(bot.db)
+    exiled = 0
+    for user_id in sorted(exiled_ids):
+        exiled += await revoke_exiled(bot, guild, user_id)
     departed = await revoke_departed_mods(bot, guild)
     restored = revoked = 0
     for abbrev, user_id in await store.all_team_mods(bot.db):
         member, team = guild.get_member(user_id), BY_ABBREV[abbrev]
-        if member is None:
-            continue  # member list incomplete (see revoke_departed_mods)
+        if member is None or user_id in exiled_ids:
+            continue  # member list incomplete (see revoke_departed_mods), or exiled
         if holds_team(member, team):
             await set_mod_overwrites(guild, team, member, grant=True)
             await sync_team_mod_role(bot.db, guild, member, bot.config)
@@ -277,6 +319,8 @@ async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
         lines.append(f"Team moderators revoked (left their team): {revoked}")
     if departed:
         lines.append(f"Team moderators revoked (left the server): {departed}")
+    if exiled:
+        lines.append(f"Team moderators revoked (exiled): {exiled}")
     return "\n".join(lines) or None
 
 
@@ -381,7 +425,12 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
     min_turnout = bot.config.teammods.min_turnout
     outcome = tally(yes, no, min_turnout)
     nominee = guild.get_member(nom.nominee_id)
-    nominee_ok = nominee is not None and holds_team(nominee, team)
+    # an exiled nominee fails like one who left the team (the exile isn't announced)
+    nominee_ok = (
+        nominee is not None
+        and holds_team(nominee, team)
+        and not await exile_store.is_exiled(bot.db, nominee.id)
+    )
     passed = outcome.passed and nominee_ok
     status = "passed" if passed else "failed"
     if not await store.set_status(bot.db, nom.id, status):  # vetoed meanwhile
@@ -392,7 +441,7 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
     note = ""
     if passed and nominee is not None:
         try:
-            await grant_team_mod(bot, guild, nominee, team)
+            await grant_team_mod(bot, guild, nominee, team)  # nominee_ok: not exiled
         except discord.HTTPException:  # the status is claimed: still announce the result
             log.exception("granting team-mod overwrites of %s for %s failed", nominee.id, nom.team)
             # posted in the team channel: fans can't fix it, server mods rerun /setup
@@ -466,6 +515,8 @@ class TeamMods(commands.Cog):
             error = standing_error(await standing_of(db, interaction.user), cfg, "You")
         if not error:
             error = nominee_error(await standing_of(db, member), cfg)
+        if not error and await exile_store.is_exiled(db, member.id):
+            error = "They can't be a team moderator."  # never names the exile
         if not error and await store.open_nominations_by(db, interaction.user.id) >= (
             cfg.max_open_per_nominator
         ):
@@ -531,6 +582,8 @@ class TeamMods(commands.Cog):
             return await reply(interaction, f"Unknown team {team!r}.")
         if error := appoint_error(member, picked, await standing_of(db, member), self.bot.config):
             return await reply(interaction, error)
+        if await exile_store.is_exiled(db, member.id):
+            return await reply(interaction, f"{member} is exiled; exiled members can't moderate.")
         assert picked is not None  # appoint_error refuses a missing team
         if await store.is_team_mod(db, member.id, picked.abbrev):
             return await reply(interaction, f"{member} is already a {picked.name} moderator.")

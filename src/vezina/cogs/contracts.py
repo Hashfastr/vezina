@@ -28,6 +28,7 @@ from vezina.contracts.players import PlayerIndex
 from vezina.contracts.view import contract_embed, did_you_mean, not_found
 from vezina.nhl.teams import TEAMS
 from vezina.services.choices import MAX_CHOICES
+from vezina.services.cooldowns import per_member
 from vezina.services.loops import survive
 
 if TYPE_CHECKING:
@@ -104,6 +105,7 @@ class Contracts(commands.Cog):
     @app_commands.command(
         name="contract", description="An NHL player's contract: cap hit, term, clauses"
     )
+    @per_member()
     @app_commands.describe(player="The player's name, e.g. quinn hughes")
     @app_commands.guild_only()
     async def contract(self, interaction: discord.Interaction, player: str) -> None:

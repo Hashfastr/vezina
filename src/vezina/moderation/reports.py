@@ -16,6 +16,7 @@ import discord
 from vezina.db import Database, utcnow
 from vezina.moderation.actions import Response
 from vezina.moderation.detectors import Severity, Verdict
+from vezina.services.defang import defang_links
 from vezina.services.text import clip
 
 EXCERPT_CHARS = 200
@@ -43,10 +44,11 @@ STATUS_TEXT = {
 
 
 def excerpt(content: str, limit: int = EXCERPT_CHARS) -> str:
-    """At most `limit` characters of `content`, inside a spoiler that can't be closed early."""
+    """At most `limit` characters of `content`, links defanged and markdown escaped
+    (no masked link, mention or "||"), inside a spoiler that can't be closed early."""
     if not content.strip():
         return "(no text)"
-    return "||" + clip(content, limit).replace("\\", "\\\\").replace("|", "\\|") + "||"
+    return "||" + defang_links(clip(content, limit)) + "||"
 
 
 def _reason_line(verdict: Verdict) -> str:

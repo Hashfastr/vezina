@@ -42,6 +42,7 @@ MODERATOR_ROLE_PERMS = (
     "manage_events",
 )
 NOT_MODERATOR = "Only server moderators can do that."
+NOT_ADMIN = "Only administrators can do that."
 
 
 def has_moderator_role(member: Any, config: Any) -> bool:
@@ -88,6 +89,19 @@ def moderator_only() -> Any:
         if config is not None and is_server_mod(interaction.user, config):
             return True
         await interaction.response.send_message(NOT_MODERATOR, ephemeral=True)
+        return False
+
+    return app_commands.check(predicate)
+
+
+def admin_only() -> Any:
+    """App-command check: administrators and the server owner only (`is_admin`).
+    Visibility (`default_permissions(ADMIN)`) is only a convenience: this is the check."""
+
+    async def predicate(interaction: discord.Interaction) -> bool:
+        if is_admin(interaction.user):
+            return True
+        await interaction.response.send_message(NOT_ADMIN, ephemeral=True)
         return False
 
     return app_commands.check(predicate)

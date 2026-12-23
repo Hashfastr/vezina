@@ -14,6 +14,7 @@ from vezina.linkfix import store as linkfix_store
 from vezina.moderation.detectors import Severity
 from vezina.moderation.reports import create_report
 from vezina.moderation.wordlists import Wordlists
+from vezina.services.quiet_deletes import QuietDeletes
 
 T0 = datetime(2026, 11, 1, 20, 0, tzinfo=UTC)
 WORDS = Wordlists(
@@ -119,6 +120,16 @@ async def test_high_repeat_deletes_but_does_not_report_again(env):
     assert env.author.timeout.await_count == 1
     assert env.reports.send.await_count == 1
     env.general.get_partial_message.assert_called_with(second.id)
+
+
+async def test_only_reported_deletions_are_quiet_in_mod_log(env):
+    env.bot.quiet_deletes = QuietDeletes()
+    first = fake_message(env.author, env.guild, env.general, "badword")
+    await env.cog.on_message(first)
+    second = fake_message(env.author, env.guild, env.general, "badword again")
+    await env.cog.on_message(second)  # throttled: deleted without a report
+    assert env.bot.quiet_deletes.consume(first.id)  # the report covers it
+    assert not env.bot.quiet_deletes.consume(second.id)  # #mod-log must show it
 
 
 async def test_deletes_across_channels_using_index(env):

@@ -288,6 +288,22 @@ async def test_period_command_api_error(db):
     assert "NHL API" in inter.followup.send.await_args.args[0]
 
 
+async def test_period_command_is_paced_per_member():
+    """/period calls the NHL API: one use per member per cooldown, across channels."""
+    from discord import app_commands
+
+    command: Any = live_mod.Live.period
+    now = datetime.now(UTC)
+    first, second = (
+        SimpleNamespace(user=SimpleNamespace(id=uid), created_at=now) for uid in (1, 2)
+    )
+    assert all([await check(first) for check in command.checks])
+    assert all([await check(second) for check in command.checks])
+    with pytest.raises(app_commands.CommandOnCooldown):
+        for check in command.checks:
+            await check(first)
+
+
 async def _final_game(db, game_id=7, webhook: str | None = "https://discord.com/api/webhooks/1/x"):
     game = ScheduledGame(game_id, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "OFF")
     await store.upsert(db, game)

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 
@@ -97,3 +98,23 @@ async def test_guess_uses_the_text_as_a_slug(client):
     respx.get(API + "gavin-mckenna").mock(return_value=record("quinn-hughes", slug="gavin-mckenna"))
     assert (await client.guess("Gavin McKenna")).slug == "gavin-mckenna"
     assert await client.guess("!!!") is None
+
+
+async def test_requests_in_flight_are_capped():
+    from vezina.contracts import client as client_mod
+
+    in_flight = peak = 0
+
+    async def slow(request):
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return MISSING
+
+    http = httpx.AsyncClient(base_url="https://capwages.com", transport=httpx.MockTransport(slow))
+    c = CapWagesClient(http)
+    await asyncio.gather(*(c.player(f"player-{n}") for n in range(6)))
+    await c.close()
+    assert peak == client_mod.CONCURRENT_REQUESTS

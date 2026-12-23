@@ -1,7 +1,11 @@
 """Word lists and evasion-resistant text normalization for moderation.
 
 Pipeline (see `normalize`):
-  1. casefold, map a few Cyrillic/Greek lookalikes, NFKD and strip accents
+  1. `unmask.fold_word_confusables`: lowercase, lookalike letters as Latin
+     ones (small capitals, dotless i, regional indicators, enclosed letters;
+     Cyrillic/Greek only in a token that disguises a Latin word, so real
+     Russian/Greek words stay as they are), accents and invisible characters
+     dropped
   2. leetspeak: 0->o 1->i 3->e 4->a 5->s 7->t @->a $->s !->i
      (symbols only inside a word, so "hello!" stays "hello")
   3. every run of other characters becomes a single space
@@ -13,8 +17,13 @@ and blank lines are ignored. Plain terms are normalized the same way and matched
 boundaries, so "ass" does not fire on "classic". Inside a plain term a single
 letter matches any repetition and a doubled letter requires at least two
 ("nigger" matches "niiggger" but not "Niger"); a plural "s"/"es"/"z" suffix is
-allowed. Lines starting with `re:` are Python regexes applied to the
-normalized text, for cases a plain term cannot express.
+allowed. Lines starting with `re:` are regexes (the `regex` package) applied
+to the normalized text, for cases a plain term cannot express. They scan the
+whole text with a time limit (REGEX_TIMEOUT); one that fails to compile or is
+slow on probe text (`regex_problem`: nested repeats like `(a+)+$`) is dropped
+and logged. Running out of time on a message counts as no match there (a GC
+pause or a busy CPU can cause it); an entry that does so REGEX_STRIKES times
+within REGEX_STRIKE_WINDOW is dropped until restart and logged as an error.
 
 Speed: all plain terms of a list are compiled into ONE regex, a trie of the
 terms' letter patterns (shared prefixes are tried once), so a message is
@@ -24,25 +33,31 @@ up only on a hit. Normalizing is cached, so the detectors share it.
 
 from __future__ import annotations
 
+import logging
 import re
-import unicodedata
-from collections import defaultdict
+import time
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+
+import regex
+
+from vezina.moderation.unmask import fold_word_confusables
+
+log = logging.getLogger(__name__)
 
 # datasets/ at the repository root (the bot runs from a checkout); `[moderation]
 # datasets_dir` points elsewhere. custom.txt there is written by /wordlist.
 DATA_DIR = Path(__file__).resolve().parents[3] / "datasets"
 CUSTOM_FILE = "custom.txt"
 REGEX_PREFIX = "re:"
+REGEX_PROBE_LENGTH = 4000  # characters of probe text: Discord's longest message
+REGEX_TIMEOUT = 0.05  # seconds one `re:` entry may spend on one text
+REGEX_STRIKES = 3  # time-outs within REGEX_STRIKE_WINDOW that drop an entry
+REGEX_STRIKE_WINDOW = 600.0  # seconds
+REGEX_PROBE_BUDGET = 0.2  # seconds all probe texts together may take
 
-# Cyrillic/Greek letters that look like Latin ones, written as escapes for clarity.
-_LOOKALIKES = str.maketrans(
-    "\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456"
-    "\u0458\u0455\u0501\u0261\u03bf\u03b1\u03b9\u03bd",
-    "aeopcxyijsdgoaiv",
-)
 _LEET = str.maketrans("013457@$!", "oieastasi")
 _TRAILING_PUNCT = "!?.,;:"
 _SPACED_RUN = re.compile(r"\b[a-z0-9](?: [a-z0-9]){2,}\b")
@@ -58,11 +73,8 @@ def _leet_token(token: str) -> str:
 
 def _clean(text: str) -> str:
     """Steps 1-3 of the pipeline: lowercase ASCII words separated by single spaces."""
-    # Format characters (zero-width space/joiners, soft hyphen, ...) are invisible:
-    # drop them so "b\u200badword" reads as one word instead of splitting it.
-    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
-    text = text.casefold().translate(_LOOKALIKES)
-    text = "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    # invisible characters go, so "b\u200badword" reads as one word
+    text = fold_word_confusables(text)
     text = " ".join(_leet_token(t) for t in text.split())
     return _NON_ALNUM.sub(" ", text).strip()
 
@@ -148,17 +160,78 @@ def _prepare(text: str) -> tuple[str, tuple[str, ...]]:
     return normalize(text), runs
 
 
+_PROBE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+_PROBE_LETTERS = 12
+SLOW_REGEX = (
+    "That regex can take too long on some messages (nested repeats like `(a+)+` "
+    "or overlapping choices like `(a|aa)+` backtrack); write it without them."
+)
+# `re:` entries that ran out of time REGEX_STRIKES times: off until the bot restarts
+_timed_out: set[str] = set()
+# `re:` entry -> monotonic times of its recent time-outs
+_strikes: dict[str, deque[float]] = defaultdict(deque)
+_clock = time.monotonic
+
+
+def _probe_texts(pattern: str) -> list[str]:
+    """Worst-case-shaped texts for `pattern`: long runs of its letters (and of
+    spaces), alone, spaced, and followed by a character that fails the match."""
+    letters = [c for c in dict.fromkeys(pattern.casefold()) if c in _PROBE_ALPHABET]
+    letters = letters[:_PROBE_LETTERS] or ["a"]
+    n = REGEX_PROBE_LENGTH
+    texts = []
+    for unit in [*letters, " ", "".join(letters), " ".join(letters) + " "]:
+        run = (unit * (n // len(unit) + 1))[:n]
+        texts += [run, run[:-1] + "!", (unit + " ") * (n // (len(unit) + 1))]
+    return texts
+
+
+@lru_cache(maxsize=256)
+def regex_problem(pattern: str) -> str | None:
+    """Why a `re:` entry's regex can't be used, for the moderator: it doesn't
+    compile, or it is slow on probe text. None when it's fine."""
+    try:
+        compiled = regex.compile(pattern)
+    except regex.error as exc:
+        return f"Invalid regex: {exc}."
+    start = time.perf_counter()
+    try:
+        for text in _probe_texts(pattern):
+            compiled.findall(text, timeout=REGEX_TIMEOUT)
+            if time.perf_counter() - start > REGEX_PROBE_BUDGET:
+                return SLOW_REGEX
+    except TimeoutError:
+        return SLOW_REGEX
+    return None
+
+
+def _usable_regex(term: str) -> regex.Pattern[str] | None:
+    """The compiled regex of a `re:` entry, or None when it's bad."""
+    return None if term in _timed_out else _checked_regex(term)
+
+
+@lru_cache(maxsize=256)
+def _checked_regex(term: str) -> regex.Pattern[str] | None:
+    """`_usable_regex` without the time-outs; logs a bad entry once."""
+    pattern = term[len(REGEX_PREFIX) :]
+    if problem := regex_problem(pattern):
+        log.warning("word list entry %r dropped: %s", term, problem)
+        return None
+    return regex.compile(pattern)
+
+
 class WordMatcher:
     """Matches a word list against message text after normalization."""
 
     def __init__(self, terms: frozenset[str] | set[str]):
-        self._regexes: list[tuple[str, re.Pattern[str]]] = []
+        self._regexes: list[tuple[str, regex.Pattern[str]]] = []
         # first letter -> (term, body): finds the term behind a combined-regex hit
         self._by_first: dict[str, list[tuple[str, str]]] = defaultdict(list)
         tokens_of: list[list[str]] = []
         for term in sorted(terms):
             if term.startswith(REGEX_PREFIX):
-                self._regexes.append((term, re.compile(term[len(REGEX_PREFIX) :])))
+                if (compiled := _usable_regex(term)) is not None:
+                    self._regexes.append((term, compiled))
             elif tokens := _term_tokens(term):
                 tokens_of.append(tokens)
                 self._by_first[tokens[0][0]].append((term, "".join(tokens)))
@@ -184,21 +257,70 @@ class WordMatcher:
             for run in runs:
                 if m := self._unbounded.search(run):
                     return self._term_for(m.group())
-        for term, pattern in self._regexes:
-            if pattern.search(normalized) or any(pattern.search(r) for r in runs):
-                return term
+        for term, pattern in list(self._regexes):
+            for piece in (normalized, *runs):
+                hits = self._regex_hits(term, pattern, piece, first=True)
+                if hits:
+                    return term
+                if hits is None:  # out of time: a miss in this whole message
+                    break
         return None
 
     def count(self, text: str) -> int:
         """How many times list terms occur in `text` ("shit shit" is 2)."""
         normalized, runs = _prepare(text)
-        total = sum(len(pattern.findall(normalized)) for _, pattern in self._regexes)
+        total = sum(
+            self._regex_hits(term, pattern, normalized, first=False) or 0
+            for term, pattern in list(self._regexes)
+        )
         if self._bounded is not None and self._unbounded is not None:
             total += len(self._bounded.findall(normalized))
             for run in runs:  # "a s s" is already counted as "ass"; "ana s s" is not
                 extra = len(self._unbounded.findall(run)) - len(self._bounded.findall(run))
                 total += max(0, extra)
         return total
+
+    def _regex_hits(
+        self, term: str, pattern: regex.Pattern[str], text: str, *, first: bool
+    ) -> int | None:
+        """Matches of a `re:` entry in `text`: 0/1 with `first`, else all; None
+        when it ran out of time (counted by `_strike`)."""
+        if term in _timed_out:  # dropped by another matcher
+            return 0
+        try:
+            if first:
+                return 1 if pattern.search(text, timeout=REGEX_TIMEOUT) else 0
+            return len(pattern.findall(text, timeout=REGEX_TIMEOUT))
+        except TimeoutError:
+            self._strike(term)
+            return None
+
+    def _strike(self, term: str) -> None:
+        """Record a time-out of `term`; drop it after REGEX_STRIKES within
+        REGEX_STRIKE_WINDOW."""
+        now = _clock()
+        strikes = _strikes[term]
+        strikes.append(now)
+        while strikes and strikes[0] <= now - REGEX_STRIKE_WINDOW:
+            strikes.popleft()
+        if len(strikes) < REGEX_STRIKES:
+            log.warning(
+                "word list entry %r ran over %ss on a message (%d/%d); treated as no match",
+                term,
+                REGEX_TIMEOUT,
+                len(strikes),
+                REGEX_STRIKES,
+            )
+            return
+        _timed_out.add(term)
+        self._regexes = [(t, p) for t, p in self._regexes if t != term]
+        log.error(
+            "word list entry %r DISABLED until restart: ran over %ss on %d messages in %ds",
+            term,
+            REGEX_TIMEOUT,
+            len(strikes),
+            REGEX_STRIKE_WINDOW,
+        )
 
 
 def datasets_dir(configured: str | Path | None) -> Path:

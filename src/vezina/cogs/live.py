@@ -90,6 +90,7 @@ from vezina.games.postgame import postgame_embed, should_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
+from vezina.services.cooldowns import per_member
 from vezina.services.gifs import default_for, media
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
@@ -333,6 +334,7 @@ class Live(commands.Cog):
 
     @app_commands.command(name="period", description="Current period, clock and score of this game")
     @app_commands.guild_only()
+    @per_member()
     async def period(self, interaction: discord.Interaction) -> None:
         channel_id = interaction.channel_id
         game_id = (

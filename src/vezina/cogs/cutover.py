@@ -1,4 +1,6 @@
-"""/cutover: move an existing server onto Vezina's layout (server moderators).
+"""/cutover: move an existing server onto Vezina's layout (administrators: /cutover
+run runs /setup, and map-role makes a role anyone can self-assign; the other
+subcommands only plan, and moderators may use them).
 
 1. `/cutover map old:#general new:hockey-general` for each old channel that should live
    on as a Vezina channel (history kept). `/cutover unmap` undoes one.
@@ -16,7 +18,9 @@ exiled members see only what Vezina shows them. Their other permissions stay.
 
 Team roles: /setup renames the server's own team roles to Vezina's names
 (vezina.cutover.team_roles), keeping their members; `/cutover map-role` names a
-role it can't match by name ("Leafs"). Do it before the first /setup (or
+role it can't match by name ("Leafs"). Anyone can self-assign a team role, so
+privileged roles are refused (vezina.cutover.role_guard) and an adopted role
+loses its permissions. Do it before the first /setup (or
 /cutover run): members already in the server are then let in with their team
 (cogs.onboarding.grandfather_existing).
 """
@@ -44,11 +48,12 @@ from vezina.cutover.plan import (
     plan,
     spec_channels,
 )
+from vezina.cutover.role_guard import team_role_refusal
 from vezina.cutover.team_roles import describe_renames
 from vezina.layout.spec import build_spec
 from vezina.modlog import record
 from vezina.nhl.teams import TEAMS, find_team
-from vezina.permissions import MODERATOR, moderator_only
+from vezina.permissions import ADMIN, admin_only, moderator_only
 from vezina.services.archive import MOVABLE_CHANNELS
 from vezina.services.replies import reply_late
 from vezina.services.text import join_lines
@@ -290,7 +295,7 @@ class Cutover(commands.Cog):
         name="cutover",
         description="Move this server's old channels onto Vezina's layout",
         guild_only=True,
-        default_permissions=MODERATOR,
+        default_permissions=ADMIN,  # per-subcommand visibility isn't possible
     )
 
     def __init__(self, bot: Vezina) -> None:
@@ -343,7 +348,7 @@ class Cutover(commands.Cog):
 
     @group.command(name="map-role", description="Keep an old role (and its members) as a team role")
     @app_commands.describe(old="The old team role", team="The team it is for")
-    @moderator_only()
+    @admin_only()
     async def map_role(
         self, interaction: discord.Interaction, old: discord.Role, team: str
     ) -> None:
@@ -351,9 +356,13 @@ class Cutover(commands.Cog):
         if found is None:
             await interaction.response.send_message(f"No NHL team {team!r}.", ephemeral=True)
             return
-        if old.is_default() or old.managed:
+        assert interaction.guild is not None
+        refusal = team_role_refusal(old, interaction.guild, self.bot.config, interaction.user)
+        if refusal is not None:
             await interaction.response.send_message(
-                f"{old.mention} can't become a team role.", ephemeral=True
+                f"{old.mention} can't become a team role: {refusal}.",
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
             )
             return
         await store.set_team_role(self.bot.db, old.id, found.abbrev)
@@ -384,7 +393,15 @@ class Cutover(commands.Cog):
     async def plan_lines(self, guild: discord.Guild) -> tuple[Plan, list[str]]:
         p = await current_plan(self.bot, guild)
         lines = describe(p)
-        roles = describe_renames(await planned_team_roles(self.bot, guild))
+        renames = await planned_team_roles(self.bot, guild)
+        roles = describe_renames(renames)
+        for rename in renames:
+            role = guild.get_role(rename.role_id)
+            # a role above the bot's is in the access check's warnings
+            if role is None or not role.is_assignable():
+                continue
+            if refusal := team_role_refusal(role, guild, self.bot.config):
+                roles.append(f"⚠️ @{rename.name} won't become @{rename.new_name}: {refusal}")
         access = describe_access(await access_check(self.bot, guild, p))
         return p, [*lines[:-1], *roles, *access, lines[-1]]  # "Then /setup ..." stays last
 
@@ -397,7 +414,7 @@ class Cutover(commands.Cog):
 
     @group.command(name="run", description="Keep mapped old channels and build the layout")
     @app_commands.describe(confirm="True to go ahead (check /cutover plan first)")
-    @moderator_only()
+    @admin_only()
     async def run(self, interaction: discord.Interaction, confirm: bool = False) -> None:
         assert interaction.guild is not None
         p, lines = await self.plan_lines(interaction.guild)

@@ -32,6 +32,14 @@ def test_post_quotes_every_line_and_names_no_one():
     assert text == f"{cog_mod.HEADER}\n> first\n>\n> second"
 
 
+def test_post_defangs_links_without_code_blocks():
+    text = cog_mod.feedback_post("look [here](https://evil.gg/x)\nand evil.gg")
+    assert text == (
+        f"{cog_mod.HEADER}\n> look here (https\\[:\\]//evil\\[.\\]gg/x)\n> and evil\\[.\\]gg"
+    )
+    assert "`" not in text
+
+
 def test_cooldown():
     cd = cog_mod.Cooldown(timedelta(minutes=5))
     assert cd.wait(1, T0) is None
@@ -57,6 +65,7 @@ async def test_deliver_posts_anonymously(env):
     assert "the refs are bad" in text and "alice" not in text and "7" not in text
     kwargs = env.channel.send.await_args.kwargs
     assert kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+    assert kwargs["suppress_embeds"] is True
     assert i.sent[-1][0] == cog_mod.SENT
 
 

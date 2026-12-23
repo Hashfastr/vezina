@@ -2,11 +2,14 @@
 
 Responses are cached for CACHE_SECONDS (contracts change a few times a year;
 CapWages itself caches for 5 minutes), and the slug found for each NHL id is
-remembered, so asking twice about a player costs at most one request.
+remembered, so asking twice about a player costs at most one request. At most
+CONCURRENT_REQUESTS requests are in flight at once, whoever asks (/contract is
+also paced per member: services.cooldowns).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -27,6 +30,7 @@ CACHE_SECONDS = 3600.0
 CACHE_MAX = 500
 TIMEOUT_SECONDS = 10.0
 MAX_REQUESTS = 8  # per lookup: name variants x same-name suffixes
+CONCURRENT_REQUESTS = 2  # across every lookup
 USER_AGENT = "Vezina (Discord bot for an NHL fan server)"
 
 
@@ -40,6 +44,7 @@ class CapWagesClient:
         )
         self._cache: dict[str, tuple[float, PlayerContracts | None]] = {}
         self._slugs: dict[int, str] = {}  # nhl id -> slug found for it
+        self._requests = asyncio.Semaphore(CONCURRENT_REQUESTS)
 
     async def close(self) -> None:
         await self.http.aclose()
@@ -51,7 +56,8 @@ class CapWagesClient:
         cached = self._cache.get(slug)
         if cached is not None and now < cached[0]:
             return cached[1]
-        resp = await self.http.get(f"/api/players/{slug}")
+        async with self._requests:
+            resp = await self.http.get(f"/api/players/{slug}")
         if resp.status_code == 404:
             found = None
         else:

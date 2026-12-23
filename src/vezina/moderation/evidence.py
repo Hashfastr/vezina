@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from vezina.services.defang import defang_url
+
 PASSWORD = b"infected"
 DIR_NAME = "evidence"
 # bytes kept free under the upload limit (multipart overhead, rounding)
@@ -89,15 +91,28 @@ class _Entry:
     data: bytes  # 12-byte encryption header + encrypted (compressed) bytes
 
 
-def _entry(name: str, data: bytes, password: bytes, random: Callable[[int], bytes]) -> _Entry:
+def _entry(
+    name: str,
+    data: bytes,
+    password: bytes,
+    random: Callable[[int], bytes],
+    budget: int | None = None,
+) -> _Entry | None:
+    """The encrypted entry, or None when it would take more than `budget` bytes
+    (checked before encrypting: the pure-Python cipher is the slow part, about
+    1 s per MiB, so a file that won't fit never costs that)."""
     crc = zlib.crc32(data)
     packer = zlib.compressobj(9, zlib.DEFLATED, -15)
     deflated = packer.compress(data) + packer.flush()
     method, body = (8, deflated) if len(deflated) < len(data) else (0, data)
+    encoded = name.encode()
+    size = _LOCAL.size + _CENTRAL.size + 2 * len(encoded) + 12 + len(body)
+    if budget is not None and size > budget:
+        return None
     cipher = ZipCrypto(password)
     # the 12th header byte is the CRC's high byte: readers check it against the password
     header = cipher.encrypt(random(11) + bytes([crc >> 24]))
-    return _Entry(name.encode(), method, crc, len(data), header + cipher.encrypt(body))
+    return _Entry(encoded, method, crc, len(data), header + cipher.encrypt(body))
 
 
 def _entry_size(entry: _Entry) -> int:
@@ -130,7 +145,8 @@ def encrypted_zip(
     random: Callable[[int], bytes] = os.urandom,
 ) -> bytes:
     """A ZIP of (name, bytes) pairs, every entry encrypted with `password`."""
-    return _archive([_entry(name, data, password, random) for name, data in files])
+    entries = [_entry(name, data, password, random) for name, data in files]
+    return _archive([e for e in entries if e is not None])  # no budget: never None
 
 
 @dataclass(frozen=True)
@@ -197,8 +213,8 @@ def build_evidence(
         if len(data) > budget * 2:  # can't fit even deflated well: skip the work
             left_out.append(too_big)
             continue
-        entry = _entry(safe_name(index, file.name), data, PASSWORD, random)
-        if _entry_size(entry) > budget:
+        entry = _entry(safe_name(index, file.name), data, PASSWORD, random, budget)
+        if entry is None:
             left_out.append(too_big)
             continue
         budget -= _entry_size(entry)
@@ -209,8 +225,8 @@ def build_evidence(
 
 
 def defang(url: str) -> str:
-    """A link nobody can click: every "." becomes "[.]"."""
-    return url.replace(".", "[.]")
+    """A link nobody can click: every "." becomes "[.]" (vezina.services.defang)."""
+    return defang_url(url)
 
 
 def _file_line(record: FileRecord) -> str:

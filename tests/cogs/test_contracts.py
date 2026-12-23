@@ -126,8 +126,9 @@ def roster_data(*players):
 
 async def test_rebuild_reads_every_roster_and_stores_it(env, db):
     cog, _, nhl = env
+    ids = {t.abbrev: 9_000 + i for i, t in enumerate(TEAMS)}  # hash() can collide
     nhl.roster.side_effect = lambda abbrev: roster_data(
-        Player(hash(abbrev) % 10_000, abbrev, "Player", abbrev, "C")
+        Player(ids[abbrev], abbrev, "Player", abbrev, "C")
     )
     assert await cog.rebuild_index() == len(TEAMS)
     assert nhl.roster.await_count == len(TEAMS)

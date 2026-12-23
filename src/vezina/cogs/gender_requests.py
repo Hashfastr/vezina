@@ -28,9 +28,11 @@ from discord.ext import commands
 from vezina import names
 from vezina.bot import bot_of
 from vezina.cogs.onboarding import GENDER_LABELS, apply_roles
+from vezina.exile import store as exile_store
 from vezina.onboarding import requests, store
 from vezina.onboarding.flow import gender_roles
 from vezina.permissions import is_server_mod
+from vezina.services.cooldowns import per_member
 from vezina.services.replies import reply
 
 if TYPE_CHECKING:
@@ -285,10 +287,14 @@ async def handle_decision(interaction: discord.Interaction, request_id: int, app
 
 async def apply_approval(bot: Any, member: Any, request: requests.GenderRequest) -> str | None:
     """Give the requester the requested gender: profile, then roles. Returns a
-    note for the moderator if the roles couldn't be changed."""
+    note for the moderator if the roles couldn't be changed. An exiled member
+    gets no role (it would show them channels); their roles follow the
+    profile once they are let out (cogs.exile.release)."""
     await store.set_gender(bot.db, request.user_id, request.requested, force=True)
     if member is None:  # a member who left gets the roles back on rejoin
         return None
+    if await exile_store.is_exiled(bot.db, request.user_id):
+        return "Profile updated; they're exiled, so their roles follow once they're let out."
     try:
         await apply_roles(member, gender_roles(request.requested, bot.config.roles))
     except discord.HTTPException:
@@ -374,6 +380,7 @@ class GenderRequests(commands.Cog):
     @app_commands.guild_only()
     @app_commands.describe(gender="The gender you want", reason="Optional note for moderators")
     @app_commands.choices(gender=GENDER_CHOICES)
+    @per_member()
     async def gender_request(
         self,
         interaction: discord.Interaction,

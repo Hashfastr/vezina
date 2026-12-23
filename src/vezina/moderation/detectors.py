@@ -26,7 +26,9 @@ from functools import lru_cache
 from typing import Protocol
 
 from vezina.config import ModerationConfig
+from vezina.moderation.clickable import clickable_text
 from vezina.moderation.filetypes import EXECUTABLE_EXTENSIONS, extensions
+from vezina.moderation.unmask import extract_hostnames
 from vezina.moderation.wordlists import Wordlists, WordMatcher, normalize
 
 SPAM_LOW_FRACTION = 0.6
@@ -230,54 +232,15 @@ class ExecutableAttachmentDetector:
         return None
 
 
-_URL_HOST = re.compile(r"https?://(?:[^\s/@<>()\[\]]*@)?([^\s/:?#<>()\[\]]+)", re.IGNORECASE)
-# Linear-time pieces only: a single regex scanning bare domains across the whole
-# message backtracks quadratically on input like "a.a.a.…" (4000 chars froze
-# the event loop for ~0.4 s), so text is cut into tokens and each is checked
-# with anchored per-label patterns.
-_HOSTISH = re.compile(r"[a-z0-9.-]+")
+# Hostnames come from vezina.moderation.unmask.extract_hostnames (deobfuscated,
+# each in its Unicode, punycode and confusable-folded forms). Linear-time
+# pieces only: a single regex scanning bare domains across the whole message
+# backtracks quadratically on input like "a.a.a.…" (4000 chars froze the event
+# loop for ~0.4 s), so text is cut into tokens and each is checked with
+# anchored patterns.
 _HOST_CHAR = re.compile(r"[a-z0-9.-]")
-_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
-_TLD = re.compile(r"[a-z][a-z0-9-]*[a-z0-9]")
 _WORD_START = re.compile(r"(?:^|-)[a-z0-9]")  # where a regex \b could start a domain
 _SCHEME_OR_WWW = re.compile(r"https?://|(?<![a-z0-9_])www\.", re.IGNORECASE)
-
-
-def _bare_hosts(token: str) -> list[str]:
-    """Domains in one run of [a-z0-9.-]: runs of valid labels ending at the last
-    label that can be a TLD (same results as a backtracking domain regex)."""
-    hosts: list[str] = []
-    run: list[str] = []
-
-    def flush() -> None:
-        tld = max((i for i in range(1, len(run)) if _TLD.fullmatch(run[i].rstrip("-"))), default=0)
-        if tld:
-            hosts.append(".".join([*run[:tld], run[tld].rstrip("-")]))
-        run.clear()
-
-    for label in token.split("."):
-        if not run:
-            label = label.lstrip("-")
-        if _LABEL.fullmatch(label):
-            run.append(label)
-        elif run and _TLD.fullmatch(label.rstrip("-")):  # "evil.com-": host ends here
-            run.append(label)
-            flush()
-        else:
-            flush()
-            if _LABEL.fullmatch(label.lstrip("-")):
-                run.append(label.lstrip("-"))
-    flush()
-    return hosts
-
-
-def extract_hostnames(text: str) -> set[str]:
-    """Hostnames in URLs, markdown links and bare domains, lowercased."""
-    lowered = text.casefold()
-    hosts = {h.strip(".") for h in _URL_HOST.findall(lowered)}
-    for token in _HOSTISH.findall(lowered):
-        hosts.update(_bare_hosts(token))
-    return {h for h in hosts if "." in h}
 
 
 def domain_matches(host: str, domains: frozenset[str]) -> str | None:
@@ -291,16 +254,28 @@ def domain_matches(host: str, domains: frozenset[str]) -> str | None:
 
 
 class PhishingDomainDetector:
+    """A link to a listed scam domain: SECURITY (quarantined until a moderator
+    acts), as a phished or hacked account posts these. Only quoted (in code or
+    defanged, so not clickable: a member warning others): HIGH."""
+
     name = "phishing_domain"
 
     def __init__(self, domains: frozenset[str]):
         self.domains = domains
 
+    def _matches(self, text: str) -> list[str]:
+        hosts = extract_hostnames(text)
+        return sorted({d for h in hosts if (d := domain_matches(h, self.domains))})
+
     def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
-        for host in sorted(extract_hostnames(msg.content)):
-            if domain := domain_matches(host, self.domains):
-                return _verdict(self, Severity.HIGH, f"phishing domain: {domain}", [msg.message_id])
-        return None
+        matches = self._matches(msg.content)
+        if not matches:
+            return None
+        if clickable := self._matches(clickable_text(msg.content)):
+            reason = f"phishing domain: {clickable[0]}"
+            return _verdict(self, Severity.SECURITY, reason, [msg.message_id])
+        reason = f"phishing domain (quoted: in code or defanged): {matches[0]}"
+        return _verdict(self, Severity.HIGH, reason, [msg.message_id])
 
 
 class SpamRateDetector:
@@ -401,6 +376,7 @@ CONTENT_DETECTORS = frozenset(
     | {"pg13_word", "excess_cussing"}
     | {"piracy_link", "vertical_spam"}
     | {"archive_attachment", "disguised_file", "dangerous_link"}
+    | {"banned_link"}  # vezina.moderation.linkbans
 )
 
 

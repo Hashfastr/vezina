@@ -158,8 +158,9 @@ def channel_overwrites(spec: ServerSpec, channel_name: str) -> Overwrites | None
     return None
 
 
-def _text(*channel_names: str, access: Access | None = None) -> tuple[ChannelSpec, ...]:
-    return tuple(ChannelSpec(n, access=access) for n in channel_names)
+def _text(*named_topics: tuple[str, str]) -> tuple[ChannelSpec, ...]:
+    """Text channels from (name, topic) pairs, with their category's access."""
+    return tuple(ChannelSpec(n, topic=topic) for n, topic in named_topics)
 
 
 def _roles(r: RolesConfig) -> tuple[RoleSpec, ...]:
@@ -189,10 +190,15 @@ def _team_category(team: Team) -> CategorySpec:
     return CategorySpec(
         names.team_category(team),
         (
-            ChannelSpec(names.team_channel(team, "general")),
-            ChannelSpec(names.team_channel(team, "memes")),
             ChannelSpec(
-                names.team_channel(team, "feed"), access=Access(view=(team.name,), read_only=True)
+                names.team_channel(team, "general"),
+                topic=f"{team.name} fan chat: games, trades and everything {team.common_name}.",
+            ),
+            ChannelSpec(names.team_channel(team, "memes"), topic=f"{team.name} memes and jokes."),
+            ChannelSpec(
+                names.team_channel(team, "feed"),
+                topic=f"{team.name} news, posted by the bot.",
+                access=Access(view=(team.name,), read_only=True),
             ),
         ),
         access,
@@ -210,44 +216,108 @@ def build_spec(config: Config) -> ServerSpec:
         CategorySpec(
             names.INFORMATION,
             (
-                ChannelSpec(names.WELCOME, access=Access(read_only=True, unverified=True)),
+                ChannelSpec(
+                    names.WELCOME,
+                    topic="Start here: answer two quick questions to unlock the server.",
+                    access=Access(read_only=True, unverified=True),
+                ),
                 ChannelSpec(  # members may react to announcements
                     names.ANNOUNCEMENTS,
+                    topic="Server news from the staff.",
                     access=Access(read_only=True, unverified=True, allow_reactions=True),
                 ),
-                ChannelSpec(names.RULES, access=info),
-                ChannelSpec(names.HELP, access=Access()),
+                ChannelSpec(
+                    names.RULES, topic="The server rules: read them before posting.", access=info
+                ),
+                ChannelSpec(
+                    names.HELP,
+                    topic="Questions about the server or the bot? Ask here.",
+                    access=Access(),
+                ),
             ),
             Access(unverified=True),  # category shown; channels decide individually
         ),
         CategorySpec(
             names.ROLES,
-            (ChannelSpec(names.TEAM_SELECT, access=Access(read_only=True, allow_reactions=True)),),
+            (
+                ChannelSpec(
+                    names.TEAM_SELECT,
+                    topic="React with your team's logo to join its fan category.",
+                    access=Access(read_only=True, allow_reactions=True),
+                ),
+            ),
         ),
-        CategorySpec(names.GAMES, (ChannelSpec(names.STANDINGS, access=read_only),)),
+        CategorySpec(
+            names.GAMES,
+            (
+                ChannelSpec(
+                    names.STANDINGS,
+                    topic="NHL standings by division, kept up to date by the bot.",
+                    access=read_only,
+                ),
+            ),
+        ),
         CategorySpec(
             names.HOCKEY,
             (
-                *_text(names.GENERAL, names.SERIOUS, names.MEMES),
-                ChannelSpec(names.FREAKY_MEMES, access=Access(deny=(r.minor,))),
-                ChannelSpec(names.SKRUM),
+                *_text(
+                    (
+                        names.GENERAL,
+                        "League-wide hockey talk: games, trades and news from the NHL.",
+                    ),
+                    (names.SERIOUS, "Serious hockey discussion: analysis and debate, no memes."),
+                    (names.MEMES, "Hockey memes and jokes."),
+                ),
+                ChannelSpec(
+                    names.FREAKY_MEMES,
+                    topic="Edgier hockey memes for adults, still within the rules.",
+                    access=Access(deny=(r.minor,)),
+                ),
+                ChannelSpec(
+                    names.SKRUM,
+                    topic="Heated arguments land here, moved by the moderators: cool off.",
+                ),
             ),
         ),
         CategorySpec(
             names.COMMUNITY,
             (
                 # the bot posts; members may still react
-                ChannelSpec(names.BOARDING, access=Access(read_only=True, allow_reactions=True)),
-                *_text(names.FOOD, names.OTHER_SPORTS, names.GAMING, names.HOBBIES),
+                ChannelSpec(
+                    names.BOARDING,
+                    topic="The starboard: posts the server reacted to most, reposted by the bot.",
+                    access=Access(read_only=True, allow_reactions=True),
+                ),
+                *_text(
+                    (names.FOOD, "Food and drink talk."),
+                    (names.OTHER_SPORTS, "Every sport that isn't hockey."),
+                    (names.GAMING, "Video games and gaming talk."),
+                    (names.HOBBIES, "Hobbies and interests beyond hockey."),
+                ),
             ),
         ),
         CategorySpec(
             names.SPECIAL_ZONES,
-            (ChannelSpec(names.WOMEN_IN_HOCKEY, access=Access(view=(r.women_in_hockey,))),),
+            (
+                ChannelSpec(
+                    names.WOMEN_IN_HOCKEY,
+                    topic="A space for women hockey fans.",
+                    access=Access(view=(r.women_in_hockey,)),
+                ),
+            ),
         ),
         CategorySpec(
             names.STOCKS,
-            (ChannelSpec(names.STOCKS_CHAT), ChannelSpec(names.TICKERS, access=read_only)),
+            (
+                ChannelSpec(
+                    names.STOCKS_CHAT, topic="Trade fake points on team stocks and talk markets."
+                ),
+                ChannelSpec(
+                    names.TICKERS,
+                    topic="Every team's stock chart, redrawn with the standings.",
+                    access=read_only,
+                ),
+            ),
         ),
         CategorySpec(
             names.VOICE,
@@ -255,29 +325,34 @@ def build_spec(config: Config) -> ServerSpec:
             tuple(
                 spec
                 for n in names.VOICE_CHANNELS
-                for spec in (ChannelSpec(n, kind="voice"), ChannelSpec(names.voice_text(n)))
+                for spec in (
+                    ChannelSpec(n, kind="voice"),
+                    ChannelSpec(names.voice_text(n), topic=f"Text chat for the {n} voice channel."),
+                )
             ),
         ),
         CategorySpec(
             names.NEWS,
-            (ChannelSpec(names.NEWS_FEED),),
+            (ChannelSpec(names.NEWS_FEED, topic="NHL news headlines, posted by the bot."),),
             Access(view=(r.news,), read_only=True),
         ),
         CategorySpec(
             names.STAFF,
             _text(
-                names.MODERATORS,
-                names.MOD_REPORTS,
-                names.MOD_LOG,
-                names.FEEDBACK,
-                names.MOD_APPROVALS,
-                names.GAME_SIM,
+                (names.MODERATORS, "Staff discussion."),
+                (names.MOD_REPORTS, "Auto-moderation reports and security alerts."),
+                (names.MOD_LOG, "One line per join, leave, deletion and moderator action."),
+                (names.FEEDBACK, "Anonymous notes members send with /feedback."),
+                (names.MOD_APPROVALS, "Gender requests and team GIF changes awaiting a decision."),
+                (names.GAME_SIM, "Replays of finished games from /gamesim, for testing."),
             ),
             mods_only,
         ),
         CategorySpec(names.ARCHIVE, (), mods_only),
         CategorySpec(
-            names.EXILE_CATEGORY, (ChannelSpec(names.EXILE),), Access(view=(), exiled=True)
+            names.EXILE_CATEGORY,
+            (ChannelSpec(names.EXILE, topic="Where exiled members may talk to the moderators."),),
+            Access(view=(), exiled=True),
         ),
         *(_team_category(t) for t in TEAMS),
     )

@@ -49,6 +49,7 @@ from vezina.nhl.teams import TEAMS, Team, find_team
 from vezina.onboarding.store import get_profile
 from vezina.services import render_state
 from vezina.services.choices import team_autocomplete
+from vezina.services.cooldowns import per_member
 from vezina.services.guild import main_guild
 from vezina.services.refs import format_ref, message_in
 from vezina.stocks import chart, market
@@ -506,12 +507,14 @@ class Stocks(commands.Cog):
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @group.command(name="chart", description="A team's price chart")
+    @per_member()
     @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Team abbreviation or name")
     async def chart_command(self, interaction: discord.Interaction, team: str) -> None:
         await self.show_ticker(interaction, team)
 
     @app_commands.command(name="ticker", description="A team's stock ticker, just for you")
+    @per_member()
     @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Team abbreviation or name (default: this channel's team)")
     @app_commands.guild_only()

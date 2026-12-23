@@ -1,0 +1,508 @@
+"""Moderation cog + VirusTotal: a flagged link quarantines its poster, or is
+deleted and reported (HIGH) when quoted or reposted."""
+
+import dataclasses
+import logging
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import discord
+import httpx
+import pytest
+
+from tests.cogs.test_moderation import T0, WORDS, fake_message
+from tests.cogs.test_moderation import env as base_env  # noqa: F401 (fixture)
+from tests.fakes import fake_member
+from vezina.cogs import linkbans as linkbans_cog
+from vezina.cogs import moderation as mod
+from vezina.config import Config
+from vezina.moderation import quarantine
+from vezina.moderation import virustotal as vt
+from vezina.moderation.actions import QUARANTINE_MINUTES
+from vezina.moderation.virustotal import RequestBudget, VirusTotalClient, url_id
+from vezina.services.quiet_deletes import QuietDeletes
+
+EVIL = "https://evil.example/login"
+STATS = {"malicious": 25, "suspicious": 6, "harmless": 50, "undetected": 13}  # 31/94
+CLEAN = {"harmless": 90}
+
+
+def vt_answer(stats: dict[str, int]) -> dict[str, Any]:
+    attributes = {"last_analysis_stats": stats, "last_analysis_date": 2_000_000_000}
+    return {"data": {"attributes": attributes}}
+
+
+@pytest.fixture
+def env(base_env, tmp_path):  # noqa: F811
+    config = Config()
+    base_env.bot.config = dataclasses.replace(
+        config,
+        bot=dataclasses.replace(config.bot, db_path=str(tmp_path / "vezina.sqlite3")),
+        virustotal=dataclasses.replace(
+            config.virustotal, api_key="secret", member_lookups_per_hour=3
+        ),
+    )
+    base_env.bot.quiet_deletes = QuietDeletes()
+    base_env.guild.filesize_limit = 10 * 1024 * 1024
+    base_env.guild.id = 1
+    base_env.bot.get_guild = lambda guild_id: base_env.guild if guild_id == 1 else None
+    cog: Any = mod.Moderation(base_env.bot, WORDS)  # built with the key set
+    cog.fetcher = SimpleNamespace(head=AsyncMock(), download_all=AsyncMock(return_value=[]))
+    base_env.cog = cog
+    base_env.lookups = []
+    base_env.down = False  # VirusTotal answers 500
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        base_env.lookups.append(request.url.path)
+        if base_env.down:
+            return httpx.Response(500)
+        evil = request.url.path.endswith(url_id(EVIL))
+        return httpx.Response(200, json=vt_answer(STATS if evil else CLEAN))
+
+    assert cog.link_scanner is not None
+    base_env.budget = RequestBudget(
+        100,
+        500,
+        on_spent=cog.on_virustotal_quota_spent,
+        today=lambda: date(2026, 12, 23),
+    )
+    cog.link_scanner.client = VirusTotalClient(
+        "secret", base_env.budget, httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    return base_env
+
+
+def member(env, member_id: int) -> Any:
+    other = fake_member(member_id, created_at=T0 - timedelta(days=365))
+    env.guild.members.append(other)
+    return other
+
+
+def post(env, author, content: str, minutes: float = 0) -> Any:
+    msg = fake_message(author, env.guild, env.general, content)
+    msg.created_at = T0 + timedelta(minutes=minutes)
+    return msg
+
+
+async def settle(env) -> None:
+    assert env.cog.link_scanner is not None
+    await env.cog.link_scanner.wait_idle()
+
+
+def deleted(env) -> list[int]:
+    return [c.args[0] for c in env.general.get_partial_message.call_args_list]
+
+
+async def test_flagged_link_deletes_quarantines_and_alerts(env):
+    msg = fake_message(env.author, env.guild, env.general, f"free skins {EVIL}")
+    again = fake_message(env.author, env.guild, env.general, f"{EVIL} hurry")
+    await env.cog.on_message(msg)
+    await env.cog.on_message(again)
+    env.bot.dispatch.assert_any_call(mod.CLEAN_MESSAGE, msg)  # up until VirusTotal answers
+    assert env.cog.link_scanner is not None
+    await env.cog.link_scanner.wait_idle()
+
+    assert len(env.lookups) == 1  # both posts of the link: one lookup
+    deleted = [c.args[0] for c in env.general.get_partial_message.call_args_list]
+    assert sorted(deleted) == sorted([msg.id, again.id])
+    assert env.bot.quiet_deletes.consume(msg.id)  # #mod-log doesn't repost it live
+    assert env.author.timeout.await_args.args[0] == timedelta(minutes=QUARANTINE_MINUTES)
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+
+    report = env.reports.send.await_args_list[0].kwargs
+    assert report["content"].startswith("<@&500> 🚨 **Security alert**")
+    detected = report["embed"].fields[0].value
+    assert "malicious_link" in detected and "31/94" in detected
+    assert "`https://evil[.]example/login`" in detected and "evil.example" not in detected
+
+    dm = env.author.send.await_args.args[0]
+    assert "flagged as unsafe" in dm and "not a punishment" in dm and "/feedback" in dm
+    assert "evil" not in dm and "2FA" in dm
+
+
+async def test_clean_and_skipped_links_stay_up(env):
+    await env.cog.on_message(
+        fake_message(env.author, env.guild, env.general, "https://ok.example/")
+    )
+    await env.cog.on_message(
+        fake_message(env.author, env.guild, env.general, "https://www.nhl.com/scores")
+    )
+    assert env.cog.link_scanner is not None
+    await env.cog.link_scanner.wait_idle()
+    assert env.lookups == [f"/api/v3/urls/{url_id('https://ok.example/')}"]
+    env.general.get_partial_message.assert_not_called()
+    env.author.timeout.assert_not_awaited()
+
+
+async def test_edited_in_link_is_checked(env):
+    msg = fake_message(env.author, env.guild, env.general, f"edited: {EVIL}")
+    await env.cog.on_raw_message_edit(SimpleNamespace(message=msg))
+    assert env.cog.link_scanner is not None
+    await env.cog.link_scanner.wait_idle()
+    env.general.get_partial_message.assert_called_once_with(msg.id)
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+
+
+def test_off_without_an_api_key(base_env):  # noqa: F811
+    assert base_env.cog.link_scanner is None  # Config(): no [virustotal] api_key
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        f"is `{EVIL}` a scam?",  # inline code
+        f"careful:\n```\n{EVIL}\n```",  # code block
+        "is hxxps://evil.example/login a scam?",  # defanged
+    ],
+)
+async def test_quoted_link_is_deleted_and_reported_not_quarantined(env, content):
+    msg = post(env, env.author, content)
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert deleted(env) == [msg.id]
+    assert env.author.timeout.await_args.args[0] == timedelta(minutes=60)  # HIGH, not 28 days
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)
+    report = env.reports.send.await_args.kwargs
+    assert "Security alert" not in (report["content"] or "")
+    assert "quoted" in report["embed"].fields[0].value
+    dm = env.author.send.await_args.args[0]
+    assert "without the link itself" in dm and "evil" not in dm
+
+
+async def test_first_poster_and_spam_wave_quarantined_later_reposter_reported(env):
+    wave, late = member(env, 43), member(env, 44)
+    first = post(env, env.author, f"free skins {EVIL}")
+    second = post(env, wave, f"{EVIL} free", minutes=5)  # same wave: hacked accounts
+    third = post(env, late, f"is {EVIL} legit??", minutes=25)  # asks about it later
+    for msg in (first, second, third):
+        await env.cog.on_message(msg)
+    await settle(env)
+
+    assert sorted(deleted(env)) == sorted(m.id for m in (first, second, third))
+    for quarantined in (env.author, wave):
+        assert await quarantine.is_quarantined(env.bot.db, quarantined.id)
+    assert not await quarantine.is_quarantined(env.bot.db, late.id)
+    assert late.timeout.await_args.args[0] == timedelta(minutes=60)
+    sent = env.reports.send.await_args_list
+    reasons = [c.kwargs["embed"].fields[0].value for c in sent if "embed" in c.kwargs]
+    assert sum("reposted over 10 min" in r for r in reasons) == 1
+
+
+async def test_later_burst_post_from_the_cache_is_judged_by_the_first_post(env):
+    await env.cog.on_message(post(env, env.author, EVIL))
+    await settle(env)
+    late, fresh = member(env, 43), member(env, 44)
+    await env.cog.on_message(post(env, late, f"{EVIL}?", minutes=20))
+    await env.cog.on_message(post(env, fresh, EVIL, minutes=200))  # a new burst
+    await settle(env)
+    assert len(env.lookups) == 1  # both answered by the cache
+    assert not await quarantine.is_quarantined(env.bot.db, late.id)
+    assert await quarantine.is_quarantined(env.bot.db, fresh.id)
+
+
+def assert_reported_only(env, staff) -> dict[str, Any]:
+    """A staff member's link: a LOW report, nothing deleted, muted or sent."""
+    env.general.get_partial_message.assert_not_called()
+    staff.timeout.assert_not_awaited()
+    staff.send.assert_not_awaited()
+    report = env.reports.send.await_args.kwargs
+    assert report["content"] is None  # no @Moderator ping
+    mentions = report["allowed_mentions"]
+    assert not (mentions.everyone or mentions.users or mentions.roles)
+    assert report["embed"].fields[1].value == "Reported only (no timeout)."
+    return report
+
+
+async def test_staff_link_flagged_by_virustotal_is_reported_only(env):
+    env.author.guild_permissions = discord.Permissions(administrator=True)
+    msg = post(env, env.author, f"look {EVIL}")
+    await env.cog.on_message(msg)
+    env.bot.dispatch.assert_called_once_with(mod.CLEAN_MESSAGE, msg)  # no detectors ran
+    await settle(env)
+    assert len(env.lookups) == 1  # staff links are checked too
+    report = assert_reported_only(env, env.author)
+    assert msg.jump_url in report["embed"].description
+    detected = report["embed"].fields[0].value
+    assert "staff link flagged by VirusTotal 31/94: `https://evil[.]example/login`" in detected
+    assert "evil.example" not in detected
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)
+
+
+async def test_staff_edited_in_link_is_checked_and_reported_only(env):
+    env.author.guild_permissions = discord.Permissions(administrator=True)
+    msg = post(env, env.author, f"edited: {EVIL}")
+    await env.cog.on_raw_message_edit(SimpleNamespace(message=msg))
+    await settle(env)
+    assert len(env.lookups) == 1
+    assert_reported_only(env, env.author)
+
+
+async def test_staff_and_member_posting_one_flagged_link(env):
+    staff = member(env, 43)
+    staff.guild_permissions = discord.Permissions(manage_guild=True)
+    from_staff = post(env, staff, f"careful {EVIL}")
+    from_member = post(env, env.author, f"free skins {EVIL}", minutes=1)
+    await env.cog.on_message(from_staff)
+    await env.cog.on_message(from_member)
+    await settle(env)
+    assert deleted(env) == [from_member.id]  # the member's only
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+    assert not await quarantine.is_quarantined(env.bot.db, staff.id)
+    staff.timeout.assert_not_awaited()
+    staff.send.assert_not_awaited()
+    sent = env.reports.send.await_args_list
+    reasons = [c.kwargs["embed"].fields[0].value for c in sent if "embed" in c.kwargs]
+    assert sum("staff link flagged" in r for r in reasons) == 1
+
+
+async def test_moderator_by_verdict_time_is_reported_only(env):
+    msg = post(env, env.author, EVIL)
+    await env.cog.on_message(msg)
+    env.author.guild_permissions = discord.Permissions(administrator=True)  # promoted since
+    await settle(env)
+    assert_reported_only(env, env.author)
+
+
+async def test_member_over_their_link_budget_gets_a_low_report(env):
+    links = " ".join(f"https://site{i}.example/" for i in range(5))
+    msg = post(env, env.author, links)
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert len(env.lookups) == 3  # member_lookups_per_hour
+    report = env.reports.send.await_args.kwargs
+    detected = report["embed"].fields[0].value
+    assert "unchecked_links" in detected and "the rest deferred" in detected
+    assert report["content"] is None  # LOW: no ping
+    env.general.get_partial_message.assert_not_called()
+    env.author.timeout.assert_not_awaited()
+
+
+async def test_spent_daily_quota_is_noted_in_mod_log(env, monkeypatch):
+    lines: list[tuple[str, str]] = []
+    monkeypatch.setattr(mod, "record", lambda bot, kind, line, **data: lines.append((kind, line)))
+    env.budget.per_day = 1
+    await env.cog.on_message(post(env, env.author, "https://ok.example/"))
+    await env.cog.on_message(post(env, env.author, "https://ok2.example/"))
+    await settle(env)
+    assert len(env.lookups) == 1
+    assert lines == [
+        (
+            "virustotal_quota",
+            "⚠️ VirusTotal daily quota (1 requests) spent: "
+            "link checks deferred until 2026-12-24 00:00 UTC",
+        )
+    ]
+
+
+async def test_spent_monthly_quota_is_noted_in_mod_log(env, monkeypatch):
+    lines: list[tuple[str, str]] = []
+    monkeypatch.setattr(mod, "record", lambda bot, kind, line, **data: lines.append((kind, line)))
+    env.budget.per_month = 1
+    await env.cog.on_message(post(env, env.author, "https://ok.example/"))
+    await env.cog.on_message(post(env, env.author, "https://ok2.example/"))
+    await settle(env)
+    assert len(env.lookups) == 1
+    assert lines == [
+        (
+            "virustotal_quota",
+            "⚠️ VirusTotal monthly quota (1 requests) spent: "
+            "link checks deferred until 2027-01-01 00:00 UTC",
+        )
+    ]
+
+
+async def test_flagged_link_is_logged_queued_flagged_and_acted_on(env, caplog):
+    caplog.set_level(logging.INFO)
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await env.cog.on_message(msg)
+    await settle(env)
+    poster = f"message {msg.id} in channel {env.general.id} by {env.author.id}"
+    for line in (
+        f"VirusTotal: queued https://evil[.]example/login ({poster}), 1 waiting",
+        f"VirusTotal flagged 31/94 >= 10: https://evil[.]example/login posted by {poster}",
+        f"VirusTotal flagged https://evil[.]example/login: member {env.author.id} "
+        f"(message {msg.id}) -> quarantine",
+    ):
+        assert line in caplog.messages
+    assert "evil.example" not in caplog.text and "secret" not in caplog.text
+
+
+async def test_staff_links_are_logged_as_checked_report_only(env, caplog):
+    caplog.set_level(logging.INFO)
+    env.author.guild_permissions = discord.Permissions(administrator=True)
+    msg = post(env, env.author, f"look {EVIL}")
+    await env.cog.on_message(msg)
+    await env.cog.on_raw_message_edit(SimpleNamespace(message=msg))  # its link preview
+    await env.cog.on_message(post(env, env.author, "no links here"))
+    await settle(env)
+    assert len(env.lookups) == 1
+    poster = f"message {msg.id} in channel {env.general.id} by {env.author.id}"
+    line = f"VirusTotal: checking https://evil[.]example/login ({poster}): staff: report only"
+    assert [m for m in caplog.messages if "staff: report only" in m] == [line]
+    assert (
+        f"VirusTotal flagged https://evil[.]example/login: member {env.author.id} "
+        f"(message {msg.id}) -> reported only (staff)" in caplog.messages
+    )
+    assert not any("not checked" in m for m in caplog.messages)
+
+
+async def test_bot_links_are_never_checked(env):
+    bot_user = member(env, 43)
+    bot_user.bot = True
+    await env.cog.on_message(post(env, bot_user, EVIL))
+    await env.cog.on_raw_message_edit(SimpleNamespace(message=post(env, bot_user, EVIL)))
+    await settle(env)
+    assert env.lookups == []
+    env.reports.send.assert_not_awaited()
+    env.bot.dispatch.assert_not_called()
+
+
+def test_startup_says_whether_link_checks_are_on(env, caplog):
+    caplog.set_level(logging.INFO)
+    mod.Moderation(env.bot, WORDS)
+    on = "VirusTotal link checks on (threshold 10 engines"
+    assert any(m.startswith(on) for m in caplog.messages)
+    env.bot.config = Config()
+    mod.Moderation(env.bot, WORDS)
+    assert "VirusTotal link checks off: no api key" in caplog.messages
+
+
+async def defer_while_down(env, msg) -> None:
+    """`msg` posted while VirusTotal fails: its check deferred, retried later."""
+    env.down = True
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert deleted(env) == []  # stays up meanwhile
+    env.down = False
+
+
+async def retry_deferred(env) -> None:
+    """Past the deferred check's retry time: it runs."""
+    scanner: Any = env.cog.link_scanner
+    later = datetime.now(UTC) + vt.RETRY_FIRST + timedelta(minutes=1)
+    scanner._now = lambda: later
+    scanner.resume()
+    await settle(env)
+
+
+async def test_spent_quota_defers_the_link_and_checks_it_after_the_reset(env, caplog):
+    caplog.set_level(logging.INFO)
+    env.budget.per_day = 1
+    await env.cog.on_message(post(env, env.author, "https://ok.example/"))
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert len(env.lookups) == 1 and deleted(env) == []
+    poster = f"message {msg.id} in channel {env.general.id} by {env.author.id}"
+    assert any(
+        m.startswith(f"VirusTotal: deferred https://evil[.]example/login ({poster}) until ")
+        and m.endswith(": VirusTotal quota spent")
+        for m in caplog.messages
+    )
+    env.general.fetch_message = AsyncMock(return_value=msg)
+    env.budget.per_day = 500  # a new day
+    scanner: Any = env.cog.link_scanner
+    later = datetime.now(UTC) + timedelta(days=1, minutes=1)
+    scanner._now = lambda: later
+    scanner.resume()
+    await settle(env)
+    assert len(env.lookups) == 2
+    assert deleted(env) == [msg.id]
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+
+
+async def test_deferred_flag_deletes_the_message_still_there_and_quarantines(env, caplog):
+    caplog.set_level(logging.INFO)
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await defer_while_down(env, msg)
+    env.general.fetch_message = AsyncMock(return_value=msg)
+    await retry_deferred(env)
+    env.general.fetch_message.assert_awaited_once_with(msg.id)
+    assert deleted(env) == [msg.id]
+    assert env.author.timeout.await_args.args[0] == timedelta(minutes=QUARANTINE_MINUTES)
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+    report = env.reports.send.await_args_list[0].kwargs
+    assert report["content"].startswith("<@&500> 🚨 **Security alert**")
+    assert (
+        f"VirusTotal flagged https://evil[.]example/login: member {env.author.id} "
+        f"(message {msg.id}) -> quarantine" in caplog.messages
+    )
+    assert "evil.example" not in caplog.text
+
+
+async def test_deferred_flag_on_a_gone_message_bans_the_link_and_reports(env, caplog):
+    caplog.set_level(logging.INFO)
+    bans_cog = linkbans_cog.LinkBansCog(env.bot)
+    await bans_cog.cog_load()
+    cogs = {mod.COG_NAME: env.cog, linkbans_cog.COG_NAME: bans_cog}
+    env.bot.get_cog = cogs.get
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await defer_while_down(env, msg)
+    env.general.fetch_message = AsyncMock(
+        side_effect=discord.NotFound(MagicMock(status=404), "Unknown Message")
+    )
+    await retry_deferred(env)
+    assert deleted(env) == []
+    env.author.timeout.assert_not_awaited()
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)
+    assert bans_cog.bans.find([EVIL]) is not None  # banned all the same
+    report = env.reports.send.await_args.kwargs
+    assert report.get("content") is None  # LOW: no ping
+    detected = report["embed"].fields[0].value
+    assert "after a deferred check" in detected and "already gone" in detected
+    assert "`https://evil[.]example/login`" in detected and "evil.example" not in detected
+    assert f"/1/{env.general.id}/{msg.id})" in report["embed"].description
+    assert (
+        f"VirusTotal flagged https://evil[.]example/login: member {env.author.id} "
+        f"(message {msg.id}, gone) -> reported only" in caplog.messages
+    )
+
+
+async def test_unchecked_links_are_logged_by_url(env, caplog):
+    caplog.set_level(logging.INFO)
+    env.cog.link_scanner = None  # VirusTotal off
+    msg = post(env, env.author, "see https://a.example/x")
+    await env.cog.on_message(msg)
+    poster = f"message {msg.id} in channel {env.general.id} by {env.author.id}"
+    line = f"VirusTotal: not checking https://a[.]example/x ({poster}): VirusTotal off (no api key)"
+    assert line in caplog.messages
+
+
+async def test_links_waiting_at_shutdown_are_deferred(env):
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await env.cog.on_message(msg)
+    assert env.cog.link_scanner is not None
+    await env.cog.link_scanner.close()  # before VirusTotal was asked
+    assert env.lookups == []
+    (posted,) = await vt.deferred_posts(env.bot.db, EVIL)
+    assert (posted.guild_id, posted.channel_id, posted.message_id, posted.author_id) == (
+        1,
+        env.general.id,
+        msg.id,
+        env.author.id,
+    )
+    assert posted.posted_at == msg.created_at and not posted.staff
+
+
+async def test_cog_load_resumes_deferred_checks_once_ready(env):
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await defer_while_down(env, msg)
+    env.general.fetch_message = AsyncMock(return_value=msg)
+    scanner: Any = env.cog.link_scanner
+    later = datetime.now(UTC) + vt.RETRY_FIRST + timedelta(minutes=1)
+    restarted = mod.Moderation(env.bot, WORDS)  # a restart: a new scanner, same database
+    assert restarted.link_scanner is not None
+    restarted.link_scanner.client = scanner.client
+    restarted.link_scanner._now = lambda: later
+    env.bot.wait_until_ready = AsyncMock()
+    await restarted.cog_load()
+    restarted.prune.cancel()
+    restarted.renew_quarantines.cancel()
+    assert restarted.resume_links is not None
+    await restarted.resume_links
+    env.bot.wait_until_ready.assert_awaited()
+    await restarted.link_scanner.wait_idle()
+    assert deleted(env) == [msg.id]
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)

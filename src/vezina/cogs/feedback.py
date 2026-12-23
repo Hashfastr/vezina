@@ -16,6 +16,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.services.defang import defang_links
 from vezina.services.guild import main_guild
 from vezina.services.text import MESSAGE_MAX, NO_PINGS, clip
 
@@ -31,8 +32,10 @@ FAILED = "Sorry, that couldn't be delivered. Please try again later."
 
 
 def feedback_post(text: str) -> str:
-    """The #feedback message: a header, then the text quoted line by line."""
-    quoted = "\n".join(f"> {line}" if line.strip() else ">" for line in text.strip().splitlines())
+    """The #feedback message: a header, then the text quoted line by line, with
+    its links defanged (posted under the bot's name, so none may be clickable)."""
+    lines = defang_links(text.strip(), code=False).splitlines()
+    quoted = "\n".join(f"> {line}" if line.strip() else ">" for line in lines)
     return clip(f"{HEADER}\n{quoted}", MESSAGE_MAX)
 
 
@@ -97,7 +100,7 @@ class Feedback(commands.Cog):
         try:
             if channel is None:
                 raise LookupError(f"#{names.FEEDBACK} missing")
-            await channel.send(feedback_post(text), allowed_mentions=NO_PINGS)
+            await channel.send(feedback_post(text), allowed_mentions=NO_PINGS, suppress_embeds=True)
         except (discord.HTTPException, LookupError) as exc:
             log.warning("feedback not delivered: %s", type(exc).__name__)  # never who
             self.cooldown.forget(interaction.user.id)
