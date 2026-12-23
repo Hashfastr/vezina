@@ -139,6 +139,21 @@ uv run pyright               # type check (dev dep; needs libatomic for its bund
 uv run python -m vezina      # run the bot (needs DISCORD_TOKEN, see README)
 ```
 
+## Running / Restarting the Bot
+
+The live bot is the rootless podman compose container `vezina` (`compose.yaml`
+`container_name`), mounting this checkout's `config.toml`, `var/` and `data/`.
+Restart it (picks up config and code changes) from the repo root:
+
+```bash
+podman compose down && podman compose up -d --build
+podman logs --since 1m vezina   # verify: "logged in as ..."
+```
+
+Leave `vezina-dev` alone (separate checkout). `ps`/`systemctl` can't see the bot
+from agent sandboxes; use `podman ps -a`/`podman inspect vezina`, untruncated
+(no `| head`).
+
 ## Architecture Overview
 
 discord.py bot, one guild. `bot.py` opens shared services (`bot.db` SQLite via
