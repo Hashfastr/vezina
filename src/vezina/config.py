@@ -38,6 +38,7 @@ class BotConfig:
 
 @dataclass(frozen=True)
 class RolesConfig:
+    admin: str = "Bettmens"  # the server's admin role: /role-order keeps it on top
     moderator: str = "Moderator"
     moderator_id: int = 0  # match the moderator role by ID (names aren't unique)
     unverified: str = "Unverified"
@@ -58,6 +59,11 @@ class GamesConfig:
     live_poll_seconds: float = 5.0
     schedule_poll_seconds: float = 60.0
     placeholder_gif: str = PLACEHOLDER_GIF
+    # Discord scheduled events for upcoming games (cogs.game_events)
+    events_enabled: bool = True
+    events_days: int = 14  # games starting within this many days get an event
+    events_sync_minutes: float = 15.0
+    events_reserve: int = 0  # of the guild's 100 event slots, keep this many free for people
 
 
 @dataclass(frozen=True)
@@ -207,6 +213,7 @@ POSITIVE = frozenset(
     {
         "games.live_poll_seconds",
         "games.schedule_poll_seconds",
+        "games.events_sync_minutes",
         "standings.refresh_minutes",
         "feeds.poll_minutes",
         "boarding.min_reactors",

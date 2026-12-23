@@ -1,7 +1,8 @@
 """/schedule: upcoming games, visible only to the caller.
 
 In a team's category (or a thread under one of its channels): that team's next
-games. Anywhere else: every game in the next two days.
+games. Anywhere else: every game in the next two days. A game with a Discord
+scheduled event (cogs.game_events) links to it.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ import httpx
 from discord import app_commands
 from discord.ext import commands
 
-from vezina.games import schedule_view
+from vezina.games import event_store, schedule_view
+from vezina.games.sched_events import event_url
+from vezina.nhl.models import ScheduledGame
 from vezina.nhl.teams import Team
 from vezina.services.emojis import team_emoji
 from vezina.teammods.store import team_for_channel
@@ -25,6 +28,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 COLOUR = 0x4B5260
+EMBED_DESCRIPTION_MAX = 4096
 
 
 class Schedule(commands.Cog):
@@ -69,7 +73,28 @@ class Schedule(commands.Cog):
             title = "NHL games in the next 2 days"
             colour = COLOUR
             empty = "No games in the next 2 days."
+        lines = await self.link_events(games, lines, guild)
         return discord.Embed(title=title, description="\n".join(lines) or empty, colour=colour)
+
+    async def link_events(
+        self, games: list[ScheduledGame], lines: list[str], guild: Any
+    ) -> list[str]:
+        """Append '· [Event](…)' to the line of each game that has an event,
+        earliest first, as long as the embed stays within Discord's limit."""
+        if guild is None or not games:
+            return lines
+        events = await event_store.event_ids(self.bot.db, (g.id for g in games))
+        out = list(lines)
+        room = EMBED_DESCRIPTION_MAX - len("\n".join(out))
+        for i, game in enumerate(games):
+            if game.id not in events:
+                continue
+            link = f" · [Event]({event_url(guild.id, events[game.id])})"
+            if len(link) > room:
+                break
+            out[i] += link
+            room -= len(link)
+        return out
 
 
 async def setup(bot: Vezina) -> None:

@@ -10,6 +10,8 @@ import pytest
 from tests.fakes import fake_interaction
 from vezina import names
 from vezina.cogs import schedule as cog_mod
+from vezina.games import event_store, schedule_view
+from vezina.games.sched_events import event_spec
 from vezina.nhl.models import ScheduledGame, parse_schedule
 from vezina.nhl.teams import BY_ABBREV
 
@@ -24,7 +26,7 @@ class FrozenDatetime(datetime):
 
 
 @pytest.fixture
-def env(nhl_fixture, monkeypatch):
+def env(nhl_fixture, monkeypatch, db):
     monkeypatch.setattr(cog_mod, "datetime", FrozenDatetime)
     nhl = SimpleNamespace(
         club_schedule=AsyncMock(
@@ -34,13 +36,13 @@ def env(nhl_fixture, monkeypatch):
         ),
         schedule=AsyncMock(return_value=parse_schedule(nhl_fixture("schedule"))),
     )
-    bot = SimpleNamespace(nhl=nhl)
+    bot = SimpleNamespace(nhl=nhl, db=db)
     return cog_mod.Schedule(cast(Any, bot)), nhl
 
 
 def interaction(category_name):
     channel = SimpleNamespace(category=SimpleNamespace(name=category_name))
-    return fake_interaction(channel=channel, guild=SimpleNamespace(emojis=[]))
+    return fake_interaction(channel=channel, guild=SimpleNamespace(id=42, emojis=[]))
 
 
 async def run(cog, inter):
@@ -92,3 +94,30 @@ async def test_api_error_gets_a_polite_reply(env):
     nhl.schedule.side_effect = httpx.HTTPError("down")
     call = await run(cog, interaction(None))
     assert "try again" in call.args[0]
+
+
+async def test_games_with_an_event_link_to_it(env, db):
+    cog, nhl = env
+    games = schedule_view.next_league_games(nhl.schedule.return_value, NOW)
+    first, second = games[0], games[1]
+    await event_store.save(db, 9001, event_spec(first))
+    await event_store.save(db, 9002, event_spec(second))
+    await event_store.dismiss(db, second.id)  # deleted by hand: no link
+    lines = (await run(cog, interaction("General"))).kwargs["embed"].description.split("\n")
+    assert lines[0].endswith(" · [Event](https://discord.com/events/42/9001)")
+    assert all("[Event]" not in line for line in lines[1:])
+
+
+async def test_event_links_stop_before_the_embed_limit(env, db, monkeypatch):
+    cog, nhl = env
+    games = schedule_view.next_league_games(nhl.schedule.return_value, NOW)
+    plain = (await run(cog, interaction("General"))).kwargs["embed"].description
+    for i, g in enumerate(games):
+        await event_store.save(db, 9000 + i, event_spec(g))
+    assert len(games) > 2
+    link = len(" · [Event](https://discord.com/events/42/9000)")
+    monkeypatch.setattr(cog_mod, "EMBED_DESCRIPTION_MAX", len(plain) + 2 * link + 5)
+    text = (await run(cog, interaction("General"))).kwargs["embed"].description
+    assert len(text) <= cog_mod.EMBED_DESCRIPTION_MAX
+    lines = text.split("\n")
+    assert ["[Event]" in line for line in lines] == [True, True] + [False] * (len(lines) - 2)

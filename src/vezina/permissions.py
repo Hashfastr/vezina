@@ -8,8 +8,8 @@ from members lacking it):
 - Moderator (MODERATOR, Manage Server): running the server: feeds, refreshes,
   archiving, simulations, team-moderator appointments. A server moderator has
   Administrator or Manage Server, or holds the moderator role (/setup grants
-  that role Manage Messages and reports a missing Manage Server, which the bot
-  can't grant: it doesn't hold it).
+  that role Manage Messages and Create/Manage Events, and reports a missing
+  Manage Server, which the bot can't grant: it doesn't hold it).
 - Team moderator (TEAM_MODERATOR, Manage Messages): their team's category,
   where they hold a Manage Messages overwrite (cogs.teammods.MOD_PERMS), so
   /team and /teamgif only show there.
@@ -31,9 +31,16 @@ ADMIN = discord.Permissions(administrator=True)
 MODERATOR = discord.Permissions(manage_guild=True)
 TEAM_MODERATOR = discord.Permissions(manage_messages=True)
 # /setup gives the moderator role these (Manage Messages also shows the team-moderator
-# commands; Timeout Members is needed for the mute buttons on reports). The bot can't
-# grant Manage Server, which it doesn't hold: /setup asks an admin to add it.
-MODERATOR_ROLE_PERMS = ("manage_guild", "manage_messages", "moderate_members")
+# commands; Timeout Members is needed for the mute buttons on reports; Create/Manage
+# Events because only staff may add scheduled events, see cogs.event_perms). The bot
+# can't grant Manage Server, which it doesn't hold: /setup asks an admin to add it.
+MODERATOR_ROLE_PERMS = (
+    "manage_guild",
+    "manage_messages",
+    "moderate_members",
+    "create_events",
+    "manage_events",
+)
 NOT_MODERATOR = "Only server moderators can do that."
 
 

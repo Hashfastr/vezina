@@ -124,6 +124,7 @@ def test_links_off_by_default_and_choices_checked(tmp_path):
         ("[links]\nenabled = 1\n", "enabled: expected bool"),
         ("[games]\nopen_before_minutes = true\n", "expected int, got bool"),
         ("[roles]\nmoderator = 5\n", "moderator: expected str"),
+        ("[roles]\nadmin = 1\n", "admin: expected str"),
         ("[games]\nopen_before_minutes = -5\n", "0 or more"),
         ("[games]\nlive_poll_seconds = 0\n", "greater than 0"),
         ("[feeds]\npoll_minutes = 0\n", "greater than 0"),
@@ -172,3 +173,10 @@ def test_exile_user_ids(tmp_path):
     p.write_text("[exile]\nuser_ids = 123\n")
     with pytest.raises(ValueError, match="expected array"):
         load_config(p, env={})
+
+
+def test_admin_role_name_defaults_to_bettmens_and_is_configurable(tmp_path):
+    assert load_config(tmp_path / "missing.toml", env={}).roles.admin == "Bettmens"
+    p = tmp_path / "c.toml"
+    p.write_text('[roles]\nadmin = "Admins"\n')
+    assert load_config(p, env={}).roles.admin == "Admins"

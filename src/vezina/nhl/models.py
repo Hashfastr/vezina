@@ -54,6 +54,12 @@ class ScheduledGame:
     start_utc: datetime
     state: str
     schedule_state: str = "OK"  # gameScheduleState: anything else = postponed/suspended
+    # Extras of the schedule endpoints (games.sched_events): kept out of
+    # equality and hashing, so games compare by what they always had.
+    venue: str = field(default="", compare=False)
+    neutral_site: bool = field(default=False, compare=False)
+    # the raw tvBroadcasts objects (games.render.broadcast_rows reads them)
+    broadcasts: tuple[dict[str, Any], ...] = field(default=(), compare=False)
 
     @property
     def postponed(self) -> bool:
@@ -68,6 +74,9 @@ class ScheduledGame:
             start_utc=_dt(g["startTimeUTC"]),
             state=g["gameState"],
             schedule_state=g.get("gameScheduleState") or "OK",
+            venue=_default(g.get("venue")),
+            neutral_site=g.get("neutralSite") is True,
+            broadcasts=tuple(b for b in g.get("tvBroadcasts") or () if isinstance(b, dict)),
         )
 
 

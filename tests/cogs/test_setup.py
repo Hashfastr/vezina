@@ -67,6 +67,7 @@ async def test_apply_creates_in_order_and_tracks_new_objects():
     assert counts == {"CreateRole": 1, "CreateCategory": 1, "CreateChannel": 2}
     guild.create_role.assert_awaited_once()
     assert guild.create_role.await_args.kwargs["colour"] == discord.Colour(0x123456)
+    assert guild.create_role.await_args.kwargs["permissions"] == discord.Permissions.none()
     assert guild.create_category.await_args.args == ("News",)
     text_kwargs = guild.create_text_channel.await_args.kwargs
     assert text_kwargs["category"].name == "News"

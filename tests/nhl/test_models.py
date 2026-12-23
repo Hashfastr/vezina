@@ -10,6 +10,36 @@ def test_schedule_state(nhl_fixture):
     assert ScheduledGame.from_api(raw).schedule_state == "OK"
 
 
+def test_schedule_venue_neutral_site_and_broadcasts(nhl_fixture):
+    raw = nhl_fixture("schedule")["gameWeek"][0]["games"][0]
+    g = ScheduledGame.from_api(raw)
+    assert g.venue == "Lenovo Center" and g.neutral_site is False
+    assert [b["network"] for b in g.broadcasts] == ["SN", "NHLN", "HHN", "CARNHL"]
+    assert g.broadcasts[0]["countryCode"] == "CA" and g.broadcasts[0]["market"] == "N"
+
+    neutral = ScheduledGame.from_api(
+        {**raw, "neutralSite": True, "tvBroadcasts": [None, "x", {"network": "SN"}]}
+    )
+    assert neutral.neutral_site is True and neutral.broadcasts == ({"network": "SN"},)
+
+    bare = dict(raw)
+    for key in ("venue", "neutralSite", "tvBroadcasts"):
+        del bare[key]
+    g = ScheduledGame.from_api(bare)
+    assert (g.venue, g.neutral_site, g.broadcasts) == ("", False, ())
+    nulls = ScheduledGame.from_api(
+        {**raw, "venue": None, "neutralSite": "yes", "tvBroadcasts": None}
+    )
+    assert (nulls.venue, nulls.neutral_site, nulls.broadcasts) == ("", False, ())
+
+
+def test_schedule_extras_left_out_of_equality(nhl_fixture):
+    raw = nhl_fixture("schedule")["gameWeek"][0]["games"][0]
+    g = ScheduledGame.from_api(raw)
+    other = ScheduledGame.from_api({**raw, "venue": {"default": "Elsewhere"}, "neutralSite": True})
+    assert g == other and hash(g) == hash(other)  # hashable despite the broadcast dicts
+
+
 def test_parse_schedule(nhl_fixture):
     games = parse_schedule(nhl_fixture("schedule"))
     assert games

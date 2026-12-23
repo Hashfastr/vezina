@@ -143,6 +143,9 @@ class Applier:
                 self.roles[name] = await g.create_role(
                     name=name,
                     colour=discord.Colour(color),
+                    # explicit for clarity (discord.py sends none by default too): spec
+                    # roles hold only what SyncRolePermissions grants, team roles nothing
+                    permissions=discord.Permissions.none(),
                     hoist=hoist,
                     mentionable=mentionable,
                     reason=REASON,

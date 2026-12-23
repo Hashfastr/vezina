@@ -13,6 +13,7 @@ from vezina import cogs, permissions
 EVERYONE = None
 TIERS = {
     "setup": permissions.ADMIN,
+    "role-order": permissions.ADMIN,
     "cutover": permissions.MODERATOR,
     "exile": permissions.MODERATOR,
     "wordlist": permissions.MODERATOR,
