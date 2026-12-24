@@ -37,7 +37,9 @@ report (links deferred), once an hour; a message whose links are given up,
 never checked (over MESSAGE_LINKS_MAX in it, or pushing out the member's
 oldest deferred checks past MEMBER_DEFERRED_MAX), gets a LOW `link_flood`
 report each time. Quarantining or banning a member (Ban on a report) drops
-their deferred checks. Every log line about a
+their deferred and queued checks, and deletes the messages of theirs those
+leave unchecked (likely more variants of the bad link), quietly, with one
+#mod-log line naming the links (defanged). Every log line about a
 message's links names them (defanged).
 A flagged link is banned (vezina.moderation.linkbans, the LinkBans cog), so
 its next post, or an edit adding it, is caught at once by `banned_link`
@@ -1093,17 +1095,87 @@ class Moderation(commands.Cog, name=COG_NAME):
 
     async def handled(self, action: str, user_id: int) -> None:
         """A moderator's report button acted on `user_id`: Unmute forgets their
-        incidents, Ban drops their deferred link checks."""
+        incidents, Ban drops their deferred link checks (and deletes the
+        messages those leave unchecked)."""
         if action == "unmute":
             self.throttle.clear(user_id)
         elif action == "ban":
-            await self.drop_link_checks(user_id)
+            await self.delete_unchecked_posts(user_id, await self.drop_link_checks(user_id))
 
-    async def drop_link_checks(self, user_id: int) -> None:
+    async def drop_link_checks(self, user_id: int) -> dict[str, list[PostedLink]]:
         """A quarantined or banned member's deferred VirusTotal checks stop
-        spending the quota (`LinkScanner.drop_member`)."""
-        if self.link_scanner is not None:
-            await self.link_scanner.drop_member(user_id)
+        spending the quota (`LinkScanner.drop_member`): their posts no check
+        covers any more, by link."""
+        if self.link_scanner is None:
+            return {}
+        return await self.link_scanner.drop_member(user_id)
+
+    async def delete_unchecked_posts(
+        self,
+        user_id: int,
+        dropped: dict[str, list[PostedLink]],
+        *,
+        deleted: tuple[int, ...] = (),
+    ) -> None:
+        """Delete quarantined or banned `user_id`'s messages whose links
+        `drop_link_checks` left unchecked (more variants of a bad link,
+        likely), staff's kept and `deleted` (already deleted) skipped: quietly,
+        one #mod-log line naming the links (defanged) instead."""
+        unchecked: dict[int, tuple[PostedLink, list[str]]] = {}
+        for url, posts in dropped.items():
+            for post in posts:
+                if not post.staff and post.message_id not in deleted:
+                    unchecked.setdefault(post.message_id, (post, []))[1].append(url)
+        gone: dict[int, list[str]] = {}
+        for message_id, (post, urls) in sorted(unchecked.items()):
+            if await self.delete_post(post):
+                gone[message_id] = urls
+        if not gone:
+            return
+        links = list(dict.fromkeys(u for urls in gone.values() for u in urls))
+        shown = shown_links(links).replace("`", "")
+        log.info(
+            "deleted %d message(s) of member %s with links no longer checked: %s (%s)",
+            len(gone),
+            user_id,
+            shown,
+            ", ".join(f"message {i}" for i in gone),
+        )
+        line = (
+            f"🧹 {len(gone)} message(s) of <@{user_id}> deleted: links VirusTotal "
+            f"won't check now they're out: `{shown}`"
+        )
+        record(
+            self.bot,
+            "unchecked_links_deleted",
+            line,
+            user_id=user_id,
+            message_ids=sorted(gone),
+            links=[defang_url(u) for u in links],
+        )
+
+    async def delete_post(self, post: PostedLink) -> bool:
+        """Delete the message of `post` (and the link fixer's reposts of it),
+        quietly; whether it was there to delete."""
+        targets = [(post.message_id, post.channel_id)]
+        targets += await linkfix_store.posts_for(self.bot.db, [post.message_id])
+        found = False
+        for message_id, channel_id in targets:
+            channel = await self.post_channel(replace(post, channel_id=channel_id))
+            partial_message = getattr(channel, "get_partial_message", None)
+            if partial_message is None:
+                continue
+            quiet_deletes.mark(self.bot, message_id)
+            try:
+                await partial_message(message_id).delete()
+            except discord.NotFound:
+                log.info("message %s already gone, not deleted", message_id)
+                continue
+            except discord.HTTPException as exc:
+                log.warning("could not delete message %s: %s", message_id, exc)
+                continue
+            found = found or message_id == post.message_id
+        return found
 
     def on_virustotal_quota_spent(self, spent: SpentQuota) -> None:
         resets = spent.resets.isoformat()
@@ -1385,10 +1457,11 @@ class Moderation(commands.Cog, name=COG_NAME):
         evidence: Evidence | None,
     ) -> None:
         """Record the quarantine (renewed until a moderator ends it), post and
-        save the evidence, log it."""
+        save the evidence, log it; then delete the member's messages whose
+        links are no longer checked (`delete_unchecked_posts`)."""
         author = message.author
         await quarantine.add(self.bot.db, author.id, report_id)
-        await self.drop_link_checks(author.id)
+        dropped = await self.drop_link_checks(author.id)
         path = None
         if evidence is not None and evidence.zip_bytes is not None:
             path = await self.save_evidence(author.id, report_id, evidence.zip_bytes)
@@ -1410,6 +1483,7 @@ class Moderation(commands.Cog, name=COG_NAME):
             links=list(evidence.links) if evidence else [],
             evidence_path=str(path) if path else None,
         )
+        await self.delete_unchecked_posts(author.id, dropped, deleted=response.delete_ids)
 
     async def save_evidence(
         self, user_id: int, report_id: int | None, zip_bytes: bytes

@@ -316,10 +316,18 @@ def build_spec(config: Config) -> ServerSpec:
                 ),
                 *_text(
                     (names.FOOD, "Food and drink talk."),
-                    (names.OTHER_SPORTS, "Every sport that isn't hockey."),
                     (names.GAMING, "Video games and gaming talk."),
                     (names.HOBBIES, "Hobbies and interests beyond hockey."),
                 ),
+            ),
+        ),
+        CategorySpec(
+            names.OTHER_SPORTS_CATEGORY,
+            _text(
+                (names.FOOTBALL, "American and Canadian football: NFL, CFL and college."),
+                (names.SOCCER, "Soccer: the Premier League, MLS, the World Cup and more."),
+                (names.F1, "Formula 1: races, drivers and teams."),
+                (names.OTHER_SPORTS, "Every other sport that isn't hockey."),
             ),
         ),
         CategorySpec(

@@ -1,6 +1,7 @@
 """Moderation cog + VirusTotal: a flagged link quarantines its poster, or is
 deleted and reported (HIGH) when quoted or reposted."""
 
+import asyncio
 import dataclasses
 import logging
 from datetime import UTC, datetime, timedelta
@@ -350,7 +351,8 @@ async def test_quarantine_drops_the_member_s_deferred_link_checks(env):
 
 
 async def test_ban_button_drops_the_member_s_deferred_link_checks(env):
-    await defer_while_down(env, post(env, env.author, "https://later.example/x"))
+    msg = post(env, env.author, "https://later.example/x")
+    await defer_while_down(env, msg)
     assert await deferred_count(env, env.author.id) == 1
     env.bot.get_cog = lambda name: env.cog if name == mod.COG_NAME else None
     rid = await create_report(env.bot.db, env.author.id, Severity.LOW, "x", 1)
@@ -358,6 +360,7 @@ async def test_ban_button_drops_the_member_s_deferred_link_checks(env):
     await mod.handle_report_action(banner, "ban", rid, env.author.id)
     env.guild.ban.assert_awaited_once()
     assert await deferred_count(env, env.author.id) == 0
+    assert deleted(env) == [msg.id]  # no check covers it any more: deleted
 
 
 async def test_spent_daily_quota_is_noted_in_mod_log(env, monkeypatch):
@@ -693,3 +696,132 @@ async def test_unbanned_link_flagged_anyway_is_reported_only_not_banned(env):
     detected = report["embed"].fields[0].value
     assert "but unbanned by a moderator (/linkban remove)" in detected
     assert "`https://evil[.]example/login`" in detected and "evil.example" not in detected
+
+
+def gated_virustotal(env, answer: Any) -> asyncio.Event:
+    """VirusTotal answering `answer(request)` (a Response), each request
+    waiting for the returned gate."""
+    gate = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        env.lookups.append(f"{request.method} {request.url.path}")
+        await gate.wait()
+        return answer(request)
+
+    scanner: Any = env.cog.link_scanner
+    scanner.client = VirusTotalClient(
+        "secret", env.budget, httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    return gate
+
+
+async def test_quarantine_deletes_the_member_s_links_no_longer_checked(env, monkeypatch):
+    """A compromised account posts a malicious link and variants over its
+    hourly requests (3): once quarantined, its variants' queued and deferred
+    checks go and those messages are deleted (quietly, one #mod-log line);
+    a link someone else posted too is still checked for them."""
+    lines: list[tuple[str, str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        mod, "record", lambda bot, kind, line, **data: lines.append((kind, line, data))
+    )
+    variants = [f"https://evil.example/notice{i}" for i in range(2, 6)]
+    gate = gated_virustotal(
+        env,
+        lambda request: httpx.Response(
+            200,
+            json=vt_answer(STATS if request.url.path.endswith(url_id(EVIL)) else CLEAN),
+        ),
+    )
+    other = member(env, 4242)
+    first = post(env, env.author, f"free skins {EVIL}")
+    swept = [post(env, env.author, f"hurry {url}") for url in variants]
+    shared = post(env, other, f"is this real? {variants[0]}")  # joins the author's queued check
+    for msg in (first, *swept, shared):
+        await env.cog.on_message(msg)
+    scanner: Any = env.cog.link_scanner
+    while scanner._tasks:  # every link queued or deferred; the first lookup at the gate
+        await asyncio.gather(*scanner._tasks)
+    assert await deferred_count(env, env.author.id) == 2  # notice4, notice5: over the hour
+    gate.set()
+    await settle(env)
+
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+    # notice2 (someone else's post too) still checked: clean, both posts stay up
+    assert env.lookups == [
+        f"GET /api/v3/urls/{url_id(EVIL)}",
+        f"GET /api/v3/urls/{url_id(variants[0])}",
+    ]
+    assert sorted(deleted(env)) == sorted([first.id, *(m.id for m in swept[1:])])
+    assert all(env.bot.quiet_deletes.consume(m.id) for m in swept[1:])
+    assert await deferred_count(env, env.author.id) == 0
+    (_, line, data) = next(entry for entry in lines if entry[0] == "unchecked_links_deleted")
+    assert line.startswith(f"🧹 3 message(s) of <@{env.author.id}> deleted")
+    assert "evil[.]example/notice3" in line and "evil.example" not in line
+    assert data["message_ids"] == sorted(m.id for m in swept[1:])
+    assert sorted(data["links"]) == sorted(
+        u.replace("evil.example", "evil[.]example") for u in variants[1:]
+    )
+
+
+async def test_one_quarantine_for_a_link_posted_in_two_channels_during_its_rescan(env):
+    """rescan_flagged_after_days set: an old flagging result is redone; the
+    compromised member posts it again in another channel meanwhile: both
+    messages deleted, one quarantine."""
+    config = env.bot.config
+    env.bot.config = dataclasses.replace(
+        config, virustotal=dataclasses.replace(config.virustotal, rescan_flagged_after_days=30)
+    )
+    cog: Any = mod.Moderation(env.bot, WORDS)
+    env.cog = cog
+    cog.fetcher = SimpleNamespace(head=AsyncMock(), download_all=AsyncMock(return_value=[]))
+    assert cog.link_scanner is not None
+    cog.link_scanner._now = env.now
+    cog.link_scanner.poll_delays = (0.0,)
+    old = int((VT_NOW - timedelta(days=40)).timestamp())
+
+    polled = asyncio.Event()  # the rescan's poll was sent: the check is in flight
+    gate = asyncio.Event()  # ... and answered
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        env.lookups.append(f"{request.method} {request.url.path}")
+        if request.method == "POST":
+            return httpx.Response(200, json={"data": {"id": "an-1"}})
+        if "/analyses/" in request.url.path:
+            polled.set()
+            await gate.wait()
+            attributes = {"status": "completed", "stats": STATS}
+            return httpx.Response(200, json={"data": {"attributes": attributes}})
+        attributes = {"last_analysis_stats": STATS, "last_analysis_date": old}
+        return httpx.Response(200, json={"data": {"attributes": attributes}})
+
+    cog.link_scanner.client = VirusTotalClient(
+        "secret", env.budget, httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    elsewhere: Any = fake_channel("elsewhere", channel_id=11)
+    env.guild.channels.append(elsewhere)
+    here = post(env, env.author, f"free skins {EVIL}")
+    await cog.on_message(here)
+    await polled.wait()
+    there = fake_message(env.author, env.guild, elsewhere, f"{EVIL} hurry")
+    await cog.on_message(there)
+    while cog.link_scanner._tasks:
+        await asyncio.gather(*cog.link_scanner._tasks)
+    assert cog.link_scanner._waiting[EVIL] == [here, there]  # joined the rescan
+    gate.set()
+    await settle(env)
+
+    assert env.lookups == [
+        f"GET /api/v3/urls/{url_id(EVIL)}",
+        "POST /api/v3/urls",
+        "GET /api/v3/analyses/an-1",
+    ]
+    assert deleted(env) == [here.id]
+    elsewhere.get_partial_message.assert_called_once_with(there.id)
+    env.author.timeout.assert_awaited_once()
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+    alerts = [
+        c.kwargs
+        for c in env.reports.send.await_args_list
+        if (c.kwargs.get("content") or "").find("Security alert") >= 0
+    ]
+    assert len(alerts) == 1

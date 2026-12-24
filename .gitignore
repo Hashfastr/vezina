@@ -34,3 +34,4 @@ datasets/custom.txt
 # Local-only: dev compose overrides, agent prompts
 compose.override.yaml
 prompt.md
+.pi/

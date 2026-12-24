@@ -222,6 +222,13 @@ def test_channel_overwrites_are_the_channels_own():
     assert channel_overwrites(SPEC, "edm-at-car") is None
 
 
+def test_other_sports_category():
+    for channel in (names.FOOTBALL, names.SOCCER, names.F1, names.OTHER_SPORTS):
+        assert home_category(SPEC, channel) == names.OTHER_SPORTS_CATEGORY
+        assert can(SPEC, channel, {ROLES.minor}, "send_messages")  # every member
+        assert not can(SPEC, channel, {ROLES.unverified})
+
+
 def test_boarding_is_public_read_only_with_reactions():
     assert home_category(SPEC, names.BOARDING) == names.COMMUNITY
     member = {ROLES.minor}  # minors see it too: only all-ages posts are boarded

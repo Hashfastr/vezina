@@ -21,6 +21,7 @@ Plain language for members and moderators, not programmers.
 - Every channel has a short description, and channels with commands have a pinned guide to them.
 - Busy commands like `/schedule`, `/contract` and `/ticker` now have a short wait between uses, so nobody can flood them.
 - Stocks: a team can't be traded from puck drop until its result counts (intermissions included). While the lowest-priced team plays, nobody trades, since its result moves every price.
+- A new Other Sports section with #football, #soccer and #f1; #other-sports moves there for everything else.
 - #boarding: reactions from brand-new accounts or members who just joined don't count, and posts by bots and webhooks are never boarded.
 
 ### Safety & moderation
@@ -48,6 +49,8 @@ Plain language for members and moderators, not programmers.
 - One person can now moderate several teams: `/teammod appoint` with another team makes them that team's moderator too, and they keep it when they switch their own team. `/teammod list` marks them as cross-team.
 - `/cutover map` and `unmap` are admin-only, and `/cutover run` shows the channel mappings.
 - `/fix-roles` can't touch roles at or above your own highest role.
+- A link already known to be dangerous is acted on at once, without waiting for a new scan. How old a result may get before a link is scanned again is a setting.
+- When someone is quarantined or banned, their other links still waiting to be checked are removed too, with a note in #mod-log.
 
 ### Behind the scenes
 - Finished game channels are archived again even when the archive is full of old channels.
@@ -59,6 +62,7 @@ Plain language for members and moderators, not programmers.
 - 📌 Every channel has a short description, and many have a pinned guide to the commands you can use there.
 - 🛡️ Links are checked for scams and viruses, and dangerous ones are removed automatically.
 - 💬 If a link of yours gets caught, you'll get a friendly message explaining why; a moderator will take a look soon.
+- 🏈 A new Other Sports section: #football, #soccer, #f1 and #other-sports.
 - ⏱️ A few commands now have a short wait between uses to keep things running smoothly.
 
 ## 1.0

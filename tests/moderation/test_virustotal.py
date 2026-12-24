@@ -6,11 +6,13 @@ import base64
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 
 import httpx
 import pytest
 
+from vezina.config import VirusTotalConfig
 from vezina.moderation import virustotal as vt
 from vezina.moderation.detectors import MessageInfo, Severity, UserHistory
 from vezina.moderation.linkbans import BannedLinkDetector, LinkBans
@@ -813,14 +815,16 @@ class FailingSubmitClient(FakeClient):
 
 
 @pytest.mark.parametrize("failure", ["never done", "submit fails", "no engines"])
-async def test_scanner_never_acts_on_an_old_flagging_result(db, failure):
-    stale = NOW - timedelta(days=vt.STALE_DAYS + 1)
+async def test_scanner_rescanning_flagged_never_acts_on_an_old_flagging_result(db, failure):
+    """rescan_flagged_after_days set: an older flagging result is redone,
+    and it is no fallback when the new analysis fails."""
+    stale = NOW - timedelta(days=31)
     reports = {URL: UrlReport(BAD, stale)}
     if failure == "submit fails":
         fake: FakeClient = FailingSubmitClient(reports=reports)
     else:
         fake = FakeClient(reports=reports, pending_polls=99 if failure == "never done" else 0)
-    scan, flagged, _ = scanner(db, fake)
+    scan, flagged, _ = scanner(db, fake, rescan_flagged_after_days=30)
     scan.submit("m1", [URL], member=1)
     await scan.wait_idle()
     assert f"submit {URL}" in fake.calls
@@ -830,10 +834,10 @@ async def test_scanner_never_acts_on_an_old_flagging_result(db, failure):
 
 
 async def test_scanner_rescans_an_old_flagging_result_with_the_last_requests(db):
-    stale = NOW - timedelta(days=vt.STALE_DAYS + 1)
+    stale = NOW - timedelta(days=31)
     fake = FakeClient({URL: CLEAN}, reports={URL: UrlReport(BAD, stale)})
     fake.budget.left = vt.RESCAN_RESERVE
-    scan, flagged, _ = scanner(db, fake)
+    scan, flagged, _ = scanner(db, fake, rescan_flagged_after_days=30)
     scan.submit("m1", [URL], member=1)
     await scan.wait_idle()
     assert f"submit {URL}" in fake.calls and flagged == []
@@ -845,7 +849,7 @@ async def test_scanner_rescans_an_old_flagging_result_with_the_last_requests(db)
         (timedelta(hours=2), 500, False),  # a fresh clean result
         (timedelta(days=2), 500, True),  # an old clean result: rescanned
         (timedelta(days=2), vt.RESCAN_RESERVE, False),  # but not with the last requests
-        (timedelta(days=20), 500, False),  # a flagging one is good for STALE_DAYS
+        (timedelta(days=20), 500, False),  # a flagging one is acted on as is
     ],
 )
 async def test_scanner_rescans_old_clean_results(db, age, left, rescanned):
@@ -1496,7 +1500,12 @@ async def test_scanner_drop_member_forgets_their_deferred_checks(db):
     scan.submit("m21", ["https://shared.example/", "https://b.example/"], member=2)
     await scan.wait_idle()
     assert len(await pending_urls(db)) == 3
-    assert await scan.drop_member(1) == 1
+    dropped = await scan.drop_member(1)
+    # their posts no check covers any more (for the cog to delete), by link
+    assert {url: [p.message_id for p in posts] for url, posts in dropped.items()} == {
+        "https://a.example/": [11],
+        "https://shared.example/": [11],
+    }
     assert sorted(await pending_urls(db)) == ["https://b.example/", "https://shared.example/"]
     # posted by someone else too: kept, now charged to them
     row = await db.fetchone(
@@ -1519,10 +1528,80 @@ async def test_scanner_drop_member_drops_their_queued_links(db):
     scan.submit("m22", ["https://b.example/"], member=2)  # joins: someone else's post too
     while scan._tasks:
         await asyncio.gather(*scan._tasks)
-    await scan.drop_member(1)
+    dropped = await scan.drop_member(1)
+    # a.example's queued check went with its post; b.example's stays for m22 (and m12)
+    assert {url: [p.message_id for p in posts] for url, posts in dropped.items()} == {
+        "https://a.example/": [11]
+    }
     fake.gate.set()
     await scan.wait_idle()
     assert fake.checked == ["https://busy.example/", "https://b.example/"]
+
+
+async def test_scanner_drop_member_lets_a_check_under_way_act(db):
+    """A check already sent when its poster is dropped still acts on its posts."""
+    fake = FakeClient({URL: BAD})
+    fake.gate = asyncio.Event()
+    scan, flagged, _ = scanner(db, fake, post_of=by_author)
+    scan.submit("m11", [URL], member=1)
+    while not fake.calls:  # its lookup is under way
+        await asyncio.sleep(0)
+    scan.submit("m12", [URL], member=1)  # joins it
+    assert await scan.drop_member(1) == {}
+    fake.gate.set()
+    await scan.wait_idle()
+    assert flagged == [(URL, BAD, ["m11", "m12"])]
+
+
+@pytest.mark.parametrize("analysed", [NOW - timedelta(days=400), None])
+async def test_scanner_acts_on_an_old_flagging_result_without_a_rescan(db, caplog, analysed):
+    """By default (rescan_flagged_after_days 0) VirusTotal's flagging result is
+    acted on however old: only its lookup is spent."""
+    caplog.set_level(logging.INFO, logger=vt.__name__)
+    fake = FakeClient({URL: CLEAN}, reports={URL: UrlReport(BAD, analysed)})
+    scan, flagged, _ = scanner(db, fake)
+    scan.submit("m1", [URL], member=1)
+    await scan.wait_idle()
+    assert fake.calls == [f"lookup {URL}"]
+    assert flagged == [(URL, BAD, ["m1"])]
+    shown = "unknown date" if analysed is None else "2025-11-18T12:00+00:00"
+    line = (
+        f"VirusTotal: https://evil[.]example/login flagged by its result of {shown}: not rescanned"
+    )
+    assert line in caplog.messages
+
+
+@pytest.mark.parametrize(("age_days", "rescanned"), [(29, False), (31, True)])
+async def test_scanner_rescans_flagging_results_past_rescan_flagged_after_days(
+    db, age_days, rescanned
+):
+    fake = FakeClient({URL: CLEAN}, reports={URL: UrlReport(BAD, NOW - timedelta(days=age_days))})
+    scan, flagged, _ = scanner(db, fake, rescan_flagged_after_days=30)
+    scan.submit("m1", [URL], member=1)
+    await scan.wait_idle()
+    assert (f"submit {URL}" in fake.calls) is rescanned
+    # rescanned: the new analysis (clean) is the answer, the old flag never acted on
+    assert flagged == ([] if rescanned else [(URL, BAD, ["m1"])])
+
+
+@pytest.mark.parametrize(("hours", "rescanned"), [(5, False), (7, True)])
+async def test_scanner_rescans_clean_results_past_rescan_clean_after_hours(db, hours, rescanned):
+    fake = FakeClient({URL: CLEAN}, reports={URL: UrlReport(CLEAN, NOW - timedelta(hours=hours))})
+    scan, _, _ = scanner(db, fake, rescan_clean_after_hours=6)
+    scan.submit("m1", [URL], member=1)
+    await scan.wait_idle()
+    assert (f"submit {URL}" in fake.calls) is rescanned
+
+
+async def test_build_link_scanner_takes_the_rescan_ages(db):
+    config = VirusTotalConfig(api_key="k", rescan_clean_after_hours=6, rescan_flagged_after_days=30)
+    scan = vt.build_link_scanner(config, db, AsyncMock(), post_of=post_of)
+    assert scan.rescan_clean_after == timedelta(hours=6)
+    assert scan.rescan_flagged_after == timedelta(days=30)
+    await scan.client.close()
+    scan = vt.build_link_scanner(VirusTotalConfig(api_key="k"), db, AsyncMock(), post_of=post_of)
+    assert scan.rescan_clean_after == timedelta(hours=24) and scan.rescan_flagged_after is None
+    await scan.client.close()
 
 
 async def test_scanner_retries_checks_that_failed_least_first(db):

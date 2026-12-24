@@ -4,11 +4,13 @@ poster is quarantined when enough engines flag one.
 One URL, in steps (`VirusTotalClient`):
   lookup  GET /urls/{id} (id: the URL base64url-encoded, no padding)
   submit  POST /urls, when VirusTotal doesn't know the URL or its analysis is
-          old: a flagging one past STALE_DAYS, a clean one past RESCAN_AFTER
-          (a site turns malicious after it was first scanned)
+          old: a clean one past `[virustotal] rescan_clean_after_hours` (a
+          site turns malicious after it was first scanned), a flagging one
+          past `rescan_flagged_after_days` (0, the default: never, a flagging
+          result is acted on however old)
   poll    GET /analyses/{id}, after each of POLL_DELAYS until "completed"
           (the older analysis is the fallback when clean: an old flagging
-          one is no verdict, never acted on)
+          one that was resubmitted is no verdict, never acted on)
 The score is how many engines flag the link (malicious + suspicious), the
 "10" of VirusTotal's "10/94"; `[virustotal] threshold = 10` acts at 10 or
 more. `min_malicious` (0 = off) also asks for that many engines saying
@@ -45,7 +47,8 @@ the most telling go first, so decoys can't hide the real
 link: hosts never checked before, one link per host, the message's first and
 last links. Only the most telling MESSAGE_LINKS_MAX of a message are looked up
 at all: the rest are given up and `on_over_budget` reports them. `drop_member`
-forgets a quarantined or banned member's deferred checks. One worker sends
+forgets a quarantined or banned member's deferred checks and queued links,
+returning their posts (for the caller to delete). One worker sends
 the requests; an analysis waits for its next poll in a schedule, not in the
 worker. At most QUEUE_MAX links wait in memory.
 
@@ -132,8 +135,6 @@ log = logging.getLogger(__name__)
 
 API = "https://www.virustotal.com/api/v3"
 REQUEST_SECONDS = 20.0
-STALE_DAYS = 30  # a flagging analysis older than this is redone
-RESCAN_AFTER = timedelta(days=1)  # a clean analysis older than this is redone
 RESCAN_RESERVE = 50  # requests a day kept for unknown links: no rescans past this
 POLL_DELAYS = (15.0, 30.0, 60.0, 60.0)  # seconds before each poll of a new analysis
 MIN_BACKOFF_SECONDS = 60.0
@@ -619,6 +620,11 @@ def shown_links(urls: Iterable[str], limit: int = LINKS_SHOWN) -> str:
     return ", ".join(shown)
 
 
+def analysed_on(analysed: datetime | None) -> str:
+    """When VirusTotal's result was had, for a log line."""
+    return "unknown date" if analysed is None else analysed.isoformat(timespec="minutes")
+
+
 @dataclass(frozen=True)
 class PostedLink:
     """A message that posted a link whose check was deferred: enough to find it
@@ -1089,8 +1095,10 @@ class LinkScanner[T]:
     the posts of its deferred checks (`PostedLink`, made by `post_of` when an
     item's check is deferred). `describe` names an item in the log (a message:
     its id, channel and author); `link_bans` gives the banned links (None:
-    none), never looked up. `resume` starts retrying deferred checks (after a
-    restart)."""
+    none), never looked up. VirusTotal's own result is redone when a clean one
+    is `rescan_clean_after_hours` old, a flagging one
+    `rescan_flagged_after_days` (0: never). `resume` starts retrying deferred
+    checks (after a restart)."""
 
     def __init__(
         self,
@@ -1102,6 +1110,8 @@ class LinkScanner[T]:
         threshold: int,
         clean_days: int,
         min_malicious: int = 0,
+        rescan_clean_after_hours: int = 24,
+        rescan_flagged_after_days: int = 0,
         member_lookups_per_hour: int = 10,
         member_requests_per_day: int = 50,
         on_over_budget: Callable[[T, UncheckedLinks], Awaitable[None]] | None = None,
@@ -1115,6 +1125,11 @@ class LinkScanner[T]:
         self.db, self.client, self.on_flagged = db, client, on_flagged
         self.post_of = post_of
         self.threshold, self.clean_days, self.min_malicious = threshold, clean_days, min_malicious
+        self.rescan_clean_after = timedelta(hours=rescan_clean_after_hours)
+        # None: a flagging result is never redone, acted on however old
+        self.rescan_flagged_after = (
+            timedelta(days=rescan_flagged_after_days) if rescan_flagged_after_days else None
+        )
         self.member_lookups = MemberLookups(
             member_lookups_per_hour, member_requests_per_day, clock=clock
         )
@@ -1214,20 +1229,28 @@ class LinkScanner[T]:
         self._ensure_worker()
         self._wake.set()
 
-    async def drop_member(self, member: int) -> int:
+    async def drop_member(self, member: int) -> dict[str, list[PostedLink]]:
         """Stop spending the quota on `member`'s links (quarantined or banned):
         their deferred posts go, so does each deferred check no one else's post
         waits on (one someone else posted too is charged to its oldest
-        remaining poster), and their links queued in memory but not yet sent.
-        Checks already under way finish. Returns how many deferred checks went."""
+        remaining poster), and their links queued in memory but not yet sent
+        that no one else posted (one someone else did stays queued, their post
+        too). Checks already under way finish and act on their posts. Returns
+        the posts of theirs no check covers any more, by link, for the caller
+        to delete: unchecked, they'd stay up for good."""
+        dropped: dict[str, list[PostedLink]] = {}
+        queued = 0
         for entry in [e for e in self._pending if e[0] == member]:
             url = entry[1]
             items = self._waiting.get(url, [])
-            if all(self.post_of(item).author_id == member for item in items):
+            posts = [self.post_of(item) for item in items]
+            if all(post.author_id == member for post in posts):
                 self._pending.remove(entry)
                 self._waiting.pop(url, None)
                 self._charges.pop(url, None)
                 self._signed.pop(url, None)
+                dropped.setdefault(url, []).extend(posts)
+                queued += 1
         try:
             async with self.db.transaction():
                 rows = await self.db.fetchall(
@@ -1235,10 +1258,15 @@ class LinkScanner[T]:
                     "UNION SELECT url FROM link_check_posts WHERE author_id = ?",
                     (member, member),
                 )
+                deferred = await self.db.fetchall(
+                    f"SELECT url, {POSTED_LINK_COLUMNS} FROM link_check_posts "
+                    "WHERE author_id = ? ORDER BY posted_at, message_id",
+                    (member,),
+                )
                 await self.db.execute("DELETE FROM link_check_posts WHERE author_id = ?", (member,))
-                dropped = 0
+                checks = 0
                 for row in rows:
-                    dropped += await self.db.execute_count(
+                    checks += await self.db.execute_count(
                         "DELETE FROM link_checks_pending WHERE url = ? AND NOT EXISTS "
                         "(SELECT 1 FROM link_check_posts p WHERE p.url = link_checks_pending.url)",
                         (row["url"],),
@@ -1251,8 +1279,18 @@ class LinkScanner[T]:
                 )
         except Exception:
             log.exception("dropping the deferred VirusTotal checks of member %s failed", member)
-            return 0
-        log.info("VirusTotal: dropped %d deferred check(s) of member %s", dropped, member)
+            deferred, checks = [], 0  # rolled back: their deferred posts are still checked
+        for row in deferred:
+            dropped.setdefault(row["url"], []).append(posted_link_of(row))
+        log.info(
+            "VirusTotal: dropped %d deferred check(s) and %d queued link(s) of member %s; "
+            "%d post(s) of theirs no longer checked: %s",
+            checks,
+            queued,
+            member,
+            len({p.message_id for posts in dropped.values() for p in posts}),
+            shown_links(dropped),
+        )
         return dropped
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
@@ -1571,6 +1609,12 @@ class LinkScanner[T]:
                 return
             score = report.score
             if score is not None and self._fresh(score, report.analysed):
+                if self.is_malicious(score):
+                    log.info(
+                        "VirusTotal: %s flagged by its result of %s: not rescanned",
+                        defang_url(url),
+                        analysed_on(report.analysed),
+                    )
                 await self._done(url, score)
                 return
             fallback = self._fallback(score)
@@ -1582,7 +1626,12 @@ class LinkScanner[T]:
                 await self._done(url, fallback)  # an old result, not the last requests
                 return
             if score is not None:
-                log.info("VirusTotal: rescanning %s (old result %s)", defang_url(url), score)
+                log.info(
+                    "VirusTotal: rescanning %s (old result %s of %s)",
+                    defang_url(url),
+                    score,
+                    analysed_on(report.analysed),
+                )
             self._charge(url)
             analysis_id = await self.client.submit(target)
             if analysis_id is None:
@@ -1629,8 +1678,9 @@ class LinkScanner[T]:
 
     def _fallback(self, older: Score | None) -> Score | None:
         """VirusTotal's older result as the answer when a new one can't be had:
-        only a clean one. An old flagging one is no verdict (retried), never
-        acted on: the site may have been cleaned up since."""
+        only a clean one. An old flagging one (resubmitted: past
+        `rescan_flagged_after_days`) is no verdict (retried), never acted on:
+        the site may have been cleaned up since."""
         return None if older is None or self.is_malicious(older) else older
 
     def _charge(self, url: str) -> None:
@@ -1639,10 +1689,14 @@ class LinkScanner[T]:
             self.member_lookups.spend(member)
 
     def _fresh(self, score: Score, analysed: datetime | None) -> bool:
-        if analysed is None:
-            return False
-        max_age = timedelta(days=STALE_DAYS) if self.is_malicious(score) else RESCAN_AFTER
-        return self._now() - analysed < max_age
+        """VirusTotal's result `score` (of `analysed`) is the answer, not redone."""
+        if self.is_malicious(score):
+            if self.rescan_flagged_after is None:
+                return True  # acted on however old
+            max_age = self.rescan_flagged_after
+        else:
+            max_age = self.rescan_clean_after
+        return analysed is not None and self._now() - analysed < max_age
 
     def _schedule(self, analysis: _Analysis) -> None:
         due = self._clock() + self.poll_delays[analysis.polls]
@@ -1892,24 +1946,30 @@ class LinkScanner[T]:
         await self.client.close()
 
 
+# link_check_posts' columns `posted_link_of` reads
+POSTED_LINK_COLUMNS = "guild_id, channel_id, message_id, author_id, posted_at, staff"
+
+
+def posted_link_of(row: Any) -> PostedLink:
+    """The post a link_check_posts row (POSTED_LINK_COLUMNS) keeps."""
+    return PostedLink(
+        row["guild_id"],
+        row["channel_id"],
+        row["message_id"],
+        row["author_id"],
+        datetime.fromisoformat(row["posted_at"]),
+        bool(row["staff"]),
+    )
+
+
 async def deferred_posts(db: Database, url: str) -> list[PostedLink]:
     """The posts of `url`'s deferred check, oldest first."""
     rows = await db.fetchall(
-        "SELECT guild_id, channel_id, message_id, author_id, posted_at, staff "
-        "FROM link_check_posts WHERE url = ? ORDER BY posted_at, message_id",
+        f"SELECT {POSTED_LINK_COLUMNS} FROM link_check_posts WHERE url = ? "
+        "ORDER BY posted_at, message_id",
         (url,),
     )
-    return [
-        PostedLink(
-            r["guild_id"],
-            r["channel_id"],
-            r["message_id"],
-            r["author_id"],
-            datetime.fromisoformat(r["posted_at"]),
-            bool(r["staff"]),
-        )
-        for r in rows
-    ]
+    return [posted_link_of(r) for r in rows]
 
 
 def build_link_scanner[T](
@@ -1939,6 +1999,8 @@ def build_link_scanner[T](
         threshold=config.threshold,
         clean_days=config.clean_cache_days,
         min_malicious=config.min_malicious,
+        rescan_clean_after_hours=config.rescan_clean_after_hours,
+        rescan_flagged_after_days=config.rescan_flagged_after_days,
         member_lookups_per_hour=config.member_lookups_per_hour,
         member_requests_per_day=config.member_requests_per_day,
         on_over_budget=on_over_budget,

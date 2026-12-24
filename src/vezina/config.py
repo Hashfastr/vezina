@@ -236,6 +236,11 @@ class VirusTotalConfig:
     member_lookups_per_hour: int = 10  # VirusTotal requests one member's links may cost an hour
     member_requests_per_day: int = 50  # ... and in a day (a tenth of the free daily quota)
     clean_cache_days: int = 1  # a clean result is trusted this long; a malicious one forever
+    # VirusTotal's own result older than this is submitted for a new analysis:
+    # a clean one (a site can turn malicious after its first scan)...
+    rescan_clean_after_hours: int = 24
+    # ... and a flagging one (0 = never: acted on however old)
+    rescan_flagged_after_days: int = 0
     skip_domains: tuple[
         str, ...
     ] = ()  # never looked up (subdomains too), besides the built-in list
@@ -247,6 +252,11 @@ class VirusTotalConfig:
             )
         if self.threshold < 1:
             raise ValueError(f"[virustotal] threshold: must be at least 1, got {self.threshold}")
+        for key, least in ("rescan_clean_after_hours", 1), ("rescan_flagged_after_days", 0):
+            value = getattr(self, key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < least:
+                wanted = "greater than 0" if least else "0 (never) or more"
+                raise ValueError(f"[virustotal] {key}: a whole number {wanted}, got {value!r}")
         domains = tuple(self.skip_domains)
         for domain in domains:
             if not isinstance(domain, str) or not domain.strip():

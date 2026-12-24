@@ -70,6 +70,17 @@ def test_uncategorised_channel_is_moved():
     assert [(m.name, m.category) for m in moves] == [("food", names.COMMUNITY)]
 
 
+def test_other_sports_moves_from_community_to_its_own_category():
+    """An install from before the Other Sports category: #other-sports keeps its
+    history, moved, not recreated."""
+    snap = full_snapshot()
+    snap.locations[names.OTHER_SPORTS] = names.COMMUNITY
+    moves = [a for a in reconcile(SPEC, snap) if isinstance(a, MoveChannel)]
+    assert [(m.name, m.category) for m in moves] == [
+        (names.OTHER_SPORTS, names.OTHER_SPORTS_CATEGORY)
+    ]
+
+
 def test_missing_pieces_created_and_extras_ignored():
     snap = full_snapshot()
     snap.roles.discard("Boston Bruins")

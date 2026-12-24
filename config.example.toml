@@ -105,4 +105,7 @@ requests_per_month = 15500
 member_lookups_per_hour = 10  # VirusTotal requests one member's links may cost an hour (lookups, submits, polls); past it: deferred, LOW report
 member_requests_per_day = 50  # ... and in a day (rolling); past it: deferred too
 clean_cache_days = 1      # a clean result is reused this long; a malicious one forever
+# VirusTotal's own result older than this is submitted for a new analysis (a submit and polls):
+rescan_clean_after_hours = 24  # a clean one (a site can turn malicious after its first scan); > 0
+rescan_flagged_after_days = 0  # a flagging one; 0 = never: acted on however old, no request beyond the lookup
 skip_domains = []         # never looked up (subdomains too) on top of the built-in list (discord, youtube, nhl.com, x.com, ...)

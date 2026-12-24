@@ -1,6 +1,6 @@
 import pytest
 
-from vezina.config import Config, load_config
+from vezina.config import Config, VirusTotalConfig, load_config
 
 
 def test_defaults_without_file(tmp_path):
@@ -220,10 +220,29 @@ def test_virustotal_off_by_default_key_from_env_and_threshold_checked(tmp_path):
         "member_lookups_per_hour = 0",
         "member_requests_per_day = 0",
         "min_malicious = -1",
+        "rescan_clean_after_hours = 0",
+        "rescan_clean_after_hours = 1.5",
+        "rescan_flagged_after_days = -1",
+        "rescan_flagged_after_days = true",
     ):
         p.write_text(f"[virustotal]\n{bad}\n")
         with pytest.raises(ValueError, match="virustotal"):
             load_config(p, env={})
+
+
+def test_virustotal_rescan_ages(tmp_path):
+    p = tmp_path / "c.toml"
+    # a v1.0 / earlier 1.1 [virustotal] without them: the defaults
+    p.write_text('[virustotal]\napi_key = "k"\nthreshold = 10\nclean_cache_days = 1\n')
+    vt = load_config(p, env={}).virustotal
+    assert (vt.rescan_clean_after_hours, vt.rescan_flagged_after_days) == (24, 0)
+    p.write_text("[virustotal]\nrescan_clean_after_hours = 6\nrescan_flagged_after_days = 30\n")
+    vt = load_config(p, env={}).virustotal
+    assert (vt.rescan_clean_after_hours, vt.rescan_flagged_after_days) == (6, 30)
+    with pytest.raises(ValueError, match="rescan_clean_after_hours"):
+        VirusTotalConfig(rescan_clean_after_hours=0)
+    with pytest.raises(ValueError, match="rescan_flagged_after_days"):
+        VirusTotalConfig(rescan_flagged_after_days=-1)
 
 
 def test_repr_hides_the_discord_token_and_virustotal_key(tmp_path):

@@ -227,9 +227,12 @@ fan server, but don't use the key in any business workflow or commercial
 product. Links in messages moderation leaves up (new or
 edited) are then checked in the background, never delaying chat: looked up
 (`GET /urls/{id}`), submitted for a new analysis when VirusTotal doesn't know
-them, its clean result is over a day old (a site can turn malicious after its
-first scan; skipped when fewer than 50 of the day's requests are left) or its
-flagging one over 30 days old. A link flagged by at least `threshold` engines
+them, or its clean result is over `rescan_clean_after_hours` (24) old (a site
+can turn malicious after its first scan; skipped when fewer than 50 of the
+day's requests are left). VirusTotal's flagging result is acted on however old
+(no request beyond the lookup), unless `rescan_flagged_after_days` (0 = never)
+is set: one older than that is analysed anew, and acted on only if that
+analysis flags it too. A link flagged by at least `threshold` engines
 (malicious + suspicious; 10, the "10" of VirusTotal's "10/94"), and, if set, has at least
 `min_malicious` (0 = off) engines saying "malicious", is acted on, per poster
 (bots skipped; staff only reported, see below): posted clickable first, or within 10 minutes of
@@ -252,7 +255,11 @@ Past that the rest are deferred and a LOW report says so (once an hour per membe
 rest are given up and reported (LOW `link_flood`, every time). A member holds
 at most 100 deferred links: a new one pushes out their oldest (reported the
 same way), so a flood of junk links can't hide a later one. Quarantining or
-banning a member drops their deferred links. The links checked
+banning a member drops their deferred and queued links (one someone else
+posted too is still checked for them) and deletes the messages of theirs
+those leave unchecked (likely more variants of the bad link; staff's kept),
+quietly, with one #mod-log line naming the links (defanged); a check already
+under way still acts on its posts. The links checked
 first are the most telling (new hosts, one per host, the message's first and
 last), so decoy links can't hide a bad one. Requests stay within
 `requests_per_minute` (4), `requests_per_day` (500, per UTC day) and
