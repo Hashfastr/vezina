@@ -120,7 +120,8 @@ async def test_version_autocomplete(cog):
 def test_the_shipped_change_log_loads():
     bot: Any = SimpleNamespace(config=Config())
     c = cog_mod.ChangeLog(bot)
-    pages = c.pages(None, False)
+    assert c.pages(None, False) == "No changes since 1.1."  # 1.1 is tagged
+    pages = c.pages("1.1", False)
     assert isinstance(pages, list) and pages[0].title.startswith("Vezina 1.1")
-    announcement = c.pages(None, True)
+    announcement = c.pages("1.1", True)
     assert isinstance(announcement, list) and len(announcement) == 1

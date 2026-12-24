@@ -9,11 +9,11 @@ Plain language for members and moderators, not programmers.
 - The baseline marker below names the last tagged release: /change-log shows
   every section above it. On tagging a release, point it at that version.
 -->
-<!-- baseline: 1.0 -->
+<!-- baseline: 1.1 -->
 
 # Vezina change log
 
-## 1.1 (release candidate, date to be decided)
+## 1.1 (2026-12-24)
 
 ### New for everyone
 - Upcoming NHL games now appear as Discord events, with the matchup, arena and TV channels.

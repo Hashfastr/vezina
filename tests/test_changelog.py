@@ -112,12 +112,13 @@ def test_the_change_log_ships_inside_the_package():
     shipped = resources.files("vezina").joinpath(changelog.RESOURCE)
     assert shipped.is_file()
     log = changelog.load()
-    assert log.baseline == "1.0"
+    assert log.baseline == "1.1"  # the last tagged release (v1.1)
     assert log.baseline in log.versions()
-    current = log.since_baseline()
-    assert current and current[0].version == "1.1"
-    assert current[0].announcement
-    for section in current:
+    assert log.versions()[:2] == ["1.1", "1.0"]
+    assert log.since_baseline() == ()  # nothing since: a new section goes above
+    current = log.find("1.1")
+    assert current is not None and current.announcement
+    for section in [current]:
         for page in section_pages(section) + section_pages(section, announcement=True):
             assert len(page.description) <= DESCRIPTION_MAX
         assert "<!--" not in section.notes + section.announcement
