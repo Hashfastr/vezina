@@ -29,13 +29,15 @@ def stack(*specs):
     return out
 
 
-def plan(roles, admin="Bettmens", moderator="Moderator", bot="Vezina", extra_pinned=frozenset()):
+def plan(
+    roles, admin="Bettmens", moderators=("Moderator",), bot="Vezina", extra_pinned=frozenset()
+):
     by_name = {r.name: r for r in roles}
     return plan_role_order(
         roles,
         bot_top_id=by_name[bot].id,
         admin_name=admin,
-        moderator_id=by_name[moderator].id if moderator in by_name else 0,
+        moderator_ids=frozenset(by_name[m].id for m in moderators if m in by_name),
         team_names=TEAM_NAMES,
         extra_pinned=extra_pinned,
     )
@@ -119,6 +121,32 @@ def test_admin_and_moderator_below_the_bot_are_notes_not_moves():
     # both moderate by rank: pinned, so nothing moves
     assert not p.changed
     assert {r.name for r in p.pinned} == {"Moderator", "Bettmens"}
+
+
+def test_every_moderator_role_is_ordered_and_noted_as_a_moderator_role():
+    """A second moderator role (`[roles] moderator_ids`) belongs with the first,
+    above the bot: below it, it gets the same notes."""
+    roles = stack(
+        ("Bettmens", {"permissions": frozenset({"administrator"})}),
+        ("Moderator", {"colour": 0x2ECC71}),
+        ("Vezina", {"is_bot_role": True}),
+        ("Anaheim Ducks", {"colour": 2}),
+        ("Senior Mods", {"colour": 0x123456}),
+    )
+    p = plan(roles, moderators=("Moderator", "Senior Mods"))
+    assert "⚠️ Drag @Senior Mods above @Vezina yourself (Server Settings → Roles)." in p.notes
+    assert not any("Drag @Moderator" in n for n in p.notes)
+    # below the bot, it still sits above the team roles: it's a moderator role
+    assert names(p.target)[3:] == ["Senior Mods", "Anaheim Ducks"]
+    roles = stack(
+        ("Moderator", {"colour": 0x2ECC71}),
+        ("Senior Mods", {"colour": 0x123456}),
+        ("Bettmens", {"permissions": frozenset({"administrator"})}),
+        ("Vezina", {"is_bot_role": True}),
+    )
+    notes = plan(roles, moderators=("Moderator", "Senior Mods")).notes
+    assert "⚠️ Drag @Bettmens above @Moderator yourself." in notes
+    assert "⚠️ Drag @Bettmens above @Senior Mods yourself." in notes
 
 
 def test_missing_admin_role_is_noted():
@@ -266,7 +294,7 @@ def test_pinned_role_in_place_gets_no_note():
 def test_no_bot_role_means_no_plan():
     roles = stack("a", "b")
     p = plan_role_order(
-        roles, bot_top_id=12345, admin_name="", moderator_id=0, team_names=TEAM_NAMES
+        roles, bot_top_id=12345, admin_name="", moderator_ids=frozenset(), team_names=TEAM_NAMES
     )
     assert not p.changed and "wasn't found" in p.notes[0]
 
@@ -287,7 +315,9 @@ def test_ties_in_position_break_by_id_like_discord():
         RoleInfo(2, "older", position=1),
         RoleInfo(7, "newer", position=1),
     ]
-    p = plan_role_order(roles, bot_top_id=5, admin_name="", moderator_id=0, team_names=())
+    p = plan_role_order(
+        roles, bot_top_id=5, admin_name="", moderator_ids=frozenset(), team_names=()
+    )
     assert names(p.current) == ["Vezina", "older", "newer"]
 
 
@@ -349,7 +379,7 @@ def test_plans_never_change_who_outranks_whom(seed):
     rng = random.Random(seed)
     roles = random_guild(rng, rng.randint(2, 13))
     extra = frozenset(r.id for r in roles if rng.random() < 0.15)
-    p = plan(roles, moderator="Moderator", extra_pinned=extra)
+    p = plan(roles, moderators=("Moderator",), extra_pinned=extra)
     after_strip = {
         r.id: r.permissions for r in with_permissions(p.current, (r.id for r in p.strip))
     }

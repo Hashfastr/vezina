@@ -361,6 +361,7 @@ def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Dete
         security.ArchiveAttachmentDetector(),
         security.DisguisedFileDetector(),
         security.DangerousLinkDetector(),
+        security.TooManyLinksDetector(),
         SevereWordDetector(wordlists.severe - removed),
         ReportWordDetector(wordlists.report - removed),
         PG13WordDetector(wordlists.pg13),
@@ -382,7 +383,7 @@ CONTENT_DETECTORS = frozenset(
     {"severe_word", "report_word", "executable_attachment", "phishing_domain", "new_account_link"}
     | {"pg13_word", "excess_cussing"}
     | {"piracy_link", "vertical_spam"}
-    | {"archive_attachment", "disguised_file", "dangerous_link"}
+    | {"archive_attachment", "disguised_file", "dangerous_link", "too_many_links"}
     | {"banned_link"}  # vezina.moderation.linkbans
     | {"discord_lookalike"}  # vezina.moderation.impersonation
 )

@@ -21,6 +21,9 @@ until a moderator acts, messages deleted, evidence kept, moderators pinged.
   VirusTotal engines flag, found in the background after the message is up.
 - `banned_link` (vezina.moderation.linkbans): a link VirusTotal flagged before
   or a moderator banned, caught on post (no VirusTotal lookup).
+- `too_many_links` (WARN, not SECURITY): more links than the checks read
+  (unmask.MAX_URLS in a message, virustotal.NESTED_MAX links or NESTED_DEPTH
+  layers in one link), so decoys can't push a bad link past the caps unchecked.
 """
 
 from __future__ import annotations
@@ -37,7 +40,8 @@ from vezina.moderation.filetypes import (
     dangerous_kind,
     last_extension,
 )
-from vezina.moderation.unmask import extract_urls
+from vezina.moderation.unmask import MAX_URLS, extract_urls, too_many_urls
+from vezina.moderation.virustotal import nests_too_many
 from vezina.services.defang import defang_url
 
 LINK_IGNORED = frozenset({".js", ".com", ".app", ".url"})
@@ -168,3 +172,27 @@ class DangerousLinkDetector:
         url, ext = found
         reason = f"link to a {ext} file ({how}): `{defang_url(url)[:200]}`"
         return Verdict(Severity.HIGH, reason, self.name, (msg.message_id,))
+
+
+class TooManyLinksDetector:
+    """More links than the link checks read: over MAX_URLS in the message as
+    written or as clickable (`clickable_text` reads an escaped link both ways,
+    so that reading can hold twice as many: `unmask.too_many_urls`), or a link
+    carrying one `nested_urls` doesn't read (past NESTED_MAX links or
+    NESTED_DEPTH layers: `virustotal.nests_too_many`). Links past a cap would
+    go unchecked by VirusTotal and by every link detector, so decoys could hide
+    a bad one after them. WARN: the message goes; no real message has that many."""
+
+    name = "too_many_links"
+
+    def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
+        clickable = clickable_text(msg.content)
+        urls = dict.fromkeys([*extract_urls(msg.content), *extract_urls(clickable)])
+        if too_many_urls(msg.content) or too_many_urls(clickable):
+            reason = f"more than {MAX_URLS} links in one message"
+        elif url := next((u for u in urls if nests_too_many(u)), None):
+            reason = f"a link carrying more links than are read: `{defang_url(url)[:200]}`"
+        else:
+            return None
+        reason += " (too many to check)"
+        return Verdict(Severity.WARN, reason, self.name, (msg.message_id,))

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.fakes import fake_guild, fake_interaction, fake_member, fake_role, invoke
+from tests.fakes import fake_guild, fake_interaction, fake_member, fake_role, invoke, stale_cache
 from vezina.cogs import exile as cog_mod
 from vezina.cogs import onboarding
 from vezina.config import Config
@@ -164,8 +164,8 @@ async def test_config_list_exiles_and_unlisting_lets_back_in(env, monkeypatch):
     env.bot.config = Config(exile=ExileConfig(user_ids=(12,)))
     assert await cog_mod.sync_config(env.bot, env.guild) == (0, 1)
     assert await store.exiled_ids(env.bot.db) == {12, 99}
-    assert env.exiled not in env.alice.roles
-    admitted.assert_awaited_once_with(env.bot, env.alice)
+    # Exiled comes off in admit's request (see test_release_takes_exiled_off_in_the_restore)
+    admitted.assert_awaited_once_with(env.bot, env.alice, also_remove=[env.exiled])
 
 
 async def test_exile_outlives_a_leave_and_a_privacy_purge(env):
@@ -403,3 +403,103 @@ async def test_gaining_a_managed_role_while_exiled_is_reported(env, monkeypatch)
     env.alice.edit.assert_not_awaited()
     assert recorded.call_args.args[1] == "exile_escape"
     assert "#lounge" in recorded.call_args.args[2]
+
+
+# --- vezina-9nf.19: letting out on a stale member cache -----------------------
+
+
+async def onboarded_and_exiled(env):
+    """alice finished onboarding (Male, Boston) and is exiled: only Exiled and
+    the booster role left. Returns the Male and Boston roles."""
+    from vezina.roles.selector import set_user_team
+
+    male = role("Male", 6)
+    env.guild.roles.append(male)
+    bos = next(r for r in env.guild.roles if r.name == "Boston Bruins")
+    bos.permissions = discord.Permissions.none()  # as /setup leaves team roles
+    db, uid = env.bot.db, env.alice.id
+    await onboarding_store.claim_minor(db, uid, False)
+    await onboarding_store.set_gender(db, uid, "male")
+    await set_user_team(db, uid, "BOS")
+    await onboarding_store.complete_onboarding(db, uid)
+    await store.add(db, uid, "", 11)
+    await cog_mod.exile_member(env.bot, env.alice)
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+    return male, bos
+
+
+async def test_release_takes_exiled_off_in_the_restore(env):
+    """discord.py updates member.roles only with the gateway's member update: a
+    separate remove_roles, then the restore's full role list built from the
+    cache, put Exiled straight back. The restore's one request takes it off."""
+    male, bos = await onboarded_and_exiled(env)
+    stale_cache(env.alice)
+    i = inter(env)
+    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
+    assert i.sent[-1][0] == f"{env.alice.mention} is back in."
+    assert set(env.alice.discord_roles) == {env.booster, male, bos}
+    env.alice.remove_roles.assert_not_awaited()
+
+
+async def test_release_whose_restore_fails_still_lets_them_out(env):
+    """If their roles can't be given back, Exiled still comes off on its own
+    (/setup and the gate sweep catch up on the rest), and the moderator hears."""
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    await cog_mod.exile_member(env.bot, env.alice)
+    env.alice.edit = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "down"))
+    i = inter(env)
+    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
+    assert "couldn't be given back yet; /setup retries" in i.sent[-1][0]
+    assert set(env.alice.roles) == {env.booster}
+
+
+# --- vezina-9nf.41: a member's own View Channel allow -------------------------
+
+
+def own_overwrite_channels(env):
+    """#den allows alice View Channel (and Send Messages) in her own overwrite;
+    #exile does too, and keeps it."""
+    from tests.fakes import FakeTarget
+    from vezina import names
+
+    den, exile = FakeTarget("den"), FakeTarget(names.EXILE)
+    allow = discord.PermissionOverwrite(view_channel=True, send_messages=True)
+    den.overwrites[env.alice.id] = allow
+    exile.overwrites[env.alice.id] = discord.PermissionOverwrite(view_channel=True)
+    env.guild.channels = [den, exile]
+    return den, exile
+
+
+async def test_exiling_takes_a_members_own_view_allow_out(env, monkeypatch):
+    """A member overwrite applies after every role's: its View Channel allow
+    beats the Exiled deny. Exiling takes it out (the rest of the overwrite
+    stays) and #mod-log says where, so it can be put back after a release."""
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    den, exile = own_overwrite_channels(env)
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    assert await cog_mod.enforce(env.bot, env.guild) == 1
+    assert den.overwrites[env.alice.id] == discord.PermissionOverwrite(send_messages=True)
+    assert exile.overwrites[env.alice.id].view_channel is True
+    assert recorded.call_args.args[1] == "exile_overwrites"
+    assert "#den" in recorded.call_args.args[2]
+    assert await cog_mod.escapes_report(env.bot, env.guild) is None
+
+
+async def test_add_reports_an_own_view_allow_it_could_not_take_out(env):
+    den, _ = own_overwrite_channels(env)
+    den.set_permissions = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "no"))
+    i = inter(env)
+    await invoke(env.cog.add, env.cog, i, user_of(env.alice), "")
+    assert "through their own overwrite (#den)" in i.sent[-1][0]
+    line = await cog_mod.enforce_step(env.bot, env.guild) or ""
+    assert "<@10>: their own overwrite (#den)" in line
+
+
+async def test_add_says_which_own_view_allows_it_took_out(env):
+    own_overwrite_channels(env)
+    i = inter(env)
+    await invoke(env.cog.add, env.cog, i, user_of(env.alice), "")
+    text = i.sent[-1][0]
+    assert "Took their own View Channel allow out in #den." in text
+    assert "⚠️" not in text

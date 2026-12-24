@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import pkgutil
+import signal
 from typing import Any, cast
 
 import discord
@@ -122,8 +123,8 @@ def _payload_member(data: Any) -> tuple[int | None, set[int]]:
     return (int(uid) if uid is not None else None), {int(r) for r in member.get("roles", ())}
 
 
-# interaction types (Discord API): app command, component, autocomplete, modal submit
-COMMAND, COMPONENT, AUTOCOMPLETE, MODAL_SUBMIT = 2, 3, 4, 5
+# interaction types (Discord API): app command, autocomplete, modal submit
+COMMAND, AUTOCOMPLETE, MODAL_SUBMIT = 2, 4, 5
 
 
 def modal_path(modal: Any) -> str:
@@ -420,3 +421,42 @@ class Vezina(commands.Bot):
 def bot_of(interaction: discord.Interaction) -> Vezina:
     """The running Vezina bot behind an interaction (typed; discord.py says Client)."""
     return cast(Vezina, interaction.client)
+
+
+# podman and systemd stop the bot with one of these (compose.yaml, deploy/vezina.service)
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+async def serve(bot: commands.Bot, token: str) -> None:
+    """Run `bot` until SIGTERM or SIGINT, then close it cleanly.
+
+    discord.py's `Client.run` only handles Ctrl-C: SIGTERM would end the
+    process without `close()` (and as a container's PID 1, Python ignores it
+    until podman kills it). Either signal here cancels this task, so `async with
+    bot` runs `close()`: every cog_unload (LinkScanner saves its VirusTotal
+    queue), then the gateway, the NHL client and the database. A signal while
+    closing is only logged: the stop timeout bounds it."""
+    loop = asyncio.get_running_loop()
+    main = cast("asyncio.Task[None]", asyncio.current_task())  # set: we run in a task
+    received: list[str] = []
+
+    def stop(name: str) -> None:
+        if received or bot.is_closed():
+            log.info("%s received: already shutting down", name)
+            return
+        received.append(name)
+        log.info("%s received: shutting down", name)
+        main.cancel()
+
+    for sig in STOP_SIGNALS:
+        loop.add_signal_handler(sig, stop, sig.name)
+    try:
+        async with bot:
+            await bot.start(token)
+    except asyncio.CancelledError:
+        if not received:
+            raise
+        main.uncancel()  # our own stop: a clean exit, not a cancelled run
+    finally:
+        for sig in STOP_SIGNALS:
+            loop.remove_signal_handler(sig)

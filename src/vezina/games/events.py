@@ -23,7 +23,9 @@ Rules (kept deliberately simple):
   and the NHL renumbers the later ones, and a corrected penalty time changes a
   power-play fingerprint, so `rekey` first matches posts to the feed by
   identity (goal: scorer and time; power play: penalized team and player) and
-  moves posts whose event's fingerprint changed.
+  moves posts whose event's fingerprint changed. The feed can hold both copies
+  of a republished play for a while: `tracked` keeps the last one published
+  (highest sort order), so a message isn't edited back and forth between them.
   Period starts, period ends and the game end are posted once: their
   fingerprint (`start:<period>`, `end:<period>`, `game-end`) skips a republish.
 - The NHL also publishes plays under provisional sort orders far above the
@@ -442,10 +444,17 @@ Once = PeriodStart | PeriodEnd | GameEnd  # posted once; a republish is skipped
 
 def tracked(pbp: PlayByPlay, through: int | None = None) -> list[Tracked]:
     """Goals and power plays at or before sort order `through` (already handled),
-    or in the whole feed when `through` is None."""
+    or in the whole feed when `through` is None, in feed order. One per
+    fingerprint: of a play the feed holds twice (an old copy and its republish,
+    say without and with assists), the last one wins, as in `rekey`."""
     plays = pbp.plays if through is None else (p for p in pbp.plays if p.sort_order <= through)
-    events = (classify(p, pbp) for p in plays)
-    return [e for e in events if isinstance(e, Goal | PowerPlay)]
+    latest: dict[str, Tracked] = {}
+    for play in plays:
+        event = classify(play, pbp)
+        if isinstance(event, Goal | PowerPlay):
+            latest.pop(event.fingerprint, None)  # re-inserted: keeps the feed order
+            latest[event.fingerprint] = event
+    return list(latest.values())
 
 
 def penalty_present(pbp: PlayByPlay, fingerprint: str) -> bool:

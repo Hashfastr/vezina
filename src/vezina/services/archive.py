@@ -1,7 +1,8 @@
 """Archive service: the bot never hard-deletes text channels, it archives them.
 
 A channel being removed either moves back to its home category, or is made
-moderator-only and parked in the Archive category. Voice channels carry no
+moderator-only (every moderator role, `permissions.moderator_roles`) and
+parked in the Archive category. Voice channels carry no
 history, so they are simply deleted. Old archived channels are pruned later.
 
 The decision is a pure function (`decide`); `archive_channel` applies it.
@@ -27,7 +28,7 @@ from vezina.layout.spec import (
     home_category,
     settable_overwrites,
 )
-from vezina.permissions import moderator_role
+from vezina.permissions import moderator_roles
 
 log = logging.getLogger(__name__)
 
@@ -69,7 +70,6 @@ Decision = Relocate | ArchiveIt | DeleteVoice
 
 
 def decide(
-    channel_name: str,
     kind: Kind,
     home_category: str | None,
     current_category: str | None,
@@ -102,26 +102,27 @@ def channel_kind(channel: discord.abc.GuildChannel) -> Kind:
 
 
 def archive_overwrites(
-    guild: discord.Guild, moderator: discord.Role | None
+    guild: discord.Guild, moderators: Sequence[discord.Role]
 ) -> PermissionOverwrites:
-    """Only moderators (and the bot itself, so it can prune later) may view."""
+    """Only moderators (every one of `moderators`) and the bot itself, so it can
+    prune later, may view."""
     overwrites: PermissionOverwrites = {
         guild.default_role: discord.PermissionOverwrite(view_channel=False),
         guild.me: discord.PermissionOverwrite(view_channel=True, manage_channels=True),
     }
-    if moderator is not None:
+    for moderator in moderators:
         overwrites[moderator] = discord.PermissionOverwrite(view_channel=True)
     return overwrites
 
 
 async def ensure_archive_category(
-    guild: discord.Guild, moderator: discord.Role | None
+    guild: discord.Guild, moderators: Sequence[discord.Role]
 ) -> discord.CategoryChannel:
     category = discord.utils.get(guild.categories, name=names.ARCHIVE)
     if category is None:
         category = await guild.create_category(
             names.ARCHIVE,
-            overwrites=archive_overwrites(guild, moderator),
+            overwrites=archive_overwrites(guild, moderators),
             reason="Vezina: archive category",
         )
     return category
@@ -149,7 +150,7 @@ async def archive_channel(
     taken = home_cat is not None and any(
         c.name == channel.name and c.id != channel.id for c in home_cat.channels
     )
-    decision = decide(channel.name, channel_kind(channel), home, current, home_taken=taken)
+    decision = decide(channel_kind(channel), home, current, home_taken=taken)
 
     if isinstance(decision, DeleteVoice):
         await channel.delete(reason=reason)
@@ -168,10 +169,10 @@ async def archive_channel(
         log.warning("home category %r missing; archiving %s", decision.category, channel.name)
         decision = ArchiveIt()
 
-    moderator = moderator_role(guild, config)
-    if moderator is None:
+    moderators = moderator_roles(guild, config)
+    if not moderators:
         log.warning("moderator role missing; archive visible to admins only")
-    category = await ensure_archive_category(guild, moderator)
+    category = await ensure_archive_category(guild, moderators)
     # Archiving a channel already in the Archive category needs no room and keeps
     # its original archived_at, so re-running /archive can't extend its retention.
     already = current == names.ARCHIVE
@@ -184,7 +185,7 @@ async def archive_channel(
         await prune_archive(guild, db, retain_days=None, cap=max(0, CATEGORY_LIMIT - 1 - untracked))
     # Passing `overwrites` replaces all existing ones, dropping per-member grants.
     await channel.edit(
-        category=category, overwrites=archive_overwrites(guild, moderator), reason=reason
+        category=category, overwrites=archive_overwrites(guild, moderators), reason=reason
     )
     keep_date = "archived_channels.archived_at" if already else "excluded.archived_at"
     await db.execute(

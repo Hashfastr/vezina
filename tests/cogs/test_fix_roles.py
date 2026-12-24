@@ -107,3 +107,21 @@ async def test_roles_at_or_above_the_caller_are_left_alone(db):
     interaction = fake_interaction(guild=guild, user=moderator(10, member_id=1000))
     await cast(Any, cog.fix_roles.callback)(cog, interaction, confirm=True)
     r.news.delete.assert_awaited_once()
+
+
+async def test_configured_moderator_roles_are_never_touched(db):
+    """vezina-9nf.70: every moderator role is matched by ID, so a second one
+    with a legacy-looking name (only the main one's name is in the layout)
+    keeps its members and isn't deleted."""
+    from vezina.config import RolesConfig
+
+    guild, r = make_guild()
+    config = Config(roles=RolesConfig(moderator_id=99, moderator_ids=(r.jets.id, r.news.id)))
+    bot = SimpleNamespace(config=config, db=db, get_cog=lambda name: None)
+    cog = cog_mod.FixRoles(cast(Any, bot))
+    interaction = fake_interaction(guild=guild, user=moderator())
+    await cast(Any, cog.fix_roles.callback)(cog, interaction, confirm=True)
+    assert "Nothing to do." in interaction.sent[-1][0]
+    r.jets.delete.assert_not_awaited()
+    r.news.delete.assert_not_awaited()
+    assert r.jets in guild.members[0].roles

@@ -31,6 +31,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.boarding import rules, store
 from vezina.linkfix import store as linkfix_store
+from vezina.services.guild import live_text_channel
 from vezina.services.loops import survive
 from vezina.services.quiet_deletes import mark as mark_quiet
 from vezina.services.text import NO_PINGS
@@ -224,7 +225,7 @@ class Boarding(commands.Cog):
 
     async def board(self, guild: Any, channel: Any, message_id: int, stats: rules.Stats) -> bool:
         """Post the header and the copy in #boarding; False if it no longer qualifies."""
-        target = discord.utils.get(guild.text_channels, name=names.BOARDING)
+        target = live_text_channel(guild, names.BOARDING)
         if target is None:
             log.warning("#%s missing; run /setup", names.BOARDING)
             return False
@@ -306,7 +307,7 @@ class Boarding(commands.Cog):
     async def unboard(self, guild_id: int | None, message_ids: Any) -> None:
         shown = await store.forget(self.bot.db, message_ids)
         guild = self.bot.get_guild(guild_id) if guild_id else None
-        target = discord.utils.get(guild.text_channels, name=names.BOARDING) if guild else None
+        target = live_text_channel(guild, names.BOARDING) if guild else None
         if not shown or target is None:
             return
         for board_id in shown:

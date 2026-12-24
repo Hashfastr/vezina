@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from vezina.moderation.wordlists import Wordlists, WordMatcher, load_wordlist, normalize
@@ -18,6 +20,8 @@ def lists():
         ("f.a.g", "fag"),
         ("n i g", "nig"),
         ("cooooool", "cool"),
+        ("2 2 2 2 2 2 6 6 9", "22669"),  # digits are cut to two like letters
+        ("8888 goals", "88 goals"),
         ("f\u0430g", "fag"),  # Cyrillic a
     ],
 )
@@ -90,6 +94,61 @@ def test_invisible_format_characters_do_not_split_words(text):
     assert WordMatcher(frozenset({"badword"})).find(text) == "badword"
 
 
+@pytest.mark.parametrize(
+    "char", ["\u034f", "\ufe0f", "\U000e0100", "\u180b", "\u17b4", "\u3164", "\uffa0"]
+)
+def test_invisible_non_format_characters_do_not_split_words(char):
+    """Combining grapheme joiner, variation selectors, Khmer vowels, Hangul
+    fillers: invisible but not Cf, so dropping Cf alone missed them."""
+    assert WordMatcher(frozenset({"badword"})).find(f"ba{char}dword") == "badword"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["ba**dword**", "ba||dword||", "ba~~dword~~", "ba`dword`", "b*a*dword", "ba__dword__"],
+)
+def test_formatting_inside_a_word_does_not_split_it(text):
+    """Discord shows these as one word, half of it bold, spoilered, ..."""
+    assert WordMatcher(frozenset({"badword"})).find(text) == "badword"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("snake_case", "snake case"),  # a single underscore shows: still two words
+        ("**bold** text", "bold text"),
+        ("what a ||spoiler||", "what a spoiler"),
+        ("file_name.txt", "file name txt"),
+    ],
+)
+def test_formatting_between_words_still_separates_them(text, expected):
+    assert normalize(text) == expected
+
+
+@pytest.mark.parametrize("marks", ["~" * 5000, "_" * 5000, "*_" * 3000, "|" * 5000 + "!"])
+def test_a_run_of_formatting_marks_is_read_in_linear_time(marks):
+    """A run not followed by a letter once took 2^n steps (catastrophic backtracking)."""
+    start = time.perf_counter()
+    normalize("yay" + marks)
+    assert time.perf_counter() - start < 0.5
+
+
+def test_enclosing_marks_do_not_split_words():
+    """U+20DD has combining class 0: dropped by category, not by class."""
+    assert WordMatcher(frozenset({"badword"})).find("ba\u20dddword") == "badword"
+
+
+def test_every_severe_term_survives_formatting_and_invisibles(lists):
+    """No split point of any severe/slur term escapes the filter."""
+    matcher = WordMatcher(lists.severe)
+    terms = sorted(t for t in lists.severe if not t.startswith("re:") and " " not in t)
+    for term in terms[::3]:
+        for i in range(1, len(term)):
+            for split in ("**", "||", "\u034f", "\ufe0f"):
+                text = f"{term[:i]}{split}{term[i:]}{split if split in '*|' else ''}"
+                assert matcher.find(text) is not None, (term, split)
+
+
 # --- combined matcher ---
 
 
@@ -108,13 +167,13 @@ def test_combined_matcher_agrees_with_one_regex_per_term(lists):
     """The trie regex is the union of the per-term patterns."""
     import re
 
-    from vezina.moderation.wordlists import _PLURAL, _term_body
+    from vezina.moderation.wordlists import _PLURAL, _term_tokens
 
     terms = sorted(t for t in lists.pg13 if not t.startswith("re:"))
     combined = WordMatcher(frozenset(terms))
     samples = [*terms, *(t + "s" for t in terms[::7]), *(t[:-1] for t in terms[::5])]
     samples += [f"x{t}" for t in terms[::11]] + ["nice goal", "the puck", "biscuit in the basket"]
-    singles = [re.compile(rf"\b{_term_body(t)}{_PLURAL}\b") for t in terms]
+    singles = [re.compile(rf"\b{''.join(_term_tokens(t))}{_PLURAL}\b") for t in terms]
     for text in samples:
         normalized = normalize(text)
         single = any(p.search(normalized) for p in singles)
@@ -185,6 +244,20 @@ def test_custom_add_and_remove_change_pg13(tmp_path):
     (tmp_path / "custom.txt").write_text("# note\nnewword\n-worseword\n")
     lists = Wordlists.load(tmp_path)
     assert lists.pg13 == {"badword", "newword"}
+
+
+def test_spaced_digit_runs_are_matched_in_linear_time(lists):
+    """ "2 2 2 ..." is joined into one run; uncut, terms starting with "2"
+    backtracked at every position of it (16000 characters took ~0.35 s)."""
+    import time
+
+    matchers = [WordMatcher(t) for t in (lists.severe, lists.report, lists.pg13)]
+    text = "2 " * 16000  # 32000 characters
+    start = time.perf_counter()
+    for m in matchers:
+        m.find(text)
+    WordMatcher(lists.profanity).count(text)
+    assert time.perf_counter() - start < 0.25
 
 
 def test_matching_is_fast(lists):

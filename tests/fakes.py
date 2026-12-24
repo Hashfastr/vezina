@@ -286,6 +286,34 @@ def fake_member(
     return m
 
 
+def stale_cache(m: Any) -> Any:
+    """`m` (a ``member`` or ``fake_member``) with discord.py's cache semantics:
+    add_roles, remove_roles and edit(roles=) only send requests, changing what
+    Discord holds (``m.discord_roles``), while the cached ``m.roles`` stays as
+    it was until the gateway's member update (``m.member_update()``). The other
+    fakes change ``roles`` at once, which hides races on a stale cache."""
+    m.discord_roles = list(m.roles)
+
+    def add(*roles: Any, **_kw: Any) -> None:
+        m.discord_roles.extend(r for r in roles if r not in m.discord_roles)
+
+    def remove(*roles: Any, **_kw: Any) -> None:
+        m.discord_roles[:] = [r for r in m.discord_roles if r not in roles]
+
+    def edit(**kw: Any) -> None:
+        if "roles" in kw:
+            m.discord_roles[:] = list(kw["roles"])
+
+    def member_update() -> None:
+        m.roles = list(m.discord_roles)
+
+    m.add_roles = AsyncMock(side_effect=add)
+    m.remove_roles = AsyncMock(side_effect=remove)
+    m.edit = AsyncMock(side_effect=edit)
+    m.member_update = member_update
+    return m
+
+
 def fake_channel(
     name: str = "general",
     category=None,

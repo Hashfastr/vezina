@@ -54,9 +54,13 @@ class NHLClient:
     async def close(self) -> None:
         await self.http.aclose()
 
-    async def get_json(self, path: str) -> dict[str, Any]:
-        """GET a path, retrying transport errors and 5xx with linear backoff."""
-        for attempt in range(self.retries + 1):
+    async def get_json(self, path: str, retries: int | None = None) -> dict[str, Any]:
+        """GET a path, retrying transport errors and 5xx with linear backoff
+        (`retries` times, default the client's). Errors are logged by repr: a
+        timeout's str() is empty."""
+        retries = self.retries if retries is None else retries
+        problem = ""
+        for attempt in range(retries + 1):
             try:
                 resp = await self.http.get(path)
                 if resp.status_code < 500:
@@ -64,16 +68,17 @@ class NHLClient:
                     data = resp.json()
                     if isinstance(data, dict):
                         return data
-                    log.warning("NHL API %s: not a JSON object", path)
+                    problem = "not a JSON object"
                 else:
-                    log.warning("NHL API %s -> %s", path, resp.status_code)
+                    problem = f"HTTP {resp.status_code}"
             except httpx.TransportError as exc:
-                log.warning("NHL API %s failed: %s", path, exc)
+                problem = repr(exc)
             except ValueError as exc:  # a 200 that isn't JSON (a CDN error page)
-                log.warning("NHL API %s: bad JSON: %s", path, exc)
-            if attempt < self.retries:
+                problem = f"bad JSON: {exc!r}"
+            log.warning("NHL API %s failed: %s", path, problem)
+            if attempt < retries:
                 await asyncio.sleep(self.backoff * (attempt + 1))
-        raise httpx.HTTPError(f"NHL API {path} failed after {self.retries + 1} attempts")
+        raise httpx.HTTPError(f"NHL API {path} failed after {retries + 1} attempts: {problem}")
 
     async def _cached(
         self, path: str, ttl: float, parse: Callable[[dict[str, Any]], Sequence[T]]
@@ -138,11 +143,14 @@ class NHLClient:
         """Raw gamecenter boxscore (per-player game stats, incl. goalies)."""
         return await self.get_json(f"/gamecenter/{game_id}/boxscore")
 
-    async def play_by_play(self, game_id: int) -> PlayByPlay:
+    async def play_by_play(self, game_id: int, retries: int | None = None) -> PlayByPlay:
+        """The game's play-by-play (cached PBP_CACHE_SECONDS). The live loop passes
+        retries=0: its next poll, seconds later, is the retry."""
         cached = self._pbp.get(game_id)
         if cached is not None and time.monotonic() - cached[0] < PBP_CACHE_SECONDS:
             return cached[1]
-        pbp = PlayByPlay.from_api(await self.get_json(f"/gamecenter/{game_id}/play-by-play"))
+        path = f"/gamecenter/{game_id}/play-by-play"
+        pbp = PlayByPlay.from_api(await self.get_json(path, retries))
         self._pbp = {g: v for g, v in self._pbp.items() if time.monotonic() - v[0] < 60}
         self._pbp[game_id] = (time.monotonic(), pbp)
         return pbp

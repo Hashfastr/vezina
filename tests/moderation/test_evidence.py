@@ -9,14 +9,17 @@ import pytest
 
 from vezina.moderation.evidence import (
     LIMIT_MARGIN,
+    ZIP_MAX_BYTES,
     Download,
     build_evidence,
     encrypted_zip,
     evidence_dir,
+    evidence_messages,
     evidence_text,
     safe_name,
     save,
     sha256,
+    zip_limit,
 )
 
 MALWARE = b"MZ" + os.urandom(3000)
@@ -69,7 +72,7 @@ def test_build_evidence_caps_at_the_limit_and_lists_the_rest():
         Download("big.exe", len(big), sha256(big), big),
         Download("small.exe", len(MALWARE), sha256(MALWARE), MALWARE),
         Download("gone.zip", 900),  # download failed
-        Download("huge.iso", 10**9, "ab" * 32),  # hashed, too big to keep
+        Download("huge.iso", 10**9, too_big=True),  # over the size kept: not hashed
     ]
     evidence = build_evidence(
         files, limit=10_000 + LIMIT_MARGIN, links=["https://evil.example/x.zip"]
@@ -80,7 +83,7 @@ def test_build_evidence_caps_at_the_limit_and_lists_the_rest():
     assert notes == {
         "big.exe": ("too big", sha256(big)),
         "gone.zip": ("not downloaded", ""),
-        "huge.iso": ("too big", "ab" * 32),
+        "huge.iso": ("too big", ""),
     }
     assert evidence.zip_bytes is not None and len(evidence.zip_bytes) <= 10_000
     assert open_zip(evidence.zip_bytes).read("02_small.exe") == MALWARE
@@ -149,3 +152,35 @@ def test_a_file_that_wont_fit_is_never_encrypted(monkeypatch):
     assert result.zip_bytes is None
     assert [r.note for r in result.left_out] == ["too big"]
     assert calls == []
+
+
+def test_zip_limit_caps_a_boosted_servers_upload_limit():
+    """The cipher is pure Python (~1 s/MiB holding the GIL): a 100 MiB upload
+    limit mustn't mean minutes of encryption."""
+    assert zip_limit(8 * 1024 * 1024) == 8 * 1024 * 1024
+    assert zip_limit(100 * 1024 * 1024) == ZIP_MAX_BYTES == 10 * 1024 * 1024
+
+
+def test_evidence_messages_split_the_listing_in_code_blocks():
+    links = [f"https://evil.example/{'a' * 60}{i}" for i in range(80)]
+    evidence = build_evidence(
+        [Download("a.exe", len(MALWARE), sha256(MALWARE), MALWARE)], limit=10**6, links=links
+    )
+    messages = evidence_messages(7, evidence, 2000, " (files not attached)")
+    assert len(messages) > 1 and all(len(m) <= 2000 for m in messages)
+    assert messages[0].startswith("**Evidence for report #7** (files not attached)\n")
+    assert all(m.count("```") == 2 and m.endswith("```") for m in messages)
+    listed = "".join(messages)
+    assert sha256(MALWARE) in listed and "evil.example" not in listed
+    assert all(f"evil[.]example/{'a' * 60}{i}" in listed for i in range(80))
+    # one message when it fits: evidence_text with the note
+    small = build_evidence([], limit=10**6, links=["https://evil.example/x"])
+    assert evidence_messages(None, small, 2000) == [evidence_text(None, small)]
+    assert evidence_messages(None, build_evidence([], limit=10**6), 2000) == ["**Evidence**"]
+
+
+def test_evidence_messages_cut_a_line_too_long_for_one():
+    evidence = build_evidence([], limit=10**6, links=["https://evil.example/" + "b" * 3000])
+    messages = evidence_messages(1, evidence, 500)
+    assert all(len(m) <= 500 for m in messages)
+    assert messages[0] == "**Evidence for report #1**\n```\nlinks (defanged):\n```"

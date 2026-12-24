@@ -1,7 +1,8 @@
 """#mod-log: moderator actions, joins and leaves, deleted messages; one line each.
 
 Lines are batched every FLUSH_SECONDS into as few plain messages as fit (no
-embeds, no webhooks, no pings). Everything shown, plus message edits, bulk
+embeds, no webhooks, no pings), and once more when the cog unloads (a
+shutdown or reload), so the last batch isn't lost. Everything shown, plus message edits, bulk
 deletes with their text and every audit-log entry, also goes to the journal
 (vezina.modlog.journal) for later lookback.
 
@@ -32,7 +33,7 @@ from vezina.modlog.format import (
     stamp,
     without_private_roles,
 )
-from vezina.services.guild import main_guild
+from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.text import NO_PINGS
 
@@ -105,7 +106,14 @@ class ModLog(commands.Cog, name=COG_NAME):
         self.flush.start()
 
     async def cog_unload(self) -> None:
+        """Stop the loop, then post what is still queued: on a shutdown
+        (SIGTERM included, see bot.serve) or a reload the last batch would
+        otherwise be lost."""
         self.flush.cancel()
+        try:
+            await self.post_pending()
+        except Exception:  # never stop the rest of the shutdown
+            log.exception("could not post the last #%s batch", names.MOD_LOG)
 
     def queue(self, line: str, when: datetime | None = None) -> None:
         """Post `line` to #mod-log with the next batch."""
@@ -124,8 +132,8 @@ class ModLog(commands.Cog, name=COG_NAME):
         if not self.pending:
             return
         guild = main_guild(self.bot)
-        channel = discord.utils.get(guild.text_channels, name=names.MOD_LOG) if guild else None
-        if channel is None:
+        channel = live_text_channel(guild, names.MOD_LOG) if guild else None
+        if channel is None:  # (an archived #mod-log doesn't count)
             return  # kept (bounded) until /setup creates it
         chunks, self.pending = pack(self.pending), []
         for i, chunk in enumerate(chunks):

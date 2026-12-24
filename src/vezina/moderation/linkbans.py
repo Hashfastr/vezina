@@ -73,6 +73,7 @@ SHARED_HOSTS = frozenset(
         "pages.dev",
         "workers.dev",
         "vercel.app",
+        "discloud.app",  # Discloud, a Discord bot host: <id>.discloud.app sites
         "netlify.app",
         "web.app",
         "firebaseapp.com",
@@ -384,13 +385,6 @@ class LinkBans:
             if (ban := self.match_host(host)) is not None:
                 return ban
         return None
-
-    def match(self, urls: Iterable[str], hosts: Iterable[str] = ()) -> Ban | None:
-        """`find`, logging a match."""
-        ban = self.find(urls, hosts)
-        if ban is not None:
-            log.info("banned link matched: %s (%s)", ban.label, ban.origin)
-        return ban
 
     def find_in_text(self, text: str) -> Ban | None:
         """The first ban covering a link in `text`, clickable or not, or one
@@ -762,7 +756,6 @@ class BannedLinkDetector:
     quarantine."""
 
     name = "banned_link"
-    severity = Severity.SECURITY
 
     def __init__(self, bans: LinkBans) -> None:
         self.bans = bans

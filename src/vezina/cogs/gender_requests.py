@@ -9,8 +9,10 @@ request, so each request is handled exactly once.
 A moderator deleting a request's post counts as a denial (the member is told
 and the cooldown applies, as for the Deny button). #mod-approvals then gets a
 note with an "Approve anyway" button (`gender:overrule:<id>`) so a moderator
-can overrule it. A request the bot never managed to post is not a decision:
-it is closed as FAILED and the member may ask again straight away.
+can overrule it. A request the bot never managed to post is not a decision,
+nor is one whose post /archive set aside with its #mod-approvals: either is
+closed as FAILED and the member may ask again straight away (in the live
+#mod-approvals; the old post's buttons then say it was already handled).
 """
 
 from __future__ import annotations
@@ -33,7 +35,10 @@ from vezina.onboarding import requests, store
 from vezina.onboarding.flow import gender_roles
 from vezina.permissions import is_server_mod
 from vezina.services.cooldowns import per_member
+from vezina.services.defang import defang_links
+from vezina.services.guild import live_text_channel
 from vezina.services.replies import reply
+from vezina.services.text import clip
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -51,6 +56,15 @@ DECISIONS = {
 # --- Embed and buttons -------------------------------------------------------
 
 
+FIELD_MAX = 1024  # Discord's limit for an embed field's value
+
+
+def shown_reason(reason: str | None) -> str:
+    """The member's reason as #mod-approvals shows it: posted under the bot's
+    name, so its links are defanged (none clickable), and cut to fit a field."""
+    return clip(defang_links(reason, code=False), FIELD_MAX) if reason else "(none given)"
+
+
 def request_embed(
     user: discord.abc.User, current: str, requested: str, reason: str | None
 ) -> discord.Embed:
@@ -58,7 +72,7 @@ def request_embed(
     embed.add_field(name="Member", value=f"{user.mention} ({user.id})", inline=False)
     embed.add_field(name="Current", value=GENDER_LABELS[current])
     embed.add_field(name="Requested", value=GENDER_LABELS[requested])
-    embed.add_field(name="Reason", value=reason or "(none given)", inline=False)
+    embed.add_field(name="Reason", value=shown_reason(reason), inline=False)
     return embed
 
 
@@ -82,7 +96,7 @@ def deleted_embed(request: requests.GenderRequest) -> discord.Embed:
     )
     embed.add_field(name="Member", value=f"<@{request.user_id}> ({request.user_id})", inline=False)
     embed.add_field(name="Requested", value=GENDER_LABELS[request.requested])
-    embed.add_field(name="Reason", value=request.reason or "(none given)", inline=False)
+    embed.add_field(name="Reason", value=shown_reason(request.reason), inline=False)
     return embed
 
 
@@ -176,9 +190,9 @@ async def handle_request(
     pending = await requests.pending_for(bot.db, user.id)
     if pending is not None:
         # nobody can approve it any more: without this the member could never ask again
-        orphan = await orphan_kind(channel, pending)
-        if orphan == UNPOSTED:  # the bot's own failure, not a decision: ask again freely
-            log.info("gender request %s was never posted; closing it", pending.id)
+        orphan = await orphan_kind(guild, pending)
+        if orphan in (UNPOSTED, PARKED):  # no moderator decided it: ask again freely
+            log.info("gender request %s is %s; closing it", pending.id, orphan)
             await requests.set_status(bot.db, pending.id, requests.FAILED)
             pending = None
         elif orphan == DELETED:
@@ -211,27 +225,38 @@ async def handle_request(
 
 
 def approvals_channel(guild: Any) -> Any:
-    return discord.utils.get(guild.text_channels, name=names.MOD_APPROVALS)
+    return live_text_channel(guild, names.MOD_APPROVALS)
 
 
-UNPOSTED, DELETED = "unposted", "deleted"
+UNPOSTED, PARKED, DELETED = "unposted", "parked", "deleted"
 
 
-async def orphan_kind(channel: Any, request: requests.GenderRequest) -> str | None:
+async def orphan_kind(guild: Any, request: requests.GenderRequest) -> str | None:
     """Why moderators can no longer act on a pending request: UNPOSTED (the bot
-    stopped between saving and posting it) or DELETED (its post in
-    #mod-approvals is gone). Unsure (no channel, or Discord errors) is None."""
+    stopped between saving and posting it), PARKED (its post is only in a
+    #mod-approvals that /archive set aside, /setup having made a fresh one) or
+    DELETED (its post is in no #mod-approvals). Unsure (no live #mod-approvals,
+    or Discord errors) is None."""
     if requests.never_posted(request, datetime.now(UTC)):
         return UNPOSTED
-    if channel is None or request.message_id is None:
+    live = approvals_channel(guild)
+    if live is None or request.message_id is None:
         return None
-    try:
-        await channel.fetch_message(request.message_id)
-    except discord.NotFound:
-        return DELETED
-    except discord.HTTPException:
-        return None
-    return None
+    parked = [
+        c
+        for c in guild.text_channels
+        if c.name == names.MOD_APPROVALS
+        and names.is_parked_category(getattr(c.category, "name", None))
+    ]
+    for kind, channel in [(None, live), *((PARKED, c) for c in parked)]:
+        try:
+            await channel.fetch_message(request.message_id)
+        except discord.NotFound:
+            continue
+        except discord.HTTPException:
+            return None
+        return kind
+    return DELETED
 
 
 async def deny_deleted(bot: Any, guild: Any, request: requests.GenderRequest) -> None:

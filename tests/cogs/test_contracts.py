@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -12,7 +12,7 @@ from tests.fakes import fake_interaction
 from vezina.cogs import contracts as cog_mod
 from vezina.contracts import players as roster
 from vezina.contracts.capwages import parse_player
-from vezina.contracts.players import Player, PlayerIndex
+from vezina.contracts.players import MAX_QUERY_LENGTH, Player, PlayerIndex
 from vezina.nhl.teams import TEAMS
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "capwages"
@@ -67,6 +67,21 @@ async def test_autocomplete_choice_is_the_nhl_id(env):
     assert choices[1].name == "Quinn Hughes · MIN · D #43"
     await run(cog, choices[1].value)
     capwages.find.assert_awaited_once_with(QUINN)
+
+
+def test_player_option_is_length_bounded():
+    option = cog_mod.Contracts.contract.get_parameter("player")
+    assert option is not None
+    assert (option.min_value, option.max_value) == (1, MAX_QUERY_LENGTH)
+
+
+async def test_autocomplete_searches_only_the_first_max_query_length_characters(env):
+    cog, _, _ = env
+    cog.index = SimpleNamespace(search=Mock(return_value=[QUINN]))
+    choices = await cog.player_autocomplete(cast(Any, None), "quinn hughes" + "x" * 6000)
+    text, _ = cog.index.search.call_args.args
+    assert len(text) == MAX_QUERY_LENGTH and text.startswith("quinn hughes")
+    assert [c.value for c in choices] == [str(QUINN.nhl_id)]
 
 
 async def test_ambiguous_names_list_the_players_privately(env):

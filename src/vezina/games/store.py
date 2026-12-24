@@ -30,6 +30,7 @@ class GameRow:
     webhook_url: str | None
     last_sort_order: int
     final_at: datetime | None
+    game_type: int | None = None  # the NHL gameType (nhl.models.REGULAR_SEASON); None: unknown
 
     @classmethod
     def from_row(cls, r: Row) -> GameRow:
@@ -44,6 +45,7 @@ class GameRow:
             webhook_url=r["webhook_url"],
             last_sort_order=r["last_sort_order"],
             final_at=datetime.fromisoformat(r["final_at"]) if r["final_at"] else None,
+            game_type=r["game_type"],
         )
 
 
@@ -62,16 +64,26 @@ def rescheduled(row: GameRow | None, game: ScheduledGame) -> bool:
 
 
 async def upsert(db: Database, game: ScheduledGame) -> None:
-    """Insert a scheduled game, or refresh its teams/start time. State is kept,
-    except that a postponed game archived before it was played is made fresh
-    again (reset_for_reopen) once it is rescheduled, so it opens on its new date."""
+    """Insert a scheduled game, or refresh its teams/start time/game type (a known
+    type is never cleared by a response without one). State is kept, except that
+    a postponed game archived before it was played is made fresh again
+    (reset_for_reopen) once it is rescheduled, so it opens on its new date."""
     if rescheduled(await get(db, game.id), game):
         await reset_for_reopen(db, game.id)
     await db.execute(
-        "INSERT INTO games (game_id, away, home, start_utc, state) VALUES (?, ?, ?, ?, ?) "
+        "INSERT INTO games (game_id, away, home, start_utc, state, game_type) "
+        "VALUES (?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (game_id) DO UPDATE SET away = excluded.away, home = excluded.home, "
-        "start_utc = excluded.start_utc",
-        (game.id, game.away, game.home, _sql_value(game.start_utc), State.SCHEDULED.value),
+        "start_utc = excluded.start_utc, "
+        "game_type = COALESCE(excluded.game_type, games.game_type)",
+        (
+            game.id,
+            game.away,
+            game.home,
+            _sql_value(game.start_utc),
+            State.SCHEDULED.value,
+            game.game_type,
+        ),
     )
 
 

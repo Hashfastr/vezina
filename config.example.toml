@@ -4,12 +4,13 @@
 [bot]
 guild_id = 0              # or env VEZINA_GUILD_ID; the one server the bot serves
 db_path = "vezina.sqlite3"  # or env VEZINA_DB_PATH (compose sets it); systemd: "/opt/vezina/var/vezina.sqlite3"
-log_level = "INFO"
+log_level = "INFO"        # DEBUG, INFO, WARNING, ERROR or CRITICAL (any case); discord.py's token-bearing loggers stay at INFO
 
 [roles]                   # role names /setup creates and features look up
 admin = "Bettmens"        # the admin role (not created): /role-order wants it above Moderator and the bot
-moderator = "Moderator"
-moderator_id = 0          # the moderator role's ID (0 = match by name); /setup then uses it, never a new "Moderator"
+moderator = "Moderator"   # matched by name only while no moderator role ID is set (/setup then creates it)
+moderator_id = 0          # the main moderator role's ID (0 = match by name); /setup then uses it, never a new "Moderator"
+moderator_ids = []        # every other moderator role's ID, e.g. [123456789012345678]: each is a moderator everywhere
 unverified = "Unverified"
 minor = "Junior"          # deliberately innocuous; hidden, not hoisted
 male = "Male"
@@ -35,11 +36,11 @@ events_reserve = 10       # event slots (of 100) left free for the server's own 
 refresh_minutes = 10
 
 [moderation]
-timeout_minutes = 60      # automatic timeout on a HIGH verdict
-keep_muted_hours = 24     # "Keep muted" on a report extends the timeout to this
-burst_channels = 4        # same message in this many channels ...
+timeout_minutes = 60      # automatic timeout on a HIGH verdict (1 to 40320: Discord's 28 days)
+keep_muted_hours = 24     # "Keep muted" on a report extends the timeout to this (1 to 672: 28 days)
+burst_channels = 4        # same message in this many channels (2 or more) ...
 burst_window_seconds = 30  # ... within this window: hacked-account burst
-spam_messages = 8         # this many messages ...
+spam_messages = 8         # this many messages (2 or more) ...
 spam_window_seconds = 10  # ... within this window: spam
 new_account_days = 7      # accounts younger than this can't post links
 datasets_dir = ""         # word/domain lists and custom.txt; "" = datasets/ in the checkout
@@ -69,10 +70,10 @@ mode = "repost"           # "repost": delete and re-send through a webhook as th
 twitter_proxy = "fxtwitter.com"  # or "fixupx.com", "vxtwitter.com"
 
 [archive]
-retain_days = 14          # archived channels are deleted after this (50 per category max)
+retain_days = 14          # archived channels are deleted after this many days, 1 or more (50 per category max)
 
 [privacy]
-retain_departed_days = 90  # a departed member's profile, gender requests and reports are deleted after this
+retain_departed_days = 90  # a departed member's profile, gender requests and reports are deleted after this (1 or more)
 
 [modlog]
 path = ""                 # JSON Lines log of every event #mod-log shows (and more); "" = modlog.jsonl next to db_path
@@ -104,7 +105,7 @@ requests_per_day = 500
 requests_per_month = 15500
 member_lookups_per_hour = 10  # VirusTotal requests one member's links may cost an hour (lookups, submits, polls); past it: deferred, LOW report
 member_requests_per_day = 50  # ... and in a day (rolling); past it: deferred too
-clean_cache_days = 1      # a clean result is reused this long; a malicious one forever
+clean_cache_days = 1      # a clean result is reused this long (1 to 30); a malicious one forever
 # VirusTotal's own result older than this is submitted for a new analysis (a submit and polls):
 rescan_clean_after_hours = 24  # a clean one (a site can turn malicious after its first scan); > 0
 rescan_flagged_after_days = 0  # a flagging one; 0 = never: acted on however old, no request beyond the lookup

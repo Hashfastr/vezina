@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
@@ -9,7 +9,7 @@ import pytest
 from tests import fakes
 from tests.fakes import fake_channel, fake_member, fake_role
 from vezina.cogs import moderation as mod
-from vezina.config import Config
+from vezina.config import Config, RolesConfig
 from vezina.linkfix import store as linkfix_store
 from vezina.moderation.detectors import HISTORY_SECONDS, Severity
 from vezina.moderation.reports import create_report
@@ -32,6 +32,14 @@ async def report_field(db, report_id, field):
     return report[field]
 
 
+def fan(member_id: int = 42, **kwargs: Any) -> Any:
+    """A member (`fake_member`) as discord.py has one not timed out, without a
+    nickname: shown by their global display name."""
+    member = fake_member(member_id, **kwargs)
+    member.timed_out_until, member.nick, member.display_name = None, None, f"fan{member_id}"
+    return member
+
+
 def fake_message(author, guild, channel, content="hello", files=()) -> Any:
     return SimpleNamespace(
         id=next(_ids),
@@ -50,7 +58,7 @@ def env(db):
     moderator_role = fake_role("Moderator", 500)
     reports = fake_channel("mod-reports", channel_id=900)
     general = fake_channel(channel_id=10)
-    author = fake_member(created_at=T0 - timedelta(days=365))
+    author = fan(created_at=T0 - timedelta(days=365))
     guild = fakes.fake_guild(channels=[reports, general], roles=[moderator_role], members=[author])
     bot: Any = SimpleNamespace(
         config=Config(), db=db, add_dynamic_items=MagicMock(), dispatch=MagicMock()
@@ -111,6 +119,26 @@ async def test_high_times_out_deletes_and_pings(env):
     assert kwargs["view"].timeout is None
     report_id = int(ids[0].split(":")[2])
     assert await report_field(env.bot.db, report_id, "severity") == "high"
+
+
+async def test_reports_ping_every_moderator_role(env):
+    senior = fake_role("Senior Mods", 501)
+    env.guild.roles.append(senior)
+    env.guild.get_role = {r.id: r for r in (env.role, senior)}.get
+    env.bot.config = Config(roles=RolesConfig(moderator_id=500, moderator_ids=(501,)))
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "you badword"))
+    kwargs = env.reports.send.await_args.kwargs
+    assert kwargs["content"] == "<@&500> <@&501>"
+    assert kwargs["allowed_mentions"].roles == [env.role, senior]
+
+
+async def test_a_report_without_a_moderator_role_pings_nobody(env, caplog):
+    env.bot.config = Config(roles=RolesConfig(moderator_ids=(999,)))
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "you badword"))
+    kwargs = env.reports.send.await_args.kwargs
+    assert kwargs["content"] is None
+    assert kwargs["allowed_mentions"].roles is False
+    assert "no moderator role found" in caplog.text
 
 
 async def test_high_repeat_deletes_but_does_not_report_again(env):
@@ -253,7 +281,7 @@ async def test_missing_report_channel_and_role_do_not_crash(env, caplog):
 
     env.guild.text_channels = [env.reports, env.general]
     env.guild.roles = []
-    other = fake_member(43)
+    other = fan(43)
     await env.cog.on_message(fake_message(other, env.guild, env.general, "badword"))
     kwargs = env.reports.send.await_args.kwargs
     assert kwargs["content"] is None
@@ -320,7 +348,7 @@ async def test_button_unmute_updates_status_and_embed(env):
     await mod.handle_report_action(interaction, "unmute", rid, 42)
     env.author.timeout.assert_awaited_with(None, reason=f"Report handled by {clicker}")
     assert await report_field(env.bot.db, rid, "status") == "unmuted"
-    embed = interaction.response.edit_message.await_args.kwargs["embed"]
+    embed = interaction.edit_original_response.await_args.kwargs["embed"]
     assert embed.fields[-1].value == "Unmuted by <@7>"
     # Unmuting clears the incident, so a new offence is actioned again.
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword"))
@@ -355,7 +383,7 @@ async def test_button_mute_missing_member(env):
     rid = await create_report(env.bot.db, 99, Severity.LOW, "x", 1)
     interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
     await mod.handle_report_action(interaction, "mute", rid, 99)
-    assert "no longer" in interaction.response.send_message.await_args.args[0]
+    assert "no longer" in interaction.followup.send.await_args.args[0]
     assert await report_field(env.bot.db, rid, "status") == "open"
 
 
@@ -364,7 +392,7 @@ async def test_button_discord_error_reported(env):
     env.author.timeout.side_effect = discord.Forbidden(MagicMock(status=403), "nope")
     interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
     await mod.handle_report_action(interaction, "mute", rid, 42)
-    assert "refused" in interaction.response.send_message.await_args.args[0]
+    assert "refused" in interaction.followup.send.await_args.args[0]
     assert await report_field(env.bot.db, rid, "status") == "open"
 
 
@@ -423,11 +451,11 @@ async def test_report_handled_once_even_with_two_clicks(env):
     assert "already handled" in second.response.send_message.await_args.args[0]
     env.guild.ban.assert_not_awaited()
     assert await report_field(env.bot.db, rid, "status") == "unmuted"
-    assert first.response.edit_message.await_args.kwargs["view"] is None  # buttons gone
+    assert first.edit_original_response.await_args.kwargs["view"] is None  # buttons gone
 
 
 async def test_moderators_pinged_once_per_minute_across_users(env):
-    other = fake_member(43)
+    other = fan(43)
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword"))
     await env.cog.on_message(fake_message(other, env.guild, env.general, "badword"))
     contents = [c.kwargs["content"] for c in env.reports.send.await_args_list]
@@ -471,7 +499,7 @@ async def test_dismiss_needs_only_moderator_standing(env):
     assert await report_field(env.bot.db, rid, "status") == "dismissed"
     env.author.timeout.assert_not_awaited()
     env.guild.ban.assert_not_awaited()
-    assert inter.response.edit_message.await_args.kwargs["view"] is None
+    assert inter.edit_original_response.await_args.kwargs["view"] is None
 
 
 async def test_high_tells_the_member_privately_once_per_incident(env):
@@ -492,3 +520,78 @@ async def test_closed_dms_do_not_break_moderation(env):
 async def test_low_sends_no_dm(env):
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, "meh"))
     env.author.send.assert_not_awaited()
+
+
+async def test_timeout_audit_reason_names_detectors_not_the_words(env):
+    """#mod-log posts the timeout's audit-log reason as is: the flagged word
+    (spoilered in the report) mustn't show there."""
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "you badword"))
+    reason = env.author.timeout.await_args.kwargs["reason"]
+    assert reason == "Vezina auto-moderation: severe_word"
+
+
+async def test_high_never_shortens_a_longer_timeout(env):
+    """A quarantined member (28-day timeout) posting a slur stays quarantined:
+    a 60 min timeout would replace it, not add to it."""
+    env.author.timed_out_until = discord.utils.utcnow() + timedelta(days=20)
+    msg = fake_message(env.author, env.guild, env.general, "you badword")
+    await env.cog.on_message(msg)
+    env.author.timeout.assert_not_awaited()
+    env.general.get_partial_message.assert_called_once_with(msg.id)  # still deleted
+    embed = env.reports.send.await_args.kwargs["embed"]
+    assert not any(f.name == "Problems" for f in embed.fields)
+
+
+async def test_button_mute_never_shortens_a_longer_timeout(env):
+    rid = await create_report(env.bot.db, 42, Severity.LOW, "x", 1)
+    env.author.timed_out_until = discord.utils.utcnow() + timedelta(days=20)
+    interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
+    await mod.handle_report_action(interaction, "mute", rid, 42)
+    env.author.timeout.assert_not_awaited()
+    assert await report_field(env.bot.db, rid, "status") == "muted"
+    env.author.timed_out_until = discord.utils.utcnow() + timedelta(minutes=5)
+    rid2 = await create_report(env.bot.db, 42, Severity.LOW, "x", 1)
+    interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
+    await mod.handle_report_action(interaction, "mute", rid2, 42)
+    assert env.author.timeout.await_args.args[0] == timedelta(minutes=60)
+
+
+async def test_button_answers_the_click_before_bans_slow_clean_up(env, monkeypatch):
+    """Ban deletes a flooder's unchecked posts one by one: the click is
+    answered (deferred) at once, and the report updated before that work."""
+    rid = await create_report(env.bot.db, 42, Severity.HIGH, "x", 1)
+    interaction = fake_interaction(env, staff(8, env.role, administrator=True))
+
+    async def ban(*args, **kwargs):
+        assert interaction.response.is_done()  # deferred before acting
+
+    async def handled(action, user_id):
+        interaction.edit_original_response.assert_awaited_once()  # buttons gone first
+        assert (action, user_id) == ("ban", 42)
+
+    env.guild.ban.side_effect = ban
+    monkeypatch.setattr(env.cog, "handled", AsyncMock(side_effect=handled))
+    await mod.handle_report_action(interaction, "ban", rid, 42)
+    env.cog.handled.assert_awaited_once()
+    assert interaction.response.deferred == [{}]
+    assert interaction.edit_original_response.await_args.kwargs["view"] is None
+    assert await report_field(env.bot.db, rid, "status") == "banned"
+
+
+async def test_an_expired_click_releases_the_report(env):
+    rid = await create_report(env.bot.db, 42, Severity.HIGH, "x", 1)
+    interaction = fake_interaction(env, staff(8, env.role, administrator=True))
+    interaction.response.defer.side_effect = fakes.not_found("Unknown interaction")
+    await mod.handle_report_action(interaction, "ban", rid, 42)
+    env.guild.ban.assert_not_awaited()
+    assert await report_field(env.bot.db, rid, "status") == "open"  # another click can act
+
+
+async def test_reports_never_go_to_an_archived_mod_reports(env):
+    """/archive parks a channel under its old name and /setup makes a fresh
+    one: the report goes to the live #mod-reports."""
+    parked = fake_channel("mod-reports", SimpleNamespace(name=mod.names.ARCHIVE), channel_id=901)
+    env.guild.text_channels = [parked, env.reports, env.general]
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword"))
+    parked.send.assert_not_awaited()
+    env.reports.send.assert_awaited_once()

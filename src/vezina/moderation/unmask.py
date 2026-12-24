@@ -2,8 +2,9 @@
 
 Links are read the way a browser reads them (WHATWG URL parsing): in
 `hxxps://disc%6Frd-gift。com\\x` the host is discord-gift.com. A host is
-percent-decoded, invisible characters (soft hyphen, zero-width) are dropped,
-it is NFKC-normalised (fullwidth letters), dot lookalikes (U+3002, U+FF0E,
+percent-decoded, invisible characters (soft hyphen, zero-width, the
+combining grapheme joiner, variation selectors, Hangul fillers: `is_invisible`)
+are dropped, it is NFKC-normalised (fullwidth letters), dot lookalikes (U+3002, U+FF0E,
 U+FF61) read as ".", lowercased (as UTS-46 non-transitional: sharp s and
 final sigma kept), trailing dots and userinfo (`user@`) dropped, `xn--`
 labels decoded, and numeric IPv4 forms (`0x7f.1`, `2130706433`) written as
@@ -37,6 +38,10 @@ scheme opens markdown: Discord links the rest of the run then
         bare ones get https), deduplicated, in order, at most `limit` and
         never over MAX_URLS (a 4000-character message holds a few hundred at
         most). `keep_signatures`: Discord CDN links keep their signature.
+    too_many_urls(text) -> bool
+        Whether `text` holds more links than `extract_urls` reads (MAX_URLS):
+        decoys hiding one past the cap; the moderation detectors delete such a
+        message (vezina.moderation.security.TooManyLinksDetector).
     signed_cdn_urls(text) -> dict[str, str]
         The Discord CDN links in `text` that carry a signature: each as
         `extract_urls` writes it (unsigned) -> as posted (signed, otherwise
@@ -96,6 +101,17 @@ URL_FORM = 2
 # Discord's attachment hosts and the query parameters signing an attachment's link
 DISCORD_CDN_HOSTS = frozenset({"cdn.discordapp.com", "media.discordapp.net"})
 DISCORD_SIGNATURE_PARAMS = frozenset({"ex", "is", "hm"})
+# Default-ignorable characters that aren't format (Cf) ones, so neither
+# dropping Cf nor dropping combining marks catches them: the combining grapheme
+# joiner, Hangul fillers, Khmer inherent vowels, Mongolian free variation
+# selectors and the variation selectors. They show nothing (a filler shows a
+# blank), and UTS-46 maps them all to nothing: "steamcommu\u034fnlty.com" opens
+# steamcommunlty.com in a browser.
+IGNORABLE = frozenset(
+    "\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u3164\uffa0"
+    + "".join(map(chr, range(0xFE00, 0xFE10)))  # VS1-VS16
+    + "".join(map(chr, range(0xE0100, 0xE01F0)))  # VS17-VS256
+)
 
 # Letters that look like Latin ones. Greek/Cyrillic capitals are read before
 # lowercasing (the Greek capital N's lowercase nu looks like v); escapes
@@ -198,17 +214,29 @@ def space_readings(text: str) -> list[str]:
     return [text.replace(_JS_ONLY_SPACE, ""), _js_spaced(text)]
 
 
+def is_invisible(char: str) -> bool:
+    """A format character (soft hyphen, zero-width space/joiners, BOM) or
+    another IGNORABLE one: nothing a reader sees, and nothing in a host."""
+    return char in IGNORABLE or unicodedata.category(char) == "Cf"
+
+
 def _drop_invisible(text: str) -> str:
-    """Format characters (soft hyphen, zero-width space/joiners, BOM) removed."""
+    """`text` without invisible characters (`is_invisible`)."""
     if text.isascii():
         return text
-    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return "".join(c for c in text if not is_invisible(c))
 
 
 def _decompose(text: str) -> str:
-    """NFKD without accents or invisible characters."""
+    """NFKD without accents, other marks or invisible characters. Marks by
+    category, not combining class: enclosing ones (U+20DD, a circle drawn round
+    the letter before it) have class 0, and kept they'd split a word."""
     text = unicodedata.normalize("NFKD", _drop_invisible(text))
-    return "".join(c for c in text if not unicodedata.combining(c))
+    return "".join(
+        c
+        for c in text
+        if not unicodedata.combining(c) and unicodedata.category(c) not in ("Mn", "Me")
+    )
 
 
 def _fold_all(text: str) -> str:
@@ -639,6 +667,19 @@ def extract_urls(
     with their scheme, not bare "evil.com/x" or "www.evil.com".
     `keep_signatures`: Discord CDN links keep their signature."""
     cap = MAX_URLS if limit is None else min(limit, MAX_URLS)
+    return _urls(text, cap, schemed_only, keep_signatures)
+
+
+@lru_cache(maxsize=64)
+def too_many_urls(text: str) -> bool:
+    """Whether `text` holds more than MAX_URLS different links: `extract_urls`
+    stops there, so a link after them would go unchecked (a decoy flood).
+    Cached per text: every message is asked."""
+    return len(_urls(text, MAX_URLS + 1, False, False)) > MAX_URLS
+
+
+def _urls(text: str, cap: int, schemed_only: bool, keep_signatures: bool) -> list[str]:
+    """`extract_urls` reading at most `cap` links."""
     urls: dict[str, None] = {}
     for reading in space_readings(text):
         readable = _HXXP.sub(r"http\1", _drop_invisible(reading).replace("\\", "/"))

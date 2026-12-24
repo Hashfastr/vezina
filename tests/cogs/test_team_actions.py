@@ -400,3 +400,13 @@ async def test_team_mod_cannot_act_in_another_teams_category(env):
     await env.cog.purge.callback(env.cog, purge, 10, None)
     assert "Only this team's moderators" in denied(purge)
     edm_general.purge.assert_not_awaited()
+
+
+async def test_mute_reason_is_logged_on_one_line_without_clickable_links(env):
+    """vezina-9nf.37: #mod-log shows it under the bot's name."""
+    inter = interaction(env, 1)
+    reason = "spam at [free nitro](https://evil.example)\nreally"
+    await env.cog.mute.callback(env.cog, inter, env.members[2], 10, reason)
+    log_line, _ = env.reports.sent[0]
+    shown = "spam at free nitro (https\\[:\\]//evil\\[.\\]example) really"
+    assert log_line.endswith(f"for 10 min: {shown}")

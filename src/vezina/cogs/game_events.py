@@ -152,7 +152,7 @@ class GameEvents(commands.Cog):
             )
             self.missing = set(todo.missing)
             try:
-                await self.apply(guild, todo, events)
+                await self.apply(todo, events)
             except Blocked:
                 return todo
         for create in todo.creates:
@@ -198,7 +198,6 @@ class GameEvents(commands.Cog):
 
     async def apply(
         self,
-        guild: discord.Guild,
         todo: Plan,
         events: Mapping[int, discord.ScheduledEvent],
     ) -> None:

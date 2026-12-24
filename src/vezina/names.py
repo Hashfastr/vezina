@@ -79,11 +79,6 @@ def is_parked_category(name: str | None) -> bool:
     return name is not None and (name == ARCHIVE or is_legacy_category(name))
 
 
-def legacy_category(index: int) -> str:
-    """The index-th (0-based) Legacy category's name: 'Legacy', 'Legacy 2', ..."""
-    return LEGACY if index == 0 else f"{LEGACY} {index + 1}"
-
-
 def team_category(team: Team) -> str:
     return team.name
 

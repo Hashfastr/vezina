@@ -236,6 +236,21 @@ async def test_deleting_the_original_removes_its_boarding_posts(env):
     assert await store.get(env.db, MSG) is None
 
 
+async def test_an_archived_boarding_namesake_is_not_used(env):
+    """After /archive #boarding and /setup, posts are boarded to (and removed
+    from) the live one."""
+    archived = text_channel("boarding", 19)
+    archived.category = SimpleNamespace(name="Archive")
+    env.guild.text_channels.insert(0, archived)
+    for uid in (101, 102, 103):
+        await react(env, uid)
+    webhook_for: Any = cog_mod.channel_webhook  # the env's AsyncMock
+    assert webhook_for.await_args.args[2] is env.board
+    await env.cog.on_raw_message_delete(SimpleNamespace(guild_id=1, message_id=MSG))
+    archived.get_partial_message.assert_not_called()
+    assert env.board_msg.delete.await_count == 2
+
+
 async def test_reaction_removal_and_clear(env):
     await react(env, 101)
     await react(env, 102, "🔥")

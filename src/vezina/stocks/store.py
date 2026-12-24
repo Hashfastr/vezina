@@ -114,7 +114,7 @@ async def _load(db: Database, user_id: int) -> Account | None:
     return Account(user_id, row["cash"], {r["team"]: r["shares"] for r in rows})
 
 
-async def account(db: Database, user_id: int, price: Mapping[str, int]) -> Account:
+async def account(db: Database, user_id: int) -> Account:
     """The member's account (opened with STARTING cash on first use), topped up
     to FLOOR if it holds no shares (market.top_up)."""
     async with db.transaction():
@@ -169,7 +169,7 @@ async def buy(
     if team not in price:
         raise TradeError(f"{team} has no price yet.")
     cost = price[team] * shares
-    acct = await account(db, user_id, price)
+    acct = await account(db, user_id)
     async with db.transaction():
         paid = await db.execute_count(
             "UPDATE stock_accounts SET cash = cash - ? WHERE user_id = ? AND cash >= ?",
@@ -188,7 +188,7 @@ async def buy(
             "INSERT INTO stock_trades (user_id, team, shares, price, at) VALUES (?, ?, ?, ?, ?)",
             (user_id, team, shares, price[team], utcnow()),
         )
-    return await account(db, user_id, price)
+    return await account(db, user_id)
 
 
 async def sell(
@@ -197,7 +197,7 @@ async def sell(
     """Sell `shares` (all when None); returns (shares sold, account)."""
     if team not in price:
         raise TradeError(f"{team} has no price yet.")
-    acct = await account(db, user_id, price)
+    acct = await account(db, user_id)
     held = acct.holdings.get(team, 0)
     if not held:
         raise TradeError(f"You don't own any {team}.")
@@ -227,7 +227,7 @@ async def sell(
             "INSERT INTO stock_trades (user_id, team, shares, price, at) VALUES (?, ?, ?, ?, ?)",
             (user_id, team, -count, price[team], utcnow()),
         )
-    return count, await account(db, user_id, price)
+    return count, await account(db, user_id)
 
 
 async def leaderboard(

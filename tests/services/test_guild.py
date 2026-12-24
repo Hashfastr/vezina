@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from vezina.services.guild import main_guild
+from vezina.services.guild import live_text_channel, live_text_channels, main_guild
 
 
 def bot(guild_id, guilds):
@@ -17,3 +17,21 @@ def test_main_guild():
     assert main_guild(bot(3, [a, b])) is None  # configured but not joined
     assert main_guild(bot(0, [a, b])) is a
     assert main_guild(bot(0, [])) is None
+
+
+def test_live_text_channel_skips_parked_namesakes():
+    """After /archive #rules, /setup makes a fresh #rules: lookups by name must
+    find that one, not the mods-only copy in Archive (or a Legacy one)."""
+    archive, legacy, info = (
+        SimpleNamespace(name=n) for n in ("Archive", "Legacy 2", "Information")
+    )
+    archived = SimpleNamespace(name="rules", category=archive)
+    old = SimpleNamespace(name="rules", category=legacy)
+    live = SimpleNamespace(name="rules", category=info)
+    loose = SimpleNamespace(name="mod-log", category=None)
+    guild = SimpleNamespace(text_channels=[archived, old, live, loose])
+    assert live_text_channel(guild, "rules") is live
+    assert live_text_channel(guild, "mod-log") is loose  # no category: live
+    assert live_text_channel(guild, "help") is None
+    assert live_text_channels(guild) == [live, loose]
+    assert live_text_channel(SimpleNamespace(text_channels=[archived]), "rules") is None

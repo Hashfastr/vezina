@@ -53,6 +53,15 @@ WARNINGS = {
     "pg13_word": "it used language that isn't allowed here (we keep it PG-13)",
     "excess_cussing": "it had a lot of swearing (we keep it PG-13)",
     "vertical_spam": "it had too many line breaks; please keep messages compact",
+    "too_many_links": (
+        "it had more links than can be checked (over 200, or a link carrying several "
+        "others); please post fewer"
+    ),
+    # vezina.moderation.virustotal.MESSAGE_LINKS_MAX new links in one message
+    "link_flood": (
+        "it had more new links than can be checked at once (over 20); please post fewer "
+        "in one message"
+    ),
 }
 
 

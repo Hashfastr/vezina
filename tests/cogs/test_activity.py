@@ -158,3 +158,40 @@ async def test_bot_dms_logged_without_recipient_or_text(cog, logged):
 def test_message_preview_is_clipped():
     message = SimpleNamespace(content="x" * 200, embeds=[], attachments=[])
     assert len(cog_mod.message_preview(message)) == cog_mod.PREVIEW
+
+
+def bot_post(channel, content="", embeds=(), attachments=()):
+    return SimpleNamespace(
+        author=SimpleNamespace(id=1),
+        guild=object(),
+        channel=channel,
+        content=content,
+        embeds=list(embeds),
+        attachments=list(attachments),
+    )
+
+
+async def test_bot_posts_in_staff_channels_are_logged_without_their_text(cog, logged):
+    """#mod-log quotes deleted messages and minor-role notes, #mod-reports and
+    #mod-approvals members' reports and requests: journald keeps the channel and
+    size only."""
+    staff = SimpleNamespace(name="Staff")
+    mod_log = SimpleNamespace(name="mod-log", category=staff)
+    minor = "<t:1:t> 🔞 <@42>: minor role added by hand; kept across rejoins"
+    deleted = "<t:1:t> 🗑️ <@43> in <#9>: Can someone help me"
+    await cog.on_message(cast(Any, bot_post(mod_log, f"{minor}\n{deleted}")))
+    reports = SimpleNamespace(name="mod-reports", category=None)  # outside Staff too
+    await cog.on_message(cast(Any, bot_post(reports, embeds=[discord.Embed(title="Report")])))
+    moderators = SimpleNamespace(name="moderators", category=staff)
+    file = SimpleNamespace(filename="proposal-1.gif")
+    await cog.on_message(cast(Any, bot_post(moderators, "note", attachments=[file, file])))
+    thread = SimpleNamespace(name="case 12", parent=SimpleNamespace(name="mod-approvals"))
+    await cog.on_message(cast(Any, bot_post(thread, "approve?")))
+    lines = logged()
+    assert lines == [
+        f"bot posted in #mod-log ({len(minor) + len(deleted) + 1} chars)",
+        "bot posted in #mod-reports (0 chars, 1 embed)",
+        "bot posted in #moderators (4 chars, 2 files)",
+        "bot posted in #case 12 (8 chars)",
+    ]
+    assert not any("<@42>" in line or "Can someone" in line for line in lines)

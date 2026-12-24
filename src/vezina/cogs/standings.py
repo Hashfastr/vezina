@@ -36,7 +36,7 @@ from vezina.nhl.models import StandingRow
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services import render_state
 from vezina.services.emojis import team_emoji
-from vezina.services.guild import main_guild
+from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.refs import format_ref, message_in
 
@@ -135,7 +135,7 @@ async def refresh_standings(
     not. Returns None when the guild has no #standings channel, else whether
     the message was "drawn" or left "unchanged". httpx errors propagate.
     """
-    channel = discord.utils.get(guild.text_channels, name=names.STANDINGS)
+    channel = live_text_channel(guild, names.STANDINGS)
     if channel is None and not notify:
         return None
     if rows is None:

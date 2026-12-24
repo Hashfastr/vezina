@@ -18,3 +18,10 @@ async def test_repost_authors(db):
     await store.add(db, 200, 2, 10, 6)
     assert await store.repost_authors(db, [100, 200, 300]) == {100: 5, 200: 6}
     assert await store.repost_authors(db, []) == {}
+
+
+async def test_repost_originals(db):
+    await store.add(db, 100, 1, 10, 5)
+    await store.add(db, 200, 2, 10, 6)
+    assert await store.repost_originals(db, [100, 200, 300]) == {100: 1, 200: 2}
+    assert await store.repost_originals(db, []) == {}

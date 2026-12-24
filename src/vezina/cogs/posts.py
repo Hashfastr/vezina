@@ -4,6 +4,10 @@ Edit content/announcement.md (or rules.md), deploy, run `/post announcement`:
 the messages already posted are edited in place, extra ones sent, surplus
 ones deleted, so links to the announcement keep working. If one of the posted
 messages was deleted by hand, the document is posted afresh (order matters).
+The posted ids are saved after every send, so a run that fails part way leaves
+no untracked message: the next /post edits what was sent and sends the rest.
+The channel and the {#name} links are the live channels, never an archived
+namesake.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from vezina.posts import (
     plan_edits,
     split_document,
 )
+from vezina.services.guild import live_text_channel, live_text_channels
 from vezina.services.text import NO_PINGS
 
 if TYPE_CHECKING:
@@ -56,12 +61,12 @@ async def publish(bot: Any, guild: discord.Guild, name: str) -> str:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return f"Can't read {path}."
-    by_name = {c.name: c.id for c in guild.text_channels}
+    by_name = {c.name: c.id for c in live_text_channels(guild)}
     parts = split_document(link_channels(text, by_name.get))
     if not parts:
         return f"{path} is empty."
     channel_name = DOCUMENTS[name]
-    channel = discord.utils.get(guild.text_channels, name=channel_name)
+    channel = live_text_channel(guild, channel_name)
     if channel is None:
         return f"#{channel_name} not found; run /setup."
     stored = json.loads(await bot.db.kv_get(kv_key(name)) or "{}")
@@ -81,15 +86,20 @@ async def publish(bot: Any, guild: discord.Guild, name: str) -> str:
             await message.edit(content=text, suppress=True)
             edited += 1
     posted = [m.id for m in old[:edit]]
+
+    async def save() -> None:
+        await bot.db.kv_set(kv_key(name), json.dumps({"channel": channel.id, "messages": posted}))
+
     for text in parts[edit:]:
         sent = await channel.send(text, allowed_mentions=NO_PINGS, suppress_embeds=True)
         posted.append(sent.id)
+        await save()  # a later send failing must not leave this one untracked
     for message in old[edit:]:
         try:
             await message.delete()
         except discord.HTTPException:
             log.warning("could not delete old %s message %s", name, message.id)
-    await bot.db.kv_set(kv_key(name), json.dumps({"channel": channel.id, "messages": posted}))
+    await save()
     return (
         f"{name} in {channel.mention}: {len(parts)} message(s); "
         f"{edited} edited, {send} new, {delete} removed."

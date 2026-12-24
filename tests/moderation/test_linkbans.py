@@ -39,21 +39,21 @@ async def test_a_ban_covers_the_whole_host_and_its_subdomains(db):
     bans = LinkBans()
     ban = await bans.add(db, "https://evil.com/login", source="moderator")
     assert ban is not None and ban.host_wide and ban.host == "evil.com"
-    assert bans.match(["https://evil.com/other"]) == ban
-    assert bans.match(["https://cdn.evil.com/x"]) == ban
-    assert bans.match([], ["shop.evil.com"]) == ban
-    assert bans.match(["https://notevil.com/login", "https://evil.com.example/"]) is None
+    assert bans.find(["https://evil.com/other"]) == ban
+    assert bans.find(["https://cdn.evil.com/x"]) == ban
+    assert bans.find([], ["shop.evil.com"]) == ban
+    assert bans.find(["https://notevil.com/login", "https://evil.com.example/"]) is None
 
 
 async def test_a_virustotal_ban_is_the_link_only_unless_it_is_the_site_root(db):
     bans = LinkBans()
     ban = await bans.add(db, "https://evil.com/login", source="virustotal", score="14/94")
     assert ban is not None and not ban.host_wide
-    assert bans.match(["https://evil.com/login"]) == ban
-    assert bans.match(["https://evil.com/other", "https://evil.com/login?a=1"]) is None
+    assert bans.find(["https://evil.com/login"]) == ban
+    assert bans.find(["https://evil.com/other", "https://evil.com/login?a=1"]) is None
     root = await bans.add(db, "https://bad.com/", source="virustotal", score="14/94")
     assert root is not None and root.host_wide
-    assert bans.match(["https://cdn.bad.com/x"]) == root
+    assert bans.find(["https://cdn.bad.com/x"]) == root
     shared = await bans.add(db, "https://mediafire.com/", source="virustotal")
     assert shared is not None and not shared.host_wide  # shared hosting: never a whole site
 
@@ -62,10 +62,10 @@ async def test_host_wide_can_be_forced_either_way(db):
     bans = LinkBans()
     one = await bans.add(db, "https://evil.com/x", source="moderator", host_wide=False)
     assert one is not None and not one.host_wide
-    assert bans.match(["https://evil.com/y"]) is None
+    assert bans.find(["https://evil.com/y"]) is None
     wide = await bans.add(db, "https://evil.com/x", source="moderator", host_wide=True)
     assert wide is not None and wide.host_wide  # the link-only ban is widened
-    assert bans.match(["https://evil.com/y"]) == wide and len(bans.list()) == 1
+    assert bans.find(["https://evil.com/y"]) == wide and len(bans.list()) == 1
     shared = await bans.add(db, "https://bad.github.io/x", source="moderator", host_wide=True)
     assert shared is not None and not shared.host_wide
 
@@ -96,7 +96,7 @@ async def test_www_is_dropped_from_the_banned_host(db):
     bans = LinkBans()
     ban = await bans.add(db, "https://www.evil.com/x", source="moderator", by=5)
     assert ban is not None and ban.host == "evil.com"
-    assert bans.match(["https://evil.com/y"]) == ban
+    assert bans.find(["https://evil.com/y"]) == ban
 
 
 @pytest.mark.parametrize(
@@ -106,8 +106,8 @@ async def test_shared_hosts_are_banned_by_exact_url_only(db, url):
     bans = LinkBans()
     ban = await bans.add(db, url, source="virustotal", score="12/94")
     assert ban is not None and not ban.host_wide
-    assert bans.match([url]) == ban
-    assert bans.match([url + "2"]) is None
+    assert bans.find([url]) == ban
+    assert bans.find([url + "2"]) is None
 
 
 async def test_skip_listed_domains_are_never_host_banned(db):
@@ -116,7 +116,7 @@ async def test_skip_listed_domains_are_never_host_banned(db):
     for url in ("https://m.youtube.com/watch?v=x", "https://example.org/x"):
         ban = await bans.add(db, url, source="moderator")
         assert ban is not None and not ban.host_wide
-    assert bans.match(["https://m.youtube.com/watch?v=y", "https://example.org/y"]) is None
+    assert bans.find(["https://m.youtube.com/watch?v=y", "https://example.org/y"]) is None
 
 
 async def test_bans_are_stored_and_loaded(db):
@@ -147,7 +147,7 @@ async def test_remove_by_url_clears_its_scan(db):
     await scan(db, "https://bad.github.io/x")
     await scan(db, "https://other.com/")
     assert await bans.remove(db, "hxxps://bad.github.io/x") == 1
-    assert bans.match(["https://bad.github.io/x"]) is None
+    assert bans.find(["https://bad.github.io/x"]) is None
     assert await db.fetchall("SELECT * FROM link_bans") == []
     assert await scanned(db) == {"https://other.com/"}
 
@@ -164,8 +164,8 @@ async def test_remove_by_host_clears_every_ban_and_scan_on_it(db):
     ):
         await scan(db, url)
     assert await bans.remove(db, "evil.com") == 1
-    assert bans.match(["https://evil.com/x"]) is None
-    assert bans.match(["https://bad.github.io/y"]) is not None
+    assert bans.find(["https://evil.com/x"]) is None
+    assert bans.find(["https://bad.github.io/y"]) is not None
     assert await scanned(db) == {"https://notevil.com/"}
 
 
@@ -173,7 +173,7 @@ async def test_remove_by_url_keeps_the_host_wide_ban_of_another_url(db):
     bans = LinkBans()
     await bans.add(db, "https://evil.com/x", source="moderator")
     assert await bans.remove(db, "https://evil.com/other") == 0
-    assert bans.match(["https://evil.com/other"]) is not None
+    assert bans.find(["https://evil.com/other"]) is not None
 
 
 def test_normalise_target():
@@ -381,8 +381,8 @@ async def test_load_holds_stored_bans_to_todays_whole_site_rules(db):
     assert {b.url: b.host_wide for b in bans.list()} == expected
     stored = await db.fetchall("SELECT url, host_wide FROM link_bans")
     assert {r["url"]: bool(r["host_wide"]) for r in stored} == expected
-    assert bans.match(["https://evil.com/other"]) is None
-    assert bans.match(["https://cdn.bad.com/"]) is not None
+    assert bans.find(["https://evil.com/other"]) is None
+    assert bans.find(["https://cdn.bad.com/"]) is not None
 
 
 async def test_removing_a_shared_host_allows_only_the_banned_links_on_it(db):
@@ -410,7 +410,7 @@ async def test_an_ipv6_link_can_be_banned(db):
     assert ban is not None and ban.host_wide
     verdict = BannedLinkDetector(bans).check(info("https://[2001:db8::1]/y"), UserHistory())
     assert verdict is not None and verdict.severity == Severity.SECURITY
-    assert bans.match(["https://[2001:db8::2]/y"]) is None
+    assert bans.find(["https://[2001:db8::2]/y"]) is None
 
 
 async def test_a_sites_allow_never_covers_shared_hosting_under_it(db):
@@ -500,11 +500,11 @@ async def test_a_parent_sites_ban_never_covers_shared_hosting_under_it(db):
     bans = LinkBans()
     ban = await bans.add(db, "https://googleapis.com/", source="moderator")
     assert ban is not None and ban.host_wide and not bans.is_shared("googleapis.com")
-    assert bans.match(["https://evil.googleapis.com/x"]) == ban
-    assert bans.match(["https://storage.googleapis.com/b/anything"]) is None
-    assert bans.match([], ["storage.googleapis.com"]) is None
+    assert bans.find(["https://evil.googleapis.com/x"]) == ban
+    assert bans.find(["https://storage.googleapis.com/b/anything"]) is None
+    assert bans.find([], ["storage.googleapis.com"]) is None
     on_shared = await bans.add(db, "https://storage.googleapis.com/b/bad", source="moderator")
-    assert bans.match(["https://storage.googleapis.com/b/bad"]) == on_shared
+    assert bans.find(["https://storage.googleapis.com/b/bad"]) == on_shared
 
 
 @pytest.mark.parametrize(

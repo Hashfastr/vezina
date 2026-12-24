@@ -67,3 +67,20 @@ async def test_purge_spares_a_member_who_rejoined_while_offline(db):
     await cog.purge_loop.coro(cog)
     profile = await profiles.get_profile(db, 1)
     assert profile is not None and profile.is_minor is True
+
+
+async def test_no_purge_while_the_member_list_is_incomplete(db, caplog):
+    """vezina-9nf.40: the departure catch-up is skipped until the member list
+    is complete, and the purge with it: a member who rejoined while the bot
+    was offline still carries the old left_at and would lose their profile."""
+    import logging
+
+    await profiles.claim_minor(db, 1, True)
+    old = (datetime.now(UTC) - timedelta(days=100)).isoformat()
+    await db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 1", (old,))
+    cog = Privacy(bot_with(db, members=[1], chunked=False))
+    with caplog.at_level(logging.INFO):
+        await cog.purge_loop.coro(cog)
+    profile = await profiles.get_profile(db, 1)
+    assert profile is not None and profile.is_minor is True
+    assert "privacy purge skipped" in caplog.text

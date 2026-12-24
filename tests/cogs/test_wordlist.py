@@ -11,6 +11,7 @@ from tests.fakes import fake_interaction, fake_member, fake_role, invoke, invoke
 from vezina.cogs import moderation as mod
 from vezina.cogs import wordlist as cog_mod
 from vezina.config import Config
+from vezina.moderation import wordlists
 from vezina.moderation.detectors import MessageInfo, evaluate_edit
 
 
@@ -90,6 +91,22 @@ async def test_members_are_refused(env):
     i = fake_interaction(user=member, guild=MagicMock(), client=env.cog.bot)
     assert not await invoke_checked(env.cog.add, env.cog, i, "newword")
     assert not (env.dir / "custom.txt").exists()
+
+
+async def test_check_names_a_timed_out_regex_and_adding_it_switches_it_back_on(env, monkeypatch):
+    term = r"re:\bzz+\b"
+    (env.dir / "custom.txt").write_text(f"{term}\n")
+    monkeypatch.setattr(wordlists, "_timed_out", {term})  # ran out of time on 3 messages
+    env.moderation.reload_wordlists()
+    assert verdicts(env, "zzz") == []
+    text = await run(env, env.cog.check, "zzz")
+    assert text.splitlines()[0] == "No list matches."
+    assert f"custom.txt: ||{term}|| is switched off" in text
+    text = await run(env, env.cog.add, term)
+    assert text.startswith("Already on the custom list.") and "on again" in text
+    assert verdicts(env, "zzz") == ["pg13_word"]  # reloaded with it
+    assert env.events[-1][1]["action"] == "add"
+    assert await run(env, env.cog.check, "zzz") == f"custom.txt: removed + warning (||{term}||)"
 
 
 async def test_add_refuses_a_slow_regex_and_a_stored_one_is_dropped(env):

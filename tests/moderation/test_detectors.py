@@ -345,6 +345,7 @@ def test_build_detectors_uses_config(lists):
         "archive_attachment",
         "disguised_file",
         "dangerous_link",
+        "too_many_links",
         "severe_word",
         "report_word",
         "pg13_word",

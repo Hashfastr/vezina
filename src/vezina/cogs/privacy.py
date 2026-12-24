@@ -39,15 +39,17 @@ class Privacy(commands.Cog):
         if not member.bot:
             await privacy.mark_returned(self.bot.db, member.id)
 
-    async def sync_members(self) -> None:
+    async def sync_members(self) -> bool:
         """Mark leaves and rejoins that happened while the bot was offline. Skipped
-        until the member list is complete, or present members would be marked left."""
+        until the member list is complete, or present members would be marked left.
+        Returns whether it ran."""
         guild = main_guild(self.bot)
         if guild is None or not guild.chunked:
-            return
+            return False
         left, returned = await privacy.sync_departures(self.bot.db, (m.id for m in guild.members))
         if left or returned:
             log.info("caught up on %d departure(s) and %d return(s)", left, returned)
+        return True
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -56,8 +58,11 @@ class Privacy(commands.Cog):
     @tasks.loop(hours=24)
     @survive
     async def purge_loop(self) -> None:
-        # first: a member who rejoined while offline must not be purged on a stale left_at
-        await self.sync_members()
+        # first: a member who rejoined while offline must not be purged on a stale
+        # left_at, so no purge until the catch-up has run (the next pass retries)
+        if not await self.sync_members():
+            log.info("privacy purge skipped: the member list isn't complete yet")
+            return
         days = self.bot.config.privacy.retain_departed_days
         cutoff = datetime.now(UTC) - timedelta(days=days)
         if purged := await privacy.purge_departed(self.bot.db, cutoff):

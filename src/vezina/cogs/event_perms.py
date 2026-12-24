@@ -1,9 +1,11 @@
 """Only moderators and admins may add Discord scheduled events.
 
-Thin Discord layer over vezina.roles.events_lockdown. The /setup step takes
-Create Events and Manage Events from @everyone and every non-staff role but
-the bot's own, neutralizes channel and category overwrites that allow them to
-anyone else, and checks the bot holds both itself (it posts game events). An
+Thin Discord layer over vezina.roles.events_lockdown. Staff roles are every
+moderator role (`permissions.moderator_roles`), the admin role and roles with
+Administrator or Manage Server. The /setup step takes Create Events and Manage
+Events from @everyone and every non-staff role but the bot's own, neutralizes
+channel and category overwrites that allow them to anyone else, and checks
+the bot holds both itself (it posts game events). An
 event created by anyone but the bot or a server moderator (another bot
 included) is deleted as it appears, so a permission given back by hand later
 doesn't reopen the door.
@@ -12,6 +14,7 @@ doesn't reopen the door.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -19,7 +22,7 @@ from discord.ext import commands
 
 from vezina.modlog import record
 from vezina.modlog.format import one_line
-from vezina.permissions import is_server_mod, moderator_role
+from vezina.permissions import is_server_mod, moderator_roles
 from vezina.roles.events_lockdown import (
     EVENT_FLAGS,
     OverwriteInfo,
@@ -50,21 +53,22 @@ def event_flags(perms: discord.Permissions) -> frozenset[str]:
     return frozenset(f for f in EVENT_FLAGS if getattr(perms, f))
 
 
-def is_staff_role(role: Any, mod_role: Any, admin_name: str) -> bool:
+def is_staff_role(role: Any, mod_roles: Sequence[Any], admin_name: str) -> bool:
+    """Administrator or Manage Server, the admin role, or one of `mod_roles`."""
     perms = role.permissions
     if perms.administrator or perms.manage_guild or role.name == admin_name:
         return True
-    return mod_role is not None and role.id == mod_role.id
+    return any(role.id == mod.id for mod in mod_roles)
 
 
-def role_info(role: Any, guild: Any, mod_role: Any, admin_name: str) -> RoleInfo:
+def role_info(role: Any, guild: Any, mod_roles: Sequence[Any], admin_name: str) -> RoleInfo:
     me = guild.me
     default = role.is_default()
     return RoleInfo(
         role.id,
         role.name,
         event_flags(role.permissions),
-        staff=is_staff_role(role, mod_role, admin_name),
+        staff=is_staff_role(role, mod_roles, admin_name),
         own=is_own_role(role, me),
         editable=bool(default or me.top_role > role),
         held_by_bot=not default and any(r.id == role.id for r in me.roles),
@@ -76,11 +80,11 @@ def is_own_role(role: Any, me: Any) -> bool:
     return role.is_bot_managed() and getattr(role.tags, "bot_id", None) == me.id
 
 
-def exempt_target(target: Any, guild: Any, config: Any, mod_role: Any) -> bool:
+def exempt_target(target: Any, guild: Any, config: Any, mod_roles: Sequence[Any]) -> bool:
     """Overwrites for staff roles, the bot's own role, the bot and server
     moderators keep their event permissions (other bots' don't)."""
     if isinstance(target, discord.Role):
-        return is_own_role(target, guild.me) or is_staff_role(target, mod_role, config.roles.admin)
+        return is_own_role(target, guild.me) or is_staff_role(target, mod_roles, config.roles.admin)
     if is_uncached_role(target):  # a deleted role: clearing its overwrite is harmless
         return False
     if target.id == guild.me.id:
@@ -88,14 +92,14 @@ def exempt_target(target: Any, guild: Any, config: Any, mod_role: Any) -> bool:
     member = target if isinstance(target, discord.Member) else guild.get_member(target.id)
     if member is None:  # not cached: clearing a moderator's redundant allow is harmless
         return False
-    return creator_is_staff(member, config, mod_role)
+    return creator_is_staff(member, config, mod_roles)
 
 
-def creator_is_staff(member: Any, config: Any, mod_role: Any) -> bool:
+def creator_is_staff(member: Any, config: Any, mod_roles: Sequence[Any]) -> bool:
     """A server moderator, or someone holding a staff role (the admin role)."""
     if is_server_mod(member, config):
         return True
-    return any(is_staff_role(r, mod_role, config.roles.admin) for r in member.roles)
+    return any(is_staff_role(r, mod_roles, config.roles.admin) for r in member.roles)
 
 
 def is_uncached_role(target: Any) -> bool:
@@ -109,7 +113,7 @@ def target_mention(target: Any) -> str:
 
 
 async def strip_roles(
-    bot: Any, guild: discord.Guild, mod_role: Any
+    bot: Any, guild: discord.Guild, mod_roles: Sequence[Any]
 ) -> tuple[dict[int, frozenset[str]], list[str]]:
     """Take the event permissions from every non-staff role. Returns (the
     flags taken, by role ID; notes for an admin)."""
@@ -117,7 +121,7 @@ async def strip_roles(
     admin_name = bot.config.roles.admin
     taken: dict[int, frozenset[str]] = {}
     notes: list[str] = []
-    for strip in plan_roles(role_info(r, guild, mod_role, admin_name) for r in guild.roles):
+    for strip in plan_roles(role_info(r, guild, mod_roles, admin_name) for r in guild.roles):
         if strip.blocker:
             notes.append(manual_note(strip, strip.blocker))
             continue
@@ -153,7 +157,9 @@ def bot_keeps_event_perms(guild: Any, taken: dict[int, frozenset[str]]) -> bool:
     return left >= set(EVENT_FLAGS)
 
 
-async def clear_overwrites(bot: Any, guild: discord.Guild, mod_role: Any) -> tuple[int, list[str]]:
+async def clear_overwrites(
+    bot: Any, guild: discord.Guild, mod_roles: Sequence[Any]
+) -> tuple[int, list[str]]:
     """Set Create/Manage Events back to neutral in every channel and category
     overwrite that allows them to a non-staff role or member; the rest of each
     overwrite is kept. Returns (overwrites changed, notes for an admin)."""
@@ -166,7 +172,7 @@ async def clear_overwrites(bot: Any, guild: discord.Guild, mod_role: Any) -> tup
             OverwriteInfo(
                 target.id,
                 event_flags(ow.pair()[0]),
-                exempt_target(target, guild, config, mod_role),
+                exempt_target(target, guild, config, mod_roles),
             )
             for target, ow in current.items()
         ]
@@ -208,9 +214,9 @@ async def clear_overwrites(bot: Any, guild: discord.Guild, mod_role: Any) -> tup
 
 async def events_lockdown_step(bot: Any, guild: discord.Guild) -> str | None:
     """/setup step: only moderators and admins may add scheduled events."""
-    mod_role = moderator_role(guild, bot.config)
-    taken, role_notes = await strip_roles(bot, guild, mod_role)
-    overwrites, overwrite_notes = await clear_overwrites(bot, guild, mod_role)
+    mod_roles = moderator_roles(guild, bot.config)
+    taken, role_notes = await strip_roles(bot, guild, mod_roles)
+    overwrites, overwrite_notes = await clear_overwrites(bot, guild, mod_roles)
     lines = [summary(len(taken), overwrites), *role_notes, *overwrite_notes]
     if not bot_keeps_event_perms(guild, taken):
         lines.append(BOT_NOTE)
@@ -218,7 +224,7 @@ async def events_lockdown_step(bot: Any, guild: discord.Guild) -> str | None:
 
 
 class EventPerms(commands.Cog):
-    # after the layout gave the moderator role its event permissions
+    # after the layout gave the moderator roles their event permissions
     setup_steps = ((24, events_lockdown_step),)  # run by /setup (cogs.setup)
 
     def __init__(self, bot: Vezina) -> None:
@@ -283,7 +289,7 @@ class EventPerms(commands.Cog):
             except discord.HTTPException:
                 return None
         config = self.bot.config
-        return creator_is_staff(member, config, moderator_role(guild, config))
+        return creator_is_staff(member, config, moderator_roles(guild, config))
 
 
 async def setup(bot: Vezina) -> None:

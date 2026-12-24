@@ -1,0 +1,22 @@
+# Daily database backup for the systemd install (deploy/vezina.service); run by
+# vezina-backup.timer. Install both:
+#   sudo cp deploy/vezina-backup.service deploy/vezina-backup.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now vezina-backup.timer
+# Safe while the bot runs (SQLite's online backup API): writes
+# var/backup/vezina-<UTC time>.sqlite3 (mode 600), keeps the newest 14.
+# Copy var/backup off the host, encrypted: it holds members' ages and genders.
+[Unit]
+Description=Vezina database backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/vezina
+ExecStart=/opt/vezina/.venv/bin/python scripts/backup_db.py --keep 14
+User=vezina
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+ReadWritePaths=/opt/vezina/var

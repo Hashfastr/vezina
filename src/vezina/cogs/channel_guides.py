@@ -30,6 +30,7 @@ from discord.ext import commands
 from vezina.layout.guides import COLOUR, Guide, all_guides
 from vezina.layout.spec import build_spec
 from vezina.posts import link_channels
+from vezina.services.guild import live_text_channels
 from vezina.services.quiet_deletes import mark
 from vezina.services.text import NO_PINGS
 
@@ -162,8 +163,9 @@ async def sync_guide(bot: Any, channel: Any, guide: Guide, embed: discord.Embed)
 
 
 async def guides_step(bot: Any, guild: discord.Guild) -> str | None:
-    """Post or update every channel guide that has its channel."""
-    channel_ids = {c.name: c.id for c in guild.text_channels}
+    """Post or update every channel guide that has its channel. A guide's
+    {#name} links point at the live channel, never an archived namesake."""
+    channel_ids = {c.name: c.id for c in live_text_channels(guild)}
     counts: Counter[str] = Counter()
     failed: list[str] = []
     for guide in all_guides():

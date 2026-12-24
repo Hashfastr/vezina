@@ -1,4 +1,10 @@
 import asyncio
+import contextlib
+import gzip
+import random
+import tracemalloc
+import zlib
+from collections.abc import Iterator
 
 import httpcore
 import httpx
@@ -105,10 +111,13 @@ async def test_oversized_body_refused(dns, monkeypatch):
             await safe_get(http, "https://feeds.example/big")
 
 
+OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+
 class FakeStream(httpcore.AsyncNetworkStream):
     """A socket that records what was sent and answers with a canned response."""
 
-    def __init__(self, log, reply=b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", delay=0.0):
+    def __init__(self, log, reply=OK, delay=0.0):
         self.log, self.reply, self.delay = log, reply, delay
 
     async def read(self, max_bytes, timeout=None):
@@ -133,15 +142,16 @@ class FakeStream(httpcore.AsyncNetworkStream):
 
 @pytest.fixture
 def sockets(monkeypatch):
-    """Replace real sockets: records each connect target, never touches the network."""
-    log: dict = {"connects": [], "delay": 0.0}
+    """Replace real sockets: records each connect target, never touches the network.
+    Each connection answers with the raw bytes in `log["reply"]`."""
+    log: dict = {"connects": [], "delay": 0.0, "reply": OK}
 
     class Backend(httpcore.AsyncNetworkBackend):
         async def connect_tcp(
             self, host, port, timeout=None, local_address=None, socket_options=None
         ):
             log["connects"].append((host, port))
-            return FakeStream(log, delay=log["delay"])
+            return FakeStream(log, reply=log["reply"], delay=log["delay"])
 
     monkeypatch.setattr(safe_http, "_inner_backend", Backend)
     return log
@@ -269,9 +279,6 @@ async def test_embedded_private_ipv4_refused_end_to_end(monkeypatch):
         await check_public("https://feeds.example/")
 
 
-OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
-
-
 @pytest.fixture
 def keepalive_sockets(monkeypatch):
     """Like `sockets`, but each connection can answer several requests."""
@@ -354,3 +361,147 @@ async def test_idna_invalid_host_is_unsafe_not_a_crash(monkeypatch):
     monkeypatch.setattr(safe_http, "resolve_host", resolve)
     with pytest.raises(UnsafeURL, match="resolve"):
         await check_public("http://a..b/feed")
+
+
+# Content-Encoding: these replies go through `sockets`, so the body reaches
+# safe_get exactly as sent on the wire (still encoded).
+
+PAGE = b"<rss>" + b"hockey " * 200 + b"</rss>"
+
+
+def reply(body: bytes, *headers: str, status: str = "200 OK") -> bytes:
+    """A raw HTTP/1.1 response carrying `body` byte for byte."""
+    head = "".join(f"{header}\r\n" for header in headers)
+    return f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n{head}\r\n".encode() + body
+
+
+def raw_deflate(data: bytes) -> bytes:
+    deflate = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+    return deflate.compress(data) + deflate.flush()
+
+
+@pytest.fixture(scope="module")
+def gzip_bomb() -> bytes:
+    """64 MiB of zeros, gzipped (about 64 KB), built 1 MiB at a time."""
+    gz = zlib.compressobj(9, zlib.DEFLATED, zlib.MAX_WBITS | 16)
+    block = bytes(1 << 20)
+    return b"".join(gz.compress(block) for _ in range(64)) + gz.flush()
+
+
+@contextlib.contextmanager
+def heap_growth() -> Iterator[list[int]]:
+    """Appends, on exit, the peak growth of the Python heap inside the block."""
+    started = not tracemalloc.is_tracing()
+    if started:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
+    base = tracemalloc.get_traced_memory()[0]
+    peak: list[int] = []
+    try:
+        yield peak
+    finally:
+        peak.append(tracemalloc.get_traced_memory()[1] - base)
+        if started:
+            tracemalloc.stop()
+
+
+async def test_body_is_requested_unencoded(dns, sockets):
+    async with httpx.AsyncClient() as http:
+        await safe_get(http, "https://feeds.example/rss", {"Accept-Encoding": "br"})
+    assert b"Accept-Encoding: identity\r\n" in sockets["sent"]
+    assert sockets["sent"].lower().count(b"accept-encoding") == 1
+
+
+@pytest.mark.parametrize(
+    ("encoding", "body"),
+    [
+        ("gzip", gzip.compress(PAGE)),
+        ("x-gzip", gzip.compress(PAGE)),
+        ("GZip, identity", gzip.compress(PAGE)),
+        ("deflate", zlib.compress(PAGE)),  # zlib-wrapped, as the RFC says
+        ("deflate", raw_deflate(PAGE)),  # raw: a common server quirk
+        ("identity", PAGE),
+    ],
+)
+async def test_one_compression_layer_is_decoded(dns, sockets, encoding, body):
+    sockets["reply"] = reply(body, f"Content-Encoding: {encoding}")
+    async with httpx.AsyncClient() as http:
+        assert (await safe_get(http, "https://feeds.example/rss")).content == PAGE
+
+
+async def test_gzip_over_several_network_reads_is_decoded(dns, sockets):
+    page = random.Random(0).randbytes(300_000)  # incompressible: ~5 reads of 64 KiB
+    sockets["reply"] = reply(gzip.compress(page), "Content-Encoding: gzip")
+    async with httpx.AsyncClient() as http:
+        assert (await safe_get(http, "https://feeds.example/rss")).content == page
+
+
+async def test_stacked_gzip_bomb_refused_without_decoding(dns, sockets, gzip_bomb):
+    bomb = gzip.compress(gzip_bomb)
+    assert len(bomb) < 1000  # 64 MiB once both layers are undone
+    sockets["reply"] = reply(bomb, "Content-Encoding: gzip, gzip")
+    async with httpx.AsyncClient() as http:
+        with heap_growth() as peak, pytest.raises(UnsafeURL, match="Content-Encoding"):
+            await safe_get(http, "https://feeds.example/rss")
+    assert peak[0] < 8 << 20
+
+
+async def test_gzip_bomb_decoded_only_up_to_the_limit(dns, sockets, gzip_bomb):
+    sockets["reply"] = reply(gzip_bomb, "Content-Encoding: gzip")
+    async with httpx.AsyncClient() as http:
+        with heap_growth() as peak, pytest.raises(TooLarge):
+            await safe_get(http, "https://feeds.example/rss", max_bytes=1 << 20)
+    # httpx's own decoder would inflate the whole 64 KB read: 64 MiB at once
+    assert peak[0] < 8 << 20
+
+
+async def test_gzip_body_decoding_past_the_limit_refused(dns, sockets):
+    sockets["reply"] = reply(gzip.compress(bytes(1001)), "Content-Encoding: gzip")
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(TooLarge):
+            await safe_get(http, "https://feeds.example/rss", max_bytes=1000)
+        sockets["reply"] = reply(gzip.compress(bytes(1000)), "Content-Encoding: gzip")
+        fetched = await safe_get(http, "https://feeds.example/rss", max_bytes=1000)
+        assert fetched.content == bytes(1000)
+
+
+async def test_bytes_received_count_even_when_they_decode_to_little(dns, sockets):
+    # data after the gzip stream is never decoded, but it still had to be received
+    sockets["reply"] = reply(gzip.compress(b"ok") + bytes(2000), "Content-Encoding: gzip")
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(TooLarge):
+            await safe_get(http, "https://feeds.example/rss", max_bytes=2000)
+        fetched = await safe_get(http, "https://feeds.example/rss", max_bytes=3000)
+        assert fetched.content == b"ok"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        ("Content-Encoding: gzip, gzip",),
+        ("Content-Encoding: gzip", "Content-Encoding: gzip"),
+        ("Content-Encoding: deflate, gzip",),
+        ("Content-Encoding: br",),
+        ("Content-Encoding: zstd",),
+        ("Content-Encoding: compress",),
+    ],
+)
+async def test_other_or_stacked_encodings_refused(dns, sockets, headers):
+    sockets["reply"] = reply(gzip.compress(gzip.compress(PAGE)), *headers)
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(UnsafeURL, match="Content-Encoding"):
+            await safe_get(http, "https://feeds.example/rss")
+
+
+async def test_corrupt_gzip_is_a_decoding_error(dns, sockets):
+    sockets["reply"] = reply(b"not gzip at all", "Content-Encoding: gzip")
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(httpx.DecodingError):
+            await safe_get(http, "https://feeds.example/rss")
+
+
+async def test_empty_not_modified_may_claim_any_encoding(dns, sockets):
+    sockets["reply"] = b"HTTP/1.1 304 Not Modified\r\nContent-Encoding: br\r\n\r\n"
+    async with httpx.AsyncClient() as http:
+        fetched = await safe_get(http, "https://feeds.example/rss")
+    assert (fetched.status_code, fetched.content) == (304, b"")

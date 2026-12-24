@@ -8,7 +8,12 @@ after the last one. The members are muted in the source channel first (member
 overwrite, as in team mutes) for `minutes`, so nothing they say while the move
 runs is left behind, and pinged in #skrum once it is done. Originals are left
 in place. A member's link-fixer reposts (webhook messages, see cogs.links)
-move as theirs. Mutes are stored in channel_mutes, lifted by a 1-minute loop,
+move as theirs. A message with a link or file moderation is still checking
+on VirusTotal stays behind (its copy would be a webhook's, which moderation
+never checks, and would outlive the original if it turns out malicious); the
+moderator is told how many. Only the newest HISTORY_MAX messages of the
+window are read (a busy channel's older ones are left).
+Mutes are stored in channel_mutes, lifted by a 1-minute loop,
 and re-applied by a /setup step.
 Server moderators only; logged to #mod-reports without pings.
 """
@@ -25,9 +30,10 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
+from vezina.cogs.moderation import COG_NAME as MODERATION_COG
 from vezina.linkfix import store as linkfix_store
 from vezina.permissions import MODERATOR, is_server_mod, moderator_only
-from vezina.services.guild import main_guild
+from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.replies import reply
 from vezina.services.text import NO_PINGS
@@ -42,10 +48,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /skrum"
+HISTORY_MAX = 500  # messages of the window read, the newest
+
+type Recent = tuple[int, datetime, str, list[str]]  # (author_id, created_at, content, files)
 
 
 def skrum_channel(guild: Any) -> Any:
-    return discord.utils.get(guild.text_channels, name=names.SKRUM)
+    return live_text_channel(guild, names.SKRUM)
 
 
 async def set_channel_muted(channel: Any, member: Any, muted: bool) -> None:
@@ -85,24 +94,47 @@ async def skrum_webhook(bot: Any, channel: Any) -> str:
     return await channel_webhook(bot.db, store.WEBHOOK_KEY, channel, REASON)
 
 
+async def links_unchecked(bot: Any, message_ids: list[int]) -> set[int]:
+    """Those of `message_ids` with a link or file moderation is still checking
+    on VirusTotal (`Moderation.links_unchecked`); none without the cog. Looked
+    up by name: load_extension re-executes the cog's module, so its class may
+    not be the one imported here."""
+    unchecked = getattr(bot.get_cog(MODERATION_COG), "links_unchecked", None)
+    return set() if unchecked is None else await unchecked(message_ids)
+
+
 async def recent_messages(
-    db: Any, source: Any, since: datetime
-) -> list[tuple[int, datetime, str, list[str]]]:
-    """(author_id, created_at, content, attachment_urls) for `source`'s messages
-    since `since`. A link-fixer repost (a webhook message standing in for the
-    member's deleted original) counts as the member's; the fixer's replies are
-    left out (the member's own message, kept, moves instead)."""
-    history: list[discord.Message] = [m async for m in source.history(limit=500, after=since)]
-    reposts = await linkfix_store.repost_authors(db, [msg.id for msg in history if msg.webhook_id])
-    return [
-        (
+    bot: Any, source: Any, since: datetime
+) -> tuple[list[Recent], list[Recent]]:
+    """(author_id, created_at, content, attachment_urls) for `source`'s newest
+    HISTORY_MAX messages since `since`, oldest first: (to move, held back).
+    Held back: a link or file still being checked on VirusTotal
+    (`links_unchecked`, a repost's by its original). A link-fixer repost (a
+    webhook message standing in for the member's deleted original) counts as
+    the member's; the fixer's replies are left out (the member's own message,
+    kept, moves instead)."""
+    # newest first: with `after`, discord.py would read the window's oldest
+    # HISTORY_MAX and drop the bumped members' latest lines in a busy channel
+    history: list[discord.Message] = [
+        m async for m in source.history(limit=HISTORY_MAX, after=since, oldest_first=False)
+    ]
+    history.reverse()
+    hooked = [msg.id for msg in history if msg.webhook_id]
+    reposts = await linkfix_store.repost_authors(bot.db, hooked)
+    originals = await linkfix_store.repost_originals(bot.db, hooked)
+    checked_as = {msg.id: originals.get(msg.id, msg.id) for msg in history}
+    unchecked = await links_unchecked(bot, sorted(set(checked_as.values())))
+    moved: list[Recent] = []
+    held: list[Recent] = []
+    for msg in history:
+        recent = (
             reposts.get(msg.id, msg.author.id),
             msg.created_at,
             msg.content,
             [a.url for a in msg.attachments],
         )
-        for msg in history
-    ]
+        (held if checked_as[msg.id] in unchecked else moved).append(recent)
+    return moved, held
 
 
 async def team_mute_covers(bot: Any, channel: Any, user_id: int) -> bool:
@@ -223,8 +255,9 @@ class Skrum(commands.Cog):
                     f"Couldn't mute {m.mention} here ({exc.text or exc}); nothing was moved.",
                     ephemeral=True,
                 )
-        raw = await recent_messages(self.bot.db, source, since)
+        raw, unchecked = await recent_messages(self.bot, source, since)
         moved = logic.pick_messages(raw, (m.id for m in members), since)
+        held = len(logic.pick_messages(unchecked, (m.id for m in members), since))
         by_id = {m.id: m for m in members}
         failed = await self.repost(target, moved, by_id)
 
@@ -252,9 +285,7 @@ class Skrum(commands.Cog):
             )
         )
         await interaction.followup.send(
-            f"Moved {len(moved) - failed} messages; muted {len(members)} member(s) here for "
-            f"{minutes} min." + (f" {failed} couldn't be reposted." if failed else ""),
-            ephemeral=True,
+            logic.move_summary(len(moved), failed, held, len(members), minutes), ephemeral=True
         )
 
     async def repost(self, target: Any, moved: list[logic.Moved], members: dict[int, Any]) -> int:

@@ -15,6 +15,13 @@ async def change_roles(
     discord.py's add_roles/remove_roles send one request per role. A single
     change still goes that way (atomic: it can't undo a concurrent change);
     more become one request setting the whole role list.
+
+    Both decisions read `member.roles`, which discord.py updates only when the
+    gateway's member update arrives, not when a request returns. So never call
+    this right after another role change of the same member: the full list
+    would undo it. Fold that change into this one instead (cogs.exile.release
+    takes Exiled off in the restore's request), or send atomic changes
+    (cogs.roles swaps team roles that way).
     """
     held = list(member.roles)
     add = _unique(r for r in add if r not in held)

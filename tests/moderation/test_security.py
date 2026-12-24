@@ -16,9 +16,11 @@ from vezina.moderation.security import (
     ChannelHopDetector,
     DangerousLinkDetector,
     DisguisedFileDetector,
+    TooManyLinksDetector,
     extract_urls,
     link_file_name,
 )
+from vezina.moderation.unmask import MAX_URLS, too_many_urls
 from vezina.moderation.wordlists import Wordlists
 
 T0 = datetime(2026, 11, 1, 20, 0, tzinfo=UTC)
@@ -253,3 +255,61 @@ def test_edits_rerun_link_but_not_hop_detectors():
 def test_dangerous_link_read_in_every_way_a_client_may_open_it(history, text):
     verdict = DangerousLinkDetector().check(msg(text), history)
     assert verdict is not None and verdict.severity is Severity.SECURITY, text
+
+
+# --- too_many_links: decoys can't push a link past the caps unchecked ---
+
+DECOYS = " ".join(f"x.com/{i}" for i in range(MAX_URLS))  # bare, skip-listed, 1.9k chars
+NESTED_DECOYS = "&".join(f"{c}=https://x.com/{i}" for i, c in enumerate("abcde", 1))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"{DECOYS} https://evil.example/login",
+        f"{DECOYS} https://evil.example/setup.exe",
+        f"https://www.google.com/url?{NESTED_DECOYS}&q=https://evil.example/login",
+    ],
+)
+def test_decoy_floods_are_deleted(history, text):
+    verdict = TooManyLinksDetector().check(msg(text), history)
+    assert verdict is not None and verdict.severity is Severity.WARN, text
+    assert verdict.detector == "too_many_links"
+
+
+def test_decoys_hide_the_link_from_the_link_detectors_so_the_flood_counts(history):
+    """Why the detector exists: past the cap the other link detectors see nothing."""
+    text = f"{DECOYS} https://evil.example/setup.exe"
+    assert all("evil" not in u for u in extract_urls(text))
+    assert DangerousLinkDetector().check(msg(text), history) is None
+    verdicts = evaluate(build_detectors(ModerationConfig(), WORDS), msg(text), history)
+    assert [v.detector for v in verdicts] == ["too_many_links"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        " ".join(f"x.com/{i}" for i in range(MAX_URLS - 1)) + " https://evil.example/login",
+        "https://www.google.com/url?q=https://nhl.com/x and https://nhl.com",
+        "https://r.example/?a=https://x.com/1&b=https://x.com/2&c=https://x.com/3",
+        "no links here",
+    ],
+)
+def test_ordinary_messages_are_not_floods(history, text):
+    assert TooManyLinksDetector().check(msg(text), history) is None
+
+
+def test_escaped_decoys_fill_the_clickable_reading_so_the_flood_counts(history):
+    """`clickable_text` reads an escaped link both ways: 100 decoys are 200
+    links there, enough to push a program link past the cap."""
+    text = " ".join(f"https://x.co/\\_{i}" for i in range(100))
+    text += " https://evil.example/setup.exe\\?q=1"
+    assert not too_many_urls(text)
+    verdict = TooManyLinksDetector().check(msg(text), history)
+    assert verdict is not None and verdict.severity is Severity.WARN
+
+
+def test_edits_rerun_the_flood_check():
+    detectors = build_detectors(ModerationConfig(), WORDS)
+    verdicts = evaluate_edit(detectors, msg(f"{DECOYS} https://evil.example/login"))
+    assert [v.detector for v in verdicts] == ["too_many_links"]

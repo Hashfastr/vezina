@@ -17,7 +17,7 @@ from discord.ext import commands
 
 from vezina import names
 from vezina.services.defang import defang_links
-from vezina.services.guild import main_guild
+from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.text import MESSAGE_MAX, NO_PINGS, clip
 
 if TYPE_CHECKING:
@@ -96,7 +96,7 @@ class Feedback(commands.Cog):
             )
             return
         guild = interaction.guild or main_guild(self.bot)
-        channel = discord.utils.get(guild.text_channels, name=names.FEEDBACK) if guild else None
+        channel = live_text_channel(guild, names.FEEDBACK) if guild else None
         try:
             if channel is None:
                 raise LookupError(f"#{names.FEEDBACK} missing")

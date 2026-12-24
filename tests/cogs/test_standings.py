@@ -15,10 +15,11 @@ from vezina.config import Config
 from vezina.nhl.models import parse_standings
 
 
-def fake_channel(channel_id=10, name="standings", existing=True):
+def fake_channel(channel_id=10, name="standings", existing=True, category=None):
     ch = MagicMock()
     ch.id = channel_id
     ch.name = name
+    ch.category = category
     ch.send = AsyncMock(return_value=SimpleNamespace(id=99))
     partial_msg = MagicMock()
     if existing:
@@ -239,6 +240,18 @@ async def test_unchanged_standings_are_posted_to_a_recreated_channel(make_bot, d
     new.send.assert_awaited_once()
     assert await db.kv_get(cog_mod.KV_KEY) == "11:99"
     assert drawn == [32, 32]
+
+
+async def test_an_archived_namesake_is_not_used(make_bot, db, monkeypatch):
+    """After /archive #standings and /setup, the images go to the live one."""
+    fake_render(monkeypatch)
+    archived = fake_channel(channel_id=9, category=SimpleNamespace(name="Archive"))
+    live = fake_channel(channel_id=11)
+    bot, guild = make_bot([archived, live])
+    assert await cog_mod.refresh_standings(bot, guild) == "drawn"
+    archived.send.assert_not_awaited()
+    live.send.assert_awaited_once()
+    assert await db.kv_get(cog_mod.KV_KEY) == "11:99"
 
 
 async def test_concurrent_refreshes_post_one_message(make_bot, db, monkeypatch):

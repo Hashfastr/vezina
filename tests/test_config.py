@@ -1,6 +1,6 @@
 import pytest
 
-from vezina.config import Config, VirusTotalConfig, load_config
+from vezina.config import Config, RolesConfig, VirusTotalConfig, load_config
 
 
 def test_defaults_without_file(tmp_path):
@@ -139,6 +139,59 @@ def test_wrong_types_and_ranges_fail_at_load(tmp_path, toml, match):
         load_config(p, env={})
 
 
+@pytest.mark.parametrize(
+    ("toml", "match"),
+    [
+        # 1: every message would be spam / a cross-channel burst (auto-mute)
+        ("[moderation]\nspam_messages = 1\n", "spam_messages: must be at least 2"),
+        ("[moderation]\nburst_channels = 1\n", "burst_channels: must be at least 2"),
+        ("[moderation]\nspam_window_seconds = 0\n", "greater than 0"),
+        ("[moderation]\nburst_window_seconds = 0\n", "greater than 0"),
+        # Discord's timeouts: 1 minute to 28 days
+        ("[moderation]\ntimeout_minutes = 0\n", "timeout_minutes: must be from 1 to 40320"),
+        ("[moderation]\ntimeout_minutes = 40321\n", "timeout_minutes: must be from 1 to 40320"),
+        ("[moderation]\nkeep_muted_hours = 0\n", "keep_muted_hours: must be from 1 to 672"),
+        ("[moderation]\nkeep_muted_hours = 673\n", "keep_muted_hours: must be from 1 to 672"),
+        # 0 would delete at once what is kept for a while
+        ("[privacy]\nretain_departed_days = 0\n", "retain_departed_days: must be at least 1"),
+        ("[archive]\nretain_days = 0\n", "retain_days: must be at least 1"),
+        ("[virustotal]\nclean_cache_days = 0\n", "clean_cache_days: must be from 1 to 30"),
+        ("[virustotal]\nclean_cache_days = 31\n", "clean_cache_days: must be from 1 to 30"),
+        ("[virustotal]\nrequests_per_day = 0\n", "requests_per_day: must be greater than 0"),
+        ('[bot]\nlog_level = "VERBOSE"\n', "log_level: 'VERBOSE' is not one of"),
+    ],
+)
+def test_values_that_break_a_feature_fail_at_load(tmp_path, toml, match):
+    p = tmp_path / "c.toml"
+    p.write_text(toml)
+    with pytest.raises(ValueError, match=match):
+        load_config(p, env={})
+
+
+def test_bounds_are_inclusive_and_level_names_case_insensitive(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text(
+        '[bot]\nlog_level = "debug"\n'
+        "[moderation]\nspam_messages = 2\nburst_channels = 2\n"
+        "timeout_minutes = 40320\nkeep_muted_hours = 672\n"
+        "[privacy]\nretain_departed_days = 1\n[archive]\nretain_days = 1\n"
+        "[virustotal]\nclean_cache_days = 30\n"
+    )
+    cfg = load_config(p, env={})
+    assert cfg.bot.log_level == "debug"
+    assert (cfg.moderation.timeout_minutes, cfg.moderation.keep_muted_hours) == (40320, 672)
+    assert (cfg.privacy.retain_departed_days, cfg.archive.retain_days) == (1, 1)
+
+
+def test_a_directory_in_place_of_config_toml_fails_clearly(tmp_path):
+    """podman compose creates a directory for a missing bind-mounted config.toml."""
+    (tmp_path / "config.toml").mkdir()
+    with pytest.raises(ValueError, match="is a directory, not a config file"):
+        load_config(tmp_path / "config.toml", env={})
+    (tmp_path / "empty.toml").write_text("")
+    assert load_config(tmp_path / "empty.toml", env={}) == Config()
+
+
 def test_game_events_leave_slots_free_by_default(tmp_path):
     assert load_config(tmp_path / "none.toml", env={}).games.events_reserve == 10
     p = tmp_path / "c.toml"
@@ -187,6 +240,36 @@ def test_exile_user_ids(tmp_path):
     p.write_text("[exile]\nuser_ids = 123\n")
     with pytest.raises(ValueError, match="expected array"):
         load_config(p, env={})
+
+
+def test_moderator_ids_list_every_moderator_role_after_the_main_one(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text("[roles]\nmoderator_id = 77\nmoderator_ids = [88, 77, 99, 88]\n")
+    roles = load_config(p, env={}).roles
+    assert roles.moderator_ids == (88, 77, 99, 88)
+    assert roles.moderator_role_ids == (77, 88, 99)  # the main one first, no repeats
+    p.write_text("[roles]\nmoderator_ids = [88]\n")
+    assert load_config(p, env={}).roles.moderator_role_ids == (88,)
+    for bad, match in (
+        ("moderator_ids = [0]", "moderator_ids: expected role IDs"),
+        ("moderator_ids = [-5]", "moderator_ids: expected role IDs"),
+        ('moderator_ids = ["88"]', "moderator_ids: expected role IDs"),
+        ("moderator_ids = [true]", "moderator_ids: expected role IDs"),
+        ("moderator_ids = 88", "moderator_ids: expected array"),
+    ):
+        p.write_text(f"[roles]\n{bad}\n")
+        with pytest.raises(ValueError, match=match):
+            load_config(p, env={})
+
+
+def test_a_config_without_moderator_ids_is_unchanged(tmp_path):
+    """An older config.toml (one moderator role, by ID or by name) loads as before."""
+    p = tmp_path / "c.toml"
+    p.write_text('[roles]\nmoderator = "Bettmens"\nmoderator_id = 1507949318768693328\n')
+    roles = load_config(p, env={}).roles
+    assert roles.moderator_ids == ()
+    assert roles.moderator_role_ids == (1507949318768693328,)
+    assert RolesConfig().moderator_role_ids == ()  # matched by name
 
 
 def test_admin_role_name_defaults_to_bettmens_and_is_configurable(tmp_path):

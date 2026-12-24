@@ -104,6 +104,16 @@ async def test_posts_pins_and_removes_the_pin_notice(env):
     assert await stored(env, names.GENERAL) == {"channel": 1, "message": message.id}
 
 
+async def test_guide_links_skip_an_archived_namesake(env):
+    """After /archive #team-select and /setup there are two: {#team-select}
+    links the live one, not the mods-only copy in Archive."""
+    archived = GuideChannel(names.TEAM_SELECT, 9, SimpleNamespace(name=names.ARCHIVE))
+    env.guild.text_channels.append(archived)
+    await cog_mod.guides_step(env.bot, env.guild)
+    description = guide_message(env.general).embeds[0].description
+    assert "<#3>" in description and "<#9>" not in description
+
+
 async def test_second_run_changes_nothing(env):
     await cog_mod.guides_step(env.bot, env.guild)
     assert await cog_mod.guides_step(env.bot, env.guild) is None

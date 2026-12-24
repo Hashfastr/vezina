@@ -7,7 +7,7 @@ import discord
 from tests.fakes import fake_interaction
 from vezina.cogs import role_order as cog_mod
 from vezina.cogs.setup import collect_steps
-from vezina.config import Config
+from vezina.config import Config, RolesConfig
 
 
 class Role:
@@ -147,6 +147,19 @@ async def test_misplaced_admin_is_a_note_in_setup():
     guild.roles[:] = [r.everyone, r.admin, r.plain, r.bruins, r.booster, r.ducks, r.vezina, r.mod]
     line = await cog_mod.role_order_step(bot(), cast(Any, guild))
     assert line is not None and "Drag @Bettmens above @Vezina yourself" in line
+
+
+def test_a_second_moderator_role_is_ordered_as_a_moderator_role():
+    """`[roles] moderator_ids`: below the bot, it goes first (above the boosters
+    and the teams), and it gets the "drag it above the bot" note."""
+    guild, _ = make_guild()
+    senior = Role(9, "Senior Mods", 0x123456)
+    guild.roles.insert(1, senior)  # at the bottom
+    cfg = Config(roles=RolesConfig(moderator_id=6, moderator_ids=(9,)))
+    p = cog_mod.guild_plan(guild, cfg)
+    below_bot = [x.name for x in p.target if x.id in p.movable]
+    assert below_bot[0] == "Senior Mods"
+    assert "⚠️ Drag @Senior Mods above @Vezina yourself (Server Settings → Roles)." in p.notes
 
 
 async def test_non_admins_are_refused():

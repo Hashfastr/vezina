@@ -8,7 +8,11 @@ either
     subdomains (`old.reddit.com`, `www.reddit.com`) whose path is that path or
     below it (`/r/piracy/comments/...`), case-insensitive. `/r/piracymemes`
     is a different path and doesn't match. Plain text such as "r/piracy" with
-    no host isn't a link and is left alone; or
+    no host isn't a link and is left alone. Links are read as a browser reads
+    them (`unmask.extract_urls`: `reddit.com\\r\\piracy`, `reddit。com`,
+    invisible characters, `/r/./piracy`), redirects' destinations too
+    (`virustotal.with_nested_urls`), and the path is percent-decoded
+    (`/r/%70iracy`); or
   - `name:` and a site name (`name:streameast`): any host with a label that
     contains it (`streameast.app`, `thestreameast.to`, `v5.gostreameast.link`),
     for site families that keep moving to new domains. Only for names no
@@ -19,6 +23,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from urllib.parse import unquote, urlsplit
 
 from vezina.moderation.detectors import (
     MessageInfo,
@@ -28,13 +33,10 @@ from vezina.moderation.detectors import (
     domain_matches,
     extract_hostnames,
 )
+from vezina.moderation.unmask import MAX_DECODES, extract_urls
+from vezina.moderation.virustotal import host_of, with_nested_urls
 
-# Pieces of text that can hold one link: markdown and <...> wrappers cut it.
-_CHUNK = re.compile(r"[^\s<>()\[\]\"'`|*]+")
 _SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//")
-_HOST = re.compile(r"[a-z0-9.-]+")
-_PORT = re.compile(r":\d*")
-_TRAILING = ".,!?;:_~"
 
 
 NAME_PREFIX = "name:"
@@ -72,26 +74,20 @@ def split_rules(entries: Iterable[str]) -> tuple[frozenset[str], dict[str, tuple
 
 
 def links_with_paths(text: str) -> list[tuple[str, str]]:
-    """(host, path) for every host-then-"/" link in `text`, casefolded; the path
-    has no query/fragment and no trailing slash or punctuation."""
+    """(host, path) of every link in `text` and every link nested in one,
+    read as a browser reads them (`extract_urls`, `with_nested_urls`); the
+    path percent-decoded (up to MAX_DECODES layers: "%2570" is "%70" is "p")
+    and casefolded, without query, fragment or trailing slash."""
     found = []
-    for chunk in _CHUNK.findall(text.casefold()):
-        chunk = _SCHEME.sub("", chunk.lstrip(_TRAILING))
-        head, at, tail = chunk.partition("@")
-        if at and "/" not in head:  # user:pass@host/...
-            chunk = tail
-        host_match = _HOST.match(chunk)
-        if not host_match:
+    for url in with_nested_urls(extract_urls(text)):
+        if not (host := host_of(url)):
             continue
-        rest = chunk[host_match.end() :]
-        if port := _PORT.match(rest):
-            rest = rest[port.end() :]
-        if not rest.startswith("/"):
-            continue
-        path = re.split(r"[?#]", rest, maxsplit=1)[0].rstrip(_TRAILING).rstrip("/")
-        host = host_match.group().strip(".")
-        if "." in host:
-            found.append((host, path or "/"))
+        path = urlsplit(url).path
+        for _ in range(MAX_DECODES):
+            if (decoded := unquote(path)) == path:
+                break
+            path = decoded
+        found.append((host, path.casefold().rstrip("/") or "/"))
     return found
 
 

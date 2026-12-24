@@ -1,7 +1,13 @@
 from types import SimpleNamespace
 
 from vezina.config import Config, RolesConfig
-from vezina.permissions import is_server_mod, outranks
+from vezina.permissions import (
+    has_moderator_role,
+    is_server_mod,
+    moderator_role,
+    moderator_roles,
+    outranks,
+)
 
 
 def member(*roles, manage_guild=False, admin=False, uid=1, top=0, owner_id=0):
@@ -26,6 +32,34 @@ def test_moderator_role_by_id_ignores_lookalike_names():
     cfg = Config(roles=RolesConfig(moderator_id=77))
     assert is_server_mod(member(("Staff", 77)), cfg)
     assert not is_server_mod(member(("Moderator", 78)), cfg)  # a minted duplicate
+
+
+def test_every_configured_moderator_role_makes_a_server_mod():
+    cfg = Config(roles=RolesConfig(moderator_id=77, moderator_ids=(88, 99)))
+    assert is_server_mod(member(("Senior Mods", 88)), cfg)
+    assert has_moderator_role(member(("Helpers", 99)), cfg)
+    assert is_server_mod(member(("Staff", 77)), cfg)
+    assert not is_server_mod(member(("Moderator", 78)), cfg)
+    # moderator_ids alone: matched by ID too, never by name
+    only_ids = Config(roles=RolesConfig(moderator_ids=(88,)))
+    assert is_server_mod(member(("Senior Mods", 88)), only_ids)
+    assert not is_server_mod(member(("Moderator", 78)), only_ids)
+
+
+def guild(*roles):
+    found = [SimpleNamespace(name=n, id=i) for n, i in roles]
+    by_id = {r.id: r for r in found}
+    return SimpleNamespace(roles=found, get_role=by_id.get), by_id
+
+
+def test_moderator_roles_returns_every_one_the_main_first():
+    g, by_id = guild(("Moderator", 1), ("Senior Mods", 88), ("Staff", 77))
+    cfg = Config(roles=RolesConfig(moderator_id=77, moderator_ids=(88, 99)))
+    assert moderator_roles(g, cfg) == [by_id[77], by_id[88]]  # 99: not in the guild
+    assert moderator_role(g, cfg) is by_id[77]
+    assert moderator_roles(g, Config()) == [by_id[1]]  # no IDs: by name
+    assert moderator_role(g, Config()) is by_id[1]
+    assert moderator_roles(g, Config(roles=RolesConfig(moderator="Nobody"))) == []
 
 
 def test_outranks():

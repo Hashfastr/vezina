@@ -28,10 +28,13 @@ class FakeChannel(FakeTarget):
     def permissions_for(self, role):
         return SimpleNamespace(view_channel=role.name not in self.hidden_from)
 
-    async def history(self, limit, after):
-        for m in self._history:
-            if m.created_at >= after:
-                yield m
+    async def history(self, limit, after, oldest_first=None):
+        """As discord.py's: with `after`, oldest first unless told otherwise;
+        `limit` messages from that end."""
+        newest_first = oldest_first is False
+        found = [m for m in self._history if m.created_at > after]
+        for m in sorted(found, key=lambda m: m.created_at, reverse=newest_first)[:limit]:
+            yield m
 
 
 _msg_ids = iter(range(5000, 100_000))
@@ -68,7 +71,13 @@ async def env(db, monkeypatch):
         get_channel={10: general, 20: skrum}.get,
         get_member={1: mod, 2: a, 3: b, 4: c}.get,
     )
-    bot: Any = SimpleNamespace(db=db, config=Config(), guilds=[guild], get_guild=lambda _: guild)
+    bot: Any = SimpleNamespace(
+        db=db,
+        config=Config(),
+        guilds=[guild],
+        get_guild=lambda _: guild,
+        get_cog=lambda name: None,  # no Moderation cog: no VirusTotal checks
+    )
     send = AsyncMock()
     monkeypatch.setattr(cog_mod, "send_webhook", send)
     return SimpleNamespace(
@@ -179,6 +188,17 @@ async def test_refusals(env, who, where, target, expected):
     assert expected in inter.response.send_message.await_args.args[0]
     env.send.assert_not_awaited()
     assert env.general.overwrites == {}
+
+
+async def test_an_archived_skrum_namesake_is_not_used(env):
+    """After /archive #skrum and /setup, members are moved to the live one."""
+    archived = FakeChannel(19, "skrum")
+    archived.category = SimpleNamespace(name="Archive")
+    env.guild.text_channels.insert(0, archived)
+    await run(env, interaction(env), env.a)
+    archived.create_webhook.assert_not_awaited()
+    assert env.send.await_args_list
+    assert all(c.args[1] == "https://hook/20" for c in env.send.await_args_list)
 
 
 async def test_refuses_without_skrum_channel_and_in_threads(env):
@@ -387,3 +407,34 @@ async def test_undo_keeps_a_mute_from_an_earlier_skrum(env):
     env.general.set_permissions = refuse_b
     await run(env, interaction(env), env.a, env.b)
     assert env.a.id in [u for _, u, _ in await store.all_mutes(env.db)]
+
+
+async def test_a_busy_channel_moves_the_newest_messages(env, monkeypatch):
+    """More messages in the window than are read: the newest move, not the oldest."""
+    monkeypatch.setattr(cog_mod, "HISTORY_MAX", 2)
+    env.general._history.append(msg(env.a, "my latest take", 10))
+    inter = interaction(env)
+    await run(env, inter, env.a)
+    assert [c.kwargs["content"] for c in env.send.await_args_list] == ["my latest take"]
+
+
+async def test_messages_whose_links_are_still_being_checked_stay_behind(env):
+    """A link or file VirusTotal hasn't answered for yet isn't copied as a
+    webhook's message (never checked): its message, or the link fixer's repost
+    of it (checked as its original), stays in the channel."""
+    pending = msg(env.a, "look https://evil.example/x", 80)
+    hook = SimpleNamespace(id=777)
+    repost = msg(hook, "see https://evil.example/y", 50, webhook_id=777)
+    env.general._history += [pending, repost]
+    await linkfix_store.add(env.db, repost.id, 4242, env.general.id, env.a.id)
+    checking = {pending.id, 4242}  # 4242: the repost's original, deleted by the fixer
+    moderation = SimpleNamespace(
+        links_unchecked=AsyncMock(side_effect=lambda ids: checking & set(ids))
+    )
+    env.bot.get_cog = lambda name: moderation if name == "Moderation" else None
+    inter = interaction(env)
+    await run(env, inter, env.a)
+    assert [c.kwargs["content"] for c in env.send.await_args_list] == ["you're wrong"]
+    answer = inter.followup.send.await_args.args[0]
+    assert "Moved 1 messages" in answer
+    assert "2 left here: their links are still being checked" in answer

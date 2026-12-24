@@ -12,7 +12,7 @@ T0 = datetime(2026, 11, 1, tzinfo=UTC)
 
 
 async def test_new_accounts_start_with_one_hundred(db):
-    acct = await stocks.account(db, 1, PRICE)
+    acct = await stocks.account(db, 1)
     assert acct.cash == market.STARTING and acct.holdings == {}
 
 
@@ -42,9 +42,9 @@ async def test_refused_trades(db):
 async def test_a_crash_is_not_covered_while_shares_are_held(db):
     await stocks.buy(db, 1, "CHI", 10, PRICE)  # all-in: cash 0, worth 100
     crashed = {**PRICE, "CHI": 2}  # worth 20
-    acct = await stocks.account(db, 1, crashed)
+    acct = await stocks.account(db, 1)
     assert acct.cash == 0 and acct.worth(crashed) == 20
-    recovered = await stocks.account(db, 1, PRICE)
+    recovered = await stocks.account(db, 1)
     assert recovered.worth(PRICE) == 100  # no top-up kept on the way back up
 
 
@@ -55,7 +55,7 @@ async def test_selling_out_under_the_floor_tops_up(db):
     assert sold == 10 and acct.cash == market.FLOOR and acct.holdings == {}
     rows = await db.fetchall("SELECT team, price FROM stock_trades WHERE shares = 0")
     assert [(r["team"], r["price"]) for r in rows] == [(None, 80)]  # the top-up is logged
-    assert (await stocks.account(db, 1, crashed)).cash == market.FLOOR  # only once
+    assert (await stocks.account(db, 1)).cash == market.FLOOR  # only once
 
 
 async def test_partial_sell_is_not_topped_up(db):
@@ -77,7 +77,7 @@ async def test_prices_are_recorded_only_when_they_change(db):
 
 async def test_leaderboard_by_net_worth(db):
     await stocks.buy(db, 1, "CHI", 5, PRICE)
-    await stocks.account(db, 2, PRICE)
+    await stocks.account(db, 2)
     board = await stocks.leaderboard(db, {**PRICE, "CHI": 30})
     assert board == [(1, 50 + 150), (2, 100)]
 
@@ -104,7 +104,7 @@ async def test_concurrent_buys_never_spend_more_than_the_cash(db):
         *(stocks.buy(db, 1, "CHI", 6, PRICE) for _ in range(3)), return_exceptions=True
     )
     assert sum(isinstance(r, TradeError) for r in results) == 2
-    acct = await stocks.account(db, 1, PRICE)
+    acct = await stocks.account(db, 1)
     assert acct.cash == 40 and acct.holdings == {"CHI": 6}
 
 
@@ -116,7 +116,7 @@ async def test_concurrent_sells_sell_each_share_once(db):
     sold = [r for r in results if not isinstance(r, BaseException)]
     assert len(sold) == 1 and sold[0][0] == 4
     assert all(isinstance(r, TradeError) for r in results if r not in sold)
-    acct = await stocks.account(db, 1, PRICE)
+    acct = await stocks.account(db, 1)
     assert acct.cash == 100 and acct.holdings == {}
     rows = await db.fetchall("SELECT shares FROM stock_trades WHERE user_id = 1 ORDER BY id")
     assert [r["shares"] for r in rows] == [4, -4]  # no top-up: the sale covered it

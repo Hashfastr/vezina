@@ -6,7 +6,15 @@ import discord
 import pytest
 
 from tests import fakes
-from tests.fakes import fake_channel, fake_guild, fake_member, fake_role, invoke, role_names
+from tests.fakes import (
+    fake_category,
+    fake_channel,
+    fake_guild,
+    fake_member,
+    fake_role,
+    invoke,
+    role_names,
+)
 from vezina import names
 from vezina.cogs import onboarding as ob
 from vezina.config import Config
@@ -178,6 +186,23 @@ async def test_onboarding_step_reposts_when_message_deleted(bot):
     welcome.send = AsyncMock(return_value=SimpleNamespace(id=6))
     assert await ob.onboarding_step(bot, guild) == "Onboarding message posted."
     assert await bot.db.kv_get(ob.MESSAGE_KEY) == "6"
+
+
+async def test_onboarding_step_skips_archived_namesakes(bot):
+    """After /archive and /setup, the message goes to the live #welcome and
+    links the live #rules, never their mods-only copies in Archive."""
+    guild = hub_guild()
+    archive = fake_category(names.ARCHIVE)
+    old_welcome = fake_channel(names.WELCOME, archive, channel_id=90)
+    old_rules = fake_channel(names.RULES, archive, channel_id=91)
+    welcome = guild.text_channels[0]
+    welcome.send = AsyncMock(return_value=SimpleNamespace(id=777))
+    guild.text_channels[:0] = [old_welcome, old_rules]  # first: a name-only lookup's pick
+    guild.text_channels.append(fake_channel(names.RULES, channel_id=3))
+    assert await ob.onboarding_step(bot, guild) == "Onboarding message posted."
+    old_welcome.send.assert_not_awaited()
+    embed = welcome.send.await_args_list[-1].kwargs["embed"]
+    assert "Please read <#3> first" in embed.description
 
 
 async def test_onboarding_step_without_welcome_channel(bot):
@@ -912,3 +937,130 @@ async def test_a_hand_added_minor_role_is_mod_logged_once(bot):
     bot.journal.write.reset_mock()
     await ob.Onboarding(bot).on_member_update(before, after)  # already stored: quiet
     bot.journal.write.assert_not_called()
+
+
+# --- vezina-9nf.36: the role checked is the role given -------------------------
+
+
+async def test_the_team_role_checked_is_the_one_given(bot, caplog):
+    """Role names aren't unique: with a plain "Toronto Maple Leafs" below a
+    permissioned one, the guard checked the plain role while the restore gave
+    the other. The role about to be given is the one checked."""
+    guild = hub_guild()
+    plain, staff = team_role(TOR), team_role(TOR, discord.Permissions(manage_messages=True))
+    guild.roles += [plain, staff]  # lowest first, as in guild.roles
+    await finished_profile(bot.db, 42)
+    back = rejoined(guild)
+    await ob.admit(bot, back)
+    assert staff not in back.roles
+    assert role_names(back) == {R.minor, R.female}
+    assert "not giving team role 'Toronto Maple Leafs'" in caplog.text
+
+
+async def test_setup_warns_about_self_service_roles_granting_dangerous_permissions(bot):
+    """Members get these roles by themselves: /setup names any dangerous
+    permission they grant, but changes and refuses nothing (a hand-made role
+    may still hold Discord's old defaults, Mention @everyone among them)."""
+    assert (25, ob.self_service_roles_step) in ob.Onboarding.setup_steps
+    guild = hub_guild()
+    for r in guild.roles:
+        r.permissions = discord.Permissions(send_messages=True)  # harmless
+    assert await ob.self_service_roles_step(bot, guild) is None
+    role_by(guild, R.female).permissions = discord.Permissions(mention_everyone=True)
+    role_by(guild, R.news).permissions = discord.Permissions(
+        send_messages=True, manage_messages=True, mention_everyone=True
+    )
+    team = team_role(TOR, discord.Permissions(manage_messages=True))  # refused elsewhere
+    guild.roles.append(team)
+    assert await ob.self_service_roles_step(bot, guild) == (
+        "⚠️ @Female grants Mention @everyone: members get it by themselves; "
+        "remove it (Server Settings → Roles)\n"
+        "⚠️ @News Feed grants Manage Messages, Mention @everyone: members get it by "
+        "themselves; remove them (Server Settings → Roles)"
+    )
+    member = fake_member(guild=guild, roles=[role_by(guild, R.unverified)])
+    await finished_profile(bot.db, 42, minor=False)
+    await ob.restore_member(bot, member, await profile_of(bot.db, 42))
+    assert role_names(member) == {R.female}  # still given
+
+
+# --- vezina-9nf.39: minor roles taken off while the bot was offline ------------
+
+
+def role_update(by, target, *, removed=(), added=()):
+    """A member_role_update audit entry: `removed` and `added` roles."""
+    return SimpleNamespace(
+        user_id=by,
+        target=SimpleNamespace(id=target),
+        before=SimpleNamespace(roles=list(removed)),
+        after=SimpleNamespace(roles=list(added)),
+    )
+
+
+async def minor_without_the_role(bot, entries):
+    """Member 42 finished onboarding as a minor and is here without the minor
+    role; the audit log holds `entries(minor, female)` (newest first). The
+    bot's own user id is 999."""
+    guild = hub_guild()
+    minor, female = minor_role(guild), role_by(guild, R.female)
+    guild.audit_logs = audit_log(*entries(minor, female))
+    await finished_profile(bot.db, 42, team=None)
+    member = fake_member(42, guild=guild, roles=[female])
+    guild.members = [member]
+    bot.guilds = [guild]
+    bot.journal = MagicMock()
+    bot.user = SimpleNamespace(id=999)
+    return guild, member
+
+
+async def test_a_minor_role_a_moderator_took_off_while_offline_is_forgotten(bot):
+    """On startup the restore used to add it straight back, silently: the
+    audit log shows a moderator took it off, so it is forgotten as it would
+    have been live (and #mod-log says so)."""
+    _, member = await minor_without_the_role(
+        bot,
+        lambda minor, _: [
+            role_update(7, 50, removed=[minor]),  # someone else's
+            role_update(11, 42, removed=[minor]),
+            role_update(11, 42, added=[minor]),  # older: the mistaken mark
+        ],
+    )
+    await ob.Onboarding(bot).on_ready()
+    assert role_names(member) == {R.female}
+    assert (await profile_of(bot.db, 42)).is_minor is False
+    bot.journal.write.assert_called_once_with(
+        "minor_cleared",
+        line="🔞 <@42>: minor role removed by <@11> while the bot was offline; "
+        "no longer treated as a minor",
+        user_id=42,
+        by=11,
+    )
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        lambda minor, female: [],  # a rejoin while offline: Discord dropped every role
+        lambda minor, female: [role_update(999, 42, removed=[minor])],  # the bot's own
+        lambda minor, female: [role_update(11, 42, removed=[minor, female])],  # wholesale
+        lambda minor, female: [  # put back since
+            role_update(11, 42, added=[minor]),
+            role_update(11, 42, removed=[minor]),
+        ],
+    ],
+    ids=["no-entry", "by-the-bot", "wholesale-strip", "re-added"],
+)
+async def test_a_minor_role_lost_otherwise_while_offline_is_restored(bot, entries):
+    guild, member = await minor_without_the_role(bot, entries)
+    assert await ob.restore_onboarded(bot, guild) == 1
+    assert role_names(member) == {R.minor, R.female}
+    assert (await profile_of(bot.db, 42)).is_minor is True
+    bot.journal.write.assert_not_called()
+
+
+async def test_a_minor_role_is_restored_without_audit_log_access(bot):
+    guild, member = await minor_without_the_role(bot, lambda minor, female: [])
+    guild.audit_logs = MagicMock(side_effect=discord.Forbidden(MagicMock(status=403), "no"))
+    assert await ob.restore_onboarded(bot, guild) == 1
+    assert role_names(member) == {R.minor, R.female}
+    assert (await profile_of(bot.db, 42)).is_minor is True

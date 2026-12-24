@@ -14,8 +14,12 @@ dots, punycode and lookalike letters undone) is judged by `judge_host`:
    lookalike letter pairs (dlscord, disc0rd, discorcl, discrod, discord-app,
    discord.ru): "lookalike of discord". Damerau-Levenshtein distance at most
    2, on the whole name or one of its hyphen-separated parts, with limits:
-   - at least 6 characters (disco, scord), and not an ordinary English word
-     that happens to be close (discard, discern, discos: ENGLISH_NEAR_MISSES);
+   - at least 6 characters (disco, scord), and not a real word or name that
+     happens to be close, as written (discard, discos, discogs, discours,
+     discorso: REAL_NEAR_MISSES; disc0gs still counts);
+   - 2 edits only for a name with a "d" first or second, as fakes keep it
+     (dicsords, discolb, xdicsord); others need 1 (aiscore, iscorp, fixcord
+     are other names, fiscord is still a fake). See MAX_DISTANCE;
    - a name holding "discord" exactly plus 2 or more letters is a compound
      ("discordia", "mydiscord"), not a misspelling: only a near "discordapp"
      (discordap, discordapps) counts. Compounds are rule 4's job.
@@ -96,6 +100,10 @@ ALLOWED_THIRD_PARTY = frozenset(
         "discordjs.guide",
         "discord.js.org",
         "discordpy.readthedocs.io",
+        # Discloud, a Discord bot host. Its own site only: discloud.app hosts
+        # users' sites (<id>.discloud.app), so it is a shared host (linkbans
+        # SHARED_HOSTS), judged by the label before it.
+        "discloud.com",
     }
 )
 
@@ -121,9 +129,30 @@ BAIT_WORDS = (
     "security",
     "appeal",
 )
-# Ordinary words within rule 3's distance of "discord": not lookalikes.
-ENGLISH_NEAR_MISSES = frozenset(
-    {"discard", "discards", "discern", "discoid", "discoids", "discoed", "discos", "disport"}
+# Real words and names within rule 3's distance of "discord", matched as
+# written (not as read: dlscard is a fake): not lookalikes.
+REAL_NEAR_MISSES = frozenset(
+    {
+        # English
+        "discard",
+        "discards",
+        "discern",
+        "discoid",
+        "discoids",
+        "discoed",
+        "discos",
+        "disport",
+        "discworld",
+        "clifford",
+        # French and Italian for "speech"
+        "discours",
+        "discorso",
+        # names: Discogs, India's power distribution companies, DisCon
+        "discogs",
+        "discom",
+        "discoms",
+        "discon",
+    }
 )
 # Public suffixes of two labels (a cheap stand-in for the Public Suffix List).
 TWO_LEVEL_SUFFIXES = frozenset(
@@ -168,6 +197,11 @@ _PRIVATE_SUFFIXES = SHARED_HOSTS - OFFICIAL_DOMAINS
 
 MIN_LOOKALIKE = 6  # characters: "disco" and "scord" are words, not fakes
 MAX_LOOKALIKE = 30  # the edit distance only runs on short names
+# Rule 3's edits; this many only for a name with a "d" first or second, else 1,
+# as fakes keep the "d". Measured in Dec 2026: of the 4461 hosts flagged in
+# public Discord scam-domain lists (nikolaischunk/discord-phishing-links,
+# Discord-AntiScam/scam-links), it clears 3 (rscord.xyz, liscordl.*); in the
+# Tranco top million, 12 real sites (aiscore.com, iscorp.com, fixcord.gg, ...).
 MAX_DISTANCE = 2
 
 # Leetspeak and lookalike letters, read as the letter they imitate ("l" and
@@ -217,14 +251,20 @@ def _near(skeleton: str, brand: str, limit: int) -> bool:
     )
 
 
-def is_lookalike(skeleton: str) -> bool:
-    """Whether a name (as `_skeleton` reads it) misspells "discord" or
-    "discordapp" (rule 3; see the module docstring)."""
-    if not MIN_LOOKALIKE <= len(skeleton) <= MAX_LOOKALIKE or skeleton in ENGLISH_NEAR_MISSES:
+def is_lookalike(name: str, *, real_words: bool = True) -> bool:
+    """Whether `name` (a registrable name or part of one, as written)
+    misspells "discord" or "discordapp" (rule 3; see the module docstring).
+    `real_words`: a real word or brand near "discord" (REAL_NEAR_MISSES) isn't
+    one; False beside a bait word (rule 4): "discogs-nitro" is still bait."""
+    if real_words and name.replace("-", "") in REAL_NEAR_MISSES:
+        return False
+    skeleton = _skeleton(name)
+    if not MIN_LOOKALIKE <= len(skeleton) <= MAX_LOOKALIKE:
         return False
     if "discord" in skeleton and len(skeleton) - len("discord") >= MAX_DISTANCE:
         return _near(skeleton, "discordapp", 1)  # a compound, unless near "discordapp"
-    return any(_near(skeleton, brand, MAX_DISTANCE) for brand in BRANDS)
+    limit = MAX_DISTANCE if "d" in skeleton[:2] else 1
+    return any(_near(skeleton, brand, limit) for brand in BRANDS)
 
 
 def registrable_name(host: str) -> str | None:
@@ -274,8 +314,8 @@ def _bait(name: str) -> str | None:
     parts = [p for p in rest.split("-") if p]
     if not (
         "discord" in _skeleton(name)
-        or is_lookalike(_skeleton(rest))
-        or any(is_lookalike(_skeleton(p)) for p in parts)
+        or is_lookalike(rest, real_words=False)
+        or any(is_lookalike(p, real_words=False) for p in parts)
     ):
         return None
     found = {m.group() for m in words}
@@ -312,7 +352,7 @@ def judge_host(
         return None
     parts = name.split("-")
     candidates = [name, *parts] if len(parts) > 1 else [name]
-    lookalikes = [n for n in candidates if is_lookalike(_skeleton(n))]
+    lookalikes = [n for n in candidates if is_lookalike(n)]
     # a misspelt brand names itself first (d1scord-nitro); "discord" spelt
     # right beside a bait word is the bait's (discord-nitro)
     if any(n not in BRANDS for n in lookalikes):

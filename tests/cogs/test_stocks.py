@@ -11,6 +11,7 @@ from tests.fakes import fake_interaction
 from vezina import names
 from vezina.cogs import stocks as cog_mod
 from vezina.games import store as games
+from vezina.games.store import GameRow
 from vezina.nhl.models import GameClock, PlayByPlay, ScheduledGame, parse_standings
 from vezina.onboarding import store as profiles
 from vezina.services.refs import message_in
@@ -18,10 +19,11 @@ from vezina.stocks import market
 from vezina.stocks import store as stocks
 
 
-def ticker_channel():
+def ticker_channel(cid=77, category=None):
     ch = MagicMock()
-    ch.id = 77
+    ch.id = cid
     ch.name = names.TICKERS
+    ch.category = category
     ch.send = AsyncMock(side_effect=lambda **kw: SimpleNamespace(id=1000 + ch.send.await_count))
     ch.get_partial_message = MagicMock(return_value=SimpleNamespace(edit=AsyncMock()))
     return ch
@@ -94,11 +96,41 @@ async def test_only_changed_or_stale_tickers_are_redrawn(env):
     assert result.changed == ["CHI"] and result.drawn == 1
     assert env.channel.send.await_count == 32  # edited in place, no new posts
     assert [c.kwargs["attachments"][0].filename for c in edit.await_args_list] == ["ticker-chi.png"]
-    # drawings older than REDRAW_AFTER are redrawn anyway; CHI's is newer
+    # drawings older than REDRAW_AFTER are redrawn anyway (CHI's is newer), but only
+    # STALE_REDRAWS per repricing: 31 attachment edits back to back draw Discord 429s
     later = t0 + cog_mod.REDRAW_AFTER + timedelta(minutes=10)
-    assert (await env.cog.reprice(bumped, later)).drawn == 31
+    stale = cog_mod.STALE_REDRAWS
+    assert 0 < stale < 15
+    assert (await env.cog.reprice(bumped, later)).drawn == stale
+    # a ticker whose price moved (VGK, last in TEAMS: still stale) is drawn on top
+    # of the stale ones, not held back by the cap
+    bumped = [
+        dataclasses.replace(r, points=r.points + 2) if r.abbrev == "VGK" else r for r in bumped
+    ]
+    at = later + timedelta(minutes=10)
+    assert (await env.cog.reprice(bumped, at)).drawn == stale + 1
+    # the rest follow over the next repricings, so their next expiry is spread out
+    passes = []
+    while True:
+        at += timedelta(minutes=10)
+        drawn = (await env.cog.reprice(bumped, at)).drawn
+        if not drawn:
+            break
+        passes.append(drawn)
+    assert set(passes[:-1]) == {stale} and 0 < passes[-1] <= stale
+    assert stale + (stale + 1) + sum(passes) == 32  # each ticker redrawn once
     # /refresh forces every one
     assert (await env.cog.reprice(bumped, later, force=True)).drawn == 32
+
+
+async def test_an_archived_tickers_namesake_is_not_used(env):
+    """After /archive #tickers and /setup, the charts go to the live one."""
+    archived = ticker_channel(76, SimpleNamespace(name=names.ARCHIVE))
+    env.bot.get_guild(1).text_channels.insert(0, archived)
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")  # history already loaded
+    await env.cog.reprice(env.rows, datetime(2026, 11, 24, tzinfo=UTC))
+    archived.send.assert_not_awaited()
+    assert env.channel.send.await_count == 32
 
 
 async def test_verify_reposts_deleted_tickers(env):
@@ -143,6 +175,7 @@ async def test_standings_refresh_dispatches_the_reprice(env):
     env.bot.dispatch = lambda name, *args: dispatched.append((name, args))
     standings = MagicMock()
     standings.name = names.STANDINGS
+    standings.category = None
     standings.send = AsyncMock(return_value=SimpleNamespace(id=1))
     guild = SimpleNamespace(name="g", text_channels=[standings], emojis=[])
     await refresh_standings(env.bot, cast(Any, guild))
@@ -408,6 +441,126 @@ async def test_back_online_with_the_result_counted_already_trades(env):
     assert await env.cog.closed("CHI", back) is None
 
 
+async def test_a_game_counted_while_the_bot_was_offline_reopens_once_seen_final(env):
+    """D3: down from before puck drop until the standings counted the game, the bot
+    first sees it still "live" and the fresh standings already counting it. The
+    count before it comes from the standings seen just before puck drop, so trading
+    reopens once the live loop sees the final, not 12 h after puck drop."""
+    await chi_min_game(env)
+    await env.cog.reprice(env.rows, START - timedelta(minutes=10))  # then offline
+    await games.update(env.db, 9, state="live")
+    back = START + timedelta(hours=3, minutes=30)
+    await env.cog.reprice(played(env.rows, "CHI", "MIN"), back)  # before the live tick
+    assert cog_mod._json(await env.db.kv_get(cog_mod.PREGAME_GP))["9"] == {
+        r.abbrev: r.games_played for r in env.rows if r.abbrev in ("CHI", "MIN")
+    }
+    await games.update(env.db, 9, state="final", final_at=back + timedelta(minutes=1))
+    assert await env.cog.closed("CHI", back + timedelta(minutes=2)) is None
+    assert await env.cog.closed("MIN", back + timedelta(minutes=2)) is None
+
+
+async def test_standings_seen_long_before_puck_drop_are_not_trusted_for_the_count(env):
+    """Fail-safe side of D3: standings older than SNAPSHOT_TRUSTED at puck drop may
+    miss an earlier game of the team (CHI played and was counted while the bot was
+    offline): the count before is the fresh one, so a final the standings haven't
+    counted yet keeps CHI closed instead of reopening it on a known result."""
+    await chi_min_game(env)
+    long_before = START - cog_mod.SNAPSHOT_TRUSTED - timedelta(minutes=1)
+    await env.cog.reprice(env.rows, long_before)  # then offline
+    once = played(env.rows, "CHI", "MIN")  # an earlier game, counted meanwhile
+    await env.cog.reprice(once, START + timedelta(minutes=5))  # back, this game in progress
+    final_at = START + timedelta(hours=2, minutes=30)
+    await games.update(env.db, 9, state="final", final_at=final_at)
+    after = final_at + timedelta(minutes=10)
+    await env.cog.reprice(once, after)  # the standings lag the final
+    assert "standings count it" in (await env.cog.closed("CHI", after) or "")
+    await env.cog.reprice(played(once, "CHI", "MIN"), after + timedelta(minutes=5))
+    assert await env.cog.closed("CHI", after + timedelta(minutes=5)) is None
+
+
+def test_note_pregame_takes_the_lower_count_from_standings_seen_before_puck_drop():
+    row = GameRow(9, "CHI", "MIN", START, "live", None, None, None, -1, None)
+    seen = START - timedelta(hours=1)
+    old_season, new_season = {"CHI": 82, "MIN": 82}, {"CHI": 0, "MIN": 0}
+    # a new season: last season's counts are higher, the game is still in progress
+    assert cog_mod.note_pregame({}, [row], old_season, new_season, seen) == {"9": new_season}
+    # counted already (restart): the snapshot's lower counts
+    counted = {"CHI": 21, "MIN": 25}
+    snapshot = {"CHI": 20, "MIN": 24}
+    assert cog_mod.note_pregame({}, [row], snapshot, counted, seen) == {"9": snapshot}
+    # no time (a value from an older version) or too old: the fresh counts, as before
+    assert cog_mod.note_pregame({}, [row], snapshot, counted) == {"9": counted}
+    too_old = START - cog_mod.SNAPSHOT_TRUSTED - timedelta(seconds=1)
+    assert cog_mod.note_pregame({}, [row], snapshot, counted, too_old) == {"9": counted}
+    # a team missing from the snapshot keeps its fresh count
+    assert cog_mod.note_pregame({}, [row], {"CHI": 20}, counted, seen) == {
+        "9": {"CHI": 20, "MIN": 25}
+    }
+
+
+async def test_games_played_snapshot_carries_when_it_was_seen(env):
+    raw = await env.db.kv_get(cog_mod.GAMES_PLAYED)
+    assert cog_mod.load_games_played(raw) == (None, None)
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
+    await env.cog.reprice(env.rows, T0)
+    counts, seen = cog_mod.load_games_played(await env.db.kv_get(cog_mod.GAMES_PLAYED))
+    assert seen == T0 and counts == {r.abbrev: r.games_played for r in env.rows}
+    await env.cog.reprice(env.rows, T0 + timedelta(minutes=10))  # unchanged: still re-stamped
+    _, seen = cog_mod.load_games_played(await env.db.kv_get(cog_mod.GAMES_PLAYED))
+    assert seen == T0 + timedelta(minutes=10)
+    # the bare {team: games_played} an older version stored: counts, no time
+    assert cog_mod.load_games_played('{"CHI": 20}') == ({"CHI": 20}, None)
+
+
+@pytest.mark.parametrize(("game_type", "closes"), [(1, False), (2, True), (3, False), (None, True)])
+async def test_only_regular_season_games_close_trading(env, game_type, closes):
+    """D4: the standings count regular-season games only, so a preseason or playoff
+    game would wait 12 h for a count that never comes (a floor team's: every team).
+    A game of unknown type closes, as before."""
+    await onboard(env.db)
+    assert market.floor_teams(await env.cog.current_prices()) == {"VAN"}
+    now = datetime.now(UTC)
+    game = ScheduledGame(9, "VAN", "SEA", now - timedelta(minutes=40), "LIVE")
+    await games.upsert(env.db, dataclasses.replace(game, game_type=game_type))
+    clock = GameClock(2, "REG", "10:00", True, False)
+    env.bot.nhl.play_by_play.return_value = dataclasses.replace(env.feed, state="LIVE", clock=clock)
+    for team in ("VAN", "TOR"):  # its own game, and the floor team's
+        text = await reply(env, env.cog.buy, team, 1)
+        assert ("isn't trading right now" in text) is closes, text
+
+
+async def test_standings_missing_a_team_move_no_price(env):
+    """A malformed row is skipped (nhl.models.parse_standings): without VAN, the
+    lowest team, every other price would drop for one refresh. Such standings
+    change no price and don't count as seen (see started_games)."""
+    await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")
+    await env.cog.reprice(env.rows, T0)
+    before = await stocks.latest_prices(env.db)
+    partial = [r for r in played(env.rows, "CHI") if r.abbrev != "VAN"]
+    result = await env.cog.reprice(partial, T0 + timedelta(minutes=10))
+    assert result.changed == [] and result.drawn == 0
+    assert await stocks.latest_prices(env.db) == before
+    _, seen = cog_mod.load_games_played(await env.db.kv_get(cog_mod.GAMES_PLAYED))
+    assert seen == T0
+
+
+async def test_a_long_standings_outage_keeps_a_finished_game_closed(env):
+    """D4: with the standings unavailable for more than ENDED_WINDOW after puck drop,
+    the result is known but not in the price: the game stays followed (and its
+    team closed) until the standings are back, instead of reopening at 12 h."""
+    await chi_min_game(env)
+    await env.cog.reprice(env.rows, START + timedelta(minutes=5))  # the last standings for a while
+    await games.update(env.db, 9, state="final", final_at=START + timedelta(hours=2, minutes=30))
+    await games.mark_archived(env.db, 9)
+    late = START + cog_mod.ENDED_WINDOW + timedelta(hours=1)
+    assert "standings count it" in (await env.cog.closed("CHI", late) or "")
+    assert "standings count it" in (await env.cog.closed("MIN", late + timedelta(hours=12)) or "")
+    back = late + timedelta(hours=12, minutes=10)
+    await env.cog.reprice(played(env.rows, "CHI", "MIN"), back)  # the standings are back
+    assert await env.cog.closed("CHI", back) is None
+    assert cog_mod._json(await env.db.kv_get(cog_mod.PREGAME_GP)) == {}  # forgotten again
+
+
 async def test_an_archived_unplayed_game_does_not_close_trading(env):
     await chi_min_game(env)
     await env.cog.reprice(env.rows, T0)
@@ -518,7 +671,7 @@ async def test_leaderboard_leaves_out_departed_members(env):
     await onboard(env.db, 5)
     await onboard(env.db, 6)
     price = await env.cog.current_prices()
-    await stocks.account(env.db, 5, price)
-    await stocks.account(env.db, 6, price)
+    await stocks.account(env.db, 5)
+    await stocks.account(env.db, 6)
     await env.db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 6", ("2026-11-01",))
     assert [u for u, _ in await stocks.leaderboard(env.db, price)] == [5]

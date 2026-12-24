@@ -8,9 +8,11 @@ Pipeline (see `normalize`):
      dropped
   2. leetspeak: 0->o 1->i 3->e 4->a 5->s 7->t @->a $->s !->i
      (symbols only inside a word, so "hello!" stays "hello")
-  3. every run of other characters becomes a single space
+  3. Discord formatting inside a word goes ("xx**yyyy**" is one word);
+     every run of other characters becomes a single space
   4. runs of single letters are joined: "f . a . g" / "n i g" -> "fag" / "nig"
-  5. a letter repeated 3+ times is cut to two: "fagggg" -> "fagg"
+  5. a letter or digit repeated 3+ times is cut to two: "fagggg" -> "fagg"
+     (a long run of one character made the term regex backtrack quadratically)
 
 Word list files hold one term per line; lines starting with `#` are comments
 and blank lines are ignored. Plain terms are normalized the same way and matched on word
@@ -20,10 +22,12 @@ letter matches any repetition and a doubled letter requires at least two
 allowed. Lines starting with `re:` are regexes (the `regex` package) applied
 to the normalized text, for cases a plain term cannot express. They scan the
 whole text with a time limit (REGEX_TIMEOUT); one that fails to compile or is
-slow on probe text (`regex_problem`: nested repeats like `(a+)+$`) is dropped
-and logged. Running out of time on a message counts as no match there (a GC
-pause or a busy CPU can cause it); an entry that does so REGEX_STRIKES times
-within REGEX_STRIKE_WINDOW is dropped until restart and logged as an error.
+slow on probe text (`regex_problem`: nested repeats like `(a+)+$` or
+`(\\d|\\d\\d)+$`) is dropped and logged. Running out of time on a message counts
+as no match there (a GC pause or a busy CPU can cause it); an entry that does
+so REGEX_STRIKES times within REGEX_STRIKE_WINDOW is switched off
+(`timed_out_entries`) until restart or a moderator adds it again
+(`reenable_regex`), and logged as an error.
 
 Speed: all plain terms of a list are compiled into ONE regex, a trie of the
 terms' letter patterns (shared prefixes are tried once), so a message is
@@ -61,8 +65,14 @@ REGEX_PROBE_BUDGET = 0.2  # seconds all probe texts together may take
 _LEET = str.maketrans("013457@$!", "oieastasi")
 _TRAILING_PUNCT = "!?.,;:"
 _SPACED_RUN = re.compile(r"\b[a-z0-9](?: [a-z0-9]){2,}\b")
-_LONG_REPEAT = re.compile(r"([a-z])\1{2,}")
+_LONG_REPEAT = re.compile(r"([a-z0-9])\1{2,}")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
+# Discord formatting inside a word renders as one word ("xx**yyyy**",
+# "xx||yyyy||", "x*y*zzzz", "xx__yyyy__"): the marks go, not become a space. A
+# single "_" stays a separator: it shows, as in "snake_case".
+# Possessive (++): a plain `(?:[*~|`]+|...)+` tries every split of a run of marks
+# not followed by a letter ("yay~~~..."): 2^n steps, a frozen event loop.
+_INTRAWORD_MARKDOWN = re.compile(r"(?<=[^\W_])(?:[*~|`]|_{2,})++(?=[^\W_])")
 _PLURAL = r"(?:e?s|z)?"
 
 
@@ -76,6 +86,7 @@ def _clean(text: str) -> str:
     # invisible characters go, so "b\u200badword" reads as one word
     text = fold_word_confusables(text)
     text = " ".join(_leet_token(t) for t in text.split())
+    text = _INTRAWORD_MARKDOWN.sub("", text)
     return _NON_ALNUM.sub(" ", text).strip()
 
 
@@ -115,11 +126,6 @@ def _term_tokens(term: str) -> list[str]:
         else:
             parts.append(re.escape(char) + ("+" if count == 1 else f"{{{count},}}"))
     return parts
-
-
-def _term_body(term: str) -> str:
-    """Regex body for a plain term: 'faggot' -> 'f+a+g{2,}o+t+'."""
-    return "".join(_term_tokens(term))
 
 
 _END = ""  # trie key marking that a term ends at this node
@@ -162,6 +168,8 @@ def _prepare(text: str) -> tuple[str, tuple[str, ...]]:
 
 _PROBE_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 _PROBE_LETTERS = 12
+# runs every regex is probed with: a class (`\d`, `\w`, `\s`) shows no letter it matches
+_PROBE_CLASS_UNITS = ("a", "2", "a1", "a ")
 SLOW_REGEX = (
     "That regex can take too long on some messages (nested repeats like `(a+)+` "
     "or overlapping choices like `(a|aa)+` backtrack); write it without them."
@@ -174,13 +182,15 @@ _clock = time.monotonic
 
 
 def _probe_texts(pattern: str) -> list[str]:
-    """Worst-case-shaped texts for `pattern`: long runs of its letters (and of
-    spaces), alone, spaced, and followed by a character that fails the match."""
+    """Worst-case-shaped texts for `pattern`: long runs of its letters, of
+    spaces and of letters, digits and both (_PROBE_CLASS_UNITS), alone, spaced,
+    and followed by a character that fails the match."""
     letters = [c for c in dict.fromkeys(pattern.casefold()) if c in _PROBE_ALPHABET]
-    letters = letters[:_PROBE_LETTERS] or ["a"]
+    letters = letters[:_PROBE_LETTERS]
     n = REGEX_PROBE_LENGTH
+    units = [*letters, " ", "".join(letters), " ".join(letters) + " ", *_PROBE_CLASS_UNITS]
     texts = []
-    for unit in [*letters, " ", "".join(letters), " ".join(letters) + " "]:
+    for unit in dict.fromkeys(u for u in units if u):
         run = (unit * (n // len(unit) + 1))[:n]
         texts += [run, run[:-1] + "!", (unit + " ") * (n // (len(unit) + 1))]
     return texts
@@ -203,6 +213,24 @@ def regex_problem(pattern: str) -> str | None:
     except TimeoutError:
         return SLOW_REGEX
     return None
+
+
+def timed_out_entries() -> frozenset[str]:
+    """The `re:` entries switched off for running out of time REGEX_STRIKES
+    times: off until restart or `reenable_regex`."""
+    return frozenset(_timed_out)
+
+
+def reenable_regex(term: str) -> bool:
+    """Switch a timed-out `re:` entry back on with its strikes forgotten (a
+    moderator added it again); matchers built from now on use it. Whether it
+    was off."""
+    _strikes.pop(term, None)
+    if term not in _timed_out:
+        return False
+    _timed_out.discard(term)
+    log.warning("word list entry %r switched back on by a moderator", term)
+    return True
 
 
 def _usable_regex(term: str) -> regex.Pattern[str] | None:

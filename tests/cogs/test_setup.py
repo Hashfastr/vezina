@@ -1,5 +1,7 @@
+import asyncio
 from collections import Counter
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
@@ -17,8 +19,10 @@ from vezina.layout.reconcile import (
     SyncOverwrites,
     SyncRoleColour,
     SyncRolePermissions,
+    reconcile,
 )
 from vezina.layout.spec import EVERYONE, build_spec, channel_overwrites
+from vezina.services.setup_lock import SETUP_RUNNING
 
 CFG = Config()
 
@@ -41,16 +45,18 @@ def test_snapshot_guild():
 
 
 def test_to_permission_overwrites_maps_roles_and_skips_unknown():
-    everyone, mod = fake_role(EVERYONE), fake_role("Moderator")
+    everyone, mod = fake_role(EVERYONE), fake_role("Moderator", 1)
+    senior = fake_role("Senior Mods", 2)
     mapping = {
         EVERYONE: (frozenset(), frozenset({"view_channel"})),
         "Moderator": (frozenset({"view_channel", "send_messages"}), frozenset()),
         "Ghost": (frozenset({"view_channel"}), frozenset()),
     }
-    result = to_permission_overwrites(mapping, {EVERYONE: everyone, "Moderator": mod})
+    result = to_permission_overwrites(mapping, {EVERYONE: [everyone], "Moderator": [mod, senior]})
     assert result == {
         everyone: discord.PermissionOverwrite(view_channel=False),
         mod: discord.PermissionOverwrite(view_channel=True, send_messages=True),
+        senior: discord.PermissionOverwrite(view_channel=True, send_messages=True),
     }
 
 
@@ -98,6 +104,15 @@ async def test_apply_move_and_sync_skips_unchanged():
     assert kwargs["overwrites"][guild.default_role].view_channel is False
     hockey.edit.assert_not_awaited()
     assert counts == {"MoveChannel": 1}
+
+
+def test_permission_label_uses_discords_names():
+    """As Server Settings shows them: the /setup warnings say what to untick."""
+    assert setup_cog.permission_label("mention_everyone") == "Mention @everyone"
+    assert setup_cog.permission_label("manage_guild") == "Manage Server"
+    assert setup_cog.permission_label("moderate_members") == "Timeout Members"
+    assert setup_cog.permission_label("view_guild_insights") == "View Server Insights"
+    assert setup_cog.permission_label("manage_messages") == "Manage Messages"
 
 
 def test_summarize():
@@ -238,13 +253,127 @@ async def test_setup_uses_moderator_id_role_whatever_its_name(db):
 async def test_setup_doesnt_create_moderator_when_configured_id_is_missing(db):
     guild = fake_guild(roles=[fake_role("Moderator", 78)])
     bot = SimpleNamespace(db=db, config=Config(roles=RolesConfig(moderator_id=77)))
-    await setup_cog.run_setup(bot, guild, [])
+    summary = await setup_cog.run_setup(bot, guild, [])
     created = [c.kwargs["name"] for c in guild.create_role.await_args_list]
     assert "Moderator" not in created
     staff_kwargs = next(
         c.kwargs for c in guild.create_category.await_args_list if c.args == ("Staff",)
     )
     assert all(r.name != "Moderator" for r in staff_kwargs["overwrites"])
+    assert "No role has the moderator role ID 77" in summary
+
+
+TWO_MODS = Config(roles=RolesConfig(moderator_id=77, moderator_ids=(88,)))
+
+
+def staff_role(name, role_id, **perms):
+    """A configured moderator role whose edit(permissions=) the cache shows."""
+    role = fake_role(name, role_id)
+    role.permissions = discord.Permissions(**perms)
+    role.colour = discord.Colour(0x123456)
+
+    async def edit(**kwargs):
+        role.permissions = kwargs.get("permissions", role.permissions)
+
+    role.edit = AsyncMock(side_effect=edit)
+    return role
+
+
+def keeps_overwrites(target):
+    """edit(overwrites=) that the cache shows, as Discord would."""
+
+    async def edit(**kwargs):
+        target.overwrites = kwargs["overwrites"]
+
+    target.edit = AsyncMock(side_effect=edit)
+
+
+def layout_guild(*roles):
+    """A guild holding the whole layout (the Staff category and #rules included),
+    and `roles` with the spec's other roles."""
+    spec = build_spec(TWO_MODS)
+    categories = {c.name: fake_category(c.name) for c in spec.categories}
+    channels = [
+        fake_channel(ch.name, categories[c.name], discord.VoiceChannel)
+        if ch.kind == "voice"
+        else fake_channel(ch.name, categories[c.name])
+        for c in spec.categories
+        for ch in c.channels
+    ]
+    others = [fake_role(r.name, 1000 + i) for i, r in enumerate(spec.roles[1:])]
+    for role in others:
+        role.permissions = discord.Permissions.none()
+        role.colour = discord.Colour(next(r.color for r in spec.roles if r.name == role.name))
+    guild = fake_guild(
+        roles=[*roles, *others], categories=list(categories.values()), channels=channels
+    )
+    guild.default_role.permissions = discord.Permissions.none()
+    guild.default_role.colour = discord.Colour(0)
+    guild.me = bot_member(administrator=True)
+    for target in [*categories.values(), *channels]:
+        keeps_overwrites(target)
+    return guild, categories, {c.name: c for c in channels}
+
+
+async def test_every_moderator_role_gets_the_moderator_overwrites_and_keeps_them(db):
+    """Two moderator roles (`moderator_id` + `moderator_ids`): the Staff category
+    and a read-only channel give both the moderator's access, and a second
+    /setup changes nothing (it doesn't strip the second role's overwrite)."""
+    main, senior = staff_role("Staff", 77), staff_role("Senior Mods", 88)
+    guild, categories, channels = layout_guild(main, senior)
+    bot = SimpleNamespace(db=db, config=TWO_MODS)
+
+    await setup_cog.run_setup(bot, guild, [])
+
+    staff = categories["Staff"].overwrites
+    rules = channels["rules"].overwrites
+    for role in (main, senior):
+        assert staff[role].view_channel is True
+        assert rules[role].view_channel is True and rules[role].send_messages is True
+    assert staff[guild.default_role].view_channel is False
+    for target in [*categories.values(), *channels.values()]:
+        target.edit.reset_mock()
+
+    summary = await setup_cog.run_setup(bot, guild, [])
+
+    assert "Layout already up to date." in summary
+    assert not [t for t in [*categories.values(), *channels.values()] if t.edit.await_count]
+    assert senior in categories["Staff"].overwrites
+
+
+async def test_every_moderator_role_gets_the_moderator_permissions(db):
+    main = staff_role("Staff", 77, manage_guild=True)
+    senior = staff_role("Senior Mods", 88, manage_guild=True, kick_members=True)
+    guild = fake_guild(roles=[main, senior])
+    guild.me = bot_member(administrator=True)
+    spec = build_spec(TWO_MODS)
+    snap = setup_cog.snapshot_guild(guild, TWO_MODS)
+    assert snap.role_perms[CFG.roles.moderator] >= {"manage_guild"}
+    assert CFG.roles.moderator not in snap.role_colours  # configured roles keep theirs
+    [sync] = [a for a in reconcile(spec, snap) if isinstance(a, SyncRolePermissions)]
+
+    await setup_cog.apply_actions(guild, [sync], TWO_MODS)
+
+    for role in (main, senior):
+        granted = role.edit.await_args.kwargs["permissions"]
+        assert granted.manage_messages and granted.moderate_members and granted.manage_events
+        assert granted.manage_guild
+    assert senior.edit.await_args.kwargs["permissions"].kick_members  # never removes any
+
+
+async def test_a_missing_second_moderator_role_is_not_created_and_is_noted(db):
+    main = staff_role("Staff", 77)
+    guild = fake_guild(roles=[main])
+    bot = SimpleNamespace(db=db, config=TWO_MODS)
+    summary = await setup_cog.run_setup(bot, guild, [])
+    created = [c.kwargs["name"] for c in guild.create_role.await_args_list]
+    assert "Moderator" not in created
+    assert "No role has the moderator role ID 88" in summary
+    assert "moderator role ID 77" not in summary
+    staff_kwargs = next(
+        c.kwargs for c in guild.create_category.await_args_list if c.args == ("Staff",)
+    )
+    assert staff_kwargs["overwrites"][main].view_channel is True
 
 
 def bot_member(**perms):
@@ -389,6 +518,36 @@ def test_summary_fits_a_discord_message():
     ]
     text = setup_cog.summarize(Counter({"CreateRole": 3}), notes)
     assert len(text) <= 2000 and text.startswith("**Setup complete**") and "more" in text
+
+
+async def test_a_second_setup_is_refused_while_one_runs(monkeypatch):
+    """Two overlapping runs would both create the missing roles, channels and
+    guides: the second is refused, not queued."""
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def slow(bot, guild, steps):
+        started.set()
+        await finish.wait()
+        return "**Setup complete**"
+
+    replies = AsyncMock()
+    monkeypatch.setattr(setup_cog, "reply_late", replies)
+    run = AsyncMock(side_effect=slow)
+    monkeypatch.setattr(setup_cog, "run_setup", run)
+    cog = setup_cog.Setup(MagicMock(), steps=[])
+    command: Any = setup_cog.Setup.setup_command
+    first = fake_interaction(guild=fake_guild())
+    running = asyncio.create_task(command.callback(cog, first))
+    await started.wait()
+    second = fake_interaction(guild=fake_guild())
+    await asyncio.wait_for(command.callback(cog, second), 5)  # refused, not queued behind
+    assert second.sent == [(SETUP_RUNNING, {"ephemeral": True})]
+    finish.set()
+    await running
+    replies.assert_awaited_once_with(first, "**Setup complete**")
+    third = fake_interaction(guild=fake_guild())
+    await command.callback(cog, third)
+    assert run.await_count == 2  # the lock is free again once a run ends
 
 
 async def test_setup_command_replies_late_and_reports_failure(monkeypatch):

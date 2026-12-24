@@ -6,8 +6,12 @@ flag names. Nothing here talks to Discord, so the whole layout is unit-testable.
 
 Rules baked into `overwrites()`:
 - Moderator can always view (and post, even in read-only channels). Overwrites
-  name it by `[roles] moderator`; `layout.materialize.guild_roles` maps that
-  name to the role `permissions.moderator_role` resolves (by ID when set).
+  name it by `[roles] moderator`, which stands for every moderator role:
+  `layout.materialize.guild_roles` maps that name to all the roles
+  `permissions.moderator_roles` resolves (by `moderator_id`/`moderator_ids`
+  when set), and each gets the same overwrite. Likewise the moderator RoleSpec
+  is the role /setup creates when none is configured, and its permissions are
+  added to every moderator role.
 - Unverified is denied view unless the Access says `unverified=True`.
 - Exiled is denied view unless the Access says `exiled=True` (only #exile).
   Exiled members hold no other role (cogs.exile), so no role allow undoes it.

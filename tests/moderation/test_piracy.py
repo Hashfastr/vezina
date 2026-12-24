@@ -32,6 +32,41 @@ def test_links_with_paths():
 
 
 @pytest.mark.parametrize(
+    ("text", "entry"),
+    [
+        # the path rules read links as a browser does, like the domain rules
+        ("https://reddit.com/r/./piracy", "reddit.com/r/piracy"),
+        ("https://reddit.com/r/%2e/piracy", "reddit.com/r/piracy"),
+        ("https://reddit.com/r/hockey/../PIRACY/", "reddit.com/r/piracy"),
+        ("https://reddit.com/r/%70iracy", "reddit.com/r/piracy"),
+        ("https://reddit.com/r/%2570iracy", "reddit.com/r/piracy"),  # encoded twice
+        ("https://reddit.com\\r\\piracy", "reddit.com/r/piracy"),
+        ("https://re\u200bddit.com/r/piracy", "reddit.com/r/piracy"),  # zero-width space
+        ("https://re\u034fddit.com/r/piracy", "reddit.com/r/piracy"),  # grapheme joiner
+        ("https://reddit\u3002com/r/piracy", "reddit.com/r/piracy"),  # ideographic full stop
+        ("https://reddit\uff0ecom/r/piracy", "reddit.com/r/piracy"),  # fullwidth full stop
+        ("https://google.com/url?q=https%3A%2F%2Freddit.com%2Fr%2Fpiracy", "reddit.com/r/piracy"),
+        ("https://rentry.co/%64addylivehd", "rentry.co/daddylivehd"),
+        ("beacons.ai/./streamcorner", "beacons.ai/streamcorner"),
+    ],
+)
+def test_path_rules_see_through_url_obfuscation(detector, text, entry):
+    assert detector.find(text) == entry
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://reddit.com/r/piracy/../hockey",
+        "https://reddit.com/r/%70iracymemes",
+        "https://reddit.com/r/hockey?next=/r/piracy",
+    ],
+)
+def test_path_rules_read_the_path_the_browser_opens(detector, text):
+    assert detector.find(text) is None
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "game is on https://v2.streameast.ga/nhl/oilers-vs-flames",

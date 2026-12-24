@@ -10,7 +10,9 @@ moderators may use /cutover plan and unmap-role).
    channels whose name a Vezina channel needs to old-<name> (in place), renames
    every old category to old-<name> (kept, even if emptied), then runs /setup, which moves the
    mapped channels home and builds the rest. Every other old channel is left
-   where it is, as it is: the owner manages those by hand. Safe to rerun.
+   where it is, as it is: the owner manages those by hand. Safe to rerun, but
+   not while /setup (or another run) is running: that is refused
+   (services.setup_lock).
 
 Old channels are otherwise left as they are, with one exception: /setup
 denies Unverified and Exiled View Channel on every category and channel outside
@@ -57,6 +59,7 @@ from vezina.nhl.teams import TEAMS, find_team
 from vezina.permissions import ADMIN, admin_only, moderator_only
 from vezina.services.archive import MOVABLE_CHANNELS
 from vezina.services.replies import reply_late
+from vezina.services.setup_lock import SETUP_RUNNING, setup_lock
 from vezina.services.text import join_lines
 
 if TYPE_CHECKING:
@@ -423,17 +426,25 @@ class Cutover(commands.Cog):
     @admin_only()
     async def run(self, interaction: discord.Interaction, confirm: bool = False) -> None:
         assert interaction.guild is not None
-        p, lines = await self.plan_lines(interaction.guild)
         if not confirm:
+            _, lines = await self.plan_lines(interaction.guild)
             lines = [*lines, "Nothing done: rerun with `confirm:True`."]
             await interaction.response.send_message(join_lines(lines), ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            lines = await execute(self.bot, interaction.guild, p)
-        except Exception as exc:
-            log.exception("/cutover run failed")
-            lines = [f"Cutover failed part way ({type(exc).__name__}); see the log, then rerun."]
+        lock = setup_lock(self.bot)
+        if lock.locked():
+            await interaction.response.send_message(SETUP_RUNNING, ephemeral=True)
+            return
+        async with lock:  # planned inside it: a run that just ended changed the guild
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                p = await current_plan(self.bot, interaction.guild)
+                lines = await execute(self.bot, interaction.guild, p)
+            except Exception as exc:
+                log.exception("/cutover run failed")
+                lines = [
+                    f"Cutover failed part way ({type(exc).__name__}); see the log, then rerun."
+                ]
         await reply_late(interaction, join_lines(lines))
 
 

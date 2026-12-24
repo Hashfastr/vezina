@@ -6,7 +6,7 @@ import pytest
 
 from tests.fakes import fake_category, fake_channel, fake_guild, fake_member, fake_role
 from vezina.cogs import event_perms as cog_mod
-from vezina.config import Config
+from vezina.config import Config, RolesConfig
 from vezina.roles.events_lockdown import HELD_BY_BOT
 
 EVENTS = {"create_events": True, "manage_events": True}
@@ -110,7 +110,7 @@ async def test_event_perms_taken_from_everyone_and_non_staff_roles(env):
 
 
 async def test_a_booster_role_is_stripped_though_managed(env):
-    taken, _ = await cog_mod.strip_roles(env.bot, env.guild, env.mod)
+    taken, _ = await cog_mod.strip_roles(env.bot, env.guild, [env.mod])
     assert taken[env.booster.id] == frozenset({"create_events"})
     env.bot_role.edit.assert_not_awaited()
 
@@ -150,7 +150,7 @@ async def test_overwrites_allowing_events_to_non_staff_are_neutralized(env):
     }
     env.voice.overwrites = {env.plain: discord.PermissionOverwrite(speak=True)}
 
-    line = await cog_mod.clear_overwrites(env.bot, env.guild, env.mod)
+    line = await cog_mod.clear_overwrites(env.bot, env.guild, [env.mod])
 
     assert line == (5, [])
     sent = env.lounge.edit.await_args.kwargs["overwrites"]
@@ -171,7 +171,7 @@ async def test_overwrites_allowing_events_to_non_staff_are_neutralized(env):
 async def test_an_overwrite_the_bot_cannot_edit_is_noted(env):
     env.voice.overwrites = {env.everyone: discord.PermissionOverwrite(create_events=True)}
     env.voice.edit.side_effect = discord.Forbidden(MagicMock(status=403), "Missing Access")
-    count, notes = await cog_mod.clear_overwrites(env.bot, env.guild, env.mod)
+    count, notes = await cog_mod.clear_overwrites(env.bot, env.guild, [env.mod])
     assert count == 0 and "#voice-chat (Missing Access)" in notes[0]
 
 
@@ -193,6 +193,34 @@ async def test_the_bot_losing_its_events_with_everyone_is_noted(env):
     assert not cog_mod.bot_keeps_event_perms(env.guild, taken)
     line = await cog_mod.events_lockdown_step(env.bot, env.guild)
     assert line is not None and line.endswith(cog_mod.BOT_NOTE)
+
+
+async def test_every_moderator_role_is_staff(env):
+    """A second moderator role (`[roles] moderator_ids`) keeps its event
+    permissions and overwrites, like the first."""
+    senior = perm_role("Senior Mods", 11, **EVENTS)
+    env.guild.roles.append(senior)
+    env.guild.get_role = {r.id: r for r in env.guild.roles}.get
+    env.bot.config = Config(roles=RolesConfig(moderator_id=3, moderator_ids=(11,)))
+    env.lounge.overwrites = {senior: discord.PermissionOverwrite(create_events=True)}
+
+    await cog_mod.events_lockdown_step(env.bot, env.guild)
+
+    senior.edit.assert_not_awaited()
+    env.mod.edit.assert_not_awaited()
+    env.lounge.edit.assert_not_awaited()  # its overwrite allows them still
+    env.fans.edit.assert_awaited_once()
+
+
+async def test_an_event_by_a_second_moderator_role_holder_is_kept(env, cog):
+    senior = perm_role("Senior Mods", 11)
+    env.guild.get_role = {r.id: r for r in [*env.guild.roles, senior]}.get
+    env.bot.config = Config(roles=RolesConfig(moderator_id=3, moderator_ids=(11,)))
+    holder = fake_member(32, roles=[senior])
+    env.guild.members.append(holder)
+    event = scheduled_event(env, holder.id)
+    await cog.on_scheduled_event_create(event)
+    event.delete.assert_not_awaited()
 
 
 def scheduled_event(env, creator_id, name="Watch party"):

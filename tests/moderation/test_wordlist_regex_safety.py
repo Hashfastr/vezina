@@ -16,6 +16,8 @@ from vezina.moderation.wordlists import (
 )
 
 REDOS = ["(a+)+$", "(a|aa)+$", "(x+x+)+y", "^(a|a?)+$"]
+# class escapes show no letter they match: probing "d" and "s" missed these
+CLASS_REDOS = [r"(\d|\d\d)+$", r"(\d+)+$", r"(\d\s|\d\s?)+$"]
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +27,7 @@ def fresh_regex_state(monkeypatch):
     wordlists._checked_regex.cache_clear()  # a bad entry is logged once per process
 
 
-@pytest.mark.parametrize("pattern", REDOS)
+@pytest.mark.parametrize("pattern", REDOS + CLASS_REDOS)
 def test_regex_problem_rejects_catastrophic_backtracking_quickly(pattern):
     start = time.perf_counter()
     assert regex_problem(pattern) == SLOW_REGEX
@@ -41,7 +43,7 @@ def test_regex_problem_accepts_ordinary_and_shipped_regexes():
     assert (regex_problem("(") or "").startswith("Invalid regex")
 
 
-@pytest.mark.parametrize("pattern", REDOS)
+@pytest.mark.parametrize("pattern", REDOS + CLASS_REDOS)
 def test_wordlist_add_refuses_slow_regexes(pattern):
     with pytest.raises(custom.TermError, match="too long"):
         custom.clean_term(REGEX_PREFIX + pattern)
@@ -106,6 +108,47 @@ def test_regex_timeouts_spread_beyond_the_window_never_drop_it(monkeypatch):
         assert matcher.find("zzz") is None
         now[0] += REGEX_STRIKE_WINDOW / (REGEX_STRIKES - 1) + 1
     assert [t for t, _ in matcher._regexes] == [term]
+
+
+def _time_out(term, monkeypatch):
+    """Run `term` out of time REGEX_STRIKES times: switched off."""
+    monkeypatch.setattr(wordlists, "_clock", lambda: 1000.0)
+    matcher = _slow_matcher(term)
+    for _ in range(REGEX_STRIKES):
+        matcher.find("zzz")
+    assert term in wordlists.timed_out_entries()
+
+
+def test_readding_a_timed_out_custom_regex_switches_it_back_on(monkeypatch):
+    term = r"re:\bzz+\b"
+    _time_out(term, monkeypatch)
+    words = Wordlists(frozenset(), frozenset(), frozenset(), custom_add=frozenset({term}))
+    assert custom.switched_off(words) == [("custom", term)]
+    change = custom.add(["# header", term], term, words)
+    assert change.changed and change.lines == ["# header", term]
+    assert "switched off" in change.message and "on again" in change.message
+    assert wordlists.reenable_regex(term) is True
+    assert term not in wordlists.timed_out_entries() and term not in wordlists._strikes
+    assert WordMatcher({term}).find("zzz") == term
+    assert custom.switched_off(words) == []
+    unchanged = custom.Change([term], False, "Already on the custom list.")
+    assert custom.add([term], term, words) == unchanged
+    assert wordlists.reenable_regex(term) is False
+
+
+def test_readding_a_timed_out_shipped_regex_switches_it_back_on_without_a_copy(monkeypatch):
+    term = r"re:\bzz+\b"
+    _time_out(term, monkeypatch)
+    words = Wordlists(frozenset(), frozenset(), frozenset(), slurs=frozenset({term}))
+    assert custom.switched_off(words) == [("slurs", term)]
+    change = custom.add([], term, words)
+    assert change.changed and change.lines == []
+    assert change.message.startswith("Already blocked by slurs.txt")
+    assert "on again" in change.message
+    wordlists.reenable_regex(term)
+    assert custom.add([], term, words) == custom.Change(
+        [], False, f"Already blocked by slurs.txt (||{term}||)."
+    )
 
 
 def test_regexes_scan_the_whole_long_text():

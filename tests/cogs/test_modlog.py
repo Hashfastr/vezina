@@ -185,6 +185,41 @@ async def test_flush_waits_for_the_channel(env):
     assert len(env.cog.pending) == 1
 
 
+async def test_flush_skips_an_archived_mod_log(env):
+    """After /archive #mod-log and /setup, lines go to the fresh #mod-log."""
+    archived = fake_channel("mod-log", SimpleNamespace(name="Archive"), channel_id=78)
+    env.guild.text_channels.insert(0, archived)
+    env.cog.queue("one")
+    await env.cog.post_pending()
+    archived.send.assert_not_awaited()
+    env.channel.send.assert_awaited_once()
+    env.guild.text_channels.remove(env.channel)  # only the archived one: wait for /setup
+    env.cog.queue("two")
+    await env.cog.post_pending()
+    archived.send.assert_not_awaited()
+    assert len(env.cog.pending) == 1
+
+
+async def test_unload_stops_the_loop_and_posts_the_last_batch(env, monkeypatch):
+    """A shutdown (SIGTERM: bot.serve closes the bot, unloading every cog)
+    must not drop what is still queued."""
+    cancel = MagicMock()
+    monkeypatch.setattr(env.cog.flush, "cancel", cancel)
+    env.cog.queue("last words")
+    await env.cog.cog_unload()
+    cancel.assert_called_once()
+    env.channel.send.assert_awaited_once()
+    assert env.channel.send.await_args.args[0].endswith("last words")
+    assert env.cog.pending == []
+
+
+async def test_unload_survives_a_failing_last_post(env, monkeypatch):
+    monkeypatch.setattr(env.cog.flush, "cancel", MagicMock())
+    env.channel.send = AsyncMock(side_effect=RuntimeError("session closed"))
+    env.cog.queue("one")
+    await env.cog.cog_unload()  # logged, not raised: the rest of the shutdown goes on
+
+
 def test_pending_is_bounded(env):
     for i in range(cog_mod.PENDING_MAX + 10):
         env.cog.queue(str(i))

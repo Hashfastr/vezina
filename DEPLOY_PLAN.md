@@ -1,17 +1,19 @@
 # Vezina deployment plan (existing host + existing Discord server)
 
-_Local working notes. Not committed._
+A checklist for deploying onto an existing host and Discord server. README is
+the reference for every command here; where they differ, README wins.
 
-## Baseline (checked at 46e9575)
+## Baseline (check on the commit you deploy)
 
-- `uv run pytest -q`: 1503 passed, 1 skipped
+- `uv run pytest -q`: all pass
 - `ruff check`, `ruff format --check`, `pyright`: all clean
 - `uv lock --check`: lockfile in sync
-- Fresh DB migrates cleanly to version 37. The gaps in the numbering (002–017, 019, 031) are expected: those files never existed.
+- A fresh DB migrates cleanly to the highest number in `src/vezina/migrations/`. Gaps in
+  the numbering are expected: those files never existed.
 - Boot smoke test with a fake token: config loads, every cog imports, and it fails at login as it should.
 
-There are no failing tests or code-level blockers. The risks below are about
-**behaviour on a live, populated server** and about the **systemd/sandbox setup**.
+With that baseline met, the risks below are about **behaviour on a live, populated
+server** and about the **systemd/sandbox setup**.
 
 ---
 
@@ -83,9 +85,10 @@ There are no failing tests or code-level blockers. The risks below are about
 10. **`config.toml` must set `db_path` under `var/`.** The default `vezina.sqlite3` is relative
     to `/opt/vezina`, which `ProtectSystem=strict` makes read-only. The bot then logs in, fails
     in `setup_hook` ("unable to open database file") and restarts every 10 s.
-11. **`var/` and `data/team_gifs/` must exist before start.** They're listed in
-    `ReadWritePaths`. If either is missing, the unit fails with `status=226/NAMESPACE`.
-    `data/team_gifs/` is gitignored, so a fresh clone doesn't have it.
+11. **`var/`, `data/team_gifs/` and `datasets/` must exist before start.** They're listed in
+    `ReadWritePaths` (`datasets/`: `/wordlist` writes `custom.txt` there). If one is missing,
+    the unit fails with `status=226/NAMESPACE`. `datasets/` is in git, but `var/` and
+    `data/team_gifs/` are gitignored, so a fresh clone doesn't have them.
 12. **It must run as an editable install from the checkout, with
     `WorkingDirectory=/opt/vezina`.**
     - `games/render.py` and `services/emojis.py` find `data/logos` via
@@ -105,8 +108,7 @@ There are no failing tests or code-level blockers. The risks below are about
     so exercise it once after deploy (step 7).
 16. **SELinux** (Fedora/RHEL hosts): running a venv python from `/opt` is normally fine. If the
     unit fails with permission errors, check `ausearch -m avc -ts recent`.
-17. Cosmetic: `.gitignore` has a stray `grapes` line. `var/*.sqlite3-journal` isn't ignored,
-    so `git status` on the server may show it as untracked (harmless).
+17. Cosmetic: `.gitignore` has a stray `grapes` line.
 
 ---
 
@@ -150,7 +152,7 @@ reachable by root).
 ```bash
 # if an older Vezina is already installed:
 sudo systemctl stop vezina
-sudo cp -a /opt/vezina/var/vezina.sqlite3 ~/vezina.sqlite3.bak.$(date +%F)   # back up the DB
+sudo mkdir -p ~/vezina-bak-$(date +%F) && sudo cp -a /opt/vezina/var/vezina.sqlite3* ~/vezina-bak-$(date +%F)/   # the DB, stopped
 #   then skip the clone and use the "Update" section below instead
 
 sudo useradd --system --home-dir /opt/vezina --no-create-home --shell /usr/sbin/nologin vezina
@@ -194,9 +196,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now vezina
 journalctl -u vezina -f
 ```
-Expect `loaded cog ...` ×22, then `logged in as ... in N guild(s)`.
+Expect one `loaded cog ...` line per module in `src/vezina/cogs/` (§4 prints how many), then
+`logged in as ... in N guild(s)`.
 Watch for:
-- `status=226/NAMESPACE`: missing `var/` or `data/team_gifs/` (B11)
+- `status=226/NAMESPACE`: missing `var/`, `data/team_gifs/` or `datasets/` (B11)
 - `unable to open database file`: `db_path` (B10)
 - `LoginFailure`: token (B13)
 - `could not register slash commands ... (403)` plus an invite link: the bot isn't in the guild
@@ -207,7 +210,8 @@ Watch for:
       permissions). **Not Administrator.**
 - [ ] Server Settings → Roles: drag the bot role **above** all roles it manages.
 - [ ] If you're reusing a staff role, set `moderator_id` in `config.toml` and run
-      `systemctl restart vezina` **before** `/setup`.
+      `systemctl restart vezina` **before** `/setup`. List any other moderator roles in
+      `moderator_ids = [<role id>, ...]` under `[roles]` too.
 - [ ] Map old team roles: `/cutover map-role`, check with `/cutover plan` (A3).
 - [ ] Run `/setup` as an administrator. Read every ⚠️ line it returns.
 - [ ] Give the moderator role **Manage Server** by hand (A8).
@@ -225,43 +229,61 @@ Watch for:
 - [ ] As a plain member, only the Everyone-tier commands show.
 
 ### 8. Ongoing operations
-- Update:
+- Update (README "Production"):
   ```bash
   cd /opt/vezina
-  sudo cp -a var/vezina.sqlite3 var/vezina.sqlite3.pre-$(git rev-parse --short HEAD)
+  sudo -u vezina .venv/bin/python scripts/backup_db.py --dest var/backup/pre-update   # safe while it runs
   sudo git -c safe.directory=/opt/vezina pull --ff-only
   sudo UV_PYTHON_INSTALL_DIR=/opt/vezina/.python uv sync --frozen --no-dev
   sudo chown -R vezina:vezina /opt/vezina && sudo chown root:root .env && sudo chmod 600 .env
   sudo systemctl restart vezina && journalctl -u vezina -n 50
   ```
   Migrations apply automatically at start. They are transactional, so a failed one leaves the
-  DB untouched.
-- Back up `var/vezina.sqlite3` regularly (it holds age/gender data: keep it mode 600 and
-  off-site encrypted). A cron/timer job with `sqlite3 var/vezina.sqlite3 ".backup ..."` is
-  safe while the bot runs.
-- Rollback: `git checkout <prev>`, then `uv sync`, restore the pre-update DB copy (migrations
-  only go forward), and restart.
+  DB untouched. `backup_db.py` uses SQLite's online backup API (no `sqlite3` command needed);
+  never `cp` the database while the bot runs: the copy can be torn or miss the commits still in
+  `vezina.sqlite3-wal`.
+- Daily backups: install `deploy/vezina-backup.service` and `deploy/vezina-backup.timer`
+  (instructions in the service file; `var/backup/`, newest 14 kept). Copy `var/backup/` and the
+  rest of the state listed in README "Backups" off-site, encrypted (age/gender data).
+- Rollback: `sudo systemctl stop vezina`, `sudo git -c safe.directory=/opt/vezina checkout
+  <prev>`, the `uv sync` and `chown` lines, then restore the
+  pre-update copy (migrations only go forward): `sudo -u vezina rm -f var/vezina.sqlite3*`,
+  `sudo -u vezina cp var/backup/pre-update/vezina-<time>.sqlite3 var/vezina.sqlite3`, and
+  `sudo systemctl start vezina`.
 
 ---
 
 ## Alternative: podman compose (instead of §3–5 and §8)
 
 Files: `Containerfile`, `compose.yaml`, `.containerignore`. The persistent files are in the
-repo root and gitignored: `.env`, `config.toml`, `var/`, `data/team_gifs/`.
+repo root and gitignored: `.env`, `config.toml`, `var/`, `data/team_gifs/`,
+`datasets/custom.txt`.
 
 ```bash
 git clone https://github.com/Hashfastr/vezina.git && cd vezina
 cp .env.example .env && $EDITOR .env                 # DISCORD_TOKEN, VEZINA_GUILD_ID
-cp config.example.toml config.toml   # db_path is overridden by VEZINA_DB_PATH in compose.yaml
+cp config.example.toml config.toml   # required (may be empty); db_path is overridden by VEZINA_DB_PATH
 mkdir -p var data/team_gifs && chmod 700 var data/team_gifs && chmod 600 .env config.toml
 podman compose up -d --build && podman logs -f vezina
 loginctl enable-linger && systemctl --user enable podman-restart.service   # start at boot
 ```
-- Update: `git pull && podman compose up -d --build`. Back up `var/vezina.sqlite3` first.
+- Update (README "Podman"): `git pull && podman compose build && podman compose down`, copy
+  `var/vezina.sqlite3*` aside while it is stopped, then `podman compose up -d`. Not
+  `podman compose up -d --build` alone: podman-compose keeps a running container unless
+  `compose.yaml` changed, so the old code keeps running. Check that
+  `podman inspect vezina --format '{{.Image}}'` equals
+  `podman image inspect localhost/vezina:latest --format '{{.Id}}'`.
 - It runs as your UID (rootless `keep-id`), with a read-only rootfs, `cap_drop: ALL` and
   no-new-privileges.
 - This is rootless only: `keep-id` isn't available under rootful podman.
-- Tested here with a fake token: login is refused as expected, migrations run to 37 on the
-  mounted `var/`, logos and tzdata are present, and only `var/` and `data/team_gifs/` are
-  writable.
+- With a fake token, login is refused as expected; migrations run on the mounted `var/`, and
+  logos and tzdata are in the image. The root filesystem is read-only: only the mounts `var/`,
+  `data/team_gifs/` and `datasets/` are writable.
+- `podman compose down` stops the bot with SIGINT and gives it 30 s to close cleanly (the
+  VirusTotal queue saved, the database closed). Backups: README "Backups"
+  (`python3 scripts/backup_db.py` from the checkout, safe while it runs, plus cron).
+- **Next production update (the live podman bot):** before the next `/setup`, add
+  `moderator_ids = [<second moderator role id>]` under `[roles]` in the live `config.toml`
+  and restart (`podman compose down && podman compose up -d`), so `/setup` gives that role
+  moderator access too.
 - Never run this and the systemd unit at the same time (same token).

@@ -5,7 +5,9 @@ custom.txt (in the datasets dir, git-ignored) holds one entry per line:
 `term` adds a term (removed with a warning, like slurs.txt/nsfw.txt);
 `-term` switches a shipped term off in every list. Adding a word that was
 switched off deletes its `-term` line, and removing a custom word deletes its
-line, so the file never holds both.
+line, so the file never holds both. Adding a `re:` entry that ran out of time
+too often (`wordlists.timed_out_entries`) switches it back on: the caller
+calls `wordlists.reenable_regex` when `add` reports a change.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from vezina.moderation.wordlists import (
     WordMatcher,
     normalize,
     regex_problem,
+    timed_out_entries,
 )
 
 TERM_MAX = 100
@@ -40,6 +43,7 @@ EFFECTS = {
     "profanity": "profanity.txt: counted",
 }
 BLOCKING = ("severe", "slurs", "nsfw", "custom")
+BACK_ON = "It had been switched off for running too long on messages; it's on again."
 
 
 class TermError(ValueError):
@@ -102,6 +106,13 @@ def check(words: Wordlists, text: str) -> list[tuple[str, str]]:
     return found
 
 
+def switched_off(words: Wordlists) -> list[tuple[str, str]]:
+    """(list, `re:` entry) for every listed entry switched off for running out
+    of time (`timed_out_entries`): `check` can't match those."""
+    off = timed_out_entries()
+    return [(name, term) for name, terms in lists_of(words).items() for term in sorted(terms & off)]
+
+
 @dataclass(frozen=True)
 class Change:
     lines: list[str]  # custom.txt after the change
@@ -115,19 +126,27 @@ def _entries(lines: list[str]) -> list[str]:
 
 def add(lines: list[str], term: str, words: Wordlists) -> Change:
     """Block `term`: undo an earlier removal, else append it (unless a blocking
-    list already catches it)."""
+    list already catches it; a `re:` entry only when listed exactly). A `re:`
+    entry that was switched off for running out of time is a change even when
+    already listed: the caller switches it back on."""
     entries = _entries(lines)
+    back_on = term in timed_out_entries()
+    note = f" {BACK_ON}" if back_on else ""
     if f"-{term}" in entries:
         kept = [line for line, e in zip(lines, entries, strict=True) if e != f"-{term}"]
-        return Change(kept, True, "Restored: it's blocked again.")
+        return Change(kept, True, "Restored: it's blocked again." + note)
     if term in entries:
-        return Change(lines, False, "Already on the custom list.")
-    if not term.startswith(REGEX_PREFIX):
-        active = lists_of(words)
-        for name in BLOCKING:
-            if hit := WordMatcher(active[name]).find(term):
-                return Change(lines, False, f"Already blocked by {name}.txt (||{hit}||).")
-    return Change([*lines, term], True, "Added: messages with it are removed with a warning.")
+        return Change(lines, back_on, "Already on the custom list." + note)
+    active = lists_of(words)
+    for name in BLOCKING:
+        if term.startswith(REGEX_PREFIX):
+            hit = term if term in active[name] else None
+        else:
+            hit = WordMatcher(active[name]).find(term)
+        if hit:
+            return Change(lines, back_on, f"Already blocked by {name}.txt (||{hit}||)." + note)
+    added = "Added: messages with it are removed with a warning."
+    return Change([*lines, term], True, added + note)
 
 
 def remove(lines: list[str], term: str, words: Wordlists) -> Change:

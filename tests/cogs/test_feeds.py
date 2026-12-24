@@ -189,6 +189,20 @@ async def test_post_feed_skips_missing_channel(make_cog):
     poll.assert_not_awaited()
 
 
+async def test_post_feed_skips_an_entry_discord_refuses_and_posts_the_rest(make_cog):
+    """Polling already marked the entries seen: one refused send (an over-long
+    link, a 5xx) must not drop the entries after it."""
+    ch = fake_channel(channel_id=1)
+    refused = discord.HTTPException(MagicMock(status=400), "Invalid Form Body")
+    ch.send.side_effect = [refused, MagicMock(), MagicMock()]
+    cog, _ = await make_cog([ch])
+    new = [entry(1), entry(2), entry(3)]
+    with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=new)):
+        assert await cog_mod.post_feed(cog.bot, cog.http, feed(1, 1, "EDM")) == 2
+    titles = [c.kwargs["embed"].title for c in ch.send.await_args_list]
+    assert titles == ["t1", "t2", "t3"]
+
+
 async def test_a_feed_of_a_retired_team_is_skipped_with_a_warning(make_cog, db, caplog):
     ch = fake_channel(channel_id=1)
     cog, _ = await make_cog([ch])
@@ -319,6 +333,16 @@ async def test_add_ignores_an_archived_only_channel(make_cog):
     archived.category = SimpleNamespace(name=names.ARCHIVE)
     cog, guild = await make_cog([archived])
     assert "No #news-feed" in await cog.add_feed(guild, URL, None)
+
+
+@respx.mock  # never fetches: there is no channel to post to
+async def test_a_legacy_namesake_is_not_a_feed_channel(make_cog):
+    """/cutover parks the server's old channels in Legacy: an old #news-feed
+    there is no more live than an archived one."""
+    old = fake_channel("news-feed", SimpleNamespace(name="Legacy 2"), channel_id=1)
+    cog, guild = await make_cog([old])
+    assert "No #news-feed" in await cog.add_feed(guild, URL, None)
+    assert await cog_mod.feed_channel(cog.bot, feed(7, 1), None) is None
 
 
 # --- NHL.com news -------------------------------------------------------------

@@ -49,6 +49,43 @@ async def test_open_file(tmp_path):
     await d.close()
 
 
+async def test_open_uses_the_write_ahead_log(tmp_path):
+    """WAL: a commit appends to vezina.sqlite3-wal (no page rewrite behind a
+    rollback journal), and readers such as scripts/backup_db.py never block it."""
+    path = tmp_path / "x.sqlite3"
+    d = await Database.open(str(path))
+    try:
+        await d.kv_set("a", "b")
+        [[mode]] = await d.fetchall("PRAGMA journal_mode")
+        [[sync]] = await d.fetchall("PRAGMA synchronous")
+        assert (mode, sync) == ("wal", 1)  # 1: NORMAL
+        assert (tmp_path / "x.sqlite3-wal").exists()
+    finally:
+        await d.close()
+    assert not (tmp_path / "x.sqlite3-wal").exists()  # a clean close folds it back in
+
+
+@pytest.mark.parametrize(
+    ("sql", "index"),
+    [
+        (
+            "SELECT * FROM gif_proposals WHERE approval_message_id = ?",
+            "gif_proposals_approval_message",
+        ),
+        (
+            "SELECT * FROM gender_requests WHERE message_id = ? AND status = ?",
+            "gender_requests_message",
+        ),
+        ("SELECT * FROM nominations WHERE message_id = ? AND status = ?", "nominations_message"),
+        ("DELETE FROM link_check_posts WHERE author_id = ?", "link_check_posts_author"),
+    ],
+)
+async def test_lookups_on_every_reaction_or_delete_use_an_index(db, sql, index):
+    params = (1,) * sql.count("?")
+    plan = await db.fetchall(f"EXPLAIN QUERY PLAN {sql}", params)
+    assert any(index in row["detail"] for row in plan), [row["detail"] for row in plan]
+
+
 def test_utcnow_is_aware():
     assert datetime.fromisoformat(utcnow()).tzinfo is not None
 

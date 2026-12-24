@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.fakes import fake_channel, fake_guild, fake_interaction, invoke
+from tests.fakes import fake_category, fake_channel, fake_guild, fake_interaction, invoke
 from vezina.cogs import feedback as cog_mod
 from vezina.cogs.activity import is_private_command
 from vezina.config import Config
@@ -67,6 +67,15 @@ async def test_deliver_posts_anonymously(env):
     assert kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
     assert kwargs["suppress_embeds"] is True
     assert i.sent[-1][0] == cog_mod.SENT
+
+
+async def test_an_archived_feedback_namesake_is_not_used(env):
+    """After /archive #feedback and /setup, feedback goes to the live one."""
+    archived = fake_channel("feedback", fake_category("Archive"), channel_id=4)
+    env.guild.text_channels.insert(0, archived)
+    await env.cog.deliver(inter(env), "the refs are bad")
+    archived.send.assert_not_awaited()
+    env.channel.send.assert_awaited_once()
 
 
 async def test_cooldown_applies_and_failure_frees_it(env):

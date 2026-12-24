@@ -201,6 +201,97 @@ async def test_live_handler_errors_do_not_stop_finalising(env, db):
     assert (await get_row(db, 1)).state == "final"
 
 
+def two_live_games() -> list[ScheduledGame]:
+    return [
+        ScheduledGame(1, "EDM", "CAR", START, "LIVE"),
+        ScheduledGame(2, "TOR", "MTL", START, "LIVE"),
+    ]
+
+
+async def test_live_feeds_are_fetched_at_once_outside_the_lock(env, db):
+    """G-06: one tick fetches every live game's play-by-play concurrently, without
+    retries (the next 5 s poll is the retry) and without holding the lock, so a
+    slow NHL API neither stalls the other games' posts nor schedule_tick."""
+    import asyncio
+
+    cog, m = env
+    m.nhl.schedule.return_value = two_live_games()
+    await cog.schedule_tick(at(10))
+    both_asked = asyncio.Event()
+    asked = []
+
+    async def play_by_play(game_id, **kwargs):
+        assert not cog.lock.locked()
+        asked.append((game_id, kwargs))
+        if len(asked) == 2:
+            both_asked.set()
+        await asyncio.wait_for(both_asked.wait(), 1)  # sequential fetches would time out
+        return SimpleNamespace(state="LIVE")
+
+    m.nhl.play_by_play.side_effect = play_by_play
+    handled = []
+
+    async def handler(row, pbp):
+        assert cog.lock.locked()  # handlers still run under the lock
+        handled.append(row.game_id)
+
+    cog.live_handlers.append(handler)
+    await cog.live_tick(at(20))
+    assert sorted(asked) == [(1, {"retries": 0}), (2, {"retries": 0})]
+    assert sorted(handled) == [1, 2]
+
+
+async def test_a_failing_feed_only_skips_its_own_game(env, db, caplog):
+    """G-06/G-08: a timeout is one warning naming the error (no traceback), a broken
+    feed a logged traceback; the other game is still handled and advanced."""
+    import logging
+
+    cog, m = env
+    m.nhl.schedule.return_value = [*two_live_games(), ScheduledGame(3, "BOS", "NYR", START, "LIVE")]
+    await cog.schedule_tick(at(10))
+    feeds = {1: httpx.ReadTimeout(""), 2: SimpleNamespace(state="OFF"), 3: KeyError("plays")}
+
+    async def play_by_play(game_id, **kwargs):
+        feed = feeds[game_id]
+        if isinstance(feed, Exception):
+            raise feed
+        return feed
+
+    m.nhl.play_by_play.side_effect = play_by_play
+    handler = AsyncMock()
+    cog.live_handlers.append(handler)
+    with caplog.at_level(logging.WARNING, logger="vezina.cogs.games"):
+        await cog.live_tick(at(150))
+    assert [c.args[0].game_id for c in handler.await_args_list] == [2]
+    assert (await get_row(db, 2)).state == "final"
+    assert (await get_row(db, 1)).state == "live" == (await get_row(db, 3)).state
+    timeout, broken = [r for r in caplog.records if "play-by-play" in r.getMessage()]
+    assert timeout.levelno == logging.WARNING and timeout.exc_info is None
+    assert "game 1" in timeout.getMessage() and "ReadTimeout('')" in timeout.getMessage()
+    assert broken.levelno == logging.ERROR and broken.exc_info is not None
+    assert "game 3" in broken.getMessage()
+
+
+async def test_a_game_archived_while_its_feed_is_fetched_is_left_alone(env, db):
+    """The feeds are fetched outside the lock: a game schedule_tick archived in the
+    meantime is re-read under the lock and skipped, not handed to the handlers."""
+    cog, m = env
+    m.nhl.schedule.return_value = scheduled("LIVE")
+    await cog.schedule_tick(at(10))
+
+    async def play_by_play(game_id, **kwargs):
+        await store.mark_archived(db, game_id)  # what the schedule tick could do now
+        return SimpleNamespace(state="OFF")
+
+    m.nhl.play_by_play.side_effect = play_by_play
+    handler = AsyncMock()
+    cog.live_handlers.append(handler)
+    await cog.live_tick(at(150))
+    handler.assert_not_awaited()
+    row = await get_row(db, 1)
+    assert row.state == "archived" and row.final_at is None
+
+
 async def test_force_open_new_game_uses_landing(env, db, nhl_fixture):
     cog, m = env
     m.nhl.landing.return_value = nhl_fixture("landing_pre")
@@ -456,7 +547,7 @@ async def test_loops_survive_a_failing_tick(env):
 # ---- late games crossing midnight Eastern --------------------------------------
 
 LATE = datetime(2026, 11, 22, 3, 0, tzinfo=UTC)  # 22:00 ET on Sat Nov 21
-SAT, SUN = date(2026, 11, 21), date(2026, 11, 22)
+SAT = date(2026, 11, 21)
 AFTER_MIDNIGHT_ET = datetime(2026, 11, 22, 6, 0, tzinfo=UTC)  # 01:00 ET Sunday
 SUNDAY_NOON_ET = datetime(2026, 11, 22, 17, 0, tzinfo=UTC)
 

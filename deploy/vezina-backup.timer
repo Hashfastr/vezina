@@ -1,0 +1,11 @@
+# Runs vezina-backup.service once a day (see that file to install).
+[Unit]
+Description=Daily Vezina database backup
+
+[Timer]
+OnCalendar=*-*-* 04:17:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

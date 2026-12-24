@@ -85,31 +85,40 @@ async def update_cache(
     )
 
 
-SEEN_KEEP = 1000  # remembered entry ids per feed
+# remembered entry ids per feed. Only a feed's newest SEEN_KEEP entries are
+# considered (posted or marked seen): an id the feed still lists is never
+# forgotten, else every poll would post it again
+SEEN_KEEP = 1000
 
 
-async def _insert_seen(db: Database, feed_id: int, entries: Sequence[FeedEntry]) -> None:
-    """Record `entries` (newest first) as seen, keeping the newest SEEN_KEEP ids."""
-    # insert oldest first so the newest entry gets the highest rowid: the trim
-    # below keeps the highest rowids
+async def _insert_seen(
+    db: Database, feed_id: int, new: Sequence[FeedEntry], listed: set[str]
+) -> None:
+    """Record `new` (newest first) as seen, then forget the oldest ids beyond
+    SEEN_KEEP, never one of `listed` (the ids the feed lists now, at most
+    SEEN_KEEP): an entry whose date moved up keeps its old place."""
+    # insert oldest first so the newest entry gets the highest rowid
     await db.executemany(
         "INSERT OR IGNORE INTO feed_seen (feed_id, entry_id) VALUES (?, ?)",
-        [(feed_id, e.id) for e in reversed(entries)],
+        [(feed_id, e.id) for e in reversed(new)],
     )
-    # keep the newest SEEN_KEEP ids: far more than any feed lists at once, so an
-    # entry still in the feed is never forgotten (and reposted)
-    await db.execute(
-        "DELETE FROM feed_seen WHERE feed_id = ? AND rowid NOT IN ("
-        "SELECT rowid FROM feed_seen WHERE feed_id = ? ORDER BY rowid DESC LIMIT ?)",
-        (feed_id, feed_id, SEEN_KEEP),
+    rows = await db.fetchall(
+        "SELECT rowid AS seen_rowid, entry_id FROM feed_seen WHERE feed_id = ? ORDER BY rowid",
+        (feed_id,),
     )
+    surplus = len(rows) - SEEN_KEEP
+    if surplus > 0:
+        drop = [r["seen_rowid"] for r in rows if r["entry_id"] not in listed][:surplus]
+        await db.executemany("DELETE FROM feed_seen WHERE rowid = ?", [(r,) for r in drop])
 
 
 async def mark_seen(db: Database, feed_id: int, entries: Sequence[FeedEntry]) -> None:
-    """Record `entries` (newest first) as seen so polling won't post them."""
-    if entries:
+    """Record `entries` (newest first; only the newest SEEN_KEEP count) as seen
+    so polling won't post them."""
+    listed = entries[:SEEN_KEEP]
+    if listed:
         async with db.transaction():
-            await _insert_seen(db, feed_id, entries)
+            await _insert_seen(db, feed_id, listed, {e.id for e in listed})
 
 
 async def select_new(
@@ -117,10 +126,12 @@ async def select_new(
 ) -> list[FeedEntry]:
     """Return unseen entries oldest first and mark them seen.
 
-    `entries` is expected newest first (as `parse_feed` returns). On a feed's
-    first run (nothing seen yet) every entry is marked seen but only the newest
+    `entries` is expected newest first (as `parse_feed` returns); only the
+    newest SEEN_KEEP count, older ones are ignored. On a feed's first run
+    (nothing seen yet) every entry is marked seen but only the newest
     `first_run_limit` are returned, so adding a feed doesn't flood the channel.
     """
+    listed = entries[:SEEN_KEEP]
     async with db.transaction():
         # read and write in one transaction: two polls of the same feed can't
         # both see an entry as new (and post it twice)
@@ -128,13 +139,13 @@ async def select_new(
         seen = {r["entry_id"] for r in rows}
         first_run = not seen
         unseen: list[FeedEntry] = []
-        for entry in entries:
+        for entry in listed:
             if entry.id not in seen:
                 seen.add(entry.id)
                 unseen.append(entry)
         if not unseen:
             return []
-        await _insert_seen(db, feed_id, unseen)
+        await _insert_seen(db, feed_id, unseen, {e.id for e in listed})
     if first_run:
         unseen = unseen[:first_run_limit]
     return list(reversed(unseen))

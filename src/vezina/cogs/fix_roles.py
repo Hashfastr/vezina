@@ -47,7 +47,8 @@ def role_info(role: Any, guild: Any, actor: Any) -> RoleInfo:
 
 
 def guild_plan(guild: Any, config: Any, actor: Any) -> FixPlan:
-    """The plan for `guild`; roles at or above `actor`'s top role are blocked."""
+    """The plan for `guild`; roles at or above `actor`'s top role are blocked,
+    and the configured moderator roles are never touched."""
     unverified = config.roles.unverified
     members = [
         MemberInfo(
@@ -62,7 +63,8 @@ def guild_plan(guild: Any, config: Any, actor: Any) -> FixPlan:
     team_roles = {t.abbrev: by_name[t.name] for t in TEAMS if t.name in by_name}
     protected = [r.name for r in build_spec(config).roles]
     roles = (role_info(r, guild, actor) for r in guild.roles)
-    return plan_fix(roles, members, team_roles, protected)
+    # every moderator role by ID: only the main one's name is in the layout
+    return plan_fix(roles, members, team_roles, protected, config.roles.moderator_role_ids)
 
 
 async def execute(bot: Any, guild: Any, p: FixPlan) -> list[str]:

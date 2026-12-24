@@ -19,6 +19,7 @@ from vezina import names
 from vezina.cogs import cutover as cog_mod
 from vezina.config import Config
 from vezina.cutover import store
+from vezina.services.setup_lock import SETUP_RUNNING, setup_lock
 
 
 def applied(channel):
@@ -223,6 +224,39 @@ async def test_run_journals_and_logs_the_channel_mappings(env, monkeypatch):
     [((_, kind, line), data)] = recorded
     assert kind == "cutover" and line.endswith("; kept: #chat → #hockey-general")
     assert data["kept"] == ["#chat → #hockey-general"] and data["adopted"] == [env.chat.id]
+
+
+async def test_run_is_refused_while_setup_runs_and_the_other_way_round(env, monkeypatch):
+    """/setup and /cutover run share one lock: overlapping runs would both
+    create the missing roles, channels and guides."""
+    from vezina.cogs import setup as setup_cog
+
+    await store.set_mapping(env.bot.db, env.chat.id, "hockey-general")
+    cog = cog_mod.Cutover(env.bot)
+    async with setup_lock(env.bot):  # a /setup is running
+        i = fake_interaction(guild=env.guild)
+        await invoke(cog.run, cog, i, True)
+        assert i.sent == [(SETUP_RUNNING, {"ephemeral": True})]
+        env.chat.edit.assert_not_awaited()
+        env.setup.assert_not_awaited()
+        i = fake_interaction(guild=env.guild)
+        await invoke(cog.run, cog, i, False)  # the plan is still shown
+        assert "confirm:True" in i.sent[-1][0]
+    monkeypatch.setattr(cog_mod, "reply_late", AsyncMock())
+    i = fake_interaction(guild=env.guild)
+    await invoke(cog.run, cog, i, True)  # free again
+    env.setup.assert_awaited_once()
+    assert await store.mapping(env.bot.db) == {}
+
+    async def setup_while_cutover_runs(bot, guild):
+        i = fake_interaction(guild=env.guild)
+        await invoke(setup_cog.Setup.setup_command, setup_cog.Setup(env.bot, steps=[]), i)
+        assert i.sent == [(SETUP_RUNNING, {"ephemeral": True})]
+        return "**Setup complete**"
+
+    env.setup.side_effect = setup_while_cutover_runs
+    await invoke(cog.run, cog, fake_interaction(guild=env.guild), True)
+    assert env.setup.await_count == 2
 
 
 async def test_map_role_and_run_are_for_admins_only(env):

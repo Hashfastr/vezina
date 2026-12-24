@@ -75,3 +75,12 @@ def test_colored_protected_and_blocked_roles_are_ignored():
 def test_missing_team_role_skips_member():
     p = plan_fix([RoleInfo(1, "Ducks")], [MemberInfo(9, frozenset({1}))], {})
     assert p.moves == [] and "run /setup" in p.skipped[9] and p.delete == []
+
+
+def test_protected_ids_are_never_touched_whatever_their_name():
+    """A configured moderator role is matched by ID: a second one named like a
+    legacy team role or a news role stays."""
+    rs = [RoleInfo(1, "Jets"), RoleInfo(2, "Jets News"), RoleInfo(3, "Flames News")]
+    p = plan_fix(rs, [MemberInfo(9, frozenset({1}))], TEAM_ROLES, protected_ids=[1, 2])
+    assert p.legacy == {} and p.moves == []
+    assert [r.name for r in p.delete] == ["Flames News"]

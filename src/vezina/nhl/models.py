@@ -14,6 +14,9 @@ log = logging.getLogger(__name__)
 PRE_GAME_STATES = frozenset({"FUT", "PRE"})
 LIVE_STATES = frozenset({"LIVE", "CRIT"})
 FINAL_STATES = frozenset({"FINAL", "OFF"})
+# gameType values from the API: 1 preseason, 2 regular season, 3 playoffs (4 all-star).
+# The standings (games_played, points) count regular-season games only.
+REGULAR_SEASON = 2
 
 
 def _dt(s: str) -> datetime:
@@ -60,6 +63,7 @@ class ScheduledGame:
     neutral_site: bool = field(default=False, compare=False)
     # the raw tvBroadcasts objects (games.render.broadcast_rows reads them)
     broadcasts: tuple[dict[str, Any], ...] = field(default=(), compare=False)
+    game_type: int | None = field(default=None, compare=False)  # gameType; None: not sent
 
     @property
     def postponed(self) -> bool:
@@ -67,6 +71,7 @@ class ScheduledGame:
 
     @classmethod
     def from_api(cls, g: dict[str, Any]) -> ScheduledGame:
+        game_type = g.get("gameType")
         return cls(
             id=g["id"],
             away=g["awayTeam"]["abbrev"],
@@ -77,6 +82,7 @@ class ScheduledGame:
             venue=_default(g.get("venue")),
             neutral_site=g.get("neutralSite") is True,
             broadcasts=tuple(b for b in g.get("tvBroadcasts") or () if isinstance(b, dict)),
+            game_type=game_type if isinstance(game_type, int) else None,
         )
 
 
@@ -128,7 +134,9 @@ class StandingRow:
 
 
 def parse_standings(data: dict[str, Any]) -> list[StandingRow]:
-    return [StandingRow.from_api(s) for s in data["standings"]]
+    """Standings rows; a malformed one is skipped (the stocks game reprices only
+    from standings listing every team, see cogs.stocks.Stocks.reprice)."""
+    return _parse_each(data["standings"], StandingRow.from_api, "standings row")
 
 
 @dataclass(frozen=True)

@@ -52,6 +52,32 @@ async def test_gives_up(client):
 
 
 @respx.mock
+async def test_a_timeout_is_named_in_the_log_and_the_error(client, caplog):
+    """httpx timeouts have an empty str(): the log line and the final error
+    name the exception (G-08)."""
+    respx.get(f"{BASE_URL}/x").mock(side_effect=httpx.ReadTimeout(""))
+    with pytest.raises(httpx.HTTPError) as raised:
+        await client.get_json("/x")
+    assert "ReadTimeout('')" in str(raised.value)
+    lines = [r.getMessage() for r in caplog.records if r.name == "vezina.nhl.client"]
+    assert len(lines) == client.retries + 1
+    assert all(line == "NHL API /x failed: ReadTimeout('')" for line in lines)
+
+
+@respx.mock
+async def test_live_polls_can_skip_retries(client):
+    """The 5 s live poll fetches play-by-play with retries=0: the next poll is the
+    retry, instead of up to ~33 s of retries and backoff on one game."""
+    route = respx.get(f"{BASE_URL}/gamecenter/7/play-by-play").respond(503)
+    with pytest.raises(httpx.HTTPError):
+        await client.play_by_play(7, retries=0)
+    assert route.call_count == 1
+    with pytest.raises(httpx.HTTPError):
+        await client.play_by_play(7)  # other callers keep the client's retries
+    assert route.call_count == 1 + client.retries + 1
+
+
+@respx.mock
 async def test_4xx_not_retried(client):
     route = respx.get(f"{BASE_URL}/x").respond(404)
     with pytest.raises(httpx.HTTPStatusError):

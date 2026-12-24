@@ -10,7 +10,6 @@ also paced per member: services.cooldowns).
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
 
 import httpx
@@ -25,7 +24,6 @@ from vezina.contracts.capwages import (
 )
 from vezina.contracts.players import Player, first_names, last_names
 
-log = logging.getLogger(__name__)
 CACHE_SECONDS = 3600.0
 CACHE_MAX = 500
 TIMEOUT_SECONDS = 10.0

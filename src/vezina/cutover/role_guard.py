@@ -5,8 +5,9 @@ Anyone can self-assign a team role in #team-select (cogs.roles finds team roles
 by name), so turning a privileged role into one would hand its powers, and its
 place in the role hierarchy, to every member. Refused: @everyone, managed roles
 (bots, integrations, the booster role), Vezina's own non-team roles (staff,
-onboarding, Exiled...), the configured moderator and admin roles, roles holding
-any DANGEROUS_PERMS flag, roles whose channel or category overwrites allow one
+onboarding, Exiled...), every moderator role (`permissions.moderator_roles`)
+and the admin role, roles holding any DANGEROUS_PERMS flag, roles whose
+channel or category overwrites allow one
 (Manage Messages in one channel is still moderation; Manage Permissions there
 lets them edit its overwrites), roles at or above the bot's top role and, for a
 command, roles at or above the caller's top role (unless the caller owns the
@@ -22,7 +23,7 @@ from typing import Any
 
 from vezina.layout.spec import build_spec
 from vezina.nhl.teams import TEAMS
-from vezina.permissions import moderator_role
+from vezina.permissions import moderator_roles
 from vezina.roles.order import label
 
 DANGEROUS_PERMS = frozenset(
@@ -89,8 +90,8 @@ def team_role_refusal(role: Any, guild: Any, config: Any, actor: Any = None) -> 
         return "it's @everyone"
     if role.managed:
         return "it's managed by a bot or integration"
-    moderator = moderator_role(guild, config)
-    if (moderator is not None and role.id == moderator.id) or role.name in protected_names(config):
+    moderator = any(role.id == r.id for r in moderator_roles(guild, config))
+    if moderator or role.name in protected_names(config):
         return "it's one of the server's staff or Vezina roles"
     flags = dangerous_flags(role.permissions)
     if flags:

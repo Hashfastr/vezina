@@ -134,7 +134,9 @@ def live_feed_channel(channels: Iterable[Any], team: Team | None) -> Any:
     name = target_channel_name(team)
     category = names.team_category(team) if team else names.NEWS
     live = [
-        c for c in channels if c.name == name and getattr(c.category, "name", None) != names.ARCHIVE
+        c
+        for c in channels
+        if c.name == name and not names.is_parked_category(getattr(c.category, "name", None))
     ]
     return next((c for c in live if getattr(c.category, "name", None) == category), None) or (
         live[0] if live else None
@@ -157,7 +159,9 @@ async def feed_channel(bot: Any, feed: Feed, team: Team | None) -> Any:
     (or deleted) and /setup made a new one under the same name, the feed moves
     to it rather than posting into the mods-only archived copy."""
     channel = bot.get_channel(feed.channel_id)
-    if channel is not None and getattr(channel.category, "name", None) != names.ARCHIVE:
+    if channel is not None and not names.is_parked_category(
+        getattr(channel.category, "name", None)
+    ):
         return channel
     guild = main_guild(bot)
     current = guild and live_feed_channel(guild.text_channels, team)
@@ -174,7 +178,9 @@ async def post_feed(bot: Any, http: httpx.AsyncClient, feed: Feed) -> int:
     """Poll one feed and post its new entries oldest first. Returns posts sent.
 
     Feeds whose channel or team no longer exists are skipped without fetching.
-    httpx and Discord errors propagate; the loop logs them per feed.
+    httpx errors propagate; the loop logs them per feed. An entry Discord
+    refuses (an over-long link, a 5xx) is logged and skipped, not retried:
+    polling marked it seen, so a restart can't post it (or the others) twice.
     """
     usable, team = feed_team(feed)
     if not usable:
@@ -187,8 +193,11 @@ async def post_feed(bot: Any, http: httpx.AsyncClient, feed: Feed) -> int:
     shown = await recent_titles(bot.db, channel.id, datetime.now(UTC))
     sent = 0
     for entry in entries:
-        if await post_entry(bot, channel, entry, team, feed.url, shown):
-            sent += 1
+        try:
+            if await post_entry(bot, channel, entry, team, feed.url, shown):
+                sent += 1
+        except discord.HTTPException as exc:
+            log.warning("feed %s: entry %s not posted: %s", feed.id, entry.id, exc)
     return sent
 
 

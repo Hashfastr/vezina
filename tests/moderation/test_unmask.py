@@ -14,6 +14,7 @@ from vezina.moderation.unmask import (
     host_forms,
     renormalise_url,
     signed_cdn_urls,
+    too_many_urls,
 )
 
 PHISHING = frozenset({"discord-gift.com", "dlscord.gift", "discord.com"})
@@ -59,10 +60,26 @@ def test_fold_confusables(text, expected):
         "<https://discord-gift.com/x>",
         "go to \uff44\uff49\uff53\uff43\uff4f\uff52\uff44-gift\uff0ecom",  # bare
         "free nitro: dlscord\u3002gift",
+        # default-ignorable, not Cf: UTS-46 drops them, so a browser does too
+        "https://disc\u034ford-gift.com/x",  # combining grapheme joiner
+        "https://disc\ufe0ford-gift.com/x",  # variation selector 16
+        "https://disc\U000e0100ord-gift.com/x",  # variation selector 17
+        "https://disc\u180bord-gift.com/x",  # Mongolian free variation selector
+        "https://disc\u17b4ord-gift.com/x",  # Khmer inherent vowel
+        "https://disc\u3164ord-gift.com/x",  # Hangul filler
     ],
 )
 def test_obfuscated_hosts_match_the_list(text):
     assert any(domain_matches(h, PHISHING) for h in extract_hostnames(text)), text
+
+
+@pytest.mark.parametrize("char", ["\u034f", "\ufe0f", "\U000e0100", "\u180b", "\u3164", "\uffa0"])
+def test_ignorable_characters_vanish_from_urls(char):
+    """The URL is the one a browser opens: a banned or VirusTotal-flagged link
+    can't come back as a 'new' one with an invisible character in its host."""
+    url = f"https://steamcommu{char}nlty.com/x"
+    assert extract_urls(url) == ["https://steamcommunlty.com/x"]
+    assert "steamcommunlty.com" in extract_hostnames(url)
 
 
 def test_homographs_and_punycode_fold_to_the_latin_domain():
@@ -439,3 +456,10 @@ def test_a_whitespace_reading_makes_no_host_of_a_separator():
     urls = extract_urls("https://evil.com\x85/x and https://ok.com\x1c.evil.com/")
     assert urls == ["https://evil.com/", "https://ok.com/"]  # no "evil.com%c2%85" host
     assert extract_urls("plain text\x85more text\ufeffhere") == []
+
+
+def test_too_many_urls_tells_when_extract_urls_stops_short():
+    at_cap = " ".join(f"x.com/{i}" for i in range(MAX_URLS))
+    assert not too_many_urls(at_cap)
+    assert too_many_urls(f"{at_cap} https://evil.example/login")
+    assert not too_many_urls(f"{at_cap} x.com/0 x.com/1")  # repeats are one link each

@@ -1,8 +1,9 @@
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import pytest
 
 from tests.fakes import FakeChannel, FakeMessage
@@ -70,6 +71,43 @@ async def test_hand_deleted_message_means_a_fresh_post(env):
     await cog_mod.publish(env.bot, env.guild, "announcement")
     assert env.channel.sent == ["a", "b", "a", "b"]
     env.channel.messages[ids[0]].delete.assert_awaited_once()
+
+
+async def test_a_failed_send_part_way_leaves_nothing_untracked(env):
+    """A send failing mid-document (a 5xx, a rate-limit timeout): the parts
+    already sent are kept track of, so the rerun edits them and sends only
+    the rest instead of posting the document twice."""
+    write(env, "a\n---\nb\n---\nc")
+    send = env.channel.send
+    calls = 0
+
+    async def flaky(content=None, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise discord.HTTPException(MagicMock(status=500), "Internal Server Error")
+        return await send(content, **kwargs)
+
+    env.channel.send = flaky
+    with pytest.raises(discord.HTTPException):
+        await cog_mod.publish(env.bot, env.guild, "announcement")
+    assert (await stored(env))["messages"] == list(env.channel.messages)  # "a"
+    report = await cog_mod.publish(env.bot, env.guild, "announcement")
+    assert "0 edited, 2 new, 0 removed" in report
+    assert env.channel.sent == ["a", "b", "c"]
+    assert (await stored(env))["messages"] == list(env.channel.messages)
+
+
+async def test_the_document_goes_to_the_live_channel_not_an_archived_namesake(env):
+    """After /archive #announcements and /setup, there are two: the archived one
+    (mods only) is neither posted in nor linked to."""
+    archived = PostChannel("announcements", cid=9, category=SimpleNamespace(name="Archive"))
+    rules = PostChannel("rules", cid=4, category=SimpleNamespace(name="Information"))
+    old_rules = PostChannel("rules", cid=8, category=SimpleNamespace(name="Archive"))
+    env.guild.text_channels = [archived, old_rules, env.channel, rules]
+    write(env, "Read {#rules} first.")
+    await cog_mod.publish(env.bot, env.guild, "announcement")
+    assert archived.sent == [] and env.channel.sent == ["Read <#4> first."]
 
 
 async def test_missing_file_or_channel(env):

@@ -36,7 +36,7 @@ async def test_add_bans_the_site_logs_and_is_shared_through_link_bans(env):
     assert text == "Banned `https://evil[.]com/claim` and its whole site."
     bans = cog_mod.link_bans(env.bot)
     assert bans is not None and bans is env.cog.bans
-    assert bans.match(["https://x.evil.com/"]) is not None
+    assert bans.find(["https://x.evil.com/"]) is not None
     ((kind, data),) = env.events
     assert kind == "linkban" and data["action"] == "add" and data["host_wide"] is True
     assert "evil[.]com" in data["line"] and "evil.com" not in data["line"]
@@ -128,12 +128,12 @@ async def test_load_bans_the_links_virustotal_flagged_before(env):
 async def test_add_the_link_only(env):
     text = await run(env, env.cog.add, "https://evil.com/claim", False)
     assert text == "Banned `https://evil[.]com/claim` (this link only)."
-    assert env.cog.bans.match(["https://evil.com/claim"]) is not None
-    assert env.cog.bans.match(["https://evil.com/other"]) is None
+    assert env.cog.bans.find(["https://evil.com/claim"]) is not None
+    assert env.cog.bans.find(["https://evil.com/other"]) is None
     assert env.events[-1][1]["host_wide"] is False
     text = await run(env, env.cog.add, "https://evil.com/claim")  # whole_site: widened
     assert text == "Banned `https://evil[.]com/claim` and its whole site."
-    assert env.cog.bans.match(["https://evil.com/other"]) is not None
+    assert env.cog.bans.find(["https://evil.com/other"]) is not None
 
 
 async def test_remove_sticks_and_add_undoes_it(env):
@@ -153,7 +153,7 @@ async def test_remove_sticks_and_add_undoes_it(env):
 async def test_add_an_ipv6_site(env):
     text = await run(env, env.cog.add, "https://[2001:db8::1]")
     assert text == "Banned `https://[2001:db8::1]/` and its whole site."
-    assert env.cog.bans.match(["https://[2001:db8::1]/x"]) is not None
+    assert env.cog.bans.find(["https://[2001:db8::1]/x"]) is not None
 
 
 async def test_removing_a_shared_host_says_only_its_banned_links_are_allowed(env):

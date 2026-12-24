@@ -14,7 +14,7 @@ from discord.ext import commands
 
 from vezina.modlog import record
 from vezina.nhl.teams import TEAMS
-from vezina.permissions import ADMIN, admin_only, moderator_role
+from vezina.permissions import ADMIN, admin_only, moderator_roles
 from vezina.roles.order import (
     HIERARCHY_PERMS,
     RoleInfo,
@@ -78,7 +78,7 @@ def guild_plan(guild: Any, config: Any, cleared: frozenset[int] = frozenset()) -
     """The plan for `guild`; `cleared`: role ids just stripped of their permissions
     (the cache may not show that yet). The plan assumes its strip succeeds, so
     the members' powers are counted without the stripped roles' permissions."""
-    moderator = moderator_role(guild, config)
+    moderator_ids = frozenset(r.id for r in moderator_roles(guild, config))
     infos = with_permissions(role_infos(guild), cleared)
 
     def plan(extra_pinned: frozenset[int]) -> RoleOrderPlan:
@@ -86,7 +86,7 @@ def guild_plan(guild: Any, config: Any, cleared: frozenset[int] = frozenset()) -
             infos,
             bot_top_id=guild.me.top_role.id,
             admin_name=config.roles.admin,
-            moderator_id=moderator.id if moderator is not None else 0,
+            moderator_ids=moderator_ids,
             team_names=TEAM_NAMES,
             extra_pinned=extra_pinned,
         )

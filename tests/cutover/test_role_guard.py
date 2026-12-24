@@ -39,6 +39,14 @@ def test_staff_and_vezina_roles_are_refused():
         assert "staff" in (team_role_refusal(fake_role(name, 5), guild, CFG) or ""), name
 
 
+def test_every_moderator_role_is_refused():
+    staff, senior = fake_role("Staff", 77), fake_role("Senior Mods", 88)
+    guild = fake_guild(roles=[staff, senior])
+    cfg = Config(roles=RolesConfig(moderator_id=77, moderator_ids=(88,)))
+    assert "staff" in (team_role_refusal(senior, guild, cfg) or "")
+    assert "staff" in (team_role_refusal(staff, guild, cfg) or "")
+
+
 def test_roles_with_dangerous_permissions_are_refused():
     role = fake_role("Leafs", 11)
     role.permissions = discord.Permissions(administrator=True, send_messages=True)

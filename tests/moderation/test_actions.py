@@ -5,6 +5,7 @@ from vezina.moderation.actions import (
     IncidentThrottle,
     MessageIndex,
     Response,
+    keeps_longer_timeout,
     plan_response,
 )
 from vezina.moderation.detectors import Severity, Verdict
@@ -119,3 +120,11 @@ def test_message_index_bounded_lru():
     index.add(5, 50)
     assert index.channel_of(3) is None
     assert index.channel_of(2) == 20
+
+
+def test_keeps_longer_timeout():
+    hour = timedelta(hours=1)
+    assert keeps_longer_timeout(T0 + timedelta(days=28), hour, T0)  # a quarantine's
+    assert not keeps_longer_timeout(T0 + timedelta(minutes=30), hour, T0)
+    assert not keeps_longer_timeout(T0 - timedelta(days=1), hour, T0)  # ran out
+    assert not keeps_longer_timeout(None, hour, T0)

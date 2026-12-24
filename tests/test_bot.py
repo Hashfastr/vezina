@@ -1,6 +1,15 @@
+import asyncio
+import contextlib
+import logging
+import os
+import signal
 from typing import Any
 
-from vezina.bot import Vezina, cog_modules, make_intents
+import discord
+import pytest
+from discord.ext import commands
+
+from vezina.bot import STOP_SIGNALS, Vezina, cog_modules, make_intents, serve
 from vezina.config import Config
 
 
@@ -480,3 +489,88 @@ def test_exile_modals_name_real_classes():
     from vezina.cogs.feedback import FeedbackModal
 
     assert modal_path(FeedbackModal(cog=None)) in EXILE_MODALS  # type: ignore[arg-type]
+
+
+@contextlib.contextmanager
+def _signals_caught():
+    """Fallback handlers while a test signals its own process: if serve() didn't
+    install its own, SIGTERM would kill pytest and SIGINT stop it."""
+    stray: list[int] = []
+    previous = {s: signal.signal(s, lambda num, _frame: stray.append(num)) for s in STOP_SIGNALS}
+    try:
+        yield stray
+    finally:
+        for s, handler in previous.items():
+            signal.signal(s, handler)
+
+
+async def test_sigterm_closes_the_bot_after_unloading_its_cogs(monkeypatch, caplog):
+    """podman and systemd stop the bot with SIGTERM/SIGINT: close() must run, so
+    every cog_unload does (LinkScanner saves its VirusTotal queue), while the
+    bot is still connected. A second signal while closing changes nothing."""
+    bot = Vezina(Config())
+    unloaded: list[bool] = []
+
+    class Probe(commands.Cog):
+        async def cog_unload(self) -> None:
+            os.kill(os.getpid(), signal.SIGINT)  # impatient operator
+            await asyncio.sleep(0.05)
+            unloaded.append(bot.is_closed())
+
+    connected = asyncio.Event()
+
+    async def start(token: str, *, reconnect: bool = True) -> None:
+        await bot.add_cog(Probe())
+        connected.set()
+        await asyncio.Event().wait()  # online until stopped
+
+    monkeypatch.setattr(bot, "start", start)
+    with caplog.at_level(logging.INFO, logger="vezina.bot"), _signals_caught() as stray:
+        task = asyncio.create_task(serve(bot, "token"))
+        await connected.wait()
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(task, 5)  # returns: a clean stop isn't an error
+    assert stray == []
+    assert unloaded == [False]  # cogs unloaded first, the gateway closed after
+    assert bot.is_closed()
+    assert "SIGTERM received: shutting down" in caplog.text
+    assert "SIGINT received: already shutting down" in caplog.text
+
+
+async def test_a_failed_start_is_raised_and_still_closes(monkeypatch):
+    bot = Vezina(Config())
+
+    async def start(token: str, *, reconnect: bool = True) -> None:
+        raise discord.LoginFailure("bad token")
+
+    monkeypatch.setattr(bot, "start", start)
+    with _signals_caught(), pytest.raises(discord.LoginFailure):
+        await serve(bot, "token")
+    assert bot.is_closed()
+
+
+def test_main_makes_files_owner_only_then_serves(monkeypatch):
+    """The container has no UMask=0077 like the systemd unit: the database,
+    modlog.jsonl and evidence ZIPs hold private data."""
+    import vezina.__main__ as entry
+
+    calls: list[tuple[Any, ...]] = []
+
+    def umask(mask: int) -> int:
+        calls.append(("umask", oct(mask)))
+        return 0o022
+
+    def load_config(path: str) -> Config:
+        calls.append(("config", path))
+        return Config(token="t")
+
+    async def fake_serve(bot: Any, token: str) -> None:
+        calls.append(("serve", type(bot).__name__, token))
+
+    monkeypatch.setattr(entry.os, "umask", umask)
+    monkeypatch.setattr(entry, "load_config", load_config)
+    monkeypatch.setattr(entry.logs, "configure", lambda level: None)
+    monkeypatch.setattr(entry, "serve", fake_serve)
+    monkeypatch.setattr(entry.sys, "argv", ["vezina", "c.toml"])
+    entry.main()
+    assert calls == [("umask", "0o77"), ("config", "c.toml"), ("serve", "Vezina", "t")]

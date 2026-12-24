@@ -8,9 +8,13 @@ traditional PKWARE encryption ("ZipCrypto"), which the stdlib `zipfile`, 7-Zip,
 unzip and every OS can open. It is weak crypto, and meant to be: the point is
 to keep the files inert, not secret. Entry names stay readable.
 
-The ZIP is capped at the guild's upload limit; files that don't fit are listed
-by name, size and SHA-256 instead. Links are never posted live: every "."
-becomes "[.]" (`vezina.services.defang.defang_url`).
+The ZIP is capped at the guild's upload limit, and at ZIP_MAX_BYTES whatever
+the limit (`zip_limit`): the cipher is pure Python, about 1 s per MiB holding
+the GIL in its thread, so a boosted server's 50-100 MiB would slow the whole
+bot for a minute or more. Files that don't fit are listed by name, size and
+SHA-256 instead; one over the cap isn't even downloaded (that would keep the
+quarantined message up), so it is listed without a hash. Links are never
+posted live: every "." becomes "[.]" (`vezina.services.defang.defang_url`).
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from vezina.services.defang import defang_url
 
 PASSWORD = b"infected"
 DIR_NAME = "evidence"
+ZIP_MAX_BYTES = 10 * 1024 * 1024  # Discord's default upload limit: ~10 s of cipher at most
 # bytes kept free under the upload limit (multipart overhead, rounding)
 LIMIT_MARGIN = 4096
 _LOCAL = struct.Struct("<4sHHHHHIIIHH")
@@ -155,8 +160,9 @@ class Download:
 
     name: str  # as posted
     size: int
-    sha256: str = ""  # "" when it couldn't be downloaded
-    data: bytes | None = None  # None: not downloaded, or too big to keep
+    sha256: str = ""  # "" when it wasn't downloaded
+    data: bytes | None = None  # None: not downloaded
+    too_big: bool = False  # over the size kept: never downloaded, so no hash
 
 
 @dataclass(frozen=True)
@@ -189,6 +195,13 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def zip_limit(upload_limit: int) -> int:
+    """The evidence ZIP's size cap: the guild's upload limit (so it can be
+    posted), at most ZIP_MAX_BYTES (encrypting is slow). Files are downloaded
+    only up to it."""
+    return min(upload_limit, ZIP_MAX_BYTES)
+
+
 def build_evidence(
     files: Sequence[Download],
     limit: int,
@@ -205,7 +218,7 @@ def build_evidence(
     for index, file in enumerate(files, start=1):
         data = file.data
         if data is None:
-            note = "too big" if file.sha256 else "not downloaded"
+            note = "too big" if file.too_big else "not downloaded"
             left_out.append(FileRecord(file.name, file.size, file.sha256, note))
             continue
         record = FileRecord(file.name, len(data), sha256(data))
@@ -230,21 +243,64 @@ def _file_line(record: FileRecord) -> str:
     return f"{record.name} {record.size} B sha256:{sha}{note}"
 
 
-def evidence_text(report_id: int | None, evidence: Evidence) -> str:
-    """Plain text for #mod-reports: what was kept, file hashes, defanged links
-    (in a code block, so Discord doesn't turn anything into a link)."""
+def _heading(report_id: int | None, evidence: Evidence, note: str = "") -> str:
+    """The title (`note` after it) and, with a ZIP, how to open it."""
     title = f"Evidence for report #{report_id}" if report_id else "Evidence"
-    lines = [f"**{title}**"]
+    lines = [f"**{title}**{note}"]
     if evidence.zip_bytes is not None:
         lines.append("Files in the ZIP, password `infected` (malware: open in a sandbox only).")
+    return "\n".join(lines)
+
+
+def _listing(evidence: Evidence) -> list[str]:
+    """The file hashes and defanged links, a line each."""
     body = [*map(_file_line, evidence.stored)]
     if evidence.left_out:
         body += ["not in the ZIP:", *map(_file_line, evidence.left_out)]
     if evidence.links:
         body += ["links (defanged):", *evidence.links]
-    if body:
-        lines.append("```\n" + "\n".join(body).replace("```", "'''") + "\n```")
+    return body
+
+
+_FENCE = len("```\n\n```")
+
+
+def _code(lines: list[str]) -> str:
+    """`lines` in a code block a line can't close early."""
+    return "```\n" + "\n".join(lines).replace("```", "'''") + "\n```"
+
+
+def evidence_text(report_id: int | None, evidence: Evidence) -> str:
+    """Plain text for #mod-reports: what was kept, file hashes, defanged links
+    (in a code block, so Discord doesn't turn anything into a link)."""
+    lines = [_heading(report_id, evidence)]
+    if body := _listing(evidence):
+        lines.append(_code(body))
     return "\n".join(lines)
+
+
+def evidence_messages(
+    report_id: int | None, evidence: Evidence, size: int, note: str = ""
+) -> list[str]:
+    """`evidence_text` (`note` after its title) as messages of at most `size`
+    characters: the listing split between lines, each part in its own code
+    block; a line too long for a message of its own is cut."""
+    heading = _heading(report_id, evidence, note)
+    messages: list[str] = []
+    prefix, part, used = heading + "\n", [], 0  # used: "\n".join(part)'s length
+    for line in _listing(evidence):
+        line = line[: size - _FENCE]
+        grown = used + (1 if part else 0) + len(line)
+        if len(prefix) + _FENCE + grown > size:
+            messages.append(prefix + _code(part) if part else heading)
+            prefix, part, grown = "", [], len(line)
+        part.append(line)
+        used = grown
+    if part:
+        messages.append(prefix + _code(part))
+    elif prefix:
+        messages.append(heading)
+    return messages
 
 
 def evidence_dir(config: Any) -> Path | None:

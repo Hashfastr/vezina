@@ -18,8 +18,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from vezina.modlog.format import one_line
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.permissions import TEAM_MODERATOR, is_server_mod
+from vezina.services.defang import defang_links
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.replies import reply
@@ -164,10 +166,12 @@ class TeamActions(commands.Cog):
             f"{member.mention} has been muted in {team.name} channels until {until}.",
             allowed_mentions=NO_PINGS,
         )
+        # posted under the bot's name: no link in it may be clickable
+        why = defang_links(one_line(reason, 300), code=False)
         await log_action(
             interaction.guild,
             f"[{team.name}] {interaction.user.mention} muted {member.mention} for "
-            f"{minutes} min: {reason}",
+            f"{minutes} min: {why}",
             self.bot,
         )
         await interaction.followup.send(f"Muted {member} until {until}.", ephemeral=True)

@@ -1,8 +1,8 @@
 """Team-moderator persistence (team_mods, nominations, nomination_votes,
 team_mutes) and lookups.
 
-Other features (scoped mutes, GIF proposals) use may_moderate, is_team_mod,
-team_mods_for and team_for_channel to check team-moderator rights.
+Other features (scoped mutes, GIF proposals) use may_moderate, is_team_mod
+and team_for_channel to check team-moderator rights.
 """
 
 from __future__ import annotations
@@ -78,13 +78,6 @@ async def may_moderate(db: Database, member: Any, team: Team) -> bool:
 async def is_any_team_mod(db: Database, user_id: int) -> bool:
     row = await db.fetchone("SELECT 1 FROM team_mods WHERE user_id = ?", (user_id,))
     return row is not None
-
-
-async def team_mods_for(db: Database, team_abbrev: str) -> list[int]:
-    rows = await db.fetchall(
-        "SELECT user_id FROM team_mods WHERE team = ? ORDER BY user_id", (team_abbrev,)
-    )
-    return [r["user_id"] for r in rows]
 
 
 async def all_team_mods(db: Database) -> list[TeamMod]:

@@ -2,6 +2,7 @@
 deleted and reported (HIGH) when quoted or reposted."""
 
 import asyncio
+import copy
 import dataclasses
 import logging
 from datetime import UTC, datetime, timedelta
@@ -13,12 +14,15 @@ import discord
 import httpx
 import pytest
 
-from tests.cogs.test_moderation import T0, WORDS, fake_interaction, fake_message, staff
+from tests import fakes
+from tests.cogs.test_moderation import T0, WORDS, fake_interaction, fake_message, fan, staff
 from tests.cogs.test_moderation import env as base_env  # noqa: F401 (fixture)
+from tests.cogs.test_moderation_surfaces import clicked
 from tests.fakes import fake_channel, fake_member
 from vezina.cogs import linkbans as linkbans_cog
 from vezina.cogs import moderation as mod
 from vezina.config import Config
+from vezina.linkfix import store as linkfix_store
 from vezina.moderation import quarantine
 from vezina.moderation import virustotal as vt
 from vezina.moderation.actions import QUARANTINE_MINUTES
@@ -61,6 +65,10 @@ def env(base_env, tmp_path):  # noqa: F811
         ),
     )
     base_env.bot.quiet_deletes = QuietDeletes()
+    # discord.py's message cache: what `post` posts (edited in place); a message
+    # not in it isn't there to fetch either (deleted)
+    base_env.bot.cached_messages = []
+    base_env.general.fetch_message = AsyncMock(side_effect=fakes.not_found("Unknown Message"))
     base_env.guild.filesize_limit = 10 * 1024 * 1024
     base_env.guild.id = 1
     base_env.bot.get_guild = lambda guild_id: base_env.guild if guild_id == 1 else None
@@ -94,14 +102,16 @@ def env(base_env, tmp_path):  # noqa: F811
 
 
 def member(env, member_id: int) -> Any:
-    other = fake_member(member_id, created_at=T0 - timedelta(days=365))
+    other = fan(member_id, created_at=T0 - timedelta(days=365))
     env.guild.members.append(other)
     return other
 
 
-def post(env, author, content: str, minutes: float = 0) -> Any:
-    msg = fake_message(author, env.guild, env.general, content)
+def post(env, author, content: str, minutes: float = 0, channel: Any = None) -> Any:
+    """A message `author` posts (in #general), in the bot's message cache."""
+    msg = fake_message(author, env.guild, channel or env.general, content)
     msg.created_at = T0 + timedelta(minutes=minutes)
+    env.bot.cached_messages.append(msg)
     return msg
 
 
@@ -115,8 +125,8 @@ def deleted(env) -> list[int]:
 
 
 async def test_flagged_link_deletes_quarantines_and_alerts(env):
-    msg = fake_message(env.author, env.guild, env.general, f"free skins {EVIL}")
-    again = fake_message(env.author, env.guild, env.general, f"{EVIL} hurry")
+    msg = post(env, env.author, f"free skins {EVIL}")
+    again = post(env, env.author, f"{EVIL} hurry")
     await env.cog.on_message(msg)
     await env.cog.on_message(again)
     env.bot.dispatch.assert_any_call(mod.CLEAN_MESSAGE, msg)  # up until VirusTotal answers
@@ -176,7 +186,7 @@ async def test_clean_and_skipped_links_stay_up(env):
 
 
 async def test_edited_in_link_is_checked(env):
-    msg = fake_message(env.author, env.guild, env.general, f"edited: {EVIL}")
+    msg = post(env, env.author, f"edited: {EVIL}")
     await env.cog.on_raw_message_edit(SimpleNamespace(message=msg))
     assert env.cog.link_scanner is not None
     await env.cog.link_scanner.wait_idle()
@@ -320,18 +330,35 @@ async def test_member_over_their_link_budget_gets_a_low_report(env):
     env.author.timeout.assert_not_awaited()
 
 
-async def test_links_past_a_message_s_cap_get_a_link_flood_report(env):
+async def test_links_past_a_message_s_cap_remove_the_message_with_a_warning(env):
+    """Which links go unchecked is in the poster's hands (decoys on fresh
+    hosts push the real one out): the message goes, as too_many_links."""
     links = " ".join(f"https://site{i}.example/" for i in range(vt.MESSAGE_LINKS_MAX + 5))
-    await env.cog.on_message(post(env, env.author, links))
+    msg = post(env, env.author, links)
+    await env.cog.on_message(msg)
     await settle(env)
     assert len(env.lookups) == 3  # member_lookups_per_hour
-    detected = env.reports.send.await_args.kwargs["embed"].fields[0].value
+    report = env.reports.send.await_args.kwargs
+    detected = report["embed"].fields[0].value
     assert "link_flood" in detected
     assert "5 link(s) never checked on VirusTotal: over 20 new links in one message" in detected
     assert "unchecked_links" in detected and "17 link(s) over the member's" in detected
     pending = await env.bot.db.fetchone("SELECT COUNT(*) AS n FROM link_checks_pending")
     assert pending["n"] == vt.MESSAGE_LINKS_MAX - 3  # deferred; the 5 others given up
-    env.author.timeout.assert_not_awaited()  # LOW
+    assert deleted(env) == [msg.id]  # WARN: removed, the member warned
+    assert env.bot.quiet_deletes.consume(msg.id)
+    assert "more new links than can be checked at once" in env.author.send.await_args.args[0]
+    assert report["content"] is None  # no ping
+    env.author.timeout.assert_not_awaited()
+
+
+async def test_staff_links_past_a_message_s_cap_are_reported_only(env):
+    env.author.guild_permissions = discord.Permissions(administrator=True)
+    links = " ".join(f"https://site{i}.example/" for i in range(vt.MESSAGE_LINKS_MAX + 5))
+    await env.cog.on_message(post(env, env.author, links))
+    await settle(env)
+    report = assert_reported_only(env, env.author)
+    assert "link_flood" in report["embed"].fields[0].value
 
 
 async def deferred_count(env, member_id: int) -> int:
@@ -585,6 +612,107 @@ async def test_flag_on_a_redirect_still_carrying_the_link_acts(env):
     await settle(env)
     assert deleted(env) == [msg.id]  # the nested link: still there, acted on
     env.author.timeout.assert_awaited()
+    detected = env.reports.send.await_args.kwargs["embed"].fields[0].value
+    assert "(inside another link)" in detected and "quoted" not in detected
+
+
+async def test_flag_on_a_link_an_edit_added_then_took_out_is_gone(env):
+    """discord.py hands an edit event a new message and edits the cached one
+    in place: the link the edit added, and a later edit took out, is judged
+    on the message as it reads now."""
+    msg = post(env, env.author, "hello")
+    edit = copy.copy(msg)
+    edit.content = msg.content = f"hello {EVIL}"
+    await env.cog.on_raw_message_edit(SimpleNamespace(message=edit))
+    msg.content = "hello"  # edited out again before the verdict
+    await settle(env)
+    assert len(env.lookups) == 1
+    assert_gone_report(env)
+    assert not await quarantine.is_quarantined(env.bot.db, env.author.id)
+
+
+async def test_flag_reads_a_message_out_of_the_cache_again(env):
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await env.cog.on_message(msg)
+    env.bot.cached_messages.clear()  # a busy server: no longer cached
+    now = copy.copy(msg)
+    now.content = "never mind"
+    env.general.fetch_message = AsyncMock(return_value=now)
+    await settle(env)
+    env.general.fetch_message.assert_awaited_once_with(msg.id)
+    assert_gone_report(env)
+
+
+async def test_deferred_flag_on_a_message_the_link_fixer_reposted_acts_on_the_repost(env):
+    """[links] mode = "repost": the fixer deleted the original and its webhook
+    copy carries the link. Not gone: the copy is deleted, the poster acted on."""
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await defer_while_down(env, msg)
+    env.bot.cached_messages.clear()  # deleted by the fixer
+    repost = fake_message(fake_member(9999, bot=True), env.guild, env.general, msg.content)
+    await linkfix_store.add(env.bot.db, repost.id, msg.id, env.general.id, env.author.id)
+
+    async def fetch(message_id: int) -> Any:
+        if message_id == repost.id:
+            return repost
+        raise fakes.not_found("Unknown Message")
+
+    env.general.fetch_message = AsyncMock(side_effect=fetch)
+    await retry_deferred(env)
+    assert deleted(env) == [repost.id]
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)
+    report = env.reports.send.await_args_list[0].kwargs
+    assert report["content"].startswith("<@&500> 🚨 **Security alert**")
+    assert "already gone" not in report["embed"].fields[0].value
+
+
+async def test_flag_on_a_link_edited_out_deletes_the_link_fixer_s_reply(env):
+    """[links] mode = "reply": the fixer's reply still shows the link the
+    member edited out of their message: deleted with the gone post's report."""
+    msg = post(env, env.author, f"free skins {EVIL}")
+    reply = 31337
+    await linkfix_store.add(env.bot.db, reply, msg.id, env.general.id, env.author.id)
+    await env.cog.on_message(msg)
+    msg.content = "never mind"
+    await settle(env)
+    assert deleted(env) == [reply]
+    assert env.bot.quiet_deletes.consume(reply)  # the report covers it
+    env.author.timeout.assert_not_awaited()
+    report = env.reports.send.await_args.kwargs
+    assert "already gone or the link edited out" in report["embed"].fields[0].value
+
+
+def upload(name: str) -> Any:
+    """An uploaded file `name` as Discord links it (signed, live past VT_NOW)."""
+    expires = int((VT_NOW + timedelta(hours=20)).timestamp())
+    link = f"https://cdn.discordapp.com/attachments/1/2/{name}"
+    signature = f"ex={expires:x}&is={expires - 86400:x}&hm=ab&"
+    return SimpleNamespace(filename=name, url=f"{link}?{signature}")
+
+
+async def test_an_uploaded_document_is_checked_like_its_link(env):
+    pdf, image = upload("invoice.pdf"), upload("cat.png")
+    env.evil_ids = {url_id(pdf.url)}
+    msg = post(env, env.author, "the invoice")
+    msg.attachments = [pdf, image]
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert env.lookups == [f"/api/v3/urls/{url_id(pdf.url)}"]  # by its signed link; no image
+    assert deleted(env) == [msg.id]
+    assert await quarantine.is_quarantined(env.bot.db, env.author.id)  # uploaded: live
+
+
+async def test_an_edit_does_not_check_the_uploaded_files_again(env):
+    msg = post(env, env.author, "the notes")
+    msg.attachments = [upload("notes.html")]
+    await env.cog.on_message(msg)
+    await settle(env)
+    assert len(env.lookups) == 1  # clean: never cached (VirusTotal may have had an error page)
+    edit = copy.copy(msg)
+    edit.content = msg.content = "the notes (fixed typo)"
+    await env.cog.on_raw_message_edit(SimpleNamespace(message=edit))
+    await settle(env)
+    assert len(env.lookups) == 1  # an edit can't add a file
 
 
 async def test_deferred_flag_in_an_archived_thread_fetches_the_thread(env):
@@ -802,7 +930,7 @@ async def test_one_quarantine_for_a_link_posted_in_two_channels_during_its_resca
     here = post(env, env.author, f"free skins {EVIL}")
     await cog.on_message(here)
     await polled.wait()
-    there = fake_message(env.author, env.guild, elsewhere, f"{EVIL} hurry")
+    there = post(env, env.author, f"{EVIL} hurry", channel=elsewhere)
     await cog.on_message(there)
     while cog.link_scanner._tasks:
         await asyncio.gather(*cog.link_scanner._tasks)
@@ -825,3 +953,78 @@ async def test_one_quarantine_for_a_link_posted_in_two_channels_during_its_resca
         if (c.kwargs.get("content") or "").find("Security alert") >= 0
     ]
     assert len(alerts) == 1
+
+
+async def test_a_check_given_up_for_good_is_noted_in_mod_log(env, monkeypatch):
+    """VirusTotal never answers (a revoked key, say): past DEFERRED_MAX_AGE the
+    check is given up; its message stays up, so #mod-log jumps to it."""
+    lines: list[tuple[str, str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        mod, "record", lambda bot, kind, line, **data: lines.append((kind, line, data))
+    )
+    msg = post(env, env.author, f"free skins {EVIL}")
+    await defer_while_down(env, msg)
+    env.down = True
+    env.now.at += vt.DEFERRED_MAX_AGE + timedelta(minutes=1)
+    scanner: Any = env.cog.link_scanner
+    scanner.resume()
+    await settle(env)
+    assert await vt.deferred_posts(env.bot.db, EVIL) == []
+    assert deleted(env) == []
+    (_, line, data) = next(entry for entry in lines if entry[0] == "virustotal_given_up")
+    assert line == (
+        "⚠️ VirusTotal gave up on 1 link(s), never checked (deferred over 7 days, last: no "
+        "verdict): `https://evil[.]example/login`; 1 message(s) left up: "
+        f"https://discord.com/channels/1/{env.general.id}/{msg.id}"
+    )
+    assert data["message_ids"] == [msg.id] and data["user_ids"] == [env.author.id]
+    assert "evil.example" not in line
+
+
+async def test_a_refused_api_key_is_noted_in_mod_log_once(env, monkeypatch):
+    lines: list[tuple[str, str]] = []
+    monkeypatch.setattr(mod, "record", lambda bot, kind, line, **data: lines.append((kind, line)))
+    cog = mod.Moderation(env.bot, WORDS)  # its own client, as built from the config
+    assert cog.link_scanner is not None
+    client: Any = cog.link_scanner.client
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(401)))
+    client.budget = env.budget
+    await client.lookup(EVIL)
+    await client.lookup(EVIL)
+    assert lines == [
+        (
+            "virustotal_key",
+            "⚠️ VirusTotal refused the API key (HTTP 401): links aren't checked until "
+            "`[virustotal] api_key` is fixed",
+        )
+    ]
+
+
+async def test_moderation_tells_which_messages_wait_for_a_verdict(env):
+    gate = gated_virustotal(env, lambda request: httpx.Response(200, json=vt_answer(CLEAN)))
+    msg = post(env, env.author, "https://ok.example/")
+    plain = post(env, env.author, "no links")
+    await env.cog.on_message(msg)
+    await env.cog.on_message(plain)
+    assert await env.cog.links_unchecked([msg.id, plain.id]) == {msg.id}
+    gate.set()
+    await settle(env)
+    assert await env.cog.links_unchecked([msg.id, plain.id]) == set()
+    env.cog.link_scanner = None  # VirusTotal off: nothing waits
+    assert await env.cog.links_unchecked([msg.id]) == set()
+
+
+async def test_flagged_link_in_an_app_reply_blamed_on_its_clicker_is_reported_only(env):
+    """A user-installed app's reply to a click, its app's user unknown: the
+    clicker stands in but didn't write it, so a flagged link in it never
+    quarantines them (LOW report)."""
+    clicker = member(env, 60)
+    reply = post(env, clicker, f"claim here {EVIL}")
+    reply.interaction_metadata, reply.embeds = clicked(60, None), []
+    await env.cog.on_malicious_link(EVIL, vt.Score(25, 6, 50, 13), [reply])
+    clicker.timeout.assert_not_awaited()
+    assert not await quarantine.is_quarantined(env.bot.db, 60)
+    assert deleted(env) == []
+    report = env.reports.send.await_args.kwargs
+    assert report["content"] is None  # LOW: no ping
+    assert mod.CLICKED_APP_REPLY in report["embed"].fields[0].value

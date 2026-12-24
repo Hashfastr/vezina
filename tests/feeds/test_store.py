@@ -180,6 +180,51 @@ async def test_cap_drops_the_oldest_entry_of_a_batch_first(db, monkeypatch):
     assert sorted(r["entry_id"] for r in rows) == ["id2", "id3"]
 
 
+async def test_a_feed_longer_than_the_cap_posts_nothing_old_on_later_polls(db, monkeypatch):
+    """A feed listing more than SEEN_KEEP entries: every poll after the first
+    finds only the entries that are really new, never ones it already saw."""
+    from vezina.feeds import store as feed_store
+
+    monkeypatch.setattr(feed_store, "SEEN_KEEP", 10)
+    fid = await add_feed(db, URL, 1)
+    listing = newest_first(*range(15))
+    assert await select_new(db, fid, listing) == [entry(14)]  # first run: newest only
+    for _ in range(4):  # the same listing, poll after poll
+        assert await select_new(db, fid, listing) == []
+    listing = newest_first(*range(1, 17))  # two new entries, the oldest one dropped
+    assert await select_new(db, fid, listing) == [entry(15), entry(16)]
+    for _ in range(4):
+        assert await select_new(db, fid, listing) == []
+
+
+async def test_mark_seen_keeps_the_newest_entries_of_a_long_listing(db, monkeypatch):
+    from vezina.feeds import store as feed_store
+
+    monkeypatch.setattr(feed_store, "SEEN_KEEP", 10)
+    fid = await add_feed(db, URL, 1)
+    await select_new(db, fid, [entry(0)])  # first run done
+    listing = newest_first(*range(30))  # a backfill reads more than the cap
+    await mark_seen(db, fid, listing)
+    rows = await db.fetchall("SELECT entry_id FROM feed_seen WHERE feed_id = ?", (fid,))
+    assert sorted(r["entry_id"] for r in rows) == sorted(f"id{n}" for n in range(20, 30))
+    for _ in range(3):
+        assert await select_new(db, fid, listing) == []
+
+
+async def test_cap_never_forgets_an_entry_the_feed_still_lists(db, monkeypatch):
+    """An entry whose date moved up keeps its old (low) place among the seen
+    ids: the trim must skip it while the feed lists it, else it is posted again."""
+    from vezina.feeds import store as feed_store
+
+    monkeypatch.setattr(feed_store, "SEEN_KEEP", 3)
+    fid = await add_feed(db, URL, 1)
+    await select_new(db, fid, [entry(2), entry(1)])
+    assert await select_new(db, fid, [entry(1), entry(3), entry(2)]) == [entry(3)]
+    assert await select_new(db, fid, [entry(4), entry(1), entry(3)]) == [entry(4)]
+    assert await select_new(db, fid, [entry(5), entry(4), entry(1)]) == [entry(5)]
+    assert await select_new(db, fid, [entry(5), entry(4), entry(1)]) == []
+
+
 async def test_set_channel_moves_a_feed(db):
     fid = await add_feed(db, URL, 1)
     assert await set_channel(db, fid, 2) is True

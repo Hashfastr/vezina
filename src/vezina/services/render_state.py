@@ -24,17 +24,22 @@ def fingerprint(data: Any) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-async def is_current(db: Database, key: str, fp: str, now: datetime, max_age: timedelta) -> bool:
-    """True if `fp` is what was last drawn under `key`, less than `max_age` ago."""
+async def last_drawn(db: Database, key: str) -> tuple[str | None, datetime] | None:
+    """(fingerprint, when) last drawn under `key`; None if unknown or unreadable."""
     raw = await db.kv_get(key)
     if not raw:
-        return False
+        return None
     try:
         state = json.loads(raw)
-        drawn_at = datetime.fromisoformat(state["at"])
-    except (ValueError, KeyError, TypeError):
-        return False
-    return state.get("fp") == fp and now - drawn_at < max_age
+        return state.get("fp"), datetime.fromisoformat(state["at"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+async def is_current(db: Database, key: str, fp: str, now: datetime, max_age: timedelta) -> bool:
+    """True if `fp` is what was last drawn under `key`, less than `max_age` ago."""
+    drawn = await last_drawn(db, key)
+    return drawn is not None and drawn[0] == fp and now - drawn[1] < max_age
 
 
 async def mark_drawn(db: Database, key: str, fp: str, now: datetime) -> None:

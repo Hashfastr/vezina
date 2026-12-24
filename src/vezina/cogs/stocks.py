@@ -3,24 +3,36 @@
 Prices follow the standings (stocks.market.prices): every standings refresh
 (cogs.standings dispatches `standings_updated`) reprices the teams, records
 the ones that changed (members who sold out under the floor are topped up by
-stocks.store.account).
+stocks.store.account). Standings missing a team (a row the API sent malformed
+is skipped, see nhl.models.parse_standings) are ignored: without it the lowest
+points, and so every price, could jump for one refresh.
 Each team has one message in #tickers, stored in kv `stocks:ticker:<TEAM>` as
-"channel_id:message_id" and edited in place. A ticker is redrawn only when its
+"channel_id:message_id" and edited in place. A ticker is redrawn when its
 price history changed since it was drawn (services.render_state, kv
-`stocks:ticker_drawn:<TEAM>`) or the drawing is older than REDRAW_AFTER, so
-its chart still runs close to now. /setup checks the messages still exist
-(one history read) and reposts missing ones; /refresh redraws them all.
+`stocks:ticker_drawn:<TEAM>`), and at most STALE_REDRAWS per repricing of
+those whose drawing is older than REDRAW_AFTER, so its chart still runs close
+to now without 32 attachment edits back to back (Discord 429s) when they all
+expire together. /setup checks the messages still exist (one history read) and
+reposts missing ones; /refresh redraws them all.
 
 Trading needs a finished onboarding and is closed on a team from its puck drop
 until the standings count the result (stocks.market.closed_reason), and on
 every team while a game of a floor team (market.floor_teams) is: its result
-shifts every price. "Counted" means the team's standings games_played went past
-its count before the game: each repricing keeps the latest games_played (kv
-GAMES_PLAYED) and, for every game that has started, the count before it (kv
-PREGAME_GP), taken from the standings seen before the game ended. A finished
-game is followed for ENDED_WINDOW after its puck drop, archived or not, so a
-game that ended while the bot was offline stays closed too. A game that ended
-before the bot ever saw the standings can't be told apart and doesn't close.
+shifts every price. Only regular-season games count (nhl.models.REGULAR_SEASON):
+the standings never count preseason or playoff games, so those don't close.
+"Counted" means the team's standings games_played went past its count before
+the game: each repricing keeps the latest games_played and when they were seen
+(kv GAMES_PLAYED) and, for every game that has started, the count before it (kv
+PREGAME_GP), taken from the standings seen before the game ended. A game the
+bot first sees after a restart may already be counted while it still looks in
+progress: standings seen at most SNAPSHOT_TRUSTED before its puck drop are
+preferred then (see note_pregame). A finished game is followed for
+ENDED_WINDOW after its puck drop, archived or not, so a game that ended while
+the bot was offline stays closed too; while the standings can't be fetched, the
+window runs from the last standings seen instead of now, so a long outage keeps
+the game closed rather than reopening it at a price without its result. A game
+that ended before the bot ever saw the standings can't be told apart and
+doesn't close.
 """
 
 from __future__ import annotations
@@ -45,13 +57,13 @@ from vezina.games import store as games
 from vezina.games.lifecycle import State
 from vezina.games.render import LOGO_DIR
 from vezina.games.store import GameRow
-from vezina.nhl.models import FINAL_STATES, StandingRow
+from vezina.nhl.models import FINAL_STATES, REGULAR_SEASON, StandingRow
 from vezina.nhl.teams import TEAMS, Team, find_team
 from vezina.onboarding.store import get_profile
 from vezina.services import render_state
 from vezina.services.choices import team_autocomplete
 from vezina.services.cooldowns import per_member
-from vezina.services.guild import main_guild
+from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.refs import format_ref, message_in
 from vezina.stocks import chart, market
 from vezina.stocks import store as stocks
@@ -64,10 +76,16 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 BACKFILLED = "stocks:backfilled"  # set once the past prices were loaded
 BACKFILL_DAYS = 14
-GAMES_PLAYED = "stocks:games_played"  # JSON {team: games_played} of the latest standings
+# JSON {"at": when seen, "teams": {team: games_played}} of the latest standings
+# (a value stored by an older version is a bare {team: games_played}: no time)
+GAMES_PLAYED = "stocks:games_played"
 PREGAME_GP = "stocks:gp_before"  # JSON {game_id: {team: games_played before the game}}
 ENDED_WINDOW = timedelta(hours=12)  # finished games are followed this long after puck drop
+# Standings seen at most this long before a puck drop count the teams' games before
+# it: no team plays two games that close together (see note_pregame).
+SNAPSHOT_TRUSTED = timedelta(hours=6)
 REDRAW_AFTER = timedelta(hours=24)  # redraw unchanged tickers this often anyway
+STALE_REDRAWS = 3  # unchanged tickers past REDRAW_AFTER redrawn per repricing, at most
 COLOUR = 0x4B5260
 
 
@@ -96,13 +114,26 @@ def ended(row: GameRow) -> bool:
     return row.final_at is not None or row.state == State.FINAL
 
 
-async def started_games(db: Any, now: datetime) -> list[GameRow]:
-    """Games whose puck-drop time has passed: every active one, plus the final
-    or archived ones that started within ENDED_WINDOW."""
+def counted_by_standings(row: GameRow) -> bool:
+    """A regular-season game (or one of unknown type: closing is the safe side);
+    the standings never count preseason or playoff games."""
+    return row.game_type is None or row.game_type == REGULAR_SEASON
+
+
+async def started_games(
+    db: Any, now: datetime, standings_at: datetime | None = None
+) -> list[GameRow]:
+    """Regular-season games whose puck-drop time has passed: every active one,
+    plus the final or archived ones that started within ENDED_WINDOW of now, or
+    of `standings_at` (when the latest standings were seen) if that is earlier:
+    while the standings can't be fetched, a finished game can't be counted."""
+    seen_until = now if standings_at is None else min(now, standings_at)
     active = [g for g in await games.list_active(db) if g.start_utc <= now]
     seen = {g.game_id for g in active}
-    recent = await games.in_states(db, (State.FINAL, State.ARCHIVED), now - ENDED_WINDOW, now)
-    return active + [g for g in recent if g.game_id not in seen]
+    finished = (State.FINAL, State.ARCHIVED)
+    recent = await games.in_states(db, finished, seen_until - ENDED_WINDOW, now)
+    started = active + [g for g in recent if g.game_id not in seen]
+    return [g for g in started if counted_by_standings(g)]
 
 
 def note_pregame(
@@ -110,12 +141,21 @@ def note_pregame(
     started: list[GameRow],
     snapshot: Mapping[str, int] | None,
     fresh: Mapping[str, int] | None = None,
+    snapshot_at: datetime | None = None,
 ) -> dict[str, dict[str, int]]:
     """{game_id: {team: games_played before it}} for the `started` games
     (older entries are dropped). A game noted already keeps its counts; a new
     one takes them from the `fresh` standings while it is in progress (the
     standings don't count it yet), else from `snapshot`, the standings seen
-    before (None: unknown, the game isn't noted)."""
+    before (None: unknown, the game isn't noted).
+
+    A game that ended and was counted while the bot was offline still looks in
+    progress until the live loop marks it final, and `fresh` counts it already:
+    noted from them, it would never look counted (closed for ENDED_WINDOW). So
+    when the snapshot was seen (`snapshot_at`) at most SNAPSHOT_TRUSTED before
+    its puck drop, each team's count is the lower of the two: the snapshot
+    can't miss an earlier game of the team (none is that close), and the lower
+    count also covers a new season (fresh counts restart from 0)."""
     out: dict[str, dict[str, int]] = {}
     for g in started:
         key = str(g.game_id)
@@ -123,7 +163,11 @@ def note_pregame(
             out[key] = notes[key]
             continue
         over = ended(g) or g.state == State.ARCHIVED
-        source = fresh if fresh is not None and not over else snapshot
+        source = snapshot
+        if fresh is not None and not over:
+            trusted = snapshot_at is not None and snapshot_at >= g.start_utc - SNAPSHOT_TRUSTED
+            before = (snapshot or {}) if trusted else {}
+            source = {team: min(count, before.get(team, count)) for team, count in fresh.items()}
         if source is not None and g.away in source and g.home in source:
             out[key] = {g.away: source[g.away], g.home: source[g.home]}
     return out
@@ -134,6 +178,28 @@ def _json(raw: str | None) -> Any:
         return json.loads(raw) if raw else None
     except ValueError:
         return None
+
+
+def load_games_played(raw: str | None) -> tuple[dict[str, int] | None, datetime | None]:
+    """(games_played by team, when seen) from the GAMES_PLAYED kv value; a value
+    stored before it carried the time is a bare {team: games_played}."""
+    data = _json(raw)
+    if not isinstance(data, dict):
+        return None, None
+    if not isinstance(data.get("teams"), dict):
+        return data, None
+    try:
+        return data["teams"], datetime.fromisoformat(data["at"])
+    except (KeyError, TypeError, ValueError):
+        return data["teams"], None
+
+
+def complete_prices(rows: list[StandingRow]) -> dict[str, int]:
+    """market.prices of standings listing every team, else {}: with a team left
+    out (a malformed row, see nhl.models.parse_standings) the lowest points, and
+    so every price, could jump for one refresh."""
+    price = market.prices(rows)
+    return price if len(price) >= len(TEAMS) else {}
 
 
 def holdings_lines(acct: stocks.Account, price: dict[str, int]) -> list[str]:
@@ -208,9 +274,12 @@ class Stocks(commands.Cog):
         """Follow the standings: load the past prices if that never happened
         (backfill_once), note the games_played (see closed), record changed
         prices, and update the tickers (see update_tickers for `force` and
-        `verify`)."""
-        price = market.prices(rows)
+        `verify`). Standings missing a team change nothing (complete_prices)."""
+        price = complete_prices(rows)
         if not price:
+            if rows:
+                teams = f"{len(rows)} of {len(TEAMS)} teams"
+                log.warning("stocks: the standings list %s; not repriced", teams)
             return Repriced([], 0, 0)
         try:
             backfilled = await self.backfill_once()
@@ -252,7 +321,7 @@ class Stocks(commands.Cog):
                         raise
                     log.warning("stocks backfill: skipping %s: %s", day, exc)
                     continue
-                if price := market.prices(rows):
+                if price := complete_prices(rows):
                     days.append((datetime.combine(day, time(12), tzinfo=UTC), price))
             async with self.lock:
                 added = await stocks.backfill(self.bot.db, days)
@@ -263,18 +332,20 @@ class Stocks(commands.Cog):
         self, now: datetime, fresh: Mapping[str, int] | None = None
     ) -> tuple[list[GameRow], dict[str, dict[str, int]], dict[str, int]]:
         """Note the games_played before each started game (note_pregame) and,
-        given `fresh` standings counts, store them as the latest. Returns
-        (started games, {game_id: {team: count before}}, latest counts)."""
+        given `fresh` standings counts, store them as the latest, seen `now`.
+        Returns (started games, {game_id: {team: count before}}, latest counts)."""
         db = self.bot.db
         async with self.games_played_lock:
-            snapshot = _json(await db.kv_get(GAMES_PLAYED))
-            started = await started_games(db, now)
+            snapshot, snapshot_at = load_games_played(await db.kv_get(GAMES_PLAYED))
+            standings_at = now if fresh is not None else snapshot_at
+            started = await started_games(db, now, standings_at)
             old = _json(await db.kv_get(PREGAME_GP)) or {}
-            notes = note_pregame(old, started, snapshot, fresh)
+            notes = note_pregame(old, started, snapshot, fresh, snapshot_at)
             if notes != old:
                 await db.kv_set(PREGAME_GP, json.dumps(notes, sort_keys=True))
-            if fresh is not None and fresh != snapshot:
-                await db.kv_set(GAMES_PLAYED, json.dumps(dict(fresh), sort_keys=True))
+            if fresh is not None:  # every time: `at` is when the standings were last seen
+                latest = {"at": now.isoformat(), "teams": dict(fresh)}
+                await db.kv_set(GAMES_PLAYED, json.dumps(latest, sort_keys=True))
         return started, notes, dict(fresh if fresh is not None else snapshot or {})
 
     async def current_prices(self) -> dict[str, int]:
@@ -293,10 +364,11 @@ class Stocks(commands.Cog):
         verify: bool = False,
     ) -> int:
         """Post missing tickers and redraw the ones whose price history changed
-        since they were drawn or that were drawn REDRAW_AFTER ago or more
-        (every one with `force`). With `verify`, stored messages are checked to
-        still exist and reposted if not. Returns how many were posted or edited."""
-        channel = discord.utils.get(guild.text_channels, name=names.TICKERS)
+        since they were drawn, plus up to STALE_REDRAWS of those drawn
+        REDRAW_AFTER ago or more (every one with `force`). With `verify`, stored
+        messages are checked to still exist and reposted if not. Returns how many
+        were posted or edited."""
+        channel = live_text_channel(guild, names.TICKERS)
         if channel is None:
             return 0
         db = self.bot.db
@@ -309,18 +381,20 @@ class Stocks(commands.Cog):
             stored = {team: m if m in present else None for team, m in stored.items()}
         histories = await stocks.histories(db)
         done = 0
+        stale_left = STALE_REDRAWS  # the rest wait for the next repricings: spread out
         for team in TEAMS:
             message_id = stored[team.abbrev]
             history = histories.get(team.abbrev)
             if not history:
                 continue
             fp = render_state.fingerprint(history)
-            if (
-                message_id is not None
-                and not force
-                and await render_state.is_current(db, drawn_key(team.abbrev), fp, now, REDRAW_AFTER)
-            ):
-                continue
+            drawn = await render_state.last_drawn(db, drawn_key(team.abbrev))
+            if message_id is not None and not force and drawn is not None and drawn[0] == fp:
+                if now - drawn[1] < REDRAW_AFTER:
+                    continue
+                if stale_left <= 0:
+                    continue
+                stale_left -= 1
             png = await asyncio.to_thread(
                 chart.render,
                 team.abbrev,
@@ -466,7 +540,7 @@ class Stocks(commands.Cog):
         except httpx.HTTPError:
             await interaction.followup.send("Couldn't reach the NHL; try again.", ephemeral=True)
             return
-        acct = await stocks.account(self.bot.db, interaction.user.id, price)
+        acct = await stocks.account(self.bot.db, interaction.user.id)
         lines = holdings_lines(acct, price) or ["No shares yet: `/stocks buy`."]
         embed = discord.Embed(title="Your portfolio", colour=COLOUR)
         embed.add_field(name="Cash", value=str(acct.cash))

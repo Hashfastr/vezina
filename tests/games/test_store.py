@@ -38,6 +38,19 @@ async def test_upsert_refreshes_start_but_keeps_state(db):
     assert row.start_utc == later and row.state == "open" and row.text_channel_id == 10
 
 
+async def test_upsert_keeps_the_game_type(db):
+    """The stocks game reads it (preseason / playoff games never close trading);
+    a response without one (None) doesn't clear a known type."""
+    from dataclasses import replace
+
+    await store.upsert(db, game())
+    assert (await get_row(db, 1)).game_type is None  # unknown
+    await store.upsert(db, replace(game(), game_type=3))
+    assert (await get_row(db, 1)).game_type == 3
+    await store.upsert(db, game())
+    assert (await get_row(db, 1)).game_type == 3
+
+
 async def test_update_fields(db):
     await store.upsert(db, game())
     final = datetime(2026, 11, 22, 2, 30, tzinfo=UTC)

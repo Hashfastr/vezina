@@ -1,8 +1,14 @@
+import string
+import time
+from itertools import islice, product
+
 import pytest
 
 from vezina.contracts.players import (
+    MAX_QUERY_LENGTH,
     Player,
     PlayerIndex,
+    _query,
     dumps,
     first_names,
     last_names,
@@ -106,6 +112,27 @@ def test_search_ranks_exact_matches_first():
     assert [pl.nhl_id for pl in INDEX.search("hughes", 2)] == [2, 3]  # by name within a score
     assert INDEX.search("quinn")[0].nhl_id == 1
     assert INDEX.search("") == []
+
+
+def test_only_the_first_max_query_length_characters_count():
+    padded = "quinn hughes".ljust(MAX_QUERY_LENGTH)
+    assert resolved(padded + "x" * 6000) == 1
+    assert INDEX.search(padded + "x" * 6000)[0].nhl_id == 1
+    assert INDEX.resolve("4" * 6000).player is None  # too many digits for int(): no error
+    assert INDEX.resolve("²").player is None  # a digit int() refuses: no error
+    # cut again after normalizing: one character can become several ("㎯" -> "rads2")
+    assert len(_query("㎯" * 6000)) == MAX_QUERY_LENGTH
+
+
+def test_a_huge_query_stays_fast():
+    """/contract autocomplete runs on the event loop at every keystroke."""
+    names = ("".join(n).title() for n in product(string.ascii_lowercase, repeat=3))
+    index = PlayerIndex([p(i, "Connor", f"{n}son") for i, n in enumerate(islice(names, 900))])
+    start = time.perf_counter()
+    for text in ("x" * 6000, "connor " * 900, "㎯" * 6000):
+        index.search(text)
+        index.resolve(text)
+    assert time.perf_counter() - start < 0.5
 
 
 def test_label_tells_namesakes_apart():

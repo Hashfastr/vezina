@@ -583,6 +583,19 @@ async def test_appoint_grants_without_a_vote(env):
     assert "already" in reply_text(inter)
 
 
+async def test_polls_and_appointments_skip_an_archived_namesake(env):
+    """A parked #maple-leafs-general (Archive, or Legacy after /cutover) never
+    gets the poll or the appointment note: the live one does."""
+    parked = FakeChannel("maple-leafs-general", 899, SimpleNamespace(name="Legacy"))
+    env.guild.text_channels.insert(0, parked)
+    await nominate(env)
+    assert (await nomination(env.db, 1)).channel_id == GENERAL_ID
+    inter = interaction(env, env.members[5])
+    await invoke(env.cog.appoint, env.cog, inter, appoint_target(env, 3), "TOR")
+    assert "appointed a Toronto Maple Leafs moderator" in env.general.sent[-1]
+    assert parked.sent == []
+
+
 async def test_appoint_closes_their_open_nomination(env):
     await nominate(env)
     await store.cast_vote(env.db, 1, 10, True)
@@ -993,3 +1006,60 @@ async def test_close_whose_grant_is_refused_fails_the_nomination(env, monkeypatc
     assert (await nomination(env.db, nom.id)).status == "failed"
     assert "failed" in env.general.sent[-1]
     assert "no longer a fan of the team" in env.general.sent[-1]
+
+
+# --- vezina-9nf.38: minors found out after the nomination or the grant ---------
+
+
+async def test_a_nominee_found_to_be_a_minor_during_the_poll_fails_the_close(env):
+    from vezina.onboarding import store as profiles
+
+    nom = await open_poll(env, yes=[1, 10, 11])
+    await profiles.mark_minor(env.db, 2)  # a moderator added the minor role meanwhile
+    assert await cog_mod.close_nomination(env.bot, nom) == "failed"
+    assert not await store.is_any_team_mod(env.db, 2) and env.category.overwrites == {}
+    text = env.general.sent[-1]
+    assert "no longer a fan of the team" in text  # announced like one who left the team
+    assert "minor" not in text.lower() and env.bot.config.roles.minor not in text
+
+
+async def test_a_team_mod_given_the_minor_role_loses_every_team(env):
+    m = env.members[2]
+    await cog_mod.grant_team_mod(env.bot, env.guild, m, BY_ABBREV["TOR"])
+    await store.add_team_mod(env.db, 2, "EDM", fan_bound=False)
+    await change_roles(env, m, TOR, env.bot.config.roles.minor)
+    assert not await store.is_any_team_mod(env.db, 2)
+    assert env.category.overwrites == {} and not has_badge(m)
+
+
+async def test_minor_team_mods_stay_where_minors_may_moderate(env):
+    teammods = dataclasses.replace(env.bot.config.teammods, minors_can_moderate=True)
+    env.bot.config = dataclasses.replace(env.bot.config, teammods=teammods)
+    m = env.members[2]
+    await cog_mod.grant_team_mod(env.bot, env.guild, m, BY_ABBREV["TOR"])
+    await change_roles(env, m, TOR, env.bot.config.roles.minor)
+    assert await store.is_team_mod(env.db, 2, "TOR")
+    assert await cog_mod.restore_overwrites_step(env.bot, env.guild) == (
+        "Team moderator permissions restored: 1"
+    )
+
+
+async def test_minor_team_mods_are_revoked_on_startup_and_by_setup(env):
+    """The minor role was added while the bot was offline (cogs.onboarding
+    remembers it in the profile): startup and /setup revoke them instead of
+    restoring their permissions."""
+    from vezina.onboarding import store as profiles
+
+    await store.add_team_mod(env.db, 2, "TOR")
+    await store.add_team_mod(env.db, 10, "TOR")
+    env.members[10].roles.append(role(env.bot.config.roles.minor))
+    env.bot.guilds = [env.guild]
+    env.guild.chunked = True
+    await env.cog.on_ready()
+    assert not await store.is_team_mod(env.db, 10, "TOR")
+    assert await store.is_team_mod(env.db, 2, "TOR")
+    await profiles.mark_minor(env.db, 2)
+    assert await cog_mod.restore_overwrites_step(env.bot, env.guild) == (
+        "Team moderators revoked (no longer eligible): 1"
+    )
+    assert not await store.is_any_team_mod(env.db, 2) and env.category.overwrites == {}

@@ -8,7 +8,15 @@ import discord
 import pytest
 
 from tests import fakes
-from tests.fakes import fake_channel, fake_guild, fake_member, fake_role, invoke, role_names
+from tests.fakes import (
+    fake_category,
+    fake_channel,
+    fake_guild,
+    fake_member,
+    fake_role,
+    invoke,
+    role_names,
+)
 from vezina import names
 from vezina.cogs import gender_requests as gr
 from vezina.config import Config
@@ -382,6 +390,57 @@ async def test_request_never_posted_is_replaced_once_stale(bot, guild, requester
     assert (await request_of(bot.db, rid)).status == requests.FAILED
 
 
+def park_approvals(guild):
+    """/archive #mod-approvals, then /setup: the old one (first, so a lookup by
+    name alone would pick it) in Archive, a fresh live one; returns the old one."""
+    parked = approvals(guild)
+    parked.category = fake_category(names.ARCHIVE)
+    parked.send.reset_mock()
+    fresh = fake_channel(names.MOD_APPROVALS)
+    fresh.send = AsyncMock(return_value=SimpleNamespace(id=777))
+    fresh.fetch_message = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "gone"))
+    guild.text_channels.append(fresh)
+    return parked
+
+
+async def test_requests_go_to_the_live_mod_approvals_not_an_archived_one(bot, guild, requester):
+    await onboarded(bot.db)
+    parked = park_approvals(guild)
+    inter = await make_request(bot, requester)
+    assert "sent to the moderators" in reply_text(inter)
+    parked.send.assert_not_awaited()
+    guild.text_channels[1].send.assert_awaited_once()
+    assert (await pending_of(bot.db, 42)).message_id == 777
+
+
+async def test_a_post_archived_with_its_channel_is_closed_not_denied(bot, guild, requester):
+    """No moderator decided it: no denial DM, no cooldown; the new request
+    goes to the live #mod-approvals."""
+    rid = await pending_id(bot, requester)
+    parked = park_approvals(guild)
+    parked.fetch_message = AsyncMock(return_value=SimpleNamespace(id=555))  # still there
+    inter = await make_request(bot, requester, "unspecified")
+    assert "sent to the moderators" in reply_text(inter)
+    assert (await request_of(bot.db, rid)).status == requests.FAILED
+    requester.send.assert_not_awaited()
+    parked.send.assert_not_awaited()  # no denial note either
+    new = await pending_of(bot.db, 42)
+    assert new.requested == "unspecified" and new.message_id == 777
+
+
+async def test_a_post_gone_from_live_and_archived_copies_is_still_a_denial(bot, guild, requester):
+    rid = await pending_id(bot, requester)
+    parked = park_approvals(guild)
+    parked.fetch_message = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "gone"))
+    inter = await make_request(bot, requester, "unspecified")
+    assert "wait an hour" in reply_text(inter)
+    assert (await request_of(bot.db, rid)).status == requests.DENIED
+    assert "denied" in requester.send.await_args.args[0]
+    assert guild.text_channels[1].send.await_args.kwargs["embed"].title == (
+        "Gender change request denied"
+    )
+
+
 # --- Deleting a request's post (a moderator's denial) -----------------------
 
 
@@ -558,3 +617,25 @@ async def test_gender_request_has_a_per_member_cooldown():
     with pytest.raises(app_commands.CommandOnCooldown):
         for check in command.checks:
             await check(member)
+
+
+# --- vezina-9nf.37: the member's reason is defanged ------------------------------
+
+
+async def test_request_reason_links_are_not_clickable(bot, guild, requester):
+    """The reason is posted under the bot's name in #mod-approvals, and
+    slash-command text never passes the link filters: a masked link must not
+    be clickable there."""
+    await onboarded(bot.db)
+    await make_request(bot, requester, reason="see [my proof](https://evil.example/x)")
+    fields = {f.name: f.value for f in approvals(guild).send.await_args.kwargs["embed"].fields}
+    assert fields["Reason"] == "see my proof (https\\[:\\]//evil\\[.\\]example/x)"
+
+
+def test_a_defanged_reason_still_fits_an_embed_field():
+    reason = "https://" + "a." * 240 + "com"  # 491 characters, ~1450 defanged
+    assert len(gr.shown_reason(reason)) == gr.FIELD_MAX
+    request = SimpleNamespace(user_id=1, requested="female", reason="[x](https://evil.example)")
+    fields = {f.name: f.value for f in gr.deleted_embed(cast(Any, request)).fields}
+    assert fields["Reason"] == "x (https\\[:\\]//evil\\[.\\]example)"
+    assert gr.shown_reason(None) == "(none given)"

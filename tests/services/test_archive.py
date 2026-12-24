@@ -93,11 +93,11 @@ def make_guild(categories=(), roles=(), channels=(), bot_permissions=ADMINISTRAT
     ],
 )
 def test_decide(kind, home, current, expected):
-    assert decide("x", kind, home, current) == expected
+    assert decide(kind, home, current) == expected
 
 
 def test_decide_archives_when_home_already_has_the_name():
-    assert decide("x", "text", "Hockey", "Games", home_taken=True) == ArchiveIt()
+    assert decide("text", "Hockey", "Games", home_taken=True) == ArchiveIt()
 
 
 def test_channel_kind():
@@ -108,7 +108,7 @@ def test_channel_kind():
 
 def test_archive_overwrites_without_moderator():
     guild = make_guild()
-    ow = archive_overwrites(guild, None)
+    ow = archive_overwrites(guild, [])
     assert ow[guild.default_role].view_channel is False
     assert ow[guild.me].view_channel is True
     assert len(ow) == 2
@@ -298,6 +298,37 @@ async def test_archive_uses_moderator_role_by_id(db):
     ow = ch.edit.await_args.kwargs["overwrites"]
     assert staff in ow and lookalike not in ow
     assert guild.categories[-1].overwrites[staff].view_channel is True
+
+
+TWO_MODS = Config(roles=RolesConfig(moderator_id=77, moderator_ids=(88,)))
+
+
+async def test_archive_gives_every_moderator_role_access(db):
+    """A second moderator role (`[roles] moderator_ids`) sees the Archive
+    category and the archived channel, like the first."""
+    main, senior = make_role("Staff", 77), make_role("Senior Mods", 88)
+    guild = make_guild(roles=[main, senior])
+    ch = make_channel("old-chat", category=make_category("Games"))
+
+    await archive_channel(guild, ch, db, config=TWO_MODS, reason="r")
+
+    ow = ch.edit.await_args.kwargs["overwrites"]
+    assert ow[main].view_channel is True and ow[senior].view_channel is True
+    archive = guild.categories[-1].overwrites
+    assert archive[main].view_channel is True and archive[senior].view_channel is True
+
+
+async def test_relocate_gives_every_moderator_role_the_spec_overwrites(db):
+    main, senior = make_role("Staff", 77), make_role("Senior Mods", 88)
+    info, games = make_category(names.INFORMATION), make_category("Games")
+    guild = make_guild(categories=[info, games], roles=[main, senior])
+    ch = make_channel(names.RULES, category=games)
+
+    await archive_channel(guild, ch, db, config=TWO_MODS, spec=build_spec(TWO_MODS), reason="r")
+
+    ow = ch.edit.await_args.kwargs["overwrites"]
+    for role in (main, senior):
+        assert ow[role].view_channel is True and ow[role].send_messages is True
 
 
 async def test_archive_makes_room_when_category_full(db):

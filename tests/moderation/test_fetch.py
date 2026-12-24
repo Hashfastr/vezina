@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 
 import httpx
-import pytest
 
 from vezina.moderation import fetch
 from vezina.moderation.fetch import AttachmentFetcher
@@ -52,20 +51,33 @@ async def test_head_timeout_is_unknown(monkeypatch):
 
 async def test_download_hashes_and_keeps_within_limit():
     f = fetcher(lambda r: httpx.Response(200, content=BODY))
-    kept = await f.download("a.exe", "https://x/a", 1, keep=len(BODY))
-    assert kept.data == BODY and kept.size == len(BODY)
+    kept = await f.download("a.exe", "https://x/a", len(BODY), keep=len(BODY))
+    assert kept.data == BODY and kept.size == len(BODY) and not kept.too_big
     assert kept.sha256 == hashlib.sha256(BODY).hexdigest()
-    big = await f.download("a.exe", "https://x/a", 1, keep=100)
-    assert big.data is None and big.sha256 == kept.sha256 and big.size == len(BODY)
 
 
-async def test_download_failure_and_too_big_to_hash(monkeypatch):
+async def test_download_never_reads_a_file_over_the_size_kept():
+    """Hashing a file over the size kept meant reading it all (up to 100 MiB)
+    while the quarantined message stayed up: such a file is listed by name
+    and size only, never fetched."""
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=BODY)
+
+    f = fetcher(handler)
+    big = await f.download("a.exe", "https://x/a", len(BODY), keep=100)
+    assert (big.data, big.sha256, big.size, big.too_big) == (None, "", len(BODY), True)
+    assert requests == []
+    # Discord said small, the file streams bigger: reading stops past the size kept
+    lied = await f.download("a.exe", "https://x/a", 50, keep=100)
+    assert (lied.data, lied.sha256, lied.size, lied.too_big) == (None, "", 50, True)
+
+
+async def test_download_failure_is_not_downloaded():
     failed = await fetcher(lambda r: httpx.Response(403)).download("a", "https://x/a", 9, 100)
-    assert (failed.sha256, failed.data, failed.size) == ("", None, 9)
-    monkeypatch.setattr(fetch, "HASH_MAX_BYTES", 1000)
-    f = fetcher(lambda r: httpx.Response(200, content=BODY))
-    huge = await f.download("a", "https://x/a", len(BODY), 100)
-    assert huge.sha256 == "" and huge.data is None
+    assert (failed.sha256, failed.data, failed.size, failed.too_big) == ("", None, 9, False)
 
 
 async def test_download_all_gives_up_on_slow_files():
@@ -83,8 +95,7 @@ async def test_download_all_gives_up_on_slow_files():
     await f.close()
 
 
-@pytest.mark.parametrize("closed_twice", [True])
-async def test_close_is_idempotent(closed_twice):
+async def test_close_is_idempotent():
     f = AttachmentFetcher()
     assert isinstance(f.client, httpx.AsyncClient)
     await f.close()

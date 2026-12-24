@@ -31,6 +31,7 @@ from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services import emojis
 from vezina.services.gifs import default_for, media
+from vezina.services.guild import live_text_channel
 from vezina.services.replies import reply
 from vezina.services.webhooks import channel_webhook, forget_channel_webhook, send_webhook
 
@@ -78,7 +79,7 @@ class GameSim(commands.Cog):
     ) -> None:
         if interaction.guild is None:  # guild_only group
             return
-        channel = discord.utils.get(interaction.guild.text_channels, name=names.GAME_SIM)
+        channel = live_text_channel(interaction.guild, names.GAME_SIM)
         if channel is None:
             return await reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
         if self.task is not None and not self.task.done():
@@ -120,7 +121,7 @@ class GameSim(commands.Cog):
     async def clear(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:  # guild_only group
             return
-        channel = discord.utils.get(interaction.guild.text_channels, name=names.GAME_SIM)
+        channel = live_text_channel(interaction.guild, names.GAME_SIM)
         if channel is None:
             return await reply(interaction, f"#{names.GAME_SIM} doesn't exist; run /setup.")
         if self.task is not None and not self.task.done():

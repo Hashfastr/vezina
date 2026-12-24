@@ -13,7 +13,9 @@ in a penalty's infraction or republishes a play under a new eventId/sortOrder,
 the existing message is edited, never reposted; a power play cancelled by a
 late coincidental penalty is edited to "No power play", as is one whose
 penalty leaves the feed (rescinded); posts follow their play when its fingerprint
-changes (see events.rekey).
+changes (see events.rekey). While the feed holds a play twice (an old copy and
+its republish), the last copy published is the one shown (events.tracked), so
+the message isn't edited back and forth (with its GIF re-uploaded) every poll.
 
 `last_sort_order` is saved after every successful post, so a crash or failed
 post re-posts at most one event and never skips one. It never passes a play the
@@ -521,7 +523,10 @@ class Live(commands.Cog):
                     await store.save_sort_order(db, row.game_id, reached)
                     continue
                 if track and event.fingerprint in posted:  # republished play: edit, don't repost
-                    await self.edit_post(row, event, posted[event.fingerprint])
+                    # kept current: a later copy in this plan compares with this one
+                    posted[event.fingerprint] = await self.edit_post(
+                        row, event, posted[event.fingerprint]
+                    )
                 else:
                     gif = None
                     if event.key in GIF_EVENT_KEYS:
@@ -628,16 +633,17 @@ class Live(commands.Cog):
 
     async def edit_post(
         self, row: GameRow, event: Tracked, post: LivePost, force: bool = False
-    ) -> None:
-        """Edit the event's message if it changed (or `force`). If the message was deleted
-        the edit is skipped (see replace) and the new signature recorded, so it isn't
-        retried."""
+    ) -> LivePost:
+        """Edit the event's message if it changed (or `force`); returns the post as
+        now stored. If the message was deleted the edit is skipped (see replace) and
+        the new signature recorded, so it isn't retried."""
         if post.signature == event.signature and not force:
-            return
+            return post
         image, file = media(post.gif_url, default_for(event.key))
         await self.replace(row, post, event_embed(event, image, self.siren()), file)
         updated = LivePost(post.message_id, event.signature, post.gif_url)
         await live_posts.save(self.bot.db, row.game_id, event.fingerprint, updated)
+        return updated
 
     async def mark_overturned(self, row: GameRow, fingerprint: str, post: LivePost) -> None:
         """The goal left the feed: say so on its post and free its fingerprint, so a

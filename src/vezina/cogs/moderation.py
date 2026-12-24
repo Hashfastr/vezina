@@ -7,24 +7,37 @@ message, warn the member (DM, else a short self-deleting note in the channel)
 and post a report with no mentions. LOW: post a report with no mentions; the
 message stays up and still reaches the link fixer (`CLEAN_MESSAGE`, flagged).
 Reports carry persistent buttons (DynamicItem, so they work after a restart)
-letting a moderator unmute, keep muted, mute, dismiss or ban.
+letting a moderator unmute, keep muted, mute, dismiss or ban (the click is
+answered at once, the report updated once the action is done). A timeout,
+automatic or a button's, never cuts a longer one short (a quarantine's).
+The audit log's reason for an automatic timeout names the detectors only:
+their reasons quote the flagged words, which #mod-log would show as is.
 
 Quarantine (SECURITY): attachments are sniffed (first 64 KiB) before the
 detectors run; on a verdict the files are downloaded into an encrypted ZIP
 (vezina.moderation.evidence) before the messages are deleted, posted after the
-report and saved beside the database. The member stays timed out, renewed
-hourly, until Unmute or Ban on a report (or a moderator lifting the timeout).
+report and saved beside the database. Only files up to the ZIP's cap (the
+upload limit, at most evidence.ZIP_MAX_BYTES) are downloaded, for at most
+fetch.EVIDENCE_SECONDS: a bigger one is listed by name and size, no hash, so
+the messages go quickly. The member stays timed out, renewed hourly, until
+Unmute or Ban on a report (or a moderator lifting the timeout).
 
 With a `[virustotal] api_key`, links in messages left up (new or edited) are
-checked on VirusTotal in the background (vezina.moderation.virustotal); a link
+checked on VirusTotal in the background (vezina.moderation.virustotal), and so
+are a new message's risky uploaded files (a web page, SVG, PDF or Office
+document: `virustotal.risky_file`, as their links); a link
 scoring at least the threshold is `malicious_link`, judged per poster when the
 verdict arrives (bots skipped; staff reported only, see below):
-  SECURITY (quarantine)  the link clickable, posted first, or within LINK_WAVE
-                         of the first post (a spam wave of hacked accounts)
+  SECURITY (quarantine)  the link clickable (or the file uploaded), posted
+                         first, or within LINK_WAVE of the first post (a spam
+                         wave of hacked accounts)
   HIGH (delete, report)  the link quoted (in code or defanged: no one can
-                         click it, a member warning others), or reposted later
+                         click it, a member warning others), inside another
+                         link (a redirect's destination), or reposted later
                          in the burst (likely someone asking "is this a scam?")
 A clickable post over LINK_BURST after the burst's first starts a new burst.
+A message is judged as it reads when the verdict arrives (an edit event's
+message is read again: the bot's cached one, else fetched).
 A link that can't be checked now (queue full, the poster over
 `member_lookups_per_hour`, quota spent, VirusTotal pausing us, no verdict) is
 deferred, kept in the database, and checked later; its message stays up
@@ -32,11 +45,18 @@ meanwhile. When a deferred link is flagged, each message that posted it is
 fetched again (an archived thread's too): one still there is acted on as
 above, one gone gets a LOW report (the link is banned either way). A message
 that no longer has the link when the verdict arrives (edited out) counts as
-gone. A member over their hourly or daily VirusTotal requests gets a LOW
-report (links deferred), once an hour; a message whose links are given up,
-never checked (over MESSAGE_LINKS_MAX in it, or pushing out the member's
-oldest deferred checks past MEMBER_DEFERRED_MAX), gets a LOW `link_flood`
-report each time. Quarantining or banning a member (Ban on a report) drops
+gone. A deleted message the link fixer reposted or replied to isn't gone: its
+copies (which carry the link) are acted on as the poster's message; the
+fixer's copies of a gone one are deleted. A member over their hourly or daily
+VirusTotal requests gets a LOW report (links deferred), once an hour; a
+message pushing out the member's oldest deferred checks past
+MEMBER_DEFERRED_MAX gets a LOW `link_flood` report each time; one with links
+given up for being over MESSAGE_LINKS_MAX in it is removed (WARN `link_flood`,
+as `too_many_links`: decoys could choose which links go unchecked). Checks
+given up for good (deferred over DEFERRED_MAX_AGE, an uploaded file's signed
+link expired) leave their messages up: one #mod-log line per batch jumps to
+them; VirusTotal refusing the API key is told in #mod-log once (until it
+answers again). Quarantining or banning a member (Ban on a report) drops
 their deferred and queued checks, and deletes the messages of theirs those
 leave unchecked (likely more variants of the bad link), quietly, with one
 #mod-log line naming the links (defanged). Every log line about a
@@ -57,14 +77,21 @@ ping). A flagged link is still banned: it is malicious whoever posted it.
 
 What is scanned: a message's text, a forwarded message's (its text, link
 buttons and text displays, and the embeds an app wrote: not link previews), a
-poll's question and answers. A user-installed app's public reply (one the
-server didn't install) is its invoker's message: their detectors, actions and
-reports, its embeds and components (link buttons, text displays) scanned too;
-it never reaches the link fixer. Thread titles (new or renamed, judged as the
-thread creator's) and nicknames run the content detectors, at most HIGH (a
-name is never a clickable link): WARN or worse renames the thread back (or to
-RENAMED_THREAD) or resets the nickname, HIGH also mutes, and each is reported
-like a message (bots and staff skipped).
+poll's question and answers; its file names and descriptions (alt text) by
+the word lists only (a file name isn't a link). A user-installed app's public
+reply (one the server didn't install) is the message of the member whose app
+it is (who ran the command, or whose app's message was clicked or answered
+with a form): their detectors, actions and reports, its embeds and components
+(link buttons, text displays) scanned too; it never reaches the link fixer.
+When that member isn't known (or not in the server), the clicker stands in,
+reported only (LOW): they didn't write it. Thread titles (a new one judged as
+the thread creator's, a renamed one as the renamer's, from the audit log) and
+the names members show (a nickname, else the global display name) run the
+content detectors, at most HIGH (a name is never a clickable link): WARN or
+worse renames the thread back (or to RENAMED_THREAD), resets the nickname or
+hides the display name behind the nickname RENAMED_MEMBER, HIGH also mutes,
+and each is reported like a message (bots and staff skipped). A rename the
+audit log doesn't attribute is renamed back and reported (LOW), no one muted.
 
 Deletions that come with a report are marked quiet (services.quiet_deletes):
 #mod-log doesn't repost them, the report covers them without live links.
@@ -95,6 +122,7 @@ from vezina.moderation.actions import (
     IncidentThrottle,
     MessageIndex,
     Response,
+    keeps_longer_timeout,
     plan_response,
 )
 from vezina.moderation.clickable import clickable_urls
@@ -112,8 +140,10 @@ from vezina.moderation.evidence import (
     Evidence,
     build_evidence,
     evidence_dir,
+    evidence_messages,
     evidence_text,
     save,
+    zip_limit,
 )
 from vezina.moderation.fetch import AttachmentFetcher
 from vezina.moderation.filetypes import is_dangerous_name, sniff
@@ -122,6 +152,7 @@ from vezina.moderation.linkbans import BannedLinkDetector, LinkBans
 from vezina.moderation.notice import FEEDBACK_HINT, WHY, action_notice, warning_notice
 from vezina.moderation.reports import (
     STATUS_BY_ACTION,
+    WORD_DETECTORS,
     claim,
     create_report,
     handled_embed,
@@ -130,6 +161,7 @@ from vezina.moderation.reports import (
 )
 from vezina.moderation.virustotal import (
     DEFERRED_MAX_AGE,
+    LINKS_SHOWN,
     MEMBER_DEFERRED_MAX,
     MESSAGE_LINKS_MAX,
     PostedLink,
@@ -137,15 +169,16 @@ from vezina.moderation.virustotal import (
     SpentQuota,
     UncheckedLinks,
     build_link_scanner,
+    risky_file,
     shown_links,
     with_nested_urls,
 )
 from vezina.moderation.wordlists import Wordlists
 from vezina.modlog import record
-from vezina.permissions import is_admin, is_server_mod, moderator_role, outranks
+from vezina.permissions import is_admin, is_server_mod, moderator_roles, outranks
 from vezina.services import quiet_deletes
 from vezina.services.defang import defang_url
-from vezina.services.guild import main_guild
+from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.text import REASON_MAX, clip
 
@@ -191,6 +224,13 @@ LINK_BURST = timedelta(hours=1)  # a flagged link posted this long after the fir
 FIRST_POSTS_MAX = 1000  # remembered bursts of flagged links
 NAME_SEVERITY_MAX = Severity.HIGH  # a flagged name mutes at most: names are never clickable
 RENAMED_THREAD = "renamed by moderation"  # a flagged thread title with none to go back to
+RENAMED_MEMBER = "renamed by moderation"  # nickname hiding a flagged display name
+RENAMER_LOOKBACK = timedelta(minutes=1)  # an older thread_update audit entry is another rename
+# a report-only app reply's reasons end with this (`judged`)
+CLICKED_APP_REPLY = "in a user app's reply to their click or form; whose app it is is unknown"
+EVIDENCE_POSTS_MAX = 5  # evidence listing posted as text (the files refused): at most this many
+# a flagged name's report when the audit log doesn't say who chose it
+UNKNOWN_NAMER = "who chose it is unknown (audit log): its owner stands in, not muted or warned"
 
 
 def name_notice(server: str, did: list[str], detectors: Iterable[str]) -> str:
@@ -223,6 +263,11 @@ class PostAuthor:
 def describe_message(message: discord.Message) -> str:
     """A message in the log: its id, channel and author (ids only)."""
     return f"message {message.id} in channel {message.channel.id} by {message.author.id}"
+
+
+def post_jump_url(post: PostedLink) -> str:
+    """Where `post`'s message is (or was)."""
+    return f"https://discord.com/channels/{post.guild_id}/{post.channel_id}/{post.message_id}"
 
 
 def response_action(response: Response) -> str:
@@ -259,21 +304,64 @@ def is_app_reply(message: discord.Message) -> bool:
     return getattr(message, "interaction_metadata", None) is not None
 
 
+def app_user_id(metadata: Any) -> int | None:
+    """The user whose user-installed app wrote a reply: the one who authorized
+    it (Discord's authorizing_integration_owners, discord.py's
+    `_integration_owners`), else, for a command, the one who ran it (only
+    one's own install runs one). None when unknown: a click on (or a form
+    sent from) an app's message triggers it, so `metadata.user` is the
+    clicker, not necessarily the app's user."""
+    owner = metadata._integration_owners.get(1)  # 1: installed to a user
+    if owner is not None:
+        return owner
+    if metadata.type is discord.InteractionType.application_command:
+        return metadata.user.id
+    return None
+
+
 def app_reply_as_invoker(message: discord.Message) -> discord.Message | None:
-    """A user-installed app's reply in the server as its invoker's own message:
-    a copy whose author is the member who ran the command (or clicked the
-    button), so the detectors and actions treat it as theirs. None for any
-    other message, an app the server installed (vetted by its admins) or an
-    invoker who isn't a cached member."""
+    """A user-installed app's reply in the server as a member's own message: a
+    copy whose author is the member whose app wrote it (`app_user_id`: who ran
+    the command, or whose app's message was clicked), so the detectors and
+    actions treat it as theirs. When that member isn't known or not in the
+    server, the clicker who made the app answer stands in, for a report only
+    (`report_only_reply`). None for any other message, an app the server
+    installed (vetted by its admins) or no cached member to stand for it."""
     metadata = getattr(message, "interaction_metadata", None)
     if metadata is None or message.guild is None or metadata.is_guild_integration():
         return None
-    invoker = message.guild.get_member(metadata.user.id)
-    if invoker is None:
+    owner_id = app_user_id(metadata)
+    poster = message.guild.get_member(owner_id) if owner_id is not None else None
+    poster = poster or message.guild.get_member(metadata.user.id)
+    if poster is None:
         return None
     reply = copy.copy(message)  # the cached message keeps the app as its author
-    reply.author = invoker
+    reply.author = poster
     return reply
+
+
+def report_only_reply(message: discord.Message) -> bool:
+    """Whether `message` is an app's reply standing as its clicker's
+    (`app_reply_as_invoker`) only because the app's user is unknown: the
+    clicker didn't write it, so it is reported, never acted on."""
+    metadata = getattr(message, "interaction_metadata", None)
+    return metadata is not None and message.author.id != app_user_id(metadata)
+
+
+def capped(verdicts: Iterable[Verdict], severity: Severity, note: str = "") -> list[Verdict]:
+    """`verdicts` at most `severity`, `note` after each reason."""
+    return [
+        replace(v, severity=min(v.severity, severity), reason=v.reason + note) for v in verdicts
+    ]
+
+
+def judged(message: discord.Message, verdicts: list[Verdict]) -> list[Verdict]:
+    """`verdicts` as `message`'s author answers for them: an app's reply only
+    blamed on its clicker (`report_only_reply`) is reported (LOW), never
+    acted on (no timeout, quarantine or deletion)."""
+    if not report_only_reply(message):
+        return verdicts
+    return capped(verdicts, Severity.LOW, f" ({CLICKED_APP_REPLY})")
 
 
 def embed_text(embed: discord.Embed) -> list[str]:
@@ -355,10 +443,38 @@ def to_message_info(message: discord.Message) -> MessageInfo:
     )
 
 
+def risky_files_text(message: discord.Message) -> str:
+    """The links of the message's uploaded files VirusTotal checks (a risky
+    name: `virustotal.risky_file`, e.g. a web page, PDF or Office document),
+    signed as Discord serves them, one per line; images and videos left out."""
+    links = [getattr(a, "url", None) for a in message_files(message)]
+    return "\n".join(link for link in links if link and risky_file(link))
+
+
+def clickable_links(message: discord.Message) -> list[str]:
+    """The links a member can open in `message`: the clickable ones in its
+    text and its risky uploaded files (`risky_files_text`, unsigned)."""
+    content = to_message_info(message).content
+    return [*clickable_urls(content), *unmask.extract_urls(risky_files_text(message))]
+
+
+def why_high(url: str, messages: list[discord.Message]) -> str:
+    """Why posting flagged `url` in `messages` is HIGH, not SECURITY: a late
+    repost, a redirect's destination, or quoted."""
+    if any(url in clickable_links(m) for m in messages):
+        return f"reposted over {LINK_WAVE.seconds // 60} min after the first"
+    if any(url in with_nested_urls(clickable_links(m)) for m in messages):
+        return "inside another link"
+    return "quoted: in code or defanged"
+
+
 def carries_link(message: discord.Message, url: str) -> bool:
     """Whether `message`'s text (now: an edit may have taken it out) still
-    has `url`, itself or nested in one of its links, as `scan_links` sent it."""
-    return url in with_nested_urls(unmask.extract_urls(to_message_info(message).content))
+    has `url`, itself or nested in one of its links, or as one of its risky
+    files, as `scan_links` sent it."""
+    content = to_message_info(message).content
+    links = [*unmask.extract_urls(content), *unmask.extract_urls(risky_files_text(message))]
+    return url in with_nested_urls(links)
 
 
 class ReportButton(
@@ -403,7 +519,8 @@ async def _apply_action(
     quarantined: bool = False,
 ) -> str | None:
     """Do what the button says. Returns an error message for the clicker, or None.
-    Keep muted on a quarantined member keeps the quarantine's long timeout."""
+    Keep muted on a quarantined member keeps the quarantine's long timeout;
+    Mute or Keep muted never cuts a longer timeout short (a quarantine's)."""
     reason = f"Report handled by {clicker}"
     if action == "ban":
         await guild.ban(discord.Object(id=user_id), reason=reason)
@@ -420,6 +537,9 @@ async def _apply_action(
             if quarantined
             else timedelta(hours=config.moderation.keep_muted_hours),
         }[action]
+        now = discord.utils.utcnow()
+        if until is not None and keeps_longer_timeout(member.timed_out_until, until, now):
+            return None  # already muted for longer: kept
         await member.timeout(until, reason=reason)
     return None
 
@@ -461,6 +581,14 @@ async def handle_report_action(
     if not await claim(bot.db, report_id, status):
         await interaction.response.send_message("This report was already handled.", ephemeral=True)
         return
+    # Acting can outlast Discord's 3 s to answer a click (Ban deletes a link
+    # flooder's unchecked posts): answered now, the outcome told afterwards
+    try:
+        await interaction.response.defer()
+    except discord.HTTPException as exc:
+        log.warning("report #%s: could not answer the click: %s", report_id, exc)
+        await set_status(bot.db, report_id, "open")  # the click expired: not acted on
+        return
     quarantined = await quarantine.is_quarantined(bot.db, user_id)
     # Unmute/Ban end a quarantine; lifted before acting, so the timeout removal
     # isn't taken for a moderator's by-hand one (on_member_update)
@@ -473,20 +601,23 @@ async def handle_report_action(
         await set_status(bot.db, report_id, "open")
         if lifted:
             await quarantine.restore(bot.db, lifted)
-        await interaction.response.send_message(error, ephemeral=True)
+        await interaction.followup.send(error, ephemeral=True)
         return
-    if isinstance(cog := bot.get_cog(COG_NAME), Moderation):
-        await cog.handled(action, user_id)
     if lifted:
         line = f"🔓 Quarantine of <@{user_id}> ended ({status}) by {clicker.mention}"
         record(bot, "quarantine", line, action="end", user_id=user_id, by=clicker.id)
     embeds = interaction.message.embeds if interaction.message else []
-    if embeds:
-        await interaction.response.edit_message(
-            embed=handled_embed(embeds[0], status, clicker), view=None
-        )
-    else:
-        await interaction.response.send_message(f"Report {status}.", ephemeral=True)
+    try:
+        if embeds:
+            await interaction.edit_original_response(
+                embed=handled_embed(embeds[0], status, clicker), view=None
+            )
+        else:
+            await interaction.followup.send(f"Report {status}.", ephemeral=True)
+    except discord.HTTPException as exc:
+        log.warning("report #%s %s, but its message wasn't updated: %s", report_id, status, exc)
+    if isinstance(cog := bot.get_cog(COG_NAME), Moderation):
+        await cog.handled(action, user_id)  # after the answer: Ban's clean-up is slow
 
 
 class Moderation(commands.Cog, name=COG_NAME):
@@ -510,7 +641,9 @@ class Moderation(commands.Cog, name=COG_NAME):
                 self.on_flagged_link,
                 post_of=self.posted_link,
                 on_over_budget=self.on_unchecked_links,
+                on_given_up=self.on_virustotal_given_up,
                 on_quota_spent=self.on_virustotal_quota_spent,
+                on_key_refused=self.on_virustotal_key_refused,
                 describe=describe_message,
                 link_bans=self.link_bans,
             )
@@ -658,6 +791,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         if kinds := await self.sniff_kinds(message_files(message)):
             info = replace(info, attachment_kinds=kinds)
         verdicts = evaluate(self.active_detectors(), info, self.history)
+        verdicts = judged(message, [*verdicts, *self.file_name_verdicts(message, info)])
         if not verdicts:
             self.dispatch_clean(message)
             self.scan_links(message, info)
@@ -683,27 +817,47 @@ class Moderation(commands.Cog, name=COG_NAME):
         info = to_message_info(message)
         if not self.first_scan(info):
             return
+        # an edit can't add a file: the message's were checked when it was posted
         if is_server_mod(author, self.bot.config):
-            await self.check_staff_links(message, info)
+            await self.check_staff_links(message, info, files=False)
             return
-        verdicts = evaluate_edit(self.active_detectors(), info)
+        verdicts = judged(message, evaluate_edit(self.active_detectors(), info))
         if not verdicts:
-            self.scan_links(message, info)
+            self.scan_links(message, info, files=False)
             return
         planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
         response = self.throttle.admit(author.id, planned, discord.utils.utcnow())
         await self.apply(message, verdicts, response)
         if not response.delete_ids:
-            self.scan_links(message, info)
+            self.scan_links(message, info, files=False)
         else:
             self.log_unchecked(message, info, detected_reason(message, response))
 
-    def scan_links(self, message: discord.Message, info: MessageInfo) -> None:
-        """Queue the links of a message left up for VirusTotal (never waits)."""
+    def file_name_verdicts(self, message: discord.Message, info: MessageInfo) -> list[Verdict]:
+        """The word detectors' verdicts (WORD_DETECTORS) on the message's file
+        names and descriptions (alt text). Only those: read as text, a file
+        name like "discord-gift.png" would pass for a link."""
+        files = message_files(message)
+        names = [t for f in files for t in (f.filename, getattr(f, "description", None)) if t]
+        if not names:
+            return []
+        words = [d for d in self.active_detectors() if d.name in WORD_DETECTORS]
+        verdicts = evaluate_edit(words, replace(info, content="\n".join(names)))
+        return [replace(v, reason=f"file name or description: {v.reason}") for v in verdicts]
+
+    def scan_links(
+        self, message: discord.Message, info: MessageInfo, *, files: bool = True
+    ) -> None:
+        """Queue the links of a message left up for VirusTotal (never waits),
+        with `files` its risky uploaded files too (`risky_files_text`: a web
+        page, PDF or document uploaded is checked like its link pasted)."""
         if self.link_scanner is None:
             self.log_unchecked(message, info, "VirusTotal off (no api key)")
             return
-        urls = unmask.extract_urls(info.content)
+        uploaded = risky_files_text(message) if files else ""
+        urls = list(
+            dict.fromkeys([*unmask.extract_urls(info.content), *unmask.extract_urls(uploaded)])
+        )
         bans = self.link_bans() if urls else None
         if bans is not None and (allowed := [u for u in urls if bans.allowed(u)]):
             log.info(
@@ -713,14 +867,18 @@ class Moderation(commands.Cog, name=COG_NAME):
             )
             urls = [u for u in urls if u not in allowed]
         if urls:
-            signed = unmask.signed_cdn_urls(info.content)  # Discord serves files only to these
+            # Discord serves files only to their signed links
+            signed = {**unmask.signed_cdn_urls(info.content), **unmask.signed_cdn_urls(uploaded)}
             self.link_scanner.submit(message, urls, member=message.author.id, signed=signed)
 
-    async def check_staff_links(self, message: discord.Message, info: MessageInfo) -> bool:
+    async def check_staff_links(
+        self, message: discord.Message, info: MessageInfo, *, files: bool = True
+    ) -> bool:
         """A staff member's message: no detectors, no actions, but a banned link
         or a fake Discord link in it is reported at once (report only) and its
-        links are queued for VirusTotal (`on_malicious_link` reports a flagged
-        one). Returns whether a report was filed."""
+        links (and, with `files`, risky files) are queued for VirusTotal
+        (`on_malicious_link` reports a flagged one). Returns whether a report
+        was filed."""
         urls = unmask.extract_urls(info.content)
         if urls:
             log.info(
@@ -753,8 +911,8 @@ class Moderation(commands.Cog, name=COG_NAME):
             verdicts.append(Verdict(Severity.LOW, reason, found.detector, (message.id,)))
         if verdicts:
             await self.report_staff_link(message, *verdicts)
-        if urls:
-            self.scan_links(message, info)
+        if urls or (files and risky_files_text(message)):
+            self.scan_links(message, info, files=files)
         return bool(verdicts)
 
     async def report_staff_link(self, message: discord.Message, *verdicts: Verdict) -> None:
@@ -783,11 +941,11 @@ class Moderation(commands.Cog, name=COG_NAME):
 
     def link_severities(self, url: str, messages: list[discord.Message]) -> dict[int, Severity]:
         """Message id -> what posting flagged `url` in it calls for: SECURITY when
-        clickable within LINK_WAVE of its burst's first post, else HIGH."""
+        clickable (or an uploaded file) within LINK_WAVE of its burst's first
+        post, else HIGH."""
         posted = {m.id: getattr(m, "edited_at", None) or m.created_at for m in messages}
         clickable = sorted(
-            (m for m in messages if url in clickable_urls(to_message_info(m).content)),
-            key=lambda m: posted[m.id],
+            (m for m in messages if url in clickable_links(m)), key=lambda m: posted[m.id]
         )
         first = self.first_posts.get(url)
         severities = dict.fromkeys(posted, Severity.HIGH)
@@ -812,13 +970,14 @@ class Moderation(commands.Cog, name=COG_NAME):
         posts: list[PostedLink],
     ) -> None:
         """VirusTotal flags `url`, posted in `messages` and in the deferred
-        `posts`: those still there (and still carrying it) are fetched and
-        acted on with the messages, the gone ones reported."""
+        `posts`: those still there (and still carrying it, as they read now)
+        are fetched and acted on with the messages, the gone ones reported."""
         known = {m.id for m in messages}
         deferred = [p for p in posts if p.message_id not in known]
         found, gone = await self.fetch_posts(url, deferred)
         current = []
-        for message in messages:
+        for posted in messages:
+            message = await self.current_message(posted)
             if carries_link(message, url):
                 current.append(message)
             else:
@@ -829,6 +988,23 @@ class Moderation(commands.Cog, name=COG_NAME):
                 )
                 gone.append(self.posted_link(message))
         await self.on_malicious_link(url, score, [*current, *found], gone)
+
+    async def current_message(self, message: discord.Message) -> discord.Message:
+        """`message` as it reads now: an edit event's message never changes,
+        so the bot's cached one (discord.py edits it in place), else fetched;
+        `message` itself when it can't be read (deleted: as it was posted).
+        Its author stays `message`'s (an app reply's invoker)."""
+        now = discord.utils.get(getattr(self.bot, "cached_messages", ()), id=message.id)
+        if now is None:
+            try:
+                now = await message.channel.fetch_message(message.id)
+            except discord.HTTPException:
+                return message
+        if now is message:
+            return message
+        current = copy.copy(now)
+        current.author = message.author
+        return current
 
     async def post_channel(self, post: PostedLink) -> Any:
         """The channel (or thread) `post` is in: the cached one, else fetched
@@ -850,8 +1026,10 @@ class Moderation(commands.Cog, name=COG_NAME):
     ) -> tuple[list[discord.Message], list[PostedLink]]:
         """The messages of `posts` (of flagged `url`) still there and still
         carrying it, and the posts that are gone (or can't be read, or had the
-        link edited out)."""
-        found, gone = [], []
+        link edited out). A deleted message the link fixer reposted (or
+        replied to) isn't gone: its copies stand in for it (`fixer_copies`)."""
+        found: list[discord.Message] = []
+        gone: list[PostedLink] = []
         shown = defang_url(url)
         for post in posts:
             channel = await self.post_channel(post)
@@ -862,8 +1040,18 @@ class Moderation(commands.Cog, name=COG_NAME):
             try:
                 fetched = await channel.fetch_message(post.message_id)
             except discord.NotFound:
-                log.info("VirusTotal flagged %s: %s: message gone", shown, post)
-                gone.append(post)
+                if copies := await self.fixer_copies(post):
+                    log.info(
+                        "VirusTotal flagged %s: %s: message gone, the link fixer's copy of it "
+                        "still up (%s)",
+                        shown,
+                        post,
+                        ", ".join(f"message {m.id}" for m in copies),
+                    )
+                    found += copies
+                else:
+                    log.info("VirusTotal flagged %s: %s: message gone", shown, post)
+                    gone.append(post)
                 continue
             except discord.HTTPException as exc:
                 log.warning("VirusTotal flagged %s: %s: could not fetch it: %s", shown, post, exc)
@@ -878,6 +1066,30 @@ class Moderation(commands.Cog, name=COG_NAME):
             found.append(message)
         return found, gone
 
+    async def fixer_copies(self, post: PostedLink) -> list[discord.Message]:
+        """The link fixer's copies (its repost or reply, `linkfix.store`) of
+        `post`'s deleted message still up, each as its poster's own message:
+        the flagged link lives on in them (a repost replaces the message).
+        None when the poster left the server: `on_malicious_link` deletes them
+        with the gone post."""
+        guild = self.bot.get_guild(post.guild_id)
+        poster = guild.get_member(post.author_id) if guild is not None else None
+        if poster is None:
+            return []
+        copies = []
+        for message_id, channel_id in await linkfix_store.posts_for(self.bot.db, [post.message_id]):
+            channel = await self.post_channel(replace(post, channel_id=channel_id))
+            if not isinstance(channel, discord.abc.Messageable):
+                continue
+            try:
+                fetched = await channel.fetch_message(message_id)
+            except discord.HTTPException:
+                continue
+            stand_in = copy.copy(fetched)  # the fixer's (a webhook's or the bot's)
+            stand_in.author = poster
+            copies.append(stand_in)
+        return copies
+
     async def on_malicious_link(
         self,
         url: str,
@@ -888,13 +1100,17 @@ class Moderation(commands.Cog, name=COG_NAME):
         """VirusTotal flags `url`: ban it, then act on each member who posted it
         (SECURITY or HIGH, see the module docstring), every message of theirs
         with it deleted; staff who posted it are only reported, bots skipped.
-        `gone`: posts of it already deleted (or edited), reported only."""
+        `gone`: posts of it already deleted (or edited), reported only; the
+        link fixer's copies of them (which may still show it) are deleted."""
         shown = defang_url(url).replace("`", "")[:200]  # in code: never a live link
         bans = self.link_bans()
         if bans is not None and bans.allowed(url):
             await self.report_allowed_link(shown, score, messages, gone or [])
             return
         await self.ban_flagged_link(url, score)
+        for post in gone or []:
+            if not post.staff:
+                await self.delete_fixer_copies(post)
         await self.report_gone_link_posts(shown, score, gone or [])
         members, staff = [], []
         for message in messages:
@@ -916,13 +1132,13 @@ class Moderation(commands.Cog, name=COG_NAME):
                 self.index.add(message.id, message.channel.id)
             ids = tuple(sorted({m.id for m in posted}))
             severity = max(severities[m.id] for m in posted)
-            if severity is Severity.SECURITY:
-                reason = flagged
-            elif any(url in clickable_urls(to_message_info(m).content) for m in posted):
-                reason = f"{flagged} (reposted over {LINK_WAVE.seconds // 60} min after the first)"
-            else:
-                reason = f"{flagged} (quoted: in code or defanged)"
+            reason = flagged
+            if severity is not Severity.SECURITY:
+                reason += f" ({why_high(url, posted)})"
             verdict = Verdict(severity, reason, MALICIOUS_LINK, ids)
+            # an app's reply only blamed on its clicker is reported, unless they posted it too
+            if all(report_only_reply(m) for m in posted):
+                [verdict] = judged(posted[-1], [verdict])
             planned = plan_response([verdict], self.bot.config.moderation.timeout_minutes)
             response = self.throttle.admit(author_id, planned, discord.utils.utcnow())
             log.info(
@@ -1016,7 +1232,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         """A LOW report on a deleted message (`post`): its poster, a jump link
         to where it was, no text."""
         guild = self.bot.get_guild(post.guild_id)
-        channel = guild and discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
+        channel = guild and live_text_channel(guild, names.MOD_REPORTS)
         if guild is None or not channel:
             log.warning("no #%s channel; report on %s dropped", names.MOD_REPORTS, post)
             return
@@ -1027,11 +1243,13 @@ class Moderation(commands.Cog, name=COG_NAME):
         report_id = await create_report(
             self.bot.db, post.author_id, response.severity, verdict.reason, post.message_id
         )
-        jump_url = (
-            f"https://discord.com/channels/{post.guild_id}/{post.channel_id}/{post.message_id}"
-        )
         embed = report_embed(
-            poster, [verdict], response, jump_url, GONE_LINK_MESSAGE, report_id=report_id
+            poster,
+            [verdict],
+            response,
+            post_jump_url(post),
+            GONE_LINK_MESSAGE,
+            report_id=report_id,
         )
         try:
             await channel.send(
@@ -1063,15 +1281,20 @@ class Moderation(commands.Cog, name=COG_NAME):
 
     async def on_unchecked_links(self, message: discord.Message, unchecked: UncheckedLinks) -> None:
         """Some of the member's new links aren't checked on VirusTotal now: a
-        quiet report (the message stays up). Deferred ones (over the member's
-        requests) are checked later; given-up ones never are (`link_flood`)."""
+        quiet report. Deferred ones (over the member's requests) are checked
+        later, the message left up; given-up ones never are (`link_flood`).
+        Links given up for being over MESSAGE_LINKS_MAX in the message remove
+        it (WARN, as `too_many_links`): which ones are checked is in the
+        poster's hands (decoys), so a link left unchecked must not stay up.
+        Staff only get the report."""
         verdicts = []
         if unchecked.given_up:
             reason = (
                 f"{len(unchecked.given_up)} link(s) never checked on VirusTotal: over "
-                f"{MESSAGE_LINKS_MAX} new links in one message"
+                f"{MESSAGE_LINKS_MAX} new links in one message (too many to check)"
             )
-            verdicts.append(Verdict(Severity.LOW, reason, LINK_FLOOD, (message.id,)))
+            severity = Severity.LOW if self.staff_now(message) else Severity.WARN
+            verdicts.append(Verdict(severity, reason, LINK_FLOOD, (message.id,)))
         if unchecked.evicted:
             reason = (
                 f"{MEMBER_DEFERRED_MAX} of the member's links already wait for VirusTotal: "
@@ -1089,6 +1312,7 @@ class Moderation(commands.Cog, name=COG_NAME):
             verdicts.append(Verdict(Severity.LOW, reason, UNCHECKED_LINKS, (message.id,)))
         if not verdicts:
             return
+        verdicts = judged(message, verdicts)
         planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
         response = self.throttle.admit(message.author.id, planned, discord.utils.utcnow())
         await self.apply(message, verdicts, response)
@@ -1101,6 +1325,13 @@ class Moderation(commands.Cog, name=COG_NAME):
             self.throttle.clear(user_id)
         elif action == "ban":
             await self.delete_unchecked_posts(user_id, await self.drop_link_checks(user_id))
+
+    async def links_unchecked(self, message_ids: Iterable[int]) -> set[int]:
+        """Those of `message_ids` with a link (or file) still waiting for its
+        VirusTotal verdict (`LinkScanner.unchecked`); none with VirusTotal off."""
+        if self.link_scanner is None:
+            return set()
+        return await self.link_scanner.unchecked(message_ids)
 
     async def drop_link_checks(self, user_id: int) -> dict[str, list[PostedLink]]:
         """A quarantined or banned member's deferred VirusTotal checks stop
@@ -1159,7 +1390,18 @@ class Moderation(commands.Cog, name=COG_NAME):
         quietly; whether it was there to delete."""
         targets = [(post.message_id, post.channel_id)]
         targets += await linkfix_store.posts_for(self.bot.db, [post.message_id])
-        found = False
+        return post.message_id in await self.delete_targets(post, targets)
+
+    async def delete_fixer_copies(self, post: PostedLink) -> None:
+        """Delete the link fixer's copies (repost, reply) of `post`, quietly."""
+        await self.delete_targets(
+            post, await linkfix_store.posts_for(self.bot.db, [post.message_id])
+        )
+
+    async def delete_targets(self, post: PostedLink, targets: list[tuple[int, int]]) -> set[int]:
+        """Delete `targets` (message id, channel id) of `post`'s guild,
+        quietly; the ids deleted (not already gone)."""
+        deleted: set[int] = set()
         for message_id, channel_id in targets:
             channel = await self.post_channel(replace(post, channel_id=channel_id))
             partial_message = getattr(channel, "get_partial_message", None)
@@ -1174,8 +1416,8 @@ class Moderation(commands.Cog, name=COG_NAME):
             except discord.HTTPException as exc:
                 log.warning("could not delete message %s: %s", message_id, exc)
                 continue
-            found = found or message_id == post.message_id
-        return found
+            deleted.add(message_id)
+        return deleted
 
     def on_virustotal_quota_spent(self, spent: SpentQuota) -> None:
         resets = spent.resets.isoformat()
@@ -1191,6 +1433,38 @@ class Moderation(commands.Cog, name=COG_NAME):
             limit=spent.limit,
             resets=resets,
         )
+
+    def on_virustotal_given_up(self, given_up: dict[str, list[PostedLink]], why: str) -> None:
+        """VirusTotal checks given up for good (`why`): their messages stay up,
+        never checked, so one #mod-log line per batch names the links
+        (defanged) and jumps to the messages for a moderator to look at."""
+        posts = list({p.message_id: p for ps in given_up.values() for p in ps}.values())
+        shown = shown_links(given_up).replace("`", "")
+        jumps = [post_jump_url(p) for p in posts[:LINKS_SHOWN]]
+        if len(posts) > LINKS_SHOWN:
+            jumps.append(f"+{len(posts) - LINKS_SHOWN} more")
+        line = (
+            f"⚠️ VirusTotal gave up on {len(given_up)} link(s), never checked ({why}): "
+            f"`{shown}`; {len(posts)} message(s) left up: {', '.join(jumps)}"
+        )
+        record(
+            self.bot,
+            "virustotal_given_up",
+            line,
+            reason=why,
+            links=[defang_url(u) for u in given_up],
+            message_ids=[p.message_id for p in posts],
+            user_ids=sorted({p.author_id for p in posts}),
+        )
+
+    def on_virustotal_key_refused(self, status: int) -> None:
+        """VirusTotal refuses the API key: no link gets a verdict until it is
+        fixed (each check retried, then given up), so #mod-log hears it once."""
+        line = (
+            f"⚠️ VirusTotal refused the API key (HTTP {status}): links aren't checked "
+            "until `[virustotal] api_key` is fixed"
+        )
+        record(self.bot, "virustotal_key", line, status=status)
 
     async def sniff_kinds(self, files: list[Any]) -> tuple[str, ...]:
         """What each attachment really is (filetypes.sniff of its first bytes),
@@ -1213,17 +1487,12 @@ class Moderation(commands.Cog, name=COG_NAME):
         """Timeout first (stops the spree), then keep evidence (quarantine), then
         delete, then report."""
         problems = []
-        if response.should_timeout and isinstance(message.author, discord.Member):
-            try:
-                await message.author.timeout(
-                    timedelta(minutes=response.timeout_minutes),
-                    reason=clip(
-                        "Vezina auto-moderation: " + "; ".join(response.reasons), REASON_MAX
-                    ),
-                )
-            except discord.HTTPException as exc:
-                log.warning("could not time out %s: %s", message.author, exc)
-                problems.append("Timeout failed (missing permission?).")
+        if (
+            response.should_timeout
+            and isinstance(message.author, discord.Member)
+            and not await self.time_out(message.author, response)
+        ):
+            problems.append("Timeout failed (missing permission?).")
         gathered = None
         if response.quarantine:  # download first: CDN links die with the messages
             gathered = await self.gather_evidence(message, response.delete_ids)
@@ -1243,6 +1512,23 @@ class Moderation(commands.Cog, name=COG_NAME):
             await self.notify(message, response)
         elif response.warn:
             await self.warn(message, response)
+
+    async def time_out(self, member: discord.Member, response: Response) -> bool:
+        """Time `member` out for `response`, unless a longer timeout (a
+        quarantine's, a moderator's) already runs: never cut short. The audit
+        log's reason names the detectors, not their reasons: those quote the
+        flagged words, and #mod-log shows it unspoilered. False if refused."""
+        duration = timedelta(minutes=response.timeout_minutes)
+        if keeps_longer_timeout(member.timed_out_until, duration, discord.utils.utcnow()):
+            log.info("member %s already timed out for longer: kept", member.id)
+            return True
+        reason = clip("Vezina auto-moderation: " + ", ".join(response.detectors), REASON_MAX)
+        try:
+            await member.timeout(duration, reason=reason)
+        except discord.HTTPException as exc:
+            log.warning("could not time out %s: %s", member.id, exc)
+            return False
+        return True
 
     async def warn(self, message: discord.Message, response: Response) -> None:
         """Tell the member why their message was removed, and about /feedback: by
@@ -1357,7 +1643,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         flagged name."""
         if response.severity is None:
             return None  # a report always has a severity
-        channel = discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
+        channel = live_text_channel(guild, names.MOD_REPORTS)
         if channel is None:
             log.warning(
                 "no #%s channel in %s; report for %s dropped", names.MOD_REPORTS, guild, author
@@ -1365,23 +1651,25 @@ class Moderation(commands.Cog, name=COG_NAME):
             return None
         content, mentions = None, discord.AllowedMentions.none()
         now = discord.utils.utcnow()
-        # one @Moderator ping per PING_SPACING across all reports: N alt accounts
-        # posting at once mustn't mean N pings (later reports still arrive).
-        # A security alert always pings.
+        # one moderator ping (every moderator role) per PING_SPACING across all
+        # reports: N alt accounts posting at once mustn't mean N pings (later
+        # reports still arrive). A security alert always pings.
         recent_ping = self.last_ping is not None and now - self.last_ping < PING_SPACING
         if response.quarantine:
             content = f"🚨 **Security alert**: {author.mention} quarantined"
         if response.ping_moderators and (response.quarantine or not recent_ping):
             self.last_ping = now
-            role = moderator_role(guild, self.bot.config)
-            if role is None:
+            roles = moderator_roles(guild, self.bot.config)
+            if not roles:
                 log.warning(
-                    "moderator role %r missing; report sent without ping",
+                    "no moderator role found (%r, IDs %s); report sent without ping",
                     self.bot.config.roles.moderator,
+                    list(self.bot.config.roles.moderator_role_ids),
                 )
             else:
-                content = f"{role.mention} {content}" if content else role.mention
-                mentions = discord.AllowedMentions(everyone=False, users=False, roles=[role])
+                ping = " ".join(role.mention for role in roles)
+                content = f"{ping} {content}" if content else ping
+                mentions = discord.AllowedMentions(everyone=False, users=False, roles=roles)
         report_id = await create_report(
             self.bot.db, author.id, response.severity, "; ".join(response.reasons), message_id
         )
@@ -1431,7 +1719,7 @@ class Moderation(commands.Cog, name=COG_NAME):
             messages = await self._messages(message, ids)
             files = [(a.filename, a.url, a.size) for m in messages for a in message_files(m)]
             links = [u for m in messages for u in unmask.extract_urls(to_message_info(m).content)]
-            limit = message.guild.filesize_limit
+            limit = zip_limit(message.guild.filesize_limit)  # nothing bigger is downloaded
             return await self.fetcher.download_all(files, keep=limit), limit, links
         except Exception:
             log.exception("could not collect quarantine evidence for %s", message.author.id)
@@ -1504,7 +1792,7 @@ class Moderation(commands.Cog, name=COG_NAME):
     ) -> None:
         """The ZIP, file hashes and defanged links, in #mod-reports after the report."""
         guild = message.guild
-        channel = guild and discord.utils.get(guild.text_channels, name=names.MOD_REPORTS)
+        channel = guild and live_text_channel(guild, names.MOD_REPORTS)
         empty = evidence.zip_bytes is None and not evidence.left_out and not evidence.links
         if not channel or empty:
             return
@@ -1522,21 +1810,30 @@ class Moderation(commands.Cog, name=COG_NAME):
             return
         except discord.HTTPException as exc:
             log.warning("could not post quarantine evidence: %s", exc)
-        try:  # e.g. the ZIP refused as too big: the hashes and links still go
-            await channel.send(
-                text[: CONTENT_MAX - 40] + "\n(files not attached)", allowed_mentions=none
-            )
-        except discord.HTTPException as exc:
-            log.warning("could not post quarantine evidence text: %s", exc)
+        # e.g. the ZIP refused as too big: the hashes and links still go, as text
+        posts = evidence_messages(report_id, evidence, CONTENT_MAX, " (files not attached)")
+        if len(posts) > EVIDENCE_POSTS_MAX:
+            more = len(posts) - EVIDENCE_POSTS_MAX + 1
+            posts = posts[: EVIDENCE_POSTS_MAX - 1]
+            posts.append(f"(+{more} more message(s) of evidence: in the bot's journal)")
+        for post in posts:
+            try:
+                await channel.send(post, allowed_mentions=none)
+            except discord.HTTPException as exc:
+                log.warning("could not post quarantine evidence text: %s", exc)
+                return
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
-        """A quarantined member who left and came back is muted again."""
-        if member.bot or not await quarantine.is_quarantined(self.bot.db, member.id):
+        """A quarantined member who left and came back is muted again; a
+        newcomer's display name is checked (`check_display_name`)."""
+        if member.bot:
             return
-        await self.renew(member)
-        line = f"🚨 {member.mention} rejoined: still quarantined"
-        record(self.bot, "quarantine", line, action="rejoin", user_id=member.id)
+        if await quarantine.is_quarantined(self.bot.db, member.id):
+            await self.renew(member)
+            line = f"🚨 {member.mention} rejoined: still quarantined"
+            record(self.bot, "quarantine", line, action="rejoin", user_id=member.id)
+        await self.check_display_name(member)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
@@ -1549,23 +1846,22 @@ class Moderation(commands.Cog, name=COG_NAME):
             record(self.bot, "quarantine", line, action="end", user_id=after.id)
 
     def name_verdicts(
-        self, member: discord.Member, text: str, surface_id: int, channel: Any = None
+        self, user_id: int, text: str, surface_id: int, channel: Any = None
     ) -> list[Verdict]:
-        """What the content detectors find in a name `member` chose (a thread
-        title, a nickname): no history (a name isn't a message), and at most
-        HIGH: a name is never a clickable link, so never a quarantine."""
+        """What the content detectors find in a name user `user_id` chose (a
+        thread title, a nickname): no history (a name isn't a message), and at
+        most HIGH: a name is never a clickable link, so never a quarantine."""
         info = MessageInfo(
             message_id=surface_id,
-            author_id=member.id,
+            author_id=user_id,
             channel_id=getattr(channel, "id", 0),
             content=text,
             attachment_filenames=(),
             created_at=discord.utils.utcnow(),
-            account_created_at=member.created_at,
+            account_created_at=discord.utils.snowflake_time(user_id),  # as User.created_at
             in_game_channel=in_game_channel(channel),
         )
-        verdicts = evaluate_edit(self.active_detectors(), info)
-        return [replace(v, severity=min(v.severity, NAME_SEVERITY_MAX)) for v in verdicts]
+        return capped(evaluate_edit(self.active_detectors(), info), NAME_SEVERITY_MAX)
 
     def moderated_member(self, member: Any) -> bool:
         """A member whose names are checked: not a bot, not staff."""
@@ -1577,24 +1873,69 @@ class Moderation(commands.Cog, name=COG_NAME):
 
     @commands.Cog.listener()
     async def on_thread_create(self, thread: discord.Thread) -> None:
-        await self.check_thread_name(thread, None)
+        """A new thread's title, judged as its creator's."""
+        owner = thread.guild.get_member(thread.owner_id)
+        if owner is not None and self.moderated_member(owner):
+            await self.check_thread_name(thread, owner, None)
 
     @commands.Cog.listener()
     async def on_thread_update(self, before: discord.Thread, after: discord.Thread) -> None:
         if before.name != after.name:
-            await self.check_thread_name(after, before.name)
+            await self.check_thread_rename(after, before.name)
 
-    async def check_thread_name(self, thread: discord.Thread, previous: str | None) -> None:
-        """A thread's title (new, or renamed from `previous`), judged as its
-        creator's: WARN or worse renames it back (or, with no clean title to go
-        back to, to RENAMED_THREAD), HIGH also mutes them."""
-        owner = thread.guild.get_member(thread.owner_id)
-        if owner is None or not self.moderated_member(owner):
+    async def check_thread_rename(self, thread: discord.Thread, previous: str) -> None:
+        """A renamed thread's title, judged as the renamer's (`thread_renamer`,
+        read only for a title flagged as its owner's): a team mod's rename of
+        a member's thread is theirs, staff's and bots' are skipped. When the
+        audit log doesn't say who, the owner (skipped if staff, a bot or gone:
+        likely their own rename) stands in but isn't punished: the title is
+        taken away (WARN or worse) and reported (LOW), no one muted or told."""
+        if not self.name_verdicts(thread.owner_id, thread.name, thread.id, thread):
             return
-        verdicts = self.name_verdicts(owner, thread.name, thread.id, thread)
+        renamer_id = await self.thread_renamer(thread)
+        if renamer_id is None:
+            owner = thread.guild.get_member(thread.owner_id)
+            if owner is not None and self.moderated_member(owner):
+                await self.check_thread_name(thread, owner, previous, attributed=False)
+            return
+        renamer = thread.guild.get_member(renamer_id)
+        if renamer is not None and self.moderated_member(renamer):
+            await self.check_thread_name(thread, renamer, previous)
+
+    async def thread_renamer(self, thread: discord.Thread) -> int | None:
+        """Who gave `thread` its title, from the audit log (the newest rename
+        to it within RENAMER_LOOKBACK); None if it can't tell (no View Audit
+        Log, or no such entry)."""
+        since = discord.utils.utcnow() - RENAMER_LOOKBACK
+        try:
+            async for entry in thread.guild.audit_logs(
+                limit=10, action=discord.AuditLogAction.thread_update
+            ):
+                if entry.created_at < since:
+                    break
+                target = getattr(entry.target, "id", None)
+                if target == thread.id and getattr(entry.after, "name", None) == thread.name:
+                    return entry.user_id
+        except discord.HTTPException:
+            log.info("could not read the audit log for a thread rename", exc_info=True)
+        return None
+
+    async def check_thread_name(
+        self,
+        thread: discord.Thread,
+        member: discord.Member,
+        previous: str | None,
+        *,
+        attributed: bool = True,
+    ) -> None:
+        """A thread's title (new, or renamed from `previous`), judged as
+        `member`'s (who chose it; `attributed` False: only standing in):
+        WARN or worse renames it back (or, with no clean title to go back to,
+        to RENAMED_THREAD), HIGH also mutes them."""
+        verdicts = self.name_verdicts(member.id, thread.name, thread.id, thread)
         if not verdicts:
             return
-        if previous and self.name_verdicts(owner, previous, thread.id, thread):
+        if previous and self.name_verdicts(member.id, previous, thread.id, thread):
             previous = None  # never back to a flagged title: the rename would loop
 
         async def rename() -> str:
@@ -1603,38 +1944,63 @@ class Moderation(commands.Cog, name=COG_NAME):
             )
             return "Thread renamed back" if previous else f"Thread renamed to {RENAMED_THREAD!r}"
 
+        whose = "your thread" if member.id == thread.owner_id else "the title you gave"
         await self.act_on_name(
-            owner,
+            member,
             verdicts,
             surface="thread title",
             text=thread.name,
             jump_url=thread.jump_url,
-            where=f"your thread {thread.mention}",
+            where=f"{whose} {thread.mention}",
             remove=rename,
+            attributed=attributed,
         )
 
     @commands.Cog.listener("on_member_update")
     async def check_nickname(self, before: discord.Member, after: discord.Member) -> None:
-        """A new nickname: WARN or worse resets it, HIGH also mutes the member."""
-        nick = after.nick
-        if not nick or nick == before.nick or not self.moderated_member(after):
+        """A name shown anew: a new nickname, or the display name back on show
+        when the nickname is cleared (`check_display_name`)."""
+        if after.display_name != before.display_name:
+            await self.check_display_name(after)
+
+    @commands.Cog.listener()
+    async def on_user_update(self, before: discord.User, after: discord.User) -> None:
+        """A new global display name (or username), shown in the server for a
+        member without a nickname (`check_display_name`)."""
+        if before.display_name == after.display_name:
             return
-        verdicts = self.name_verdicts(after, nick, after.id)
+        guild = main_guild(self.bot)
+        member = guild.get_member(after.id) if guild is not None else None
+        if member is not None and not member.nick:
+            await self.check_display_name(member)
+
+    async def check_display_name(self, member: discord.Member) -> None:
+        """`member`'s name as the server shows it: their nickname, else their
+        global display name (else username). WARN or worse takes it away (the
+        nickname reset; with none, the name hidden behind the nickname
+        RENAMED_MEMBER), HIGH also mutes the member."""
+        name, nick = member.display_name, member.nick
+        if not name or not self.moderated_member(member):
+            return
+        verdicts = self.name_verdicts(member.id, name, member.id)
         if not verdicts:
             return
+        surface = "nickname" if nick else "display name"
 
-        async def reset() -> str:
-            await after.edit(nick=None, reason="Vezina auto-moderation: nickname")
-            return "Nickname reset"
+        async def take_away() -> str:
+            await member.edit(
+                nick=None if nick else RENAMED_MEMBER, reason=f"Vezina auto-moderation: {surface}"
+            )
+            return "Nickname reset" if nick else f"Nickname set to {RENAMED_MEMBER!r}"
 
         await self.act_on_name(
-            after,
+            member,
             verdicts,
-            surface="nickname",
-            text=nick,
-            jump_url=f"https://discord.com/users/{after.id}",
-            where="your nickname",
-            remove=reset,
+            surface=surface,
+            text=name,
+            jump_url=f"https://discord.com/users/{member.id}",
+            where="your nickname" if nick else "your display name here",
+            remove=take_away,
         )
 
     async def act_on_name(
@@ -1647,26 +2013,23 @@ class Moderation(commands.Cog, name=COG_NAME):
         jump_url: str,
         where: str,
         remove: Callable[[], Awaitable[str]],
+        attributed: bool = True,
     ) -> None:
         """The message policy applied to a name: HIGH mutes, WARN or worse takes
         the name away (`remove`, in place of deleting a message), every verdict
-        is reported (throttled like messages), the member told by DM."""
+        is reported (throttled like messages), the member told by DM.
+        `attributed` False: who chose the name is unknown, `member` only
+        stands in: the name is taken away and reported (LOW), no one muted
+        or told."""
+        removing = any(v.severity >= Severity.WARN for v in verdicts)
+        if not attributed:
+            verdicts = capped(verdicts, Severity.LOW)
         planned = plan_response(verdicts, self.bot.config.moderation.timeout_minutes)
         response = self.throttle.admit(member.id, planned, discord.utils.utcnow())
-        removing = bool(response.delete_ids)  # WARN or worse
         response = replace(response, delete_ids=())  # no message: the name is changed instead
         problems: list[str] = []
-        if response.should_timeout:
-            try:
-                await member.timeout(
-                    timedelta(minutes=response.timeout_minutes),
-                    reason=clip(
-                        "Vezina auto-moderation: " + "; ".join(response.reasons), REASON_MAX
-                    ),
-                )
-            except discord.HTTPException as exc:
-                log.warning("could not time out %s: %s", member.id, exc)
-                problems.append("Timeout failed (missing permission?).")
+        if response.should_timeout and not await self.time_out(member, response):
+            problems.append("Timeout failed (missing permission?).")
         done = None
         if removing:
             try:
@@ -1695,7 +2058,7 @@ class Moderation(commands.Cog, name=COG_NAME):
                 message_id=None,
                 problems=problems,
                 title=f"{surface.capitalize()} flagged",
-                name_action=done,
+                name_action=done if attributed else f"{done or 'Left as is'}; {UNKNOWN_NAMER}",
             )
         did = []  # told once per incident: a throttled repeat neither warns nor mutes
         if done and (response.warn or response.should_timeout):
@@ -1730,7 +2093,10 @@ class Moderation(commands.Cog, name=COG_NAME):
         now = discord.utils.utcnow()
         for user_id in sorted(await quarantine.quarantined_ids(self.bot.db)):
             member = guild.get_member(user_id)
-            if member is not None and quarantine.needs_renewal(member.timed_out_until, now):
+            if member is None or not quarantine.needs_renewal(member.timed_out_until, now):
+                continue
+            # read again: an Unmute since the list was read would be undone
+            if await quarantine.is_quarantined(self.bot.db, user_id):
                 await self.renew(member)
 
     @renew_quarantines.before_loop

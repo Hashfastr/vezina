@@ -24,6 +24,8 @@ MAX_BACKOFF_SECONDS); a spent day (month) stops lookups until the next UTC day
 (month), logged, and `on_spent` tells #mod-log once. Rescans of old clean
 results stop RESCAN_RESERVE requests before the day's (month's) end, kept for
 links VirusTotal doesn't know. A failed request is "no verdict": nothing raises.
+VirusTotal refusing the API key (401, 403) is logged and `on_refused` told, once
+until it answers otherwise again (a key revoked while running too).
 
 `LinkScanner` keeps all this off on_message: `submit` only schedules, and a
 message stays up while its links wait. Each link's nested links are checked
@@ -46,9 +48,13 @@ way. When a message has more such links than the member may spend,
 the most telling go first, so decoys can't hide the real
 link: hosts never checked before, one link per host, the message's first and
 last links. Only the most telling MESSAGE_LINKS_MAX of a message are looked up
-at all: the rest are given up and `on_over_budget` reports them. `drop_member`
-forgets a quarantined or banned member's deferred checks and queued links,
-returning their posts (for the caller to delete). One worker sends
+at all: the rest are given up and `on_over_budget` reports them (that order is
+the poster's to game, so the cog removes such a message); one of them another
+message posted meanwhile (joining its check) is still checked, as that
+message's own. `drop_member` forgets a quarantined or banned member's deferred
+checks and queued links, returning their posts (for the caller to delete).
+`unchecked` tells which messages still have a link waiting for its verdict
+(/skrum leaves those behind). One worker sends
 the requests; an analysis waits for its next poll in a schedule, not in the
 worker. At most QUEUE_MAX links wait in memory.
 
@@ -66,8 +72,11 @@ reports every message that pushes one out: a flood of links). The worker
 retries due checks, those that failed least first, then oldest first, when
 the in-memory queue is empty; while the quota is spent or paused,
 or the retried check's member is over their requests, every due check (of
-that member) is put off in one go. A check that has to be deferred again over
-DEFERRED_MAX_AGE after its first deferral is given up (logged). A verdict on
+that member) is put off in one go (when the database can't be written, the
+worker waits MIN_BACKOFF_SECONDS rather than pick the same check again). A
+check that has to be deferred again over DEFERRED_MAX_AGE after its first
+deferral is given up (logged, and its posts, left up unchecked, handed to
+`on_given_up`: one call per batch given up). A verdict on
 a URL covers its deferred posts:
 `on_flagged` gets them beside the messages still in memory. Every log line
 about a message's links names them (defanged, `shown_links`).
@@ -83,7 +92,9 @@ signed URL's: an analysis of the unsigned one is of the error page, and a
 repost's new signature is a miss, submitted anew). One nested in a posted
 link (a redirect's destination) keeps the signature it carries there
 (`nested_signed_cdn_urls`). A file without a live signed link (expired, or
-nested without one) is given up, logged, without a request. A clean result
+nested without one) is given up, logged, without a request; an expired one's
+posts go to `on_given_up` too (an uploaded file still shows in its message,
+re-signed). A clean result
 for one is never cached (VirusTotal may not have got the file): a repost is
 checked again; a flagging one is.
 """
@@ -355,13 +366,14 @@ RISKY_FILE_EXTENSIONS = (
 
 # GitHub's own pages and its repositories' (code, issues) are skipped; files
 # anyone uploads there are looked up: release downloads, raw files and source
-# archives (`/<owner>/<repo>/releases/download/...`, `/raw/`, `/archive/`, a
-# `?raw=` blob), issue and comment attachments (`/<owner>/<repo>/files/...`,
-# `/user-attachments/...`). Its subdomains (gist, codeload, ...) and
-# githubusercontent.com are looked up too.
+# archives (`/<owner>/<repo>/releases/download/...`, the latest release's
+# `/releases/latest/download/...`, `/raw/`, `/archive/`, a `?raw=` blob), issue
+# and comment attachments (`/<owner>/<repo>/files/...`, `/user-attachments/...`).
+# Its subdomains (gist, codeload, ...) and githubusercontent.com are looked up too.
 GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 _GITHUB_FILE_PATH = re.compile(
-    r"/(?:user-attachments/|[^/]+/[^/]+/(?:releases/download|raw|archive|files)/)", re.IGNORECASE
+    r"/(?:user-attachments/|[^/]+/[^/]+/(?:releases/(?:latest/)?download|raw|archive|files)/)",
+    re.IGNORECASE,
 )
 
 # Query parameters naming an open redirect's destination, read even when it is
@@ -465,7 +477,7 @@ def is_skipped(url: str, extra: Iterable[str] = ()) -> bool:
     if host in GITHUB_HOSTS:
         return not _github_file(url)
     if domain_matches(host, DISCORD_CDN_DOMAINS) is not None:
-        return not _risky_file(url)
+        return not risky_file(url)
     return domain_matches(host, SKIP_DOMAINS) is not None
 
 
@@ -476,9 +488,10 @@ def _github_file(url: str) -> bool:
     return raw or _GITHUB_FILE_PATH.match(parts.path) is not None
 
 
-def _risky_file(url: str) -> bool:
+def risky_file(url: str) -> bool:
     """Whether `url`'s file name (its last path segment) has a risky extension
-    (RISKY_FILE_EXTENSIONS) or none; False for no file name."""
+    (RISKY_FILE_EXTENSIONS) or none; False for no file name. A Discord file
+    (posted as a link or uploaded) is looked up only then."""
     name = urlsplit(url).path.rsplit("/", 1)[-1]
     for _ in range(MAX_DECODES):  # "x%252eexe" is x.exe encoded twice
         name = unquote(name)
@@ -491,13 +504,11 @@ def _risky_file(url: str) -> bool:
 _SCHEMED = re.compile(r"https?://", re.IGNORECASE)
 
 
-def _schemed_urls(text: str, keep_signatures: bool = False) -> list[str]:
-    """The schemed links in `text`, percent-decoded a layer at a time (up to
-    MAX_DECODES) until some show (`https%253A%252F%252F...`)."""
+def _schemed_urls(text: str, keep_signatures: bool = False, cap: int = NESTED_MAX) -> list[str]:
+    """The schemed links in `text` (at most `cap`), percent-decoded a layer at
+    a time (up to MAX_DECODES) until some show (`https%253A%252F%252F...`)."""
     for _ in range(MAX_DECODES + 1):
-        if urls := extract_urls(
-            text, NESTED_MAX, schemed_only=True, keep_signatures=keep_signatures
-        ):
+        if urls := extract_urls(text, cap, schemed_only=True, keep_signatures=keep_signatures):
             return urls
         decoded = unquote(text)
         if decoded == text:
@@ -529,9 +540,9 @@ def _bare_target(text: str, keep_signatures: bool = False) -> list[str]:
     return []
 
 
-def _carried_urls(url: str, keep_signatures: bool = False) -> list[str]:
-    """The links `url` itself carries: in its query's values, and in its path
-    from a scheme on (with the query: `web.archive.org/web/2020/https://...`).
+def _carried_urls(url: str, keep_signatures: bool = False, cap: int = NESTED_MAX) -> list[str]:
+    """The links `url` itself carries (about `cap`): in its query's values, and
+    in its path from a scheme on (with the query: `web.archive.org/web/2020/https://...`).
     Only a known redirect's destination is read without a scheme: a value of
     REDIRECT_PARAMS (REDIRECT_PAGE_PARAMS on REDIRECT_PAGES), and the path of
     Google's AMP copy after AMP_PREFIX."""
@@ -539,29 +550,38 @@ def _carried_urls(url: str, keep_signatures: bool = False) -> list[str]:
         parts = urlsplit(url)
     except ValueError:
         return []
-    found: list[str] = []
+    # deduplicated before the cap: six copies of one decoy are one link, so
+    # they can't fill the cap ahead of the real destination
+    found: dict[str, None] = {}
     query = f"?{parts.query}" if parts.query else ""
     path = parts.path
     for _ in range(MAX_DECODES + 1):
         if (scheme := _SCHEMED.search(path)) is not None:
-            found += _schemed_urls(path[scheme.start() :] + query, keep_signatures)
+            found.update(
+                dict.fromkeys(_schemed_urls(path[scheme.start() :] + query, keep_signatures, cap))
+            )
             break
         decoded = unquote(path)
         if decoded == path:
             if path.lower().startswith(AMP_PREFIX):
-                found += _bare_target(path[len(AMP_PREFIX) :] + query, keep_signatures)
+                found.update(
+                    dict.fromkeys(_bare_target(path[len(AMP_PREFIX) :] + query, keep_signatures))
+                )
             break
         path = decoded
     redirects = REDIRECT_PARAMS
     if parts.path.rstrip("/").lower() in REDIRECT_PAGES:
         redirects |= REDIRECT_PAGE_PARAMS
     for name, value in parse_qsl(parts.query):
-        if len(found) >= NESTED_MAX:
+        if len(found) >= cap:
             break
-        found += _schemed_urls(value, keep_signatures) or (
-            _bare_target(value, keep_signatures) if name.lower() in redirects else []
+        found.update(
+            dict.fromkeys(
+                _schemed_urls(value, keep_signatures, cap)
+                or (_bare_target(value, keep_signatures) if name.lower() in redirects else [])
+            )
         )
-    return found
+    return list(found)
 
 
 def nested_urls(url: str, *, keep_signatures: bool = False) -> list[str]:
@@ -570,13 +590,27 @@ def nested_urls(url: str, *, keep_signatures: bool = False) -> list[str]:
     `unmask.extract_urls`, those nested in them too (NESTED_DEPTH layers), at
     most NESTED_MAX; never `url` itself. `keep_signatures`: Discord CDN links
     keep their signature."""
+    return _nested(url, keep_signatures, NESTED_MAX, NESTED_DEPTH)
+
+
+def nests_too_many(url: str) -> bool:
+    """Whether `url` carries a link `nested_urls` doesn't read: past
+    NESTED_MAX links or NESTED_DEPTH layers (decoys or extra redirects hiding
+    the real destination). A read one link and one layer longer finds it."""
+    read = _nested(url, False, NESTED_MAX, NESTED_DEPTH)
+    longer = _nested(url, False, NESTED_MAX + 1, NESTED_DEPTH + 1)
+    return not set(longer) <= set(read)
+
+
+def _nested(url: str, keep_signatures: bool, cap: int, depth: int) -> list[str]:
+    """`nested_urls` reading at most `cap` links, `depth` layers deep."""
     nested: dict[str, None] = {}
     layer = [url]
-    for _ in range(NESTED_DEPTH):
+    for _ in range(depth):
         next_layer = []
         for outer in layer:
-            for found in _carried_urls(outer, keep_signatures):
-                if found != url and found not in nested and len(nested) < NESTED_MAX:
+            for found in _carried_urls(outer, keep_signatures, cap):
+                if found != url and found not in nested and len(nested) < cap:
                     nested[found] = None
                     next_layer.append(found)
         layer = next_layer
@@ -829,15 +863,23 @@ def _attributes(response: httpx.Response) -> dict[str, Any]:
 
 
 class VirusTotalClient:
-    """Owns an httpx client (created on first use, closed by `close`)."""
+    """Owns an httpx client (created on first use, closed by `close`).
+    `on_refused(status)` runs when VirusTotal refuses the API key (401, 403):
+    once, until it answers otherwise again."""
 
     def __init__(
-        self, api_key: str, budget: RequestBudget, http: httpx.AsyncClient | None = None
+        self,
+        api_key: str,
+        budget: RequestBudget,
+        http: httpx.AsyncClient | None = None,
+        *,
+        on_refused: Callable[[int], None] | None = None,
     ) -> None:
         self._api_key = api_key
         self.budget = budget
         self._http = http
-        self._answered = False  # the first answer tells whether the key works
+        self._on_refused = on_refused
+        self._refused = False  # the key was refused, told already
 
     @property
     def http(self) -> httpx.AsyncClient:
@@ -864,19 +906,32 @@ class VirusTotalClient:
         except httpx.HTTPError as exc:
             log.warning("VirusTotal %s failed: %r", what, exc)
             return None
-        if not self._answered:
-            self._answered = True
-            if response.status_code in (401, 403):
-                log.warning(
-                    "VirusTotal refused the API key (HTTP %s): link checks fail until it is fixed",
-                    response.status_code,
-                )
+        self._key_answer(response.status_code)
         if response.status_code == 429:
             pause = self.budget.rate_limited()
             log.warning("VirusTotal quota exceeded (429): pausing lookups for %.0f s", pause)
             return None
         self.budget.succeeded()
         return response
+
+    def _key_answer(self, status: int) -> None:
+        """Warn (and tell `on_refused`) when VirusTotal starts refusing the API
+        key: every check is then "no verdict", retried and given up in the end."""
+        if status not in (401, 403):
+            self._refused = False
+            return
+        if self._refused:
+            return
+        self._refused = True
+        log.warning(
+            "VirusTotal refused the API key (HTTP %s): link checks fail until it is fixed",
+            status,
+        )
+        if self._on_refused is not None:
+            try:
+                self._on_refused(status)
+            except Exception:
+                log.exception("reporting the refused VirusTotal API key failed")
 
     async def lookup(self, url: str) -> UrlReport | None:
         """VirusTotal's last analysis of `url` (UrlReport(None): it has none);
@@ -1078,6 +1133,12 @@ class MemberLookups:
         return True
 
 
+class _PutOffFailed(Exception):
+    """The due deferred checks couldn't be put off (the database refused,
+    logged): the worker waits MIN_BACKOFF_SECONDS instead of picking the same
+    due check again at once (a busy loop)."""
+
+
 @dataclass
 class _Analysis:
     """A submitted URL waiting for its next poll."""
@@ -1097,8 +1158,9 @@ class LinkScanner[T]:
     its id, channel and author); `link_bans` gives the banned links (None:
     none), never looked up. VirusTotal's own result is redone when a clean one
     is `rescan_clean_after_hours` old, a flagging one
-    `rescan_flagged_after_days` (0: never). `resume` starts retrying deferred
-    checks (after a restart)."""
+    `rescan_flagged_after_days` (0: never). `on_given_up(posts, why)` gets
+    checks given up for good (posts by link: left up, never checked).
+    `resume` starts retrying deferred checks (after a restart)."""
 
     def __init__(
         self,
@@ -1115,6 +1177,7 @@ class LinkScanner[T]:
         member_lookups_per_hour: int = 10,
         member_requests_per_day: int = 50,
         on_over_budget: Callable[[T, UncheckedLinks], Awaitable[None]] | None = None,
+        on_given_up: Callable[[dict[str, list[PostedLink]], str], None] | None = None,
         skip_domains: Iterable[str] = (),
         describe: Callable[[T], str] = str,
         link_bans: Callable[[], LinkBans | None] = lambda: None,
@@ -1124,6 +1187,7 @@ class LinkScanner[T]:
     ) -> None:
         self.db, self.client, self.on_flagged = db, client, on_flagged
         self.post_of = post_of
+        self.on_given_up = on_given_up
         self.threshold, self.clean_days, self.min_malicious = threshold, clean_days, min_malicious
         self.rescan_clean_after = timedelta(hours=rescan_clean_after_hours)
         # None: a flagging result is never redone, acted on however old
@@ -1228,6 +1292,27 @@ class LinkScanner[T]:
         """Start (or wake) the worker: it retries the deferred checks that are due."""
         self._ensure_worker()
         self._wake.set()
+
+    async def unchecked(self, message_ids: Iterable[int]) -> set[int]:
+        """Those of `message_ids` (their `post_of` ids) posting a link still
+        waiting for its verdict: being checked in memory, or deferred. All of
+        them when the deferred ones can't be read (fail closed)."""
+        wanted = set(message_ids)
+        items = [item for waiting in self._waiting.values() for item in waiting]
+        found = wanted & {self.post_of(item).message_id for item in items}
+        ids = sorted(wanted - found)
+        if not ids:
+            return found
+        marks = ",".join("?" * len(ids))
+        try:
+            rows = await self.db.fetchall(
+                f"SELECT DISTINCT message_id FROM link_check_posts WHERE message_id IN ({marks})",
+                ids,
+            )
+        except Exception:
+            log.exception("reading the deferred VirusTotal checks failed")
+            return wanted
+        return found | {row["message_id"] for row in rows}
 
     async def drop_member(self, member: int) -> dict[str, list[PostedLink]]:
         """Stop spending the quota on `member`'s links (quarantined or banned):
@@ -1372,17 +1457,34 @@ class LinkScanner[T]:
         return uncached
 
     def _give_up_extra(self, item: T, urls: list[str]) -> None:
-        """Give up `item`'s links past MESSAGE_LINKS_MAX (logged): never looked up."""
-        posters = {self.describe(p): None for url in urls for p in self._waiting.pop(url, [])}
+        """Give up `item`'s links past MESSAGE_LINKS_MAX (logged): never looked
+        up for it. One another message posted meanwhile (it joined the check
+        before this) is still checked, as that message's own: admitted anew
+        for its poster, never dropped with `item`."""
+        message_id = self.post_of(item).message_id
+        handed: list[tuple[T, str]] = []
         for url in urls:
-            self._signed.pop(url, None)
+            waiting = self._waiting.pop(url, [])
+            others = [p for p in waiting if self.post_of(p).message_id != message_id]
+            if others:
+                self._waiting[url] = others
+                handed.append((others[0], url))
+            else:
+                self._signed.pop(url, None)
         log.warning(
             "VirusTotal: gave up on %d link(s) of %s: over %d in one message: %s",
             len(urls),
-            "; ".join(posters) or self.describe(item),
+            self.describe(item),
             MESSAGE_LINKS_MAX,
             shown_links(urls),
         )
+        for other, url in handed:
+            log.info(
+                "VirusTotal: %s (%s) still checked: posted there too",
+                defang_url(url),
+                self.describe(other),
+            )
+            self._spawn(self._admit(other, self.post_of(other).author_id, [url]))
 
     async def check_order(self, urls: list[str]) -> list[str]:
         """`urls` (of one message), the most telling first: hosts never checked
@@ -1453,6 +1555,8 @@ class LinkScanner[T]:
                     await step
                     continue
                 idle = await self._idle_seconds()
+            except _PutOffFailed:
+                idle = MIN_BACKOFF_SECONDS
             except Exception:  # never stop the worker: polls would wait forever
                 log.exception("VirusTotal link check step failed")
                 idle = MIN_BACKOFF_SECONDS
@@ -1518,17 +1622,19 @@ class LinkScanner[T]:
         """Check deferred `url` (signed: `signed_url`) again (spending its
         poster's lookup first). While VirusTotal can't be asked, or the member
         is over their requests, every due check (of that member) is put off at
-        once."""
+        once; raises _PutOffFailed when that can't be written."""
         if url in self._waiting:
             return  # checked in memory meanwhile: its verdict covers the deferred posts
         if (wait := self._capacity_wait()) is not None:
-            await self._put_off(*wait)
+            if not await self._put_off(*wait):
+                raise _PutOffFailed
             return
         if charge_member is not None and not self.member_lookups.grant(charge_member, 1):
             per_hour = self.member_lookups.per_hour
             until = self._now() + timedelta(seconds=self.member_lookups.free_in(charge_member))
             reason = f"member {charge_member} over {per_hour} requests an hour"
-            await self._put_off(reason, until, member=charge_member)
+            if not await self._put_off(reason, until, member=charge_member):
+                raise _PutOffFailed
             return
         log.info("VirusTotal: retrying deferred %s", defang_url(url))
         self._waiting[url] = []
@@ -1538,10 +1644,11 @@ class LinkScanner[T]:
             self._signed[url] = signed_url
         await self._lookup(url)
 
-    async def _put_off(self, reason: str, until: datetime, *, member: int | None = None) -> None:
+    async def _put_off(self, reason: str, until: datetime, *, member: int | None = None) -> bool:
         """Put off every due deferred check (of `member`, when given) until
         `until` in one statement; those first deferred over DEFERRED_MAX_AGE ago
-        are given up instead (logged)."""
+        are given up instead (logged, `on_given_up`). False when the database
+        refused (logged): nothing was put off."""
         now = self._now()
         due = "next_try_at <= ?" + ("" if member is None else " AND charge_member = ?")
         params = (now.isoformat(), *(() if member is None else (member,)))
@@ -1568,7 +1675,7 @@ class LinkScanner[T]:
                 )
         except Exception:
             log.exception("putting off the deferred VirusTotal checks failed")
-            return
+            return False
         for url, created, posts in given_up:
             log.warning(
                 "VirusTotal: gave up on %s (posted by %s): deferred since %s, %s",
@@ -1577,6 +1684,7 @@ class LinkScanner[T]:
                 datetime.fromisoformat(created).isoformat(timespec="seconds"),
                 reason,
             )
+        self._report_given_up({url: posts for url, _, posts in given_up}, self._aged_out(reason))
         log.info(
             "VirusTotal: %d deferred check(s)%s put off until %s: %s",
             put_off,
@@ -1584,6 +1692,23 @@ class LinkScanner[T]:
             until.isoformat(timespec="seconds"),
             reason,
         )
+        return True
+
+    @staticmethod
+    def _aged_out(reason: str) -> str:
+        """Why a check deferred over DEFERRED_MAX_AGE is given up, for `on_given_up`."""
+        return f"deferred over {DEFERRED_MAX_AGE.days} days, last: {reason}"
+
+    def _report_given_up(self, posts: dict[str, list[PostedLink]], why: str) -> None:
+        """Hand checks given up for good (`posts` by link: left up, never
+        checked) to `on_given_up`; nothing when no post is left."""
+        posts = {url: found for url, found in posts.items() if found}
+        if not posts or self.on_given_up is None:
+            return
+        try:
+            self.on_given_up(posts, why)
+        except Exception:
+            log.exception("reporting given-up VirusTotal checks failed")
 
     def _capacity_wait(self) -> tuple[str, datetime] | None:
         """Why VirusTotal can't be asked now and until when: a spent quota or
@@ -1661,7 +1786,10 @@ class LinkScanner[T]:
 
     async def _unfetchable(self, url: str) -> None:
         """Give up the check of Discord attachment `url` (and its deferred
-        posts): no live signed link, VirusTotal would only get an error page."""
+        posts): no live signed link, VirusTotal would only get an error page.
+        An expired one's posts go to `on_given_up`: an uploaded file still
+        shows in its message (Discord signs it anew); a link never signed
+        leads to nothing."""
         items = self._waiting.pop(url, [])
         if (member := self._charges.pop(url, None)) is not None:
             self.member_lookups.refund(member)  # its lookup is never sent
@@ -1675,6 +1803,9 @@ class LinkScanner[T]:
             if signed is None
             else "its signed link expired (Discord serves the file no more)",
         )
+        if signed is not None:
+            posted = [*map(self.post_of, items), *posts]
+            self._report_given_up({url: posted}, "its signed Discord link expired")
 
     def _fallback(self, older: Score | None) -> Score | None:
         """VirusTotal's older result as the answer when a new one can't be had:
@@ -1772,7 +1903,8 @@ class LinkScanner[T]:
         oldest is given up for it (a flood of links can't push out the latest,
         likeliest the real one); returns that one's URL. The row's member is
         the one the check's requests counted for, else `charge_member`;
-        `refund`: the lookup granted them wasn't sent."""
+        `refund`: the lookup granted them wasn't sent. A check given up goes
+        to `on_given_up` with its posts."""
         items = self._waiting.pop(url, [])
         member = self._charges.pop(url, None)
         signed = self._signed.pop(url, None)
@@ -1851,6 +1983,7 @@ class LinkScanner[T]:
                 created.isoformat(timespec="seconds"),
                 reason,
             )
+            self._report_given_up({url: [*earlier, *posts]}, self._aged_out(reason))
         else:
             log.info(
                 "VirusTotal: deferred %s (%s) until %s: %s",
@@ -1979,7 +2112,9 @@ def build_link_scanner[T](
     *,
     post_of: Callable[[T], PostedLink],
     on_over_budget: Callable[[T, UncheckedLinks], Awaitable[None]] | None = None,
+    on_given_up: Callable[[dict[str, list[PostedLink]], str], None] | None = None,
     on_quota_spent: Callable[[SpentQuota], None] | None = None,
+    on_key_refused: Callable[[int], None] | None = None,
     describe: Callable[[T], str] = str,
     link_bans: Callable[[], LinkBans | None] = lambda: None,
 ) -> LinkScanner[T]:
@@ -1993,7 +2128,7 @@ def build_link_scanner[T](
     )
     return LinkScanner(
         db,
-        VirusTotalClient(config.api_key, budget),
+        VirusTotalClient(config.api_key, budget, on_refused=on_key_refused),
         on_flagged,
         post_of=post_of,
         threshold=config.threshold,
@@ -2004,6 +2139,7 @@ def build_link_scanner[T](
         member_lookups_per_hour=config.member_lookups_per_hour,
         member_requests_per_day=config.member_requests_per_day,
         on_over_budget=on_over_budget,
+        on_given_up=on_given_up,
         skip_domains=config.skip_domains,
         describe=describe,
         link_bans=link_bans,

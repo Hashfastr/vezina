@@ -5,6 +5,12 @@ redirect hop) must go to a public address: not localhost, the LAN, or cloud
 metadata (169.254.169.254). Responses are capped in size and in total time,
 so a huge or slow-drip feed can't exhaust memory or hang the poll loop.
 
+Compression bombs: the cap counts the bytes received and the bytes decoded. We
+ask for no compression and undo at most one gzip/deflate layer ourselves
+(`_Inflater`), never decoding past the cap; httpx's own decoding inflates each
+network read whole and stacks layers (`gzip, gzip`), so 269 bytes could become
+64 MiB in one synchronous call before any size check ran.
+
 DNS rebinding: each hop's host is resolved and checked once, and the TCP
 connection is made only to those checked addresses (`_PinnedBackend`), tried in
 resolver order until one connects (so a host whose IPv6 address is unreachable
@@ -26,6 +32,7 @@ import functools
 import ipaddress
 import socket
 import ssl
+import zlib
 from collections.abc import AsyncIterator, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -38,6 +45,8 @@ MAX_BYTES = 5 * 1024 * 1024
 DEADLINE_SECONDS = 30.0
 MAX_REDIRECTS = 5
 DEFAULT_PORTS = {"http": 80, "https": 443}
+# Content-Encoding -> zlib wbits ("deflate" may also arrive raw: see _Inflater)
+INFLATABLE = {"gzip": zlib.MAX_WBITS | 16, "x-gzip": zlib.MAX_WBITS | 16, "deflate": zlib.MAX_WBITS}
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 _IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
@@ -45,11 +54,12 @@ _IPV4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")  # SIIT (RFC 2765)
 
 
 class UnsafeURL(httpx.HTTPError):
-    """The URL (or a redirect) points somewhere the bot must not fetch."""
+    """The URL (or a redirect) points somewhere the bot must not fetch, or the
+    body uses a Content-Encoding the bot won't decode."""
 
 
 class TooLarge(httpx.HTTPError):
-    """The response body exceeded MAX_BYTES."""
+    """The response body (as received or as decoded) exceeded MAX_BYTES."""
 
 
 @dataclass(frozen=True)
@@ -209,9 +219,10 @@ async def reuse_connections() -> AsyncIterator[None]:
 async def safe_get(
     http: httpx.AsyncClient, url: str, headers: dict | None = None, max_bytes: int | None = None
 ) -> Fetched:
-    """GET following redirects by hand (each hop checked), body capped (MAX_BYTES
-    unless `max_bytes`), whole exchange bounded by DEADLINE_SECONDS. Raises httpx
-    errors (UnsafeURL, TooLarge) or TimeoutError.
+    """GET following redirects by hand (each hop checked), body capped as received
+    and as decoded (MAX_BYTES unless `max_bytes`), whole exchange bounded by
+    DEADLINE_SECONDS. Raises httpx errors (UnsafeURL, TooLarge, DecodingError) or
+    TimeoutError.
 
     `http` supplies request defaults (headers, timeout); the request itself goes
     through a private transport that connects only to the checked addresses
@@ -230,19 +241,79 @@ async def _get(
     for _ in range(MAX_REDIRECTS + 1):
         pool.backend.pins[_origin(url)] = await check_public(url)
         request = http.build_request("GET", url, headers=headers)
+        request.headers["Accept-Encoding"] = "identity"
         resp = await pool.client.send(request, stream=True)
         try:
             if resp.is_redirect and "location" in resp.headers:
                 url = str(resp.url.join(resp.headers["location"]))
                 continue
-            body = bytearray()
-            async for chunk in resp.aiter_bytes():
-                body += chunk
-                if len(body) > limit:
-                    raise TooLarge(f"larger than {limit // (1024 * 1024)} MB")
+            body = await _read_body(resp, limit)
             if resp.status_code != 304:
                 resp.raise_for_status()
-            return Fetched(resp.status_code, resp.headers, bytes(body))
+            return Fetched(resp.status_code, resp.headers, body)
         finally:
             await resp.aclose()
     raise UnsafeURL("too many redirects")
+
+
+async def _read_body(resp: httpx.Response, limit: int) -> bytes:
+    """`resp`'s body with its Content-Encoding undone; TooLarge if more than
+    `limit` bytes arrive or would be decoded."""
+    received = 0
+    body = bytearray()
+    inflater: _Inflater | None = None
+    async for chunk in resp.aiter_raw():  # not aiter_bytes: see the module docstring
+        received += len(chunk)
+        if received > limit:
+            raise TooLarge(_too_large(limit))
+        if inflater is None:  # at the first byte: an empty 304 may claim any encoding
+            inflater = _Inflater(resp.headers)
+        inflater.decode(chunk, body, limit)
+    return bytes(body)
+
+
+def _too_large(limit: int) -> str:
+    return f"larger than {limit // (1024 * 1024)} MB"
+
+
+class _Inflater:
+    """Undoes identity or one gzip/deflate layer, decoding at most `limit` + 1
+    bytes in total. Anything else (br, zstd, unknown, or stacked layers such as
+    `gzip, gzip`) is refused with UnsafeURL: we asked for identity."""
+
+    def __init__(self, headers: httpx.Headers) -> None:
+        codings = [
+            coding
+            for value in headers.get_list("content-encoding", split_commas=True)
+            if (coding := value.strip().lower()) not in ("", "identity")
+        ]
+        if len(codings) > 1 or (codings and codings[0] not in INFLATABLE):
+            raise UnsafeURL(f"unsupported Content-Encoding {', '.join(codings)[:40]!r}")
+        self._identity = not codings
+        self._zlib = zlib.decompressobj(INFLATABLE[codings[0]] if codings else zlib.MAX_WBITS)
+        # "deflate" means zlib-wrapped, but some servers send raw deflate: like
+        # httpx's DeflateDecoder, retry as raw if the first data isn't zlib
+        self._raw_deflate_fallback = codings == ["deflate"]
+
+    def decode(self, data: bytes, body: bytearray, limit: int) -> None:
+        """Append `data`, decoded, to `body`; TooLarge once `body` passes `limit`."""
+        if self._identity:
+            body += data
+            return
+        while data:
+            # max_length caps this call's output just past the limit (it is >= 1;
+            # 0 would mean no cap), so a bomb is never inflated whole
+            body += self._decompress(data, limit - len(body) + 1)
+            if len(body) > limit:
+                raise TooLarge(_too_large(limit))
+            data = self._zlib.unconsumed_tail
+
+    def _decompress(self, data: bytes, max_length: int) -> bytes:
+        raw_deflate_fallback, self._raw_deflate_fallback = self._raw_deflate_fallback, False
+        try:
+            return self._zlib.decompress(data, max_length)
+        except zlib.error as exc:
+            if not raw_deflate_fallback:
+                raise httpx.DecodingError(str(exc)) from exc
+            self._zlib = zlib.decompressobj(-zlib.MAX_WBITS)
+            return self._decompress(data, max_length)

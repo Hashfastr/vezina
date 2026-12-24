@@ -88,6 +88,9 @@ CONTAINS = 70
 FUZZY_MAX = 60  # a perfect fuzzy match; typos score below
 FUZZY_FLOOR = 0.75  # similarity (0-1) a typo'd name needs to count at all
 CLEAR_LEAD = 5  # a best match more than this ahead of the next is "the" player
+# Longest text matched, well past any NHL name: fuzzy matching costs grow with
+# the query's length, and it runs on the event loop at each autocomplete keystroke.
+MAX_QUERY_LENGTH = 64
 
 
 def normalize(text: str) -> str:
@@ -97,6 +100,12 @@ def normalize(text: str) -> str:
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
     text = re.sub(r"[.'`]", "", text)  # a curly apostrophe is gone already (not ASCII)
     return " ".join(re.sub(r"[^a-z0-9]+", " ", text).split())
+
+
+def _query(text: str) -> str:
+    """`text` normalized for matching and cut to MAX_QUERY_LENGTH, before and
+    after normalizing (one character can normalize to several: "㎯" -> "rads2")."""
+    return normalize(text[:MAX_QUERY_LENGTH])[:MAX_QUERY_LENGTH].rstrip()
 
 
 def first_names(first: str) -> list[str]:
@@ -157,7 +166,12 @@ def parse_roster(data: dict[str, Any], team: str) -> list[Player]:
 
 
 def _similarity(a: str, b: str) -> float:
-    return SequenceMatcher(None, a, b).ratio()
+    """How alike `a` and `b` are (0-1), or 0 for anything below FUZZY_FLOOR:
+    the cheap upper bounds rule most names out before the costly exact ratio."""
+    matcher = SequenceMatcher(None, a, b)
+    if matcher.real_quick_ratio() < FUZZY_FLOOR or matcher.quick_ratio() < FUZZY_FLOOR:
+        return 0.0
+    return matcher.ratio()
 
 
 @dataclass(frozen=True)
@@ -228,8 +242,9 @@ class PlayerIndex:
         return self._by_id.get(nhl_id)
 
     def scored(self, text: str) -> list[tuple[float, Player]]:
-        """(score, player) for every match, best first."""
-        query = normalize(text)
+        """(score, player) for every match, best first; only the first
+        MAX_QUERY_LENGTH characters of `text` count."""
+        query = _query(text)
         if not query:
             return []
         hits = [(s, e.player) for e in self._entries if (s := _score(query, e)) > 0]
@@ -242,7 +257,9 @@ class PlayerIndex:
     def resolve(self, text: str, limit: int = 10) -> Resolution:
         """The player `text` names: an autocomplete choice (the NHL id), the one
         best match clearly ahead of the rest, else the candidates to pick from."""
-        if text.strip().isdigit() and (player := self.get(int(text.strip()))):
+        text = text[:MAX_QUERY_LENGTH]
+        # isdecimal, not isdigit: int() refuses digits like "²"
+        if text.strip().isdecimal() and (player := self.get(int(text.strip()))):
             return Resolution(player)
         hits = self.scored(text)
         if not hits:

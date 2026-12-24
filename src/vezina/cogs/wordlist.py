@@ -3,7 +3,8 @@
 Changes go to custom.txt in the datasets dir (vezina.moderation.custom), then
 the Moderation cog reloads its detectors. Replies are ephemeral and words are
 spoilered; #mod-log says what changed but never the word (it is in the
-journal only).
+journal only). Adding a `re:` entry switched off for running out of time
+switches it back on; /wordlist check names the switched-off ones.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from discord.ext import commands
 from vezina.cogs.moderation import COG_NAME as MODERATION_COG
 from vezina.cogs.moderation import Moderation
 from vezina.moderation import custom
-from vezina.moderation.wordlists import Wordlists, datasets_dir
+from vezina.moderation.wordlists import Wordlists, datasets_dir, reenable_regex
 from vezina.modlog import record
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.text import clip
@@ -61,6 +62,8 @@ class Wordlist(commands.Cog):
         change = edit(custom.read_lines(path), term, words)
         if change.changed:
             custom.write_lines(path, change.lines)
+            if action == "add":
+                reenable_regex(term)
             self.reload()
             what = "added a word to" if action == "add" else "removed a word from"
             record(
@@ -98,10 +101,13 @@ class Wordlist(commands.Cog):
             if name == "profanity"
             else f"{custom.EFFECTS[name]} (||{term}||)"
             for name, term in found
+        ] or ["No list matches."]
+        lines += [
+            f"{name}.txt: ||{term}|| is switched off (it ran too long on messages); "
+            "`/wordlist add` it to switch it back on."
+            for name, term in custom.switched_off(words)
         ]
-        await interaction.response.send_message(
-            "\n".join(lines) or "No list matches.", ephemeral=True
-        )
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
 async def setup(bot: Vezina) -> None:

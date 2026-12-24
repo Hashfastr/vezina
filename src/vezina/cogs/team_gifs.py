@@ -1,8 +1,11 @@
 """/teamgif: team moderators propose event GIFs; server moderators approve.
 
 /teamgif (set, reset) shows only to team moderators in their category and to
-server moderators; /gifs shows a team's GIFs to everyone. A team moderator's
-reset is a proposal too (kind RESET, no file): ✅ puts the default back.
+server moderators; /gifs shows a team's GIFs to everyone. Team moderators are
+checked like /team's (teammods.store.may_moderate: a fan-bound one must still
+hold the team role). Each member may use set or reset once per
+TEAMGIF_COOLDOWN seconds. A team moderator's reset is a proposal too (kind
+RESET, no file): ✅ puts the default back.
 
 `/teamgif set` (run inside a team category) takes the GIF as an uploaded file
 or a direct link to one (GIF pages such as klipy.com/gifs/... are refused),
@@ -26,11 +29,14 @@ to the default. A team's own proposals don't supersede a re-review; if the GIF
 changed meanwhile (a newer approval, a reset), the decision leaves it alone and
 the next /setup closes the stale review. Proposals pending from before bytes
 were kept have no file: they can only be denied and re-proposed. A proposal
-whose approval message is deleted can't be decided any more: it is FAILED.
+whose approval message is deleted (alone or in a bulk delete) can't be decided
+any more: it is FAILED.
 
 Conversions run one at a time (TeamGifs.converting) and file I/O runs in a
-thread, so a big upload can't stall the bot. TeamGifs.files keeps the /setup
-sweep of stale pending files from deleting a file an approval is moving.
+thread, so a big upload can't stall the bot. A proposal takes that slot before
+it downloads or reads its file, so proposals waiting their turn hold no bytes.
+TeamGifs.files keeps the /setup sweep of stale pending files from deleting a
+file an approval is moving.
 Rules live in vezina.teamgifs.rules; persistence in vezina.teamgifs.store.
 """
 
@@ -52,10 +58,12 @@ from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.permissions import TEAM_MODERATOR, is_server_mod
 from vezina.services import gifs
+from vezina.services.cooldowns import per_member
+from vezina.services.guild import live_text_channel
 from vezina.services.replies import reply
 from vezina.services.text import NO_PINGS
 from vezina.teamgifs import convert, rehost, rules, store
-from vezina.teammods.store import is_team_mod, team_for_channel
+from vezina.teammods.store import may_moderate, team_for_channel
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -65,6 +73,9 @@ USER_AGENT = "Vezina Discord bot"
 NOT_DOWNLOADABLE = "Couldn't download that link. Check it opens the file itself, or upload it."
 ONE_SOURCE = "Give the GIF either as a link or as an uploaded file (one of them)."
 MEDIA_KINDS = "Use a .gif, .mp4, .webp or .png file."
+# per member, for set and reset each: a proposal downloads and converts up to
+# 25 MB and posts to #mod-approvals
+TEAMGIF_COOLDOWN = 60.0
 EVENT_CHOICES = [app_commands.Choice(name=rules.event_label(k), value=k) for k in GIF_EVENT_KEYS]
 CONVERTED = (".mp4", ".webp")  # stored copies from before conversion existed
 OUTCOMES = {  # status -> (embed field label, colour)
@@ -149,7 +160,7 @@ def gif_status(approved: dict[str, str], key: str) -> str:
 
 
 def approvals_channel(guild: Any) -> Any:
-    return discord.utils.get(guild.text_channels, name=names.MOD_APPROVALS)
+    return live_text_channel(guild, names.MOD_APPROVALS)
 
 
 async def stamp_message(channel: Any, message_id: int | None, status: str, by: str) -> None:
@@ -174,7 +185,7 @@ async def tell(channel: Any, text: str) -> None:
 
 
 async def notify_team(guild: Any, team: Team, text: str) -> None:
-    channel = discord.utils.get(guild.text_channels, name=names.team_channel(team, "general"))
+    channel = live_text_channel(guild, names.team_channel(team, "general"))
     if channel is None:
         return
     try:
@@ -391,6 +402,7 @@ class TeamGifs(commands.Cog):
         file="Or upload the file (.gif, .mp4, .webp or .png)",
     )
     @app_commands.choices(event=EVENT_CHOICES)
+    @per_member(TEAMGIF_COOLDOWN)
     async def set_gif(
         self,
         interaction: discord.Interaction,
@@ -402,9 +414,7 @@ class TeamGifs(commands.Cog):
         team = await self.channel_team(interaction)
         if team is None:
             return
-        if not is_server_mod(user, self.bot.config) and not await is_team_mod(
-            db, user.id, team.abbrev
-        ):
+        if not is_server_mod(user, self.bot.config) and not await may_moderate(db, user, team):
             return await reply(interaction, f"Only {team.name} moderators can propose GIFs.")
         link = (link or "").strip() or None
         if (link is None) == (file is None):
@@ -453,18 +463,21 @@ class TeamGifs(commands.Cog):
         self, link: str | None, file: discord.Attachment | None
     ) -> tuple[bytes, str]:
         """The proposed GIF, verified and made postable (convert.to_postable).
-        Raises NotMedia, or httpx/Discord errors when it can't be fetched."""
-        if file is not None:
-            if file.size > rehost.MAX_INPUT_BYTES:
-                raise rehost.NotMedia("the file is larger than 25 MB")
-            data = await file.read()
-            ext = rehost.media_extension(data)
-            if ext is None:
-                raise rehost.NotMedia("it isn't a GIF, MP4, WebP or PNG file")
-        else:
-            assert link is not None  # set_gif checks one is given
-            data, ext = await rehost.fetch(self.client, link)
-        return await self.postable(data, ext)
+        Downloads or reads it only once it has the conversion slot: proposals
+        waiting their turn hold no bytes. Raises NotMedia, or httpx/Discord
+        errors when it can't be fetched."""
+        if file is not None and file.size > rehost.MAX_INPUT_BYTES:
+            raise rehost.NotMedia("the file is larger than 25 MB")
+        async with self.converting:
+            if file is not None:
+                data = await file.read()
+                ext = rehost.media_extension(data)
+                if ext is None:
+                    raise rehost.NotMedia("it isn't a GIF, MP4, WebP or PNG file")
+            else:
+                assert link is not None  # set_gif checks one is given
+                data, ext = await rehost.fetch(self.client, link)
+            return await asyncio.to_thread(convert.to_postable, data, ext)
 
     async def supersede(self, channel: Any, newer: store.Proposal) -> None:
         """Mark older pending proposals for the same team/event superseded by `newer`
@@ -494,6 +507,7 @@ class TeamGifs(commands.Cog):
     @group.command(name="reset", description="Reset a team GIF to the default")
     @app_commands.describe(event="Which game event")
     @app_commands.choices(event=EVENT_CHOICES)
+    @per_member(TEAMGIF_COOLDOWN)
     async def reset(
         self, interaction: discord.Interaction, event: app_commands.Choice[str]
     ) -> None:
@@ -503,7 +517,7 @@ class TeamGifs(commands.Cog):
         if team is None:
             return
         server_mod = is_server_mod(user, self.bot.config)
-        if not server_mod and not await is_team_mod(db, user.id, team.abbrev):
+        if not server_mod and not await may_moderate(db, user, team):
             return await reply(interaction, f"Only {team.name} moderators can reset GIFs.")
         label = rules.event_label(event.value)
         if event.value not in await store.team_gifs(db, team.abbrev):
@@ -543,10 +557,18 @@ class TeamGifs(commands.Cog):
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        await self.approval_message_deleted(payload.message_id)
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        for message_id in payload.message_ids:
+            await self.approval_message_deleted(message_id)
+
+    async def approval_message_deleted(self, message_id: int) -> None:
         """A pending proposal whose approval message was deleted can never be
         decided: close it (FAILED) so it holds no file and, for a re-review,
         the next /setup asks again."""
-        proposal = await store.proposal_for_message(self.bot.db, payload.message_id)
+        proposal = await store.proposal_for_message(self.bot.db, message_id)
         if proposal is None or proposal.status != rules.PENDING:
             return
         if await store.resolve(self.bot.db, proposal.id, rules.FAILED):

@@ -7,7 +7,11 @@ Two loops share one lock so state changes never interleave:
   game with `next_action`.
 - `live_loop` (every `games.live_poll_seconds`): fetch play-by-play for games
   that have started and hand it to `live_handlers`, then advance the game
-  (this is how FINAL is detected promptly).
+  (this is how FINAL is detected promptly). Every due game's feed is fetched
+  at once, outside the lock and without retries (the next poll, seconds later,
+  is the retry), so a slow or failing NHL API holds up neither the other games
+  nor `schedule_loop`; each game is then handled under the lock, a failure
+  logged and skipped for that game only.
 
 Hook for live game events: append an `async def handler(row, pbp)` to
 `cog.live_handlers` (`bot.get_cog("Games")`). It is called each live tick for
@@ -26,6 +30,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, cast
 
 import discord
+import httpx
 from discord import app_commands
 from discord.ext import commands, tasks
 
@@ -131,28 +136,48 @@ class Games(commands.Cog):
                 await self._advance_safely(row, api_state, now, postponed=postponed)
 
     async def live_tick(self, now: datetime | None = None) -> None:
+        """Poll every game due (see the module docstring): fetch the feeds
+        concurrently, outside the lock, then handle each game under it."""
         now = now or datetime.now(UTC)
+        rows = await store.list_active(self.bot.db)
+        active = {row.game_id for row in rows}
+        self.final_polled = {g: t for g, t in self.final_polled.items() if g in active}
+        due = [row for row in rows if self._poll_due(row, now)]
+        if not due:
+            return
+        feeds = await asyncio.gather(
+            *(self.bot.nhl.play_by_play(row.game_id, retries=0) for row in due),
+            return_exceptions=True,
+        )
         async with self.lock:
-            rows = await store.list_active(self.bot.db)
-            active = {row.game_id for row in rows}
-            self.final_polled = {g: t for g, t in self.final_polled.items() if g in active}
-            for row in rows:
-                started = row.state == State.OPEN and now >= row.start_utc
-                if row.state == State.FINAL:
-                    last = self.final_polled.get(row.game_id)
-                    if last is not None and now - last < FINAL_POLL:
-                        continue
-                elif row.state != State.LIVE and not started:
+            for polled, pbp in zip(due, feeds, strict=True):
+                if isinstance(pbp, httpx.HTTPError):  # repr: a timeout's str() is empty
+                    log.warning("play-by-play for game %s unavailable: %r", polled.game_id, pbp)
                     continue
-                self.final_polled[row.game_id] = now  # so the first final poll waits too
-                try:
-                    pbp = await self.bot.nhl.play_by_play(row.game_id)
-                except Exception:
-                    log.exception("play-by-play fetch failed for game %s", row.game_id)
+                if isinstance(pbp, BaseException):
+                    log.error("play-by-play fetch failed for game %s", polled.game_id, exc_info=pbp)
+                    continue
+                # re-read under the lock: schedule_tick may have moved the game on
+                # (archived it) while the feeds were being fetched
+                row = await store.get(self.bot.db, polled.game_id)
+                if row is None or row.state == State.ARCHIVED:
                     continue
                 if pbp.state in LIVE_STATES | FINAL_STATES:
                     await self._run_live_handlers(row, pbp)
                 await self._advance_safely(row, pbp.state, now)
+
+    def _poll_due(self, row: GameRow, now: datetime) -> bool:
+        """Whether a live tick polls the game: live, or open past its puck drop, or
+        final and last polled FINAL_POLL ago (noted here: the first final poll waits too)."""
+        started = row.state == State.OPEN and now >= row.start_utc
+        if row.state == State.FINAL:
+            last = self.final_polled.get(row.game_id)
+            if last is not None and now - last < FINAL_POLL:
+                return False
+        elif row.state != State.LIVE and not started:
+            return False
+        self.final_polled[row.game_id] = now
+        return True
 
     async def _run_live_handlers(self, row: GameRow, pbp: PlayByPlay) -> None:
         for handler in self.live_handlers:

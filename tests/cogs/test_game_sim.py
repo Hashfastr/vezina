@@ -21,6 +21,7 @@ async def env(db, nhl_fixture, monkeypatch):
     channel = SimpleNamespace(
         id=50,
         name="game-sim",
+        category=None,
         mention="#game-sim",
         send=AsyncMock(),
         purge=AsyncMock(return_value=[object(), object()]),
@@ -155,6 +156,18 @@ async def test_clear(env):
     await env.cog.clear.callback(env.cog, inter)
     env.channel.purge.assert_awaited_once_with(limit=None, reason=cog_mod.REASON)
     assert inter.followup.send.await_args.args[0] == "Cleared 2 messages from #game-sim."
+
+
+async def test_clear_leaves_an_archived_namesake_alone(env):
+    """After /archive #game-sim and /setup, only the live one is purged: the
+    archived copy keeps its history."""
+    archived = SimpleNamespace(
+        name="game-sim", category=SimpleNamespace(name="Archive"), purge=AsyncMock()
+    )
+    env.guild.text_channels.insert(0, archived)
+    await env.cog.clear.callback(env.cog, interaction(env))
+    archived.purge.assert_not_awaited()
+    env.channel.purge.assert_awaited_once()
 
 
 async def test_clear_refusals(env):

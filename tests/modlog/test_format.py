@@ -85,9 +85,19 @@ def test_timeout_and_lift():
 def test_nick_changes_by_others_only():
     changes = [{"key": "nick", "old_value": "a", "new_value": "b"}]
     assert audit("member_update", user_id=1, target_id=2, changes=changes) == (
-        "✏️ <@1> renamed <@2>: a → b"
+        "✏️ <@1> renamed <@2>: ||a|| → ||b||"
     )
     assert audit("member_update", user_id=2, target_id=2, changes=changes) is None
+
+
+def test_nick_reset_by_the_bot_shows_no_live_link_or_bare_slur():
+    # the bot resetting a flagged nickname: the old one is what it was flagged for
+    old = "[free  nitro](https://x.co)||@everyone"
+    changes = [{"key": "nick", "old_value": old, "new_value": None}]
+    line = audit("member_update", user_id=BOT, target_id=2, changes=changes)
+    assert line == (
+        "✏️ <@99> renamed <@2>: ||free nitro (`https://x[.]co`)\\|\\|@\u200beveryone|| → —"
+    )
 
 
 def test_role_updates_skip_private_roles_and_the_bot():

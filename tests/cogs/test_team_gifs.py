@@ -119,7 +119,7 @@ def env(db):
     elsewhere = quiet_channel("hockey-talk", 3, SimpleNamespace(name=names.COMMUNITY))
     channels = {c.id: c for c in (approvals, general, elsewhere)}
     members = {
-        10: member(10),  # team mod (added in tests)
+        10: member(10, "Toronto Maple Leafs"),  # team mod (added in tests), a Leafs fan
         11: member(11),  # plain fan
         12: member(12, CFG.roles.moderator),
         13: member(13, manage_guild=True),
@@ -1077,3 +1077,103 @@ def test_review_step_runs_after_rehost():
         (60, cog_mod.rehost_step),
         (61, cog_mod.review_step),
     )
+
+
+async def test_bulk_deleted_approval_messages_close_their_proposals(env, team_mod, fake_download):
+    """A purge of #mod-approvals: no proposal it took can be decided any more,
+    and a re-review among them is asked again by the next /setup."""
+    await legacy(env, fake_download)
+    setup_env(env)
+    assert await cog_mod.review_step(env.bot, env.guild) == SENT_ONE  # message 5000
+    await propose(env, event=WIN)  # message 5001
+    review, proposed = await review_proposal(env, 5000), await review_proposal(env, 5001)
+    purge = SimpleNamespace(message_ids={1, 5000, 5001}, channel_id=env.approvals.id, guild_id=77)
+    await env.cog.on_raw_bulk_message_delete(cast(Any, purge))
+    assert (await proposal(env.db, review.id)).status == rules.FAILED
+    assert (await proposal(env.db, proposed.id)).status == rules.FAILED
+    assert pending_files(fake_download.dir) == []
+    assert await cog_mod.review_step(env.bot, env.guild) == SENT_ONE
+
+
+# --- who may propose, and how often ---------------------------------------------
+
+
+async def test_a_fan_bound_team_mod_without_the_team_role_is_refused(env, team_mod):
+    """As for /team (teammods.store.may_moderate): a fan-bound team moderator has
+    the rights only while holding the team role, which anyone can swap before
+    on_member_update revokes the row."""
+    env.members[10].roles.clear()
+    inter = await propose(env)
+    assert "Only Toronto Maple Leafs moderators" in reply_text(inter)
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    reset = interaction(env, 10)
+    await env.cog.reset.callback(env.cog, reset, GOAL)
+    assert "Only Toronto Maple Leafs moderators" in reply_text(reset)
+    assert env.approvals.messages == {}
+
+
+async def test_a_cross_team_mod_needs_no_team_role(env):
+    await add_team_mod(env.db, 10, "TOR", fan_bound=False)
+    env.members[10].roles.clear()
+    assert reply_text(await propose(env)) == PROPOSED
+
+
+@pytest.mark.parametrize("name", ["set_gif", "reset"])
+async def test_set_and_reset_have_a_per_member_cooldown(name):
+    """Each proposal downloads and converts up to 25 MB and posts to #mod-approvals."""
+    from datetime import UTC, datetime
+
+    command = getattr(cog_mod.TeamGifs, name)
+    now = datetime.now(UTC)
+    member, other = (SimpleNamespace(user=SimpleNamespace(id=i), created_at=now) for i in (1, 2))
+    assert all([await check(member) for check in command.checks])
+    assert all([await check(other) for check in command.checks])  # per member
+    with pytest.raises(app_commands.CommandOnCooldown) as refused:
+        for check in command.checks:
+            await check(member)
+    assert refused.value.retry_after > 50  # cog_mod.TEAMGIF_COOLDOWN
+
+
+async def started_waiting(inter) -> None:
+    """Until set_gif has deferred: next it loads the GIF."""
+    for _ in range(500):
+        if inter.response.done:
+            for _ in range(10):  # let it run on as far as it can
+                await asyncio.sleep(0)
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("set_gif never deferred")
+
+
+async def test_a_link_is_downloaded_only_with_the_conversion_slot(env, team_mod, fake_download):
+    """Proposals waiting for the one conversion slot hold no downloaded bytes."""
+    inter = interaction(env, 10)
+    async with env.cog.converting:  # another GIF is being converted
+        task = asyncio.create_task(env.cog.set_gif.callback(env.cog, inter, GOAL, URL, None))
+        await started_waiting(inter)
+        assert fake_download.calls == []
+    await task
+    assert fake_download.calls == [URL]
+    assert reply_text(inter) == PROPOSED
+
+
+async def test_an_upload_is_read_only_with_the_conversion_slot(env, team_mod):
+    inter = interaction(env, 10)
+    attachment = upload(GIF_BYTES)
+    async with env.cog.converting:
+        task = asyncio.create_task(
+            env.cog.set_gif.callback(env.cog, inter, GOAL, None, cast(Any, attachment))
+        )
+        await started_waiting(inter)
+        attachment.read.assert_not_awaited()
+    await task
+    attachment.read.assert_awaited_once()
+    assert reply_text(inter) == PROPOSED
+
+
+async def test_proposals_skip_an_archived_mod_approvals(env, team_mod):
+    """After /archive #mod-approvals and /setup, proposals go to the fresh one."""
+    archived = quiet_channel(names.MOD_APPROVALS, 9, SimpleNamespace(name=names.ARCHIVE))
+    env.guild.text_channels.insert(0, archived)
+    assert reply_text(await propose(env)) == PROPOSED
+    assert archived.messages == {} and 5000 in env.approvals.messages

@@ -34,7 +34,7 @@ from vezina.roles.selector import (
     set_user_team,
 )
 from vezina.services.emojis import team_emoji, team_from_emoji
-from vezina.services.members import change_roles
+from vezina.services.guild import live_text_channel
 from vezina.services.refs import format_ref, parse_ref
 
 if TYPE_CHECKING:
@@ -99,7 +99,7 @@ async def add_missing_reactions(message: Any, msg: SelectorMessage, guild: Any) 
 
 async def ensure_selector_messages(bot: Any, guild: Any) -> str | None:
     """Post the selector messages if missing, refresh their text and reactions."""
-    channel = discord.utils.get(guild.text_channels, name=names.TEAM_SELECT)
+    channel = live_text_channel(guild, names.TEAM_SELECT)
     if channel is None:
         return f"Team selector skipped: #{names.TEAM_SELECT} not found"
     posted = 0
@@ -116,22 +116,36 @@ async def ensure_selector_messages(bot: Any, guild: Any) -> str | None:
     return f"Team selector messages posted: {posted}" if posted else None
 
 
+def grants_permissions(role: Any) -> bool:
+    """Whether `role` grants any permission: a team role that does is never
+    self-assigned (here or by cogs.onboarding)."""
+    return role.permissions.value != 0
+
+
 def privileged_team_role(guild: Any, team: Team) -> Any | None:
-    """`team`'s role if it grants any permission, else None."""
+    """`team`'s role (the one apply_roles gives) if it grants any permission, else None."""
     role = discord.utils.get(guild.roles, name=team.name)
-    return role if role is not None and role.permissions.value != 0 else None
+    return role if role is not None and grants_permissions(role) else None
 
 
 async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
-    """Swap team roles in one request (see services.members.change_roles)."""
-    remove = add = None
+    """Swap team roles: take the old one off, then add the new one, each in its
+    own (atomic) request. Not filtered by `member.roles`: the member object may
+    predate the previous pick's change (a reaction event's snapshot, or a cache
+    the gateway hasn't updated yet), and a full role list built from it would
+    keep that pick's role or undo another change. The profile, read under the
+    member's lock, is the truth; adding a held role or removing one the member
+    lacks changes nothing on Discord."""
     if change.remove is not None:
-        remove = discord.utils.get(guild.roles, name=change.remove.name)
+        old = discord.utils.get(guild.roles, name=change.remove.name)
+        if old is not None:
+            await member.remove_roles(old, reason=REASON)
     if change.add is not None:
-        add = discord.utils.get(guild.roles, name=change.add.name)
-        if add is None:
+        new = discord.utils.get(guild.roles, name=change.add.name)
+        if new is None:
             log.warning("team role %r missing; run /setup", change.add.name)
-    await change_roles(member, [add] if add else [], [remove] if remove else [], reason=REASON)
+        else:
+            await member.add_roles(new, reason=REASON)
 
 
 async def onboarded(db: Any, user_id: int) -> bool:

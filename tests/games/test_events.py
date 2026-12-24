@@ -298,6 +298,24 @@ def test_tracked_fingerprints_and_signatures(pbp):
     assert pp.signature != replace(pp, penalty="Minor").signature
 
 
+def test_tracked_keeps_the_last_copy_of_a_play_held_twice(pbp):
+    """D2: the feed holds an old copy of a goal (no assists) and its republish
+    (with them) at once: one event per fingerprint, the last published, as rekey."""
+    import dataclasses
+
+    from vezina.games.events import Goal, tracked
+
+    goal = next(p for p in pbp.plays if p.type == "goal")
+    unassisted = {**goal.details, "assist1PlayerId": None, "assist2PlayerId": None}
+    old = dataclasses.replace(goal, sort_order=goal.sort_order - 1, details=unassisted)
+    plays = tuple(sorted((*pbp.plays, old), key=lambda p: p.sort_order))
+    events = tracked(dataclasses.replace(pbp, plays=plays))
+    assert events == tracked(pbp)  # the republish (last) wins, in feed order
+    copies = [e for e in events if isinstance(e, Goal) and e.sort_order <= goal.sort_order]
+    assert copies[-1].sort_order == goal.sort_order and copies[-1].assists
+    assert old.sort_order not in {e.sort_order for e in events}
+
+
 def test_generic_penalty_is_not_detailed(pbp):
     from vezina.games.events import PowerPlay, tracked
 

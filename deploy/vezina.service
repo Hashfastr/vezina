@@ -14,10 +14,16 @@ EnvironmentFile=/opt/vezina/.env
 ExecStart=/opt/vezina/.venv/bin/python -m vezina /opt/vezina/config.toml
 Restart=on-failure
 RestartSec=10
+# SIGINT (or SIGTERM) closes the bot cleanly: cogs unloaded (the VirusTotal
+# queue saved), then the gateway and the database
+KillSignal=SIGINT
+TimeoutStopSec=30
 User=vezina
 UMask=0077
-# Sandbox. The process may only write its database directory and the stored
-# team GIFs; code and .venv stay read-only (set [bot] db_path accordingly).
+# Sandbox. The process may only write its database directory (var/: database,
+# modlog.jsonl, evidence/), the stored team GIFs and the word lists (/wordlist
+# writes datasets/custom.txt); code and .venv stay read-only (set [bot]
+# db_path accordingly).
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -39,7 +45,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
-ReadWritePaths=/opt/vezina/var /opt/vezina/data/team_gifs
+ReadWritePaths=/opt/vezina/var /opt/vezina/data/team_gifs /opt/vezina/datasets
 
 [Install]
 WantedBy=multi-user.target

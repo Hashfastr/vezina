@@ -11,14 +11,21 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.cogs.test_moderation import T0, fake_interaction, fake_message, report_field, staff
+from tests.cogs.test_moderation import (
+    T0,
+    fake_interaction,
+    fake_message,
+    fan,
+    report_field,
+    staff,
+)
 from tests.cogs.test_moderation import env as base_env  # noqa: F401 (fixture)
 from tests.fakes import fake_channel, fake_member
 from vezina.cogs import moderation as mod
 from vezina.config import Config
 from vezina.moderation import quarantine
 from vezina.moderation.actions import QUARANTINE_MINUTES
-from vezina.moderation.evidence import Download, sha256
+from vezina.moderation.evidence import ZIP_MAX_BYTES, Download, sha256
 from vezina.moderation.reports import create_report
 
 MALWARE = b"MZ" + bytes(200)
@@ -99,7 +106,7 @@ async def test_executable_quarantines_with_evidence_before_deleting(env):
 
 
 async def test_security_alerts_always_ping(env):
-    other = fake_member(43)
+    other = fan(43)
     env.guild.members.append(other)
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, "badword"))
     await env.cog.on_message(fake_message(other, env.guild, env.general, "https://x.example/a.zip"))
@@ -275,3 +282,71 @@ async def test_files_are_deleted_before_the_slow_encryption(env, monkeypatch):
     monkeypatch.setattr(mod, "build_evidence", build)
     await env.cog.on_message(with_files(env, "", [attachment("x.exe")]))
     assert len(sent(env)) == 2
+
+
+async def test_renewal_never_undoes_an_unmute_since_the_list_was_read(env, monkeypatch):
+    """The quarantined ids are read once per run: an Unmute landing before the
+    member's turn (quarantine lifted, timeout removed) must not be undone."""
+    env.bot.config = dataclasses.replace(
+        env.bot.config, bot=dataclasses.replace(env.bot.config.bot, guild_id=1)
+    )
+    env.bot.get_guild = lambda gid: env.guild
+
+    async def listed_before_the_unmute(db):
+        return {42}
+
+    monkeypatch.setattr(quarantine, "quarantined_ids", listed_before_the_unmute)
+    env.author.timed_out_until = None  # the Unmute removed it; no quarantine row left
+    await env.cog.renew_quarantines.coro(env.cog)
+    env.author.timeout.assert_not_awaited()
+
+
+async def test_evidence_is_capped_on_a_boosted_server(env):
+    """A 100 MiB upload limit: files are kept (and encrypted, ~1 s/MiB) only
+    up to ZIP_MAX_BYTES; bigger ones aren't downloaded, so the message goes."""
+    env.guild.filesize_limit = 100 * 1024 * 1024
+    await env.cog.on_message(with_files(env, "", [attachment("setup.exe")]))
+    assert env.cog.fetcher.download_all.await_args.kwargs["keep"] == ZIP_MAX_BYTES
+
+
+def evidence_posted_as_text(env) -> list[str]:
+    """What went to #mod-reports with no files and no buttons (not the report)."""
+    calls = env.reports.send.await_args_list
+    return [c.args[0] for c in calls if not {"files", "view"} & c.kwargs.keys()]
+
+
+async def test_refused_evidence_file_still_posts_every_hash_and_link(env):
+    """The listing moved into evidence.txt is refused with the ZIP: the
+    fallback posts it as text, in messages of at most 2000 characters."""
+    refused = discord.HTTPException(MagicMock(status=413), "too large")
+
+    async def send(*args, **kwargs):
+        if kwargs.get("files"):
+            raise refused
+
+    env.reports.send.side_effect = send
+    links = " ".join(f"https://x.example/{'a' * 40}{i}.zip" for i in range(60))
+    msg = with_files(env, links, [attachment("setup.exe")])
+    await env.cog.on_message(msg)
+    posts = evidence_posted_as_text(env)
+    assert 1 < len(posts) <= mod.EVIDENCE_POSTS_MAX
+    assert all(len(p) <= 2000 for p in posts)
+    assert "files not attached" in posts[0]
+    listed = "".join(posts)
+    assert sha256(MALWARE) in listed
+    assert all(f"x[.]example/{'a' * 40}{i}[.]zip" in listed for i in range(60))
+
+
+async def test_evidence_posted_as_text_is_capped(env):
+    refused = discord.HTTPException(MagicMock(status=403), "Missing Permissions")
+
+    async def send(*args, **kwargs):
+        if kwargs.get("files"):
+            raise refused
+
+    env.reports.send.side_effect = send
+    links = " ".join(f"https://x.example/{'a' * 60}{i}.zip" for i in range(200))
+    await env.cog.on_message(fake_message(env.author, env.guild, env.general, links))
+    posts = evidence_posted_as_text(env)
+    assert len(posts) == mod.EVIDENCE_POSTS_MAX
+    assert posts[-1].startswith("(+") and "journal" in posts[-1]

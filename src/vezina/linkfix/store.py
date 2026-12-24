@@ -45,6 +45,18 @@ async def posts_for(db: Database, original_ids: Iterable[int]) -> list[tuple[int
     return [(r["message_id"], r["channel_id"]) for r in rows]
 
 
+async def repost_originals(db: Database, message_ids: Iterable[int]) -> dict[int, int]:
+    """{message_id: original_id} for those of `message_ids` that are fixed-link posts."""
+    ids = list(message_ids)
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    rows = await db.fetchall(
+        f"SELECT message_id, original_id FROM fixed_links WHERE message_id IN ({marks})", ids
+    )
+    return {r["message_id"]: r["original_id"] for r in rows}
+
+
 async def repost_authors(db: Database, message_ids: Iterable[int]) -> dict[int, int]:
     """{message_id: author_id} for those of `message_ids` that are fixed-link posts."""
     ids = list(message_ids)

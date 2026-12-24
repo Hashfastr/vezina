@@ -82,8 +82,6 @@ class ContractYear:
     cap_hit: int | None
     base_salary: int | None
     signing_bonus: int | None
-    performance_bonus: int | None
-    total_salary: int | None
     clause: str  # "NMC", "NTC", "M-NTC", ""
 
 
@@ -127,7 +125,6 @@ class PlayerContracts:
     team: str  # "MIN"; "" when not on an NHL team
     team_name: str
     position: str
-    born: str
     status: str  # "NHL", "AHL", "Inactive", ...
     headshot: str
     contracts: tuple[Contract, ...]  # newest first
@@ -164,8 +161,6 @@ def _year(raw: dict[str, Any]) -> ContractYear:
         cap_hit=money(raw.get("capHit")),
         base_salary=money(raw.get("baseSalary")),
         signing_bonus=money(raw.get("signingBonuses")),
-        performance_bonus=money(raw.get("performanceBonuses")),
-        total_salary=money(raw.get("totalSalary")),
         clause=_text(raw.get("clause")),
     )
 
@@ -206,7 +201,6 @@ def parse_player(data: dict[str, Any]) -> PlayerContracts | None:
         team=_text(team.get("tricode")),
         team_name=_text(team.get("label")),
         position=_text(raw.get("pos")),
-        born=_text(raw.get("born")),
         status=_text(raw.get("status")),
         headshot=_text(raw.get("headshot")),
         contracts=tuple(contracts),

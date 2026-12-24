@@ -176,6 +176,26 @@ async def test_republished_goal_with_new_sort_order_is_edited_not_reposted(env, 
     env.edit.assert_awaited_once()
 
 
+async def test_goal_held_twice_in_the_feed_is_edited_once_not_every_poll(env, pbp):
+    """D2: the NHL keeps an old copy of a goal (no assists) next to its republish
+    (with them). The message shows the republish, edited once; it doesn't flip
+    between the two copies every poll, re-uploading the GIF each time."""
+    import dataclasses
+
+    early = _unassisted(pbp, 804)
+    await env.cog.handle(await resume_from(env.db, 800), early)
+    old_copy = next(p for p in early.plays if p.sort_order == 804)
+    moved = _with_goal(pbp, 804, new_sort_order=838)
+    plays = tuple(sorted((*moved.plays, old_copy), key=lambda p: p.sort_order))
+    both = dataclasses.replace(moved, plays=plays)
+    env.send.reset_mock()
+    for _ in range(3):
+        await env.cog.handle(await get_row(env.db, 1), both)
+    env.send.assert_not_awaited()
+    env.edit.assert_awaited_once()
+    assert env.edit.await_args.kwargs["embed"].fields[0].value != "Unassisted"
+
+
 async def test_deleted_goal_message_is_forgotten(env, pbp):
     import discord
 

@@ -68,3 +68,12 @@ def test_webhook_name():
     assert "discord" not in name.lower() and "clyde" not in name.lower()
     assert name.replace("​", "") == "DiscordFan clyde (moved)"
     assert len(logic.webhook_name("x" * 100)) == 80
+
+
+def test_move_summary_tells_what_moved_failed_and_stayed():
+    plain = logic.move_summary(3, 0, 0, 2, 15)
+    assert plain == "Moved 3 messages; muted 2 member(s) here for 15 min."
+    text = logic.move_summary(3, 1, 2, 1, 5)
+    assert text.startswith("Moved 2 messages; muted 1 member(s) here for 5 min.")
+    assert "1 couldn't be reposted." in text
+    assert text.endswith("2 left here: their links are still being checked.")

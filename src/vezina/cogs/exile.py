@@ -8,11 +8,13 @@ skips exiled members), on startup, every ENFORCE_MINUTES and by /setup, so a
 rejoin lands in #exile again; a role an exiled member gains (by hand, another
 bot, a race) is taken off again at once (on_member_update). Exiling and letting
 out run one at a time per user (exile.locks). A managed role's View Channel
-allow does beat the deny: such roles are reported (vezina.exile.escapes). The
-list outlives a leave (privacy purges never touch it). Exiled members may only
-run /feedback; every other interaction of theirs (commands, buttons, selects,
-modals) is dropped before any cog sees it (bot.Vezina.guard_interactions), and
-role grants elsewhere refuse them too.
+allow does beat the deny: such roles are reported (vezina.exile.escapes). So
+does the View Channel allow of a member's own overwrite (a per-user channel):
+exiling takes it out, on every path above, and #mod-log lists where (it isn't
+put back on release). The list outlives a leave (privacy purges never touch
+it). Exiled members may only run /feedback; every other interaction of theirs
+(commands, buttons, selects, modals) is dropped before any cog sees it
+(bot.Vezina.guard_interactions), and role grants elsewhere refuse them too.
 
 The list: `[exile] user_ids` in config.toml (synced on startup and by /setup:
 an ID taken out of it is let back in), and /exile add/remove/list for
@@ -33,7 +35,7 @@ from discord.ext import commands, tasks
 from vezina.cogs.onboarding import admit
 from vezina.cogs.teammods import revoke_exiled
 from vezina.exile import store
-from vezina.exile.escapes import describe, member_escapes
+from vezina.exile.escapes import channel_list, describe, member_escapes, own_allows
 from vezina.exile.locks import exile_lock
 from vezina.modlog import record
 from vezina.onboarding.locks import member_lock
@@ -86,11 +88,43 @@ async def drop_voice(member: discord.Member) -> bool:
     return True
 
 
+async def clear_own_allows(bot: Any, member: discord.Member) -> list[str]:
+    """Take the View Channel allow out of `member`'s own overwrites (#exile
+    aside): applied after every role's, it beats the Exiled deny. The rest of
+    each overwrite (a mute's denies) stays. Logged to #mod-log, so moderators
+    can put them back after a release. Returns the names of the channels
+    cleared; a failure is logged, and escapes_note/escapes_report show it."""
+    cleared = []
+    for channel in own_allows(member, member.guild.channels):
+        overwrite = discord.PermissionOverwrite(**dict(channel.overwrites_for(member)))
+        overwrite.view_channel = None
+        try:
+            await channel.set_permissions(
+                member, overwrite=None if overwrite.is_empty() else overwrite, reason=REASON
+            )
+        except discord.HTTPException:
+            log.exception("could not clear %s's View Channel allow in %s", member.id, channel)
+        else:
+            cleared.append(channel.name)
+    if cleared:
+        record(
+            bot,
+            "exile_overwrites",
+            f"⛓️ Exiled {member.mention}: their own View Channel allow taken out in "
+            f"{channel_list(cleared)} (not put back if they're let out)",
+            user_id=member.id,
+            channels=cleared,
+        )
+    return cleared
+
+
 async def exile_member(bot: Any, member: discord.Member) -> bool:
-    """revoke_exiled (team moderation), exile_roles, then drop_voice. Returns
-    whether the roles changed; raises HTTPException only if the role change failed."""
+    """revoke_exiled (team moderation), exile_roles, clear_own_allows, then
+    drop_voice. Returns whether the roles changed; raises HTTPException only if
+    the role change failed."""
     await revoke_exiled(bot, member.guild, member.id)
     changed = await exile_roles(bot, member)
+    await clear_own_allows(bot, member)
     await drop_voice(member)
     return changed
 
@@ -114,16 +148,30 @@ async def enforce_member(bot: Any, member: discord.Member) -> bool:
     return bool(await while_exiled(bot, member, exile_member))
 
 
+def own_allows_note(member: discord.Member) -> str:
+    """'their own overwrite (#a, #b)' if `member`'s own overwrites still allow
+    View Channel somewhere (clear_own_allows failed), else ""."""
+    left = [c.name for c in own_allows(member, member.guild.channels)]
+    return f"their own overwrite ({channel_list(left)})" if left else ""
+
+
 def escapes_note(member: discord.Member) -> str:
-    """A note for the moderators if a managed role `member` keeps still shows
-    them channels past the Exiled deny (vezina.exile.escapes), else ""."""
+    """A note for the moderators if a managed role `member` keeps, or their own
+    overwrite, still shows them channels past the Exiled deny
+    (vezina.exile.escapes), else ""."""
     escapes = member_escapes(member, member.guild.channels)
-    if not escapes:
-        return ""
-    return (
-        f" ⚠️ They still see channels through a role the bot can't take off: "
-        f"{describe(escapes)}. Remove that role's View Channel allow there, or ban them."
-    )
+    note = ""
+    if escapes:
+        note = (
+            f" ⚠️ They still see channels through a role the bot can't take off: "
+            f"{describe(escapes)}. Remove that role's View Channel allow there, or ban them."
+        )
+    if own := own_allows_note(member):
+        note += (
+            f" ⚠️ They still see channels through {own}: "
+            "remove its View Channel allow there (the bot couldn't), or ban them."
+        )
+    return note
 
 
 async def release(bot: Any, guild: discord.Guild, user_id: int) -> str:
@@ -133,13 +181,21 @@ async def release(bot: Any, guild: discord.Guild, user_id: int) -> str:
     if member is None:
         return ""
     role = exiled_role(guild, bot.config)
-    try:
-        if role is not None and role in member.roles:
-            await member.remove_roles(role, reason=REASON)
-        await admit(bot, member)  # their roles back, or onboarding
+    exiled = [role] if role is not None else []
+    # Exiled goes in the request that gives their roles back (or Unverified): a
+    # separate remove_roles reaches member.roles only with the gateway's member
+    # update, and the full role list the restore sends would put it back
+    if await admit(bot, member, also_remove=exiled):
+        return ""
+    try:  # at least let them out; /setup (or the gate sweep) catches up on the rest
+        if exiled:
+            await member.remove_roles(*exiled, reason=REASON)
     except discord.HTTPException as exc:
-        return f" Their roles couldn't be changed ({exc.text or exc})."
-    return ""
+        return (
+            f" Their roles couldn't be changed ({exc.text or exc}): "
+            "take the Exiled role off them by hand."
+        )
+    return " Their roles couldn't be given back yet; /setup retries."
 
 
 async def sync_config(bot: Any, guild: discord.Guild) -> tuple[int, int]:
@@ -179,19 +235,22 @@ async def enforce(bot: Any, guild: discord.Guild) -> int:
 
 
 async def escapes_report(bot: Any, guild: discord.Guild) -> str | None:
-    """/setup line: exiled members who still see channels through a managed role."""
+    """/setup line: exiled members who still see channels through a managed
+    role, or through their own overwrite (clear_own_allows failed)."""
     found = []
     for user_id in sorted(await store.exiled_ids(bot.db)):
         member = guild.get_member(user_id)
         if member is None or member.bot:
             continue
-        if escapes := member_escapes(member, guild.channels):
-            found.append(f"<@{user_id}>: {describe(escapes)}")
+        through = [describe(member_escapes(member, guild.channels)), own_allows_note(member)]
+        if any(through):
+            found.append(f"<@{user_id}>: {'; '.join(t for t in through if t)}")
     if not found:
         return None
     return (
         "⚠️ Exiled members who still see channels through a role the bot can't take "
-        "off (remove that role's View Channel allow there, or ban them): " + "; ".join(found)
+        "off or their own overwrite (remove that View Channel allow there, or ban them): "
+        + "; ".join(found)
     )
 
 
@@ -327,6 +386,9 @@ class Exile(commands.Cog):
                 else:
                     if not await drop_voice(member):
                         note = " Couldn't disconnect them from voice: the bot needs Move Members."
+                    if cleared := await clear_own_allows(self.bot, member):
+                        where = channel_list(cleared)
+                        note += f" Took their own View Channel allow out in {where}."
                     note += escapes_note(member)
             else:
                 note = " Not in the server: exiled when they join."

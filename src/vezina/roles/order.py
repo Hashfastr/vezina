@@ -4,7 +4,8 @@ Wanted order, top to bottom:
 
 1. whatever sits above the admin role (`[roles] admin`, "Bettmens"): untouched
 2. the admin role
-3. the moderator role (`permissions.moderator_role`)
+3. the moderator roles (`permissions.moderator_roles`), in their current
+   relative order
 4. the bot's own role (Vezina)
 5. Server Booster
 6. the 32 team roles, alphabetical by name
@@ -14,7 +15,7 @@ Wanted order, top to bottom:
 A bot may only move roles strictly below its own top role, so the plan only
 reorders those ("movable"); roles that belong elsewhere but sit at or above the
 bot (the admin and moderator roles below it, a team role above it) become
-notes for an admin.
+notes for an admin (one per moderator role).
 
 Permission flow. Channel overwrites resolve the same whatever the role order,
 but the role hierarchy decides who may act on whom. HIERARCHY_PERMS are the
@@ -27,7 +28,7 @@ role permissions Discord limits to targets below the holder's top role:
 - manage_nicknames: only members whose top role is lower;
 - manage_guild: not hierarchy-gated by Discord itself, but staff-detecting
   moderation bots commonly treat it as staff and compare top roles, so it is
-  kept conservatively (such roles are rare beyond the moderator role).
+  kept conservatively (such roles are rare beyond the moderator roles).
 
 Discord (and `permissions.outranks`) compares the members' top roles, and a
 member's top role may grant nothing itself (Helper with Kick Members under a
@@ -67,6 +68,8 @@ LABELS = {
     "administrator": "Administrator",
     "manage_guild": "Manage Server",
     "moderate_members": "Timeout Members",
+    "mention_everyone": "Mention @everyone",
+    "view_guild_insights": "View Server Insights",
 }
 
 
@@ -162,14 +165,14 @@ def plan_role_order(
     *,
     bot_top_id: int,
     admin_name: str,
-    moderator_id: int,
+    moderator_ids: frozenset[int],
     team_names: Iterable[str],
     extra_pinned: frozenset[int] = frozenset(),
 ) -> RoleOrderPlan:
     """The order /role-order sets. `bot_top_id`: the bot's highest role (usually
-    its own); `moderator_id`: 0 when the server has no moderator role;
-    `extra_pinned`: roles kept in place whatever their permissions (the top
-    roles of the members holding HIERARCHY_PERMS)."""
+    its own); `moderator_ids`: every moderator role (empty when the server has
+    none); `extra_pinned`: roles kept in place whatever their permissions (the
+    top roles of the members holding HIERARCHY_PERMS)."""
     teams = frozenset(team_names)
     roles = list(roles)
     everyone_flags = frozenset().union(*(r.hierarchy_perms for r in roles if r.is_default))
@@ -192,7 +195,7 @@ def plan_role_order(
     def bucket(r: RoleInfo) -> int:
         if admin is not None and r.id == admin.id:
             return ADMIN
-        if moderator_id and r.id == moderator_id:
+        if r.id in moderator_ids:
             return MODERATOR
         if r.is_bot_role:
             return BOT
@@ -219,18 +222,17 @@ def plan_role_order(
         p.notes.append(f"⚠️ No @{admin_name} role found (`[roles] admin` in config.toml).")
     elif admin is not None and admin.id in p.movable:
         p.notes.append(f"⚠️ Drag @{admin.name} above {bot_name} yourself (Server Settings → Roles).")
-    moderator = next((r for r in current if moderator_id and r.id == moderator_id), None)
-    if moderator is not None and moderator.id in p.movable:
-        p.notes.append(
-            f"⚠️ Drag @{moderator.name} above {bot_name} yourself (Server Settings → Roles)."
-        )
-    if (
-        admin is not None
-        and moderator is not None
-        and admin.id != moderator.id
-        and ids.index(moderator.id) < ids.index(admin.id)
-    ):
-        p.notes.append(f"⚠️ Drag @{admin.name} above @{moderator.name} yourself.")
+    for moderator in (r for r in current if r.id in moderator_ids):
+        if moderator.id in p.movable:
+            p.notes.append(
+                f"⚠️ Drag @{moderator.name} above {bot_name} yourself (Server Settings → Roles)."
+            )
+        if (
+            admin is not None
+            and admin.id != moderator.id
+            and ids.index(moderator.id) < ids.index(admin.id)
+        ):
+            p.notes.append(f"⚠️ Drag @{admin.name} above @{moderator.name} yourself.")
     # only between the admin role and the bot: above the admin, or without one
     # above the bot, the roles stay untouched
     above_bot = (

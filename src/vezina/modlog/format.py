@@ -17,6 +17,7 @@ from vezina.services.text import MESSAGE_MAX, clip
 
 CONTENT_MAX = 300  # characters of a deleted message shown
 REASON_SHOWN = 120
+NICK_SHOWN = 40  # Discord nicknames are at most 32 characters
 
 
 def user(uid: int | None) -> str:
@@ -192,8 +193,14 @@ def _member_update(info: AuditInfo, actor: str, target: str, why: str, now: date
         lines.append(f"🔊 {actor} lifted the timeout of {target}{why}")
     present, old, new = change(info.changes, "nick")
     if present and info.user_id != info.target_id:  # members renaming themselves: journal only
-        lines.append(f"✏️ {actor} renamed {target}: {old or '—'} → {new or '—'}")
+        lines.append(f"✏️ {actor} renamed {target}: {_nick(old)} → {_nick(new)}")
     return "\n".join(lines) or None
+
+
+def _nick(nick: str | None) -> str:
+    """A nickname in a rename line: spoilered with its links defanged, like a
+    report excerpt, as it may be the slur or masked link the bot just reset."""
+    return f"||{defang_links(one_line(nick, NICK_SHOWN))}||" if nick else "—"
 
 
 def _structure(info: AuditInfo, actor: str, why: str) -> str | None:

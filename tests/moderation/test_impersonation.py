@@ -71,6 +71,27 @@ def check(text: str, detector: DiscordLookalikeDetector | None = None):
         ("dlscord.com.br", LOOKALIKE),  # a two-label public suffix
         ("discordapps.com", LOOKALIKE),
         ("x-discord.com", LOOKALIKE),  # not discord.co + "m"
+        # every single edit, with or without a "d" first or second
+        ("dissord.com", LOOKALIKE),  # a letter changed
+        ("fiscord.com", LOOKALIKE),
+        ("discore.com", LOOKALIKE),  # discore.gg is a known fake
+        ("dicord.com", LOOKALIKE),  # one dropped
+        ("iscord.com", LOOKALIKE),
+        ("disccord.com", LOOKALIKE),  # one added
+        ("discodr.com", LOOKALIKE),  # two swapped
+        ("idscord.com", LOOKALIKE),
+        ("d1scord.com", LOOKALIKE),
+        # two edits, with a "d" first or second
+        ("dicsords.com", LOOKALIKE),
+        ("dsicrod.com", LOOKALIKE),
+        ("discolb.xyz", LOOKALIKE),
+        ("xdicsord.com", LOOKALIKE),
+        ("discloud.co", LOOKALIKE),  # only Discloud's own domains are allowed
+        # real words and names count only as written
+        ("discold.ru", LOOKALIKE),  # not "discoid"
+        ("dlscard.ru", LOOKALIKE),  # not "discard"
+        ("disc0gs.com", LOOKALIKE),  # not "discogs"
+        ("discorn.icu", LOOKALIKE),  # not "discom", though rn reads as m
         # rule 4: "discord" (or a lookalike) and a bait word
         ("discord-nitro.com", "discord + 'nitro'"),
         ("discordgift.site", "discord + 'gift'"),
@@ -80,6 +101,9 @@ def check(text: str, detector: DiscordLookalikeDetector | None = None):
         ("discord-c1aim.com", "discord + 'claim'"),
         ("steam-discord-login.ru", "discord + 'steam'"),
         ("discord-nitro.pages.dev", "discord + 'nitro'"),  # shared hosting is a suffix
+        ("discord-gift.com", "discord + 'gift'"),
+        ("discordnitro.gift", "discord + 'nitro'"),
+        ("nitroldicsord.xyz", "discord + 'nitro'"),  # two edits, "d" second
     ],
 )
 def test_fake_discord_hosts_are_flagged_with_their_reason(host, why):
@@ -143,6 +167,56 @@ def test_official_and_known_third_party_hosts_pass(host):
 def test_ordinary_names_are_not_flagged(host):
     assert judge_host(host) is None
     assert check(f"see https://{host}/") is None
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        # real words and names within two edits of "discord"
+        "discogs.com",
+        "www.discogs.com",
+        "discours.fr",
+        "discorso.it",
+        "discom.com",
+        "discon.com",
+        "discworld.com",
+        "clifford.at",
+        "discloud.app",  # a Discord bot host
+        "discloud.com",
+        # two edits without a "d" first or second
+        "aiscore.com",
+        "iscorp.com",
+        "fixcord.gg",
+        "mixcord.co",
+        "ruscord.net",
+        "sipcord.net",
+        "viacord.com",
+        "missord.com",
+        "pillscard.com",
+        # further off
+        "discover.com",
+        "discovery.com",
+        "discuss.com",
+    ],
+)
+def test_real_sites_near_discord_are_not_flagged(host):
+    assert judge_host(host) is None
+    assert check(f"https://{host}/release/1-x") is None
+    assert check(f"{host} has it") is None
+
+
+def test_discloud_app_hosts_users_sites_so_each_is_judged_by_its_own_name():
+    """discloud.app itself is fine, but its users' sites (<id>.discloud.app)
+    aren't vouched for: a fake Discord name there is still fake."""
+    assert judge_host("discloud.app") is None
+    assert judge_host("abc123.discloud.app") is None
+    assert judge_host("discord-nitro.discloud.app") == "discord + 'nitro'"
+    assert judge_host("dlscord.discloud.app") == "lookalike of discord"
+
+
+@pytest.mark.parametrize("host", ["discogs-nitro.com", "discogs-gift.xyz", "discon-nitro.com"])
+def test_a_real_word_near_discord_beside_a_bait_word_is_still_bait(host):
+    assert judge_host(host) is not None
 
 
 def test_homograph_is_flagged():

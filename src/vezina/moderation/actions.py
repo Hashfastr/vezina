@@ -11,6 +11,10 @@ quietly. LOW verdicts only produce a quiet report: no timeout, no deletion, no p
 Detectors refire on every message of a burst, so `IncidentThrottle` collapses
 repeats into one incident: later messages are still deleted, but the author is
 not re-timed-out and moderators get one report per incident.
+
+A timeout never shortens a longer one already running (a quarantine's, a
+moderator's): Discord replaces a timeout, it doesn't extend it
+(`keeps_longer_timeout`).
 """
 
 from __future__ import annotations
@@ -43,6 +47,15 @@ class Response:
 
 
 NO_ACTION = Response(severity=None)
+
+
+def keeps_longer_timeout(
+    timed_out_until: datetime | None, duration: timedelta, now: datetime
+) -> bool:
+    """Whether a member's timeout (`timed_out_until`) already runs past `now +
+    duration`: a quarantine's or a moderator's longer one, which a timeout of
+    `duration` would cut short."""
+    return timed_out_until is not None and timed_out_until > now + duration
 
 
 def plan_response(verdicts: Sequence[Verdict], timeout_minutes: int = 60) -> Response:

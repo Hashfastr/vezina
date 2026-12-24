@@ -12,6 +12,7 @@ import discord
 from vezina import names
 from vezina.modlog import record
 from vezina.nhl.teams import Team
+from vezina.services.guild import live_text_channel
 from vezina.services.text import NO_PINGS
 
 log = logging.getLogger(__name__)
@@ -46,9 +47,7 @@ async def log_action(guild: Any, text: str, bot: Any = None) -> None:
     #mod-reports on a server without it."""
     if bot is not None and record(bot, "mod_action", text, text=text):
         return
-    channel = discord.utils.get(guild.text_channels, name=names.MOD_LOG) or discord.utils.get(
-        guild.text_channels, name=names.MOD_REPORTS
-    )
+    channel = live_text_channel(guild, names.MOD_LOG) or live_text_channel(guild, names.MOD_REPORTS)
     if channel is None:
         log.warning("no #%s channel; action not logged: %s", names.MOD_LOG, text)
         return

@@ -31,6 +31,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from vezina.moderation.detectors import MessageInfo, Severity, UserHistory, Verdict
+from vezina.moderation.unmask import IGNORABLE
 
 SHORT_LINE_WORDS = 5
 _CODE_BLOCK = re.compile(r"```.*?```", re.DOTALL)
@@ -38,8 +39,9 @@ _CODE = "\ue000"  # stands in for a code block: makes its line a text line
 _NEWLINE = re.compile(r"\r\n|\r|\n")
 _SUBTEXT = re.compile(r"(?:^|\s)-#(?=\s|$)")  # "-# " small-text prefix
 _MARKDOWN = frozenset("*_~|>#")
-# Visible-looking nothing that isn't whitespace or a format (Cf) character.
-_BLANK_CHARS = frozenset("\u2800\u3164\u115f\u1160\uffa0\u034f\u17b4\u17b5")
+# Visible-looking nothing that isn't whitespace or a format (Cf) character:
+# the Braille blank and the invisible characters links and words drop.
+_BLANK_CHARS = IGNORABLE | {"\u2800"}
 # separators of a list line's items: dashes, slash, bar, plus, comma, colon
 _SEPARATOR = re.compile(r"\s*[-\u2010-\u2015\u2212/|+,:]\s*")
 _NUMBERED = re.compile(r"^\s*(?:#?\d{1,3}[.)]|#\d{1,3}\b)\s*\S")

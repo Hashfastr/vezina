@@ -17,6 +17,10 @@ Private details stay out:
   onboarding:age button";
 - the bot's DMs are logged as "bot sent a DM", without recipient or text (they
   answer private requests, e.g. a gender change);
+- the bot's posts in staff channels (#mod-log, #mod-reports, #mod-approvals and
+  the rest of the Staff category) are logged by channel and size only: they
+  quote deleted messages, reports and minor-role notes, and the journald log
+  is outside the privacy retention;
 - other members' messages aren't logged at all.
 """
 
@@ -29,6 +33,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vezina import names
 from vezina.services.text import clip
 
 if TYPE_CHECKING:
@@ -40,6 +45,8 @@ PRIVATE_COMMANDS = frozenset({"gender-request", "women-in-hockey", "feedback"})
 # custom_id prefixes whose rest is the member's answer: logged as the prefix only
 REDACTED_BUTTONS = ("onboarding:age:", "onboarding:gender:", "teammod:vote:")
 PREVIEW = 80  # characters of a bot message shown
+# staff channels whose bot posts are logged without their text (with the Staff category)
+STAFF_CHANNELS = frozenset({names.MOD_LOG, names.MOD_REPORTS, names.MOD_APPROVALS})
 
 
 def who(user: Any) -> str:
@@ -84,6 +91,23 @@ def role_change(before: list[Any], after: list[Any], private: set[str]) -> str |
     if not added and not removed:
         return None
     return " ".join([*(f"+{r}" for r in added), *(f"-{r}" for r in removed)])
+
+
+def is_staff_channel(channel: Any) -> bool:
+    """Whether `channel` (or, for a thread, its parent) is a staff channel:
+    STAFF_CHANNELS or anything in the Staff category."""
+    channel = getattr(channel, "parent", None) or channel
+    category = getattr(getattr(channel, "category", None), "name", None)
+    return getattr(channel, "name", None) in STAFF_CHANNELS or category == names.STAFF
+
+
+def message_size(message: Any) -> str:
+    """How big a bot message is, without what it says: '84 chars, 1 embed'."""
+    parts = [f"{len(message.content or '')} chars"]
+    for count, what in ((len(message.embeds), "embed"), (len(message.attachments), "file")):
+        if count:
+            parts.append(f"{count} {what}{'s' if count > 1 else ''}")
+    return ", ".join(parts)
 
 
 def message_preview(message: Any) -> str:
@@ -170,6 +194,9 @@ class Activity(commands.Cog):
             return
         if getattr(message, "guild", None) is None:  # a DM: who and what stay private
             log.info("bot sent a DM")
+            return
+        if is_staff_channel(message.channel):  # deleted text, reports, minor notes
+            log.info("bot posted in %s (%s)", where(message.channel), message_size(message))
             return
         log.info("bot posted in %s: %s", where(message.channel), message_preview(message))
 

@@ -7,17 +7,21 @@ from members lacking it):
 - Admin (ADMIN, Administrator): /setup, bans and other permanent decisions.
 - Moderator (MODERATOR, Manage Server): running the server: feeds, refreshes,
   archiving, simulations, team-moderator appointments. A server moderator has
-  Administrator or Manage Server, or holds the moderator role (/setup grants
-  that role Manage Messages and Create/Manage Events, and reports a missing
+  Administrator or Manage Server, or holds a moderator role (/setup grants
+  every one Manage Messages and Create/Manage Events, and reports a missing
   Manage Server, which the bot can't grant: it doesn't hold it).
 - Team moderator (TEAM_MODERATOR, Manage Messages): their team's category,
   where they hold a Manage Messages overwrite (cogs.teammods.MOD_PERMS), so
   /team and /teamgif only show there.
 
 Visibility is a convenience: every command still checks its tier when run.
-Set `[roles] moderator_id` to match the moderator role by ID: role names aren't
-unique, so anyone able to create roles could otherwise mint a "Moderator".
-Without it the role is matched by `[roles] moderator` (its name).
+
+Moderator roles: set `[roles] moderator_id` (the main one) and `moderator_ids`
+(any others) to match them by ID: role names aren't unique, so anyone able to
+create roles could otherwise mint a "Moderator". Every one of them is a
+moderator everywhere (`moderator_roles`): commands, channel access, archives,
+events, the role order, report pings. Without IDs the role is matched by
+`[roles] moderator` (its name).
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from discord import app_commands
 ADMIN = discord.Permissions(administrator=True)
 MODERATOR = discord.Permissions(manage_guild=True)
 TEAM_MODERATOR = discord.Permissions(manage_messages=True)
-# /setup gives the moderator role these (Manage Messages also shows the team-moderator
+# /setup gives every moderator role these (Manage Messages also shows the team-moderator
 # commands; Timeout Members is needed for the mute buttons on reports; Create/Manage
 # Events because only staff may add scheduled events, see cogs.event_perms). The bot
 # can't grant Manage Server, which it doesn't hold: /setup asks an admin to add it.
@@ -46,18 +50,31 @@ NOT_ADMIN = "Only administrators can do that."
 
 
 def has_moderator_role(member: Any, config: Any) -> bool:
-    role_id = getattr(config.roles, "moderator_id", 0)
+    """Whether `member` holds any moderator role."""
+    ids = config.roles.moderator_role_ids
     roles = getattr(member, "roles", ())
-    if role_id:
-        return any(getattr(r, "id", None) == role_id for r in roles)
+    if ids:
+        return any(getattr(r, "id", None) in ids for r in roles)
     return any(r.name == config.roles.moderator for r in roles)
 
 
+def moderator_roles(guild: Any, config: Any) -> list[Any]:
+    """Every moderator role of the guild: those of the configured IDs that
+    exist, the main one (`moderator_id`) first; without IDs the role named
+    `[roles] moderator`. Empty when none is found."""
+    ids = config.roles.moderator_role_ids
+    if ids:
+        return [r for rid in ids if (r := guild.get_role(rid)) is not None]
+    named = next((r for r in guild.roles if r.name == config.roles.moderator), None)
+    return [] if named is None else [named]
+
+
 def moderator_role(guild: Any, config: Any) -> Any:
-    """The guild's moderator role (by ID when configured), or None."""
-    role_id = getattr(config.roles, "moderator_id", 0)
-    if role_id:
-        return guild.get_role(role_id)
+    """The guild's main moderator role (`moderator_id`, the first configured ID,
+    or by name without IDs), or None."""
+    ids = config.roles.moderator_role_ids
+    if ids:
+        return guild.get_role(ids[0])
     return next((r for r in guild.roles if r.name == config.roles.moderator), None)
 
 

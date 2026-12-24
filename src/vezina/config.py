@@ -37,12 +37,21 @@ class BotConfig:
     db_path: str = "vezina.sqlite3"
     log_level: str = "INFO"
 
+    def __post_init__(self) -> None:
+        # an unknown name would fail in logging.basicConfig at every start
+        levels = logging.getLevelNamesMapping()
+        if isinstance(self.log_level, str) and self.log_level.upper() not in levels:
+            raise ValueError(f"[bot] log_level: {self.log_level!r} is not one of {sorted(levels)}")
+
 
 @dataclass(frozen=True)
 class RolesConfig:
     admin: str = "Bettmens"  # the server's admin role: /role-order keeps it on top
+    # the moderator role's name: matched only while no moderator role ID is set,
+    # and the role /setup creates then
     moderator: str = "Moderator"
-    moderator_id: int = 0  # match the moderator role by ID (names aren't unique)
+    moderator_id: int = 0  # the main moderator role by ID (names aren't unique)
+    moderator_ids: tuple[int, ...] = ()  # every other moderator role by ID
     unverified: str = "Unverified"
     minor: str = "Junior"  # deliberately innocuous; hidden, not hoisted
     male: str = "Male"
@@ -52,6 +61,20 @@ class RolesConfig:
     news: str = "News Feed"
     team_moderator: str = "Team Moderator"  # cosmetic, no permissions: team mods hold it
     exiled: str = "Exiled"  # sees only #exile (see cogs.exile)
+
+    def __post_init__(self) -> None:
+        ids = tuple(self.moderator_ids)
+        for rid in ids:
+            if not isinstance(rid, int) or isinstance(rid, bool) or rid <= 0:
+                raise ValueError(f"[roles] moderator_ids: expected role IDs (numbers), got {rid!r}")
+        object.__setattr__(self, "moderator_ids", ids)
+
+    @property
+    def moderator_role_ids(self) -> tuple[int, ...]:
+        """Every moderator role's ID: `moderator_id` (the main role) first, then
+        `moderator_ids`, without repeats. Empty: the role is matched by name."""
+        ids = (self.moderator_id, *self.moderator_ids) if self.moderator_id else self.moderator_ids
+        return tuple(dict.fromkeys(ids))
 
 
 @dataclass(frozen=True)
@@ -296,6 +319,8 @@ POSITIVE = frozenset(
         "moderation.hop_messages",
         "moderation.hop_channels",
         "moderation.hop_window_seconds",
+        "moderation.spam_window_seconds",
+        "moderation.burst_window_seconds",
         "moderation.excess_cussing",
         "moderation.vertical_blank_lines",
         "moderation.vertical_short_lines",
@@ -308,10 +333,27 @@ POSITIVE = frozenset(
     }
 )
 
+# (least, most) for settings a small or large value breaks; None = no upper bound
+BOUNDS: dict[str, tuple[int, int | None]] = {
+    # 1 would make every message spam, every message a cross-channel burst
+    "moderation.spam_messages": (2, None),
+    "moderation.burst_channels": (2, None),
+    # Discord's timeouts: 0 mutes no one, over 28 days is refused
+    "moderation.timeout_minutes": (1, 40_320),
+    "moderation.keep_muted_hours": (1, 672),
+    # 0 would delete a departed member's data (and archived channels) at once
+    "privacy.retain_departed_days": (1, None),
+    "archive.retain_days": (1, None),
+    # 0 looks every clean link up again (the quota); over a month trusts a site
+    # that turned malicious since
+    "virustotal.clean_cache_days": (1, 30),
+}
+
 
 def _check_value(where: str, key: str, value: Any, default: Any) -> None:
     """Reject a value of the wrong TOML type (e.g. a quoted guild_id, which would
-    match no guild and silently drop every event) and negative numbers."""
+    match no guild and silently drop every event), negative numbers, and numbers
+    outside their BOUNDS."""
     expected = type(default)
     if expected is tuple:  # TOML arrays; element checks are the section's own
         ok = isinstance(value, list | tuple)
@@ -327,10 +369,21 @@ def _check_value(where: str, key: str, value: Any, default: Any) -> None:
             f"[{where}] {key}: expected {wanted}, got {type(value).__name__} {value!r}"
         )
     if expected in (int, float):
-        positive = f"{where}.{key}" in POSITIVE
-        if value < 0 or (positive and value == 0):
-            least = "greater than 0" if positive else "0 or more"
-            raise ValueError(f"[{where}] {key}: must be {least}, got {value!r}")
+        _check_range(where, key, value)
+
+
+def _check_range(where: str, key: str, value: float) -> None:
+    """A number's BOUNDS; else greater than 0 for POSITIVE keys, 0 or more for the rest."""
+    if f"{where}.{key}" in BOUNDS:
+        least, most = BOUNDS[f"{where}.{key}"]
+        if value < least or (most is not None and value > most):
+            span = f"at least {least}" if most is None else f"from {least} to {most}"
+            raise ValueError(f"[{where}] {key}: must be {span}, got {value!r}")
+        return
+    positive = f"{where}.{key}" in POSITIVE
+    if value < 0 or (positive and value == 0):
+        least = "greater than 0" if positive else "0 or more"
+        raise ValueError(f"[{where}] {key}: must be {least}, got {value!r}")
 
 
 def _build(cls: type, data: Any, where: str) -> Any:
@@ -375,8 +428,8 @@ def load_config(
     env: dict[str, str] | None = None,
     env_file: str | Path = ".env",
 ) -> Config:
-    """Load config.toml (optional) and DISCORD_TOKEN / VEZINA_GUILD_ID /
-    VEZINA_DB_PATH (the last two override [bot] guild_id / db_path; the
+    """Load config.toml (optional, but not a directory) and DISCORD_TOKEN /
+    VEZINA_GUILD_ID / VEZINA_DB_PATH (the last two override [bot] guild_id / db_path; the
     container sets VEZINA_DB_PATH so the database lands on its volume whatever
     config.toml says) / VIRUSTOTAL_API_KEY (overrides [virustotal] api_key).
 
@@ -386,7 +439,13 @@ def load_config(
     if env is None:
         env = {**read_env_file(env_file), **os.environ}
     path = Path(path)
-    raw: dict[str, Any] = tomllib.loads(path.read_text()) if path.exists() else {}
+    if path.is_dir():
+        # podman compose creates a directory for a missing bind-mounted file
+        raise ValueError(
+            f"{path} is a directory, not a config file: remove it and create the file "
+            "(cp config.example.toml config.toml; an empty file is fine)"
+        )
+    raw: dict[str, Any] = tomllib.loads(path.read_text()) if path.is_file() else {}
 
     defaults = Config()
     sections = {

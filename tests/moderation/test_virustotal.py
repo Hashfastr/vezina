@@ -196,6 +196,8 @@ def test_discord_s_pages_are_skipped_but_not_risky_cdn_files(url, skipped):
         ("https://www.github.com/Rapptz/discord.py/releases", True),
         # files anyone uploads: looked up
         ("https://github.com/a/b/releases/download/v1/setup.exe", False),
+        ("https://github.com/a/b/releases/latest/download/invoice.pdf", False),
+        ("https://github.com/a/b/releases/latest", True),  # the release's page
         ("https://github.com/a/b/raw/main/x.ps1", False),
         ("https://github.com/a/b/blob/main/x.ps1?raw=true", False),
         ("https://github.com/a/b/archive/refs/heads/main.zip", False),
@@ -280,6 +282,40 @@ def test_nested_urls_are_capped():
     for _ in range(vt.NESTED_DEPTH + 2):
         deep = f"https://r.example/?u={deep.replace('%', '%25').replace(':', '%3A')}"
     assert len(vt.nested_urls(deep)) == vt.NESTED_DEPTH
+
+
+def _wrapped(url: str, times: int) -> str:
+    for _ in range(times):
+        url = f"https://www.google.com/url?q={quote(url, safe='')}"
+    return url
+
+
+def test_repeated_decoys_count_once_so_they_cant_hide_the_destination():
+    decoys = "&".join(["a=https://x.com/1"] * (vt.NESTED_MAX + 1))
+    url = f"https://www.google.com/url?{decoys}&q=https://evil.example/login"
+    assert "https://evil.example/login" in vt.nested_urls(url)
+    assert not vt.nests_too_many(url)
+
+
+def test_a_destination_nested_past_the_depth_is_too_many():
+    assert vt.nested_urls(_wrapped("https://evil.example/login", vt.NESTED_DEPTH))[-1] == (
+        "https://evil.example/login"
+    )
+    assert not vt.nests_too_many(_wrapped("https://evil.example/login", vt.NESTED_DEPTH))
+    deeper = _wrapped("https://evil.example/login", vt.NESTED_DEPTH + 1)
+    assert "https://evil.example/login" not in vt.nested_urls(deeper)
+    assert vt.nests_too_many(deeper)
+
+
+def test_nests_too_many_tells_when_nested_urls_stops_short():
+    """Decoys before a redirect's real destination: nested_urls reads only
+    NESTED_MAX, so the moderation detectors delete such a link (too_many_links)."""
+    decoys = "&".join(f"u{i}=https://x.com/{i}" for i in range(vt.NESTED_MAX))
+    assert not vt.nests_too_many(f"https://www.google.com/url?{decoys}")
+    hidden = f"https://www.google.com/url?{decoys}&q=https://evil.example/login"
+    assert "https://evil.example/login" not in vt.nested_urls(hidden)
+    assert vt.nests_too_many(hidden)
+    assert not vt.nests_too_many("https://www.google.com/url?q=https://evil.example/login")
 
 
 def test_with_nested_urls_keeps_order_and_dedupes():
@@ -436,10 +472,14 @@ def url_report(stats: Score, analysed: datetime = NOW) -> dict[str, Any]:
     return {"data": {"id": "u", "attributes": attributes}}
 
 
-def client(handler, clock: Clock | None = None, per_day: int = 500) -> VirusTotalClient:
+def client(
+    handler, clock: Clock | None = None, per_day: int = 500, **kwargs: Any
+) -> VirusTotalClient:
     clock = clock or Clock()
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    return VirusTotalClient("secret", budget(clock, per_minute=100, per_day=per_day), http)
+    return VirusTotalClient(
+        "secret", budget(clock, per_minute=100, per_day=per_day), http, **kwargs
+    )
 
 
 async def test_lookup_known_url_is_one_request():
@@ -553,6 +593,15 @@ async def test_refused_api_key_is_warned_about_once(caplog):
         "VirusTotal refused the API key (HTTP 401): link checks fail until it is fixed"
     ]
     assert "secret" not in caplog.text
+
+
+async def test_a_key_refused_while_running_is_told_once_until_it_works_again():
+    statuses = iter([200, 403, 403, 200, 401])
+    told: list[int] = []
+    vt_client = client(lambda r: httpx.Response(next(statuses), json={}), on_refused=told.append)
+    for _ in range(5):
+        await vt_client.lookup(URL)
+    assert told == [403, 401]  # revoked after a first good answer, then again
 
 
 # --- cache -------------------------------------------------------------------
@@ -677,11 +726,13 @@ def post_of(item: str) -> PostedLink:
 
 class Over(list[str]):
     """The items `on_over_budget` reported, in order; `links`: what it said
-    of each."""
+    of each. `given_up`: each call of `on_given_up` (posts as "m<id>" by
+    link, why)."""
 
     def __init__(self) -> None:
         super().__init__()
         self.links: dict[str, UncheckedLinks] = {}
+        self.given_up: list[tuple[dict[str, list[str]], str]] = []
 
 
 def scanner(db, fake: FakeClient, **kwargs: Any) -> tuple[LinkScanner[str], Flagged, Over]:
@@ -697,12 +748,17 @@ def scanner(db, fake: FakeClient, **kwargs: Any) -> tuple[LinkScanner[str], Flag
         over.append(item)
         over.links[item] = unchecked
 
+    def on_given_up(posts: dict[str, list[PostedLink]], why: str) -> None:
+        by_link = {url: [f"m{p.message_id}" for p in found] for url, found in posts.items()}
+        over.given_up.append((by_link, why))
+
     vt_client: Any = fake
     options: dict[str, Any] = {
         "threshold": 10,
         "clean_days": 1,
         "poll_delays": (0.0, 0.001, 0.001),
         "on_over_budget": on_over_budget,
+        "on_given_up": on_given_up,
         "post_of": post_of,
         "now": lambda: NOW,
     }
@@ -1092,7 +1148,7 @@ async def test_scanner_retries_failures_with_backoff_then_gives_up(db, caplog):
     caplog.set_level(logging.INFO, logger=vt.__name__)
     now = Now()
     fake = FakeClient({URL: None})  # every lookup fails: no verdict
-    scan, flagged, _ = scanner(db, fake, now=now, clock=now.clock)
+    scan, flagged, over = scanner(db, fake, now=now, clock=now.clock)
     scan.submit("m1", [URL], member=1)
     await scan.wait_idle()
 
@@ -1121,6 +1177,7 @@ async def test_scanner_retries_failures_with_backoff_then_gives_up(db, caplog):
         "by 70): deferred since 2026-12-23T12:00:00+00:00, no verdict"
     ]
     assert flagged == []
+    assert over.given_up == [({URL: ["m1"]}, "deferred over 7 days, last: no verdict")]
 
 
 def test_shown_links_defangs_and_caps():
@@ -1303,7 +1360,7 @@ async def test_scanner_put_off_gives_up_checks_deferred_too_long(db, caplog):
     )
     fake = FakeClient()
     fake.budget.spent = NOW + timedelta(hours=1)
-    scan, _, _ = scanner(db, fake)
+    scan, _, over = scanner(db, fake)
     scan.resume()
     await scan.wait_idle()
     assert await pending_urls(db) == [] and await vt.deferred_posts(db, URL) == []
@@ -1312,6 +1369,8 @@ async def test_scanner_put_off_gives_up_checks_deferred_too_long(db, caplog):
         f"VirusTotal: gave up on https://evil[.]example/login (posted by message 5 in channel "
         f"10 by 70): deferred since {old.isoformat(timespec='seconds')}, VirusTotal quota spent"
     ]
+    # its message is left up unchecked: reported, not only logged
+    assert over.given_up == [({URL: ["m5"]}, "deferred over 7 days, last: VirusTotal quota spent")]
 
 
 async def test_scanner_worker_survives_a_failing_step(db, monkeypatch, caplog):
@@ -1448,6 +1507,77 @@ async def test_scanner_looks_up_at_most_message_links_max_of_a_message(db, monke
     scan.submit("m2", [f"https://more.example/{i}" for i in range(4)], member=1)
     await scan.wait_idle()
     assert over == ["m1", "m2"]  # every message with links given up is reported
+
+
+async def test_scanner_still_checks_a_given_up_link_another_message_joined(db, monkeypatch):
+    """m2 posts a link m1 (a flood) gives up while m1's links are still being
+    admitted: m2 joined that check, so it is still checked, as m2's own."""
+    monkeypatch.setattr(vt, "MESSAGE_LINKS_MAX", 3)
+    pad = [f"https://pad.example/{i}" for i in range(4)]
+    links = [*pad, "https://a.example/", URL]
+    fake = FakeClient({**dict.fromkeys(links, CLEAN), pad[2]: BAD})
+    budget = {"member_lookups_per_hour": 100, "member_requests_per_day": 100}
+    scan, flagged, over = scanner(db, fake, **budget)
+    scan.submit("m1", links, member=1)
+    scan.submit("m2", [pad[2]], member=2)  # before m1's admission ran: joins its check
+    await scan.wait_idle()
+    assert over == ["m1"] and pad[2] in over.links["m1"].given_up  # m1: never checked
+    assert pad[2] in fake.checked
+    assert flagged == [(pad[2], BAD, ["m2"])]
+    # charged to m2's poster (`post_of`: member 70), one lookup of their 100
+    assert scan.member_lookups.grant(70, 100) == 99
+
+
+async def test_scanner_tells_which_messages_still_wait_for_a_verdict(db, monkeypatch):
+    now = Now()
+    fake = FakeClient({URL: BAD, "https://ok.example/": CLEAN})
+    fake.gate = asyncio.Event()
+    fake.budget.pause = 90.0  # m1's link deferred
+    scan, _, _ = scanner(db, fake, now=now, clock=now.clock)
+    scan.submit("m1", ["https://later.example/"], member=1)
+    await scan.wait_idle()
+    fake.budget.pause = 0.0
+    scan.submit("m2", [URL], member=2)  # being checked in memory
+    while not fake.calls:
+        await asyncio.sleep(0)
+    assert await scan.unchecked([1, 2, 3]) == {1, 2}
+    assert await scan.unchecked([]) == set()
+    fake.gate.set()
+    await scan.wait_idle()
+    assert await scan.unchecked([1, 2, 3]) == {1}  # m2 answered; m1 still deferred
+
+    async def unreadable(*args: Any) -> list[Any]:
+        raise RuntimeError("disk I/O error")
+
+    monkeypatch.setattr(db, "fetchall", unreadable)
+    assert await scan.unchecked([2, 3]) == {2, 3}  # can't tell: none counts as checked
+
+
+async def test_scanner_backs_off_when_due_checks_cannot_be_put_off(db, monkeypatch, caplog):
+    """The quota spent and the database refusing the put-off: the worker waits
+    MIN_BACKOFF_SECONDS instead of picking the same due check again at once."""
+    now = Now()
+    fake = FakeClient()
+    fake.budget.spent = NOW + timedelta(hours=1)
+    scan, _, _ = scanner(db, fake, now=now, clock=now.clock)
+    scan.submit("m1", [URL], member=1)
+    await scan.wait_idle()
+    assert await pending_urls(db) == [URL]
+    now.advance(timedelta(hours=1))
+    fake.budget.spent = NOW + timedelta(days=1)  # spent again
+    attempts = []
+
+    async def refused(sql: str, params: Any = ()) -> int:
+        attempts.append(sql)
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(db, "execute_count", refused)
+    scan.resume()
+    for _ in range(30):
+        await asyncio.sleep(0.001)
+    await scan.close()
+    assert len(attempts) == 1  # then a minute's wait, not a busy loop
+    assert caplog.messages.count("putting off the deferred VirusTotal checks failed") == 1
 
 
 def test_member_lookups_cap_a_member_s_day_too():
@@ -1688,19 +1818,22 @@ async def test_scanner_never_caches_a_clean_attachment(db):
 
 
 @pytest.mark.parametrize(
-    ("signed", "why"),
+    ("signed", "why", "reported"),
     [
-        ({}, "Discord attachment without a signed link"),
+        ({}, "Discord attachment without a signed link", []),  # a dead link: nothing to see
         (
             {ATTACHMENT: signed_link(NOW - timedelta(minutes=1))},
             "its signed link expired (Discord serves the file no more)",
+            [({ATTACHMENT: ["m1"]}, "its signed Discord link expired")],
         ),
     ],
 )
-async def test_scanner_gives_up_an_attachment_without_a_live_signed_link(db, caplog, signed, why):
+async def test_scanner_gives_up_an_attachment_without_a_live_signed_link(
+    db, caplog, signed, why, reported
+):
     caplog.set_level(logging.INFO, logger=vt.__name__)
     fake = FakeClient({ATTACHMENT: CLEAN})
-    scan, flagged, _ = scanner(db, fake, member_lookups_per_hour=1)
+    scan, flagged, over = scanner(db, fake, member_lookups_per_hour=1)
     scan.submit("m1", [ATTACHMENT], member=1, signed=signed)
     await scan.wait_idle()
     assert fake.calls == [] and flagged == []  # no request: no false clean either
@@ -1708,6 +1841,7 @@ async def test_scanner_gives_up_an_attachment_without_a_live_signed_link(db, cap
     shown = vt.defang_url(ATTACHMENT)
     assert f"VirusTotal: gave up on {shown} (posted by m1): {why}" in caplog.messages
     assert scan.member_lookups.free_in(1) == 0  # its lookup was given back
+    assert over.given_up == reported
 
 
 async def test_scanner_keeps_an_attachment_s_latest_signed_link_while_deferred(db):
@@ -1739,7 +1873,7 @@ async def test_scanner_gives_up_a_deferred_attachment_once_its_signature_expired
     now = Now()
     fake = FakeClient({LIVE: CLEAN})
     fake.budget.spent = NOW + timedelta(days=1)  # deferred past the signature's expiry
-    scan, flagged, _ = scanner(db, fake, now=now, clock=now.clock)
+    scan, flagged, over = scanner(db, fake, now=now, clock=now.clock)
     scan.submit("m1", [ATTACHMENT], member=1, signed={ATTACHMENT: LIVE})
     await scan.wait_idle()
     assert await pending_urls(db) == [ATTACHMENT]
@@ -1755,6 +1889,8 @@ async def test_scanner_gives_up_a_deferred_attachment_once_its_signature_expired
         and m.endswith("its signed link expired (Discord serves the file no more)")
         for m in caplog.messages
     )
+    # an uploaded file still shows in its message: left up unchecked, reported
+    assert over.given_up == [({ATTACHMENT: ["m1"]}, "its signed Discord link expired")]
 
 
 def redirect_to(target: str) -> str:

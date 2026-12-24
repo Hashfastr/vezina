@@ -8,6 +8,10 @@ deny there, and a managed role granting Administrator sees everything. A bot's
 own managed role is never held by a member, so it doesn't count. Reported to
 the moderators (cogs.exile); only an edit of that role's overwrites, or a ban,
 closes the gap.
+
+A member's own overwrite is applied after every role's, so its View Channel
+allow beats the Exiled deny too (`own_allows`): cogs.exile takes those allows
+out, and reports the ones it couldn't.
 """
 
 from __future__ import annotations
@@ -26,6 +30,17 @@ class Escape:
     administrator: bool = False  # it grants Administrator: every channel
 
 
+def _allowed(target: Any, channels: Iterable[Any]) -> list[Any]:
+    """The channels (#exile and its category aside) whose overwrite for
+    `target` allows View Channel."""
+    return [
+        c
+        for c in channels
+        if c.name not in (names.EXILE, names.EXILE_CATEGORY)
+        and c.overwrites_for(target).view_channel is True
+    ]
+
+
 def escape(role: Any, channels: Iterable[Any]) -> Escape | None:
     """What a member-held managed `role` shows an exiled member past the
     Exiled deny (#exile and its category aside), or None."""
@@ -33,13 +48,14 @@ def escape(role: Any, channels: Iterable[Any]) -> Escape | None:
         return None
     if role.permissions.administrator:
         return Escape(role.name, administrator=True)
-    shown = tuple(
-        c.name
-        for c in channels
-        if c.name not in (names.EXILE, names.EXILE_CATEGORY)
-        and c.overwrites_for(role).view_channel is True
-    )
+    shown = tuple(c.name for c in _allowed(role, channels))
     return Escape(role.name, shown) if shown else None
+
+
+def own_allows(member: Any, channels: Iterable[Any]) -> list[Any]:
+    """The channels (#exile and its category aside) where `member`'s own
+    overwrite allows View Channel."""
+    return _allowed(member, channels)
 
 
 def member_escapes(member: Any, channels: Iterable[Any]) -> list[Escape]:
@@ -55,7 +71,13 @@ def describe(escapes: Iterable[Escape], limit: int = 5) -> str:
         if e.administrator:
             parts.append(f"@{e.role} (Administrator: every channel)")
             continue
-        shown = [f"#{c}" for c in e.channels[:limit]]
-        more = f", +{len(e.channels) - limit} more" if len(e.channels) > limit else ""
-        parts.append(f"@{e.role} ({', '.join(shown)}{more})")
+        parts.append(f"@{e.role} ({channel_list(e.channels, limit)})")
     return "; ".join(parts)
+
+
+def channel_list(channels: Iterable[str], limit: int = 5) -> str:
+    """'#lounge, #perks, +3 more' from channel names."""
+    channels = list(channels)
+    shown = [f"#{c}" for c in channels[:limit]]
+    more = f", +{len(channels) - limit} more" if len(channels) > limit else ""
+    return ", ".join(shown) + more

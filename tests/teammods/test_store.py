@@ -18,7 +18,7 @@ async def test_team_mod_rows(db):
     await store.add_team_mod(db, 9, "EDM")
     assert await store.is_team_mod(db, 5, "TOR")
     assert not await store.is_team_mod(db, 5, "EDM")
-    assert await store.team_mods_for(db, "TOR") == [3, 5]
+    assert [m.user_id for m in await store.all_team_mods(db) if m.team == "TOR"] == [3, 5]
     assert await store.all_team_mods(db) == [
         store.TeamMod("EDM", 9),
         store.TeamMod("TOR", 3),
@@ -26,7 +26,7 @@ async def test_team_mod_rows(db):
     ]
     assert await store.remove_team_mod(db, 5, "TOR")
     assert not await store.remove_team_mod(db, 5, "TOR")
-    assert await store.team_mods_for(db, "TOR") == [3]
+    assert [m.user_id for m in await store.all_team_mods(db) if m.team == "TOR"] == [3]
 
 
 async def test_cross_team_rows_keep_their_flag(db):

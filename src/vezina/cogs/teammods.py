@@ -19,7 +19,10 @@ member): such a cross-team moderator keeps the team through team-role changes,
 so one member can moderate several teams. Every team moderator who leaves the
 server is revoked; one who is exiled is revoked of every team for good
 (revoke_exiled, called by cogs.exile and /setup), and no grant path makes an
-exiled member a moderator.
+exiled member a moderator. Unless teammods.minors_can_moderate, a minor can't
+be nominated, elected (re-checked when the poll closes) or appointed, and a
+team moderator found out to be one (the minor role added later) loses every
+team: on that role change, on startup and by /setup (revoke_minor_mods).
 Decisions live in vezina.teammods.voting; persistence in vezina.teammods.store.
 """
 
@@ -43,7 +46,7 @@ from vezina.nhl.teams import BY_ABBREV, TEAMS, Team, find_team
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.roles.selector import get_user_team
 from vezina.services.choices import team_autocomplete
-from vezina.services.guild import main_guild
+from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.replies import reply
 from vezina.services.text import join_lines
@@ -320,6 +323,34 @@ async def revoke_exiled(bot: Any, guild: Any, user_id: int) -> int:
     return revoked
 
 
+async def is_minor(bot: Any, member: Any) -> bool:
+    """Whether `member` holds the minor role or their profile says they're a
+    minor (also a role a moderator added by hand: cogs.onboarding.mark_minor)."""
+    if any(r.name == bot.config.roles.minor for r in member.roles):
+        return True
+    row = (await store.election_profiles(bot.db, [member.id])).get(member.id)
+    return row is not None and bool(row["is_minor"])
+
+
+async def revoke_minor_mods(bot: Any, guild: Any) -> int:
+    """Unless minors may moderate (teammods.minors_can_moderate), revoke every
+    team moderator in the server who is a minor (is_minor): one found out after
+    their election or appointment, also while the bot was offline. Returns how
+    many teams were revoked."""
+    if bot.config.teammods.minors_can_moderate:
+        return 0
+    revoked = 0
+    for mod in await store.all_team_mods(bot.db):
+        member = guild.get_member(mod.user_id)
+        if member is None or not await is_minor(bot, member):
+            continue
+        if await revoke_team_mod(bot, guild, member, BY_ABBREV[mod.team]):
+            revoked += 1
+            # never names the minor role, not even in the log
+            log.info("revoked %s as %s moderator: no longer eligible", mod.user_id, mod.team)
+    return revoked
+
+
 async def restore_team_mod(bot: Any, guild: Any, member: Any, team: Team, fan_bound: bool) -> bool:
     """Re-apply a kept row's overwrites and role, under exile_lock: False (nothing
     applied) for a member exiled since /setup read the exile list."""
@@ -334,13 +365,14 @@ async def restore_team_mod(bot: Any, guild: Any, member: Any, team: Team, fan_bo
 async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
     """/setup step: revoke exiled mods (and strip their leftover overwrites);
     re-apply team-mod overwrites for cross-team mods and fan-bound mods who still
-    hold the team role; revoke fan-bound mods who switched teams and mods who left
-    while the bot wasn't watching."""
+    hold the team role; revoke fan-bound mods who switched teams, mods who left
+    while the bot wasn't watching and minors (revoke_minor_mods)."""
     exiled_ids = await exile_store.exiled_ids(bot.db)
     exiled = 0
     for user_id in sorted(exiled_ids):
         exiled += await revoke_exiled(bot, guild, user_id)
     departed = await revoke_departed_mods(bot, guild)
+    ineligible = await revoke_minor_mods(bot, guild)
     restored = revoked = 0
     for mod in await store.all_team_mods(bot.db):
         member, team = guild.get_member(mod.user_id), BY_ABBREV[mod.team]
@@ -358,6 +390,8 @@ async def restore_overwrites_step(bot: Any, guild: Any) -> str | None:
         lines.append(f"Team moderators revoked (left their team): {revoked}")
     if departed:
         lines.append(f"Team moderators revoked (left the server): {departed}")
+    if ineligible:
+        lines.append(f"Team moderators revoked (no longer eligible): {ineligible}")
     if exiled:
         lines.append(f"Team moderators revoked (exiled): {exiled}")
     return "\n".join(lines) or None
@@ -464,11 +498,13 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
     min_turnout = bot.config.teammods.min_turnout
     outcome = tally(yes, no, min_turnout)
     nominee = guild.get_member(nom.nominee_id)
-    # an exiled nominee fails like one who left the team (the exile isn't announced)
+    # an exiled nominee, or one no longer eligible (e.g. a minor role added during
+    # the poll), fails like one who left the team: neither reason is announced
     nominee_ok = (
         nominee is not None
         and holds_team(nominee, team)
         and not await exile_store.is_exiled(bot.db, nominee.id)
+        and nominee_error(await standing_of(bot.db, nominee), bot.config.teammods) is None
     )
     passed = outcome.passed and nominee_ok
     status = "passed" if passed else "failed"
@@ -568,7 +604,7 @@ class TeamMods(commands.Cog):
         if error or team is None or interaction.guild is None:
             return await reply(interaction, error or "Use this in the server.")
         channel_name = names.team_channel(team, "general")
-        channel = discord.utils.get(interaction.guild.text_channels, name=channel_name)
+        channel = live_text_channel(interaction.guild, channel_name)
         if channel is None:
             return await reply(interaction, f"#{channel_name} not found; ask a moderator.")
         closes = poll_closes_at(datetime.now(UTC), cfg.poll_timezone)
@@ -656,9 +692,7 @@ class TeamMods(commands.Cog):
         if nom is not None and closed:
             await store.clear_votes(db, nom.id)
             await drop_buttons(self.bot, nom)
-        general = discord.utils.get(
-            getattr(guild, "text_channels", []), name=names.team_channel(picked, "general")
-        )
+        general = live_text_channel(guild, names.team_channel(picked, "general")) if guild else None
         if general is not None:
             await general.send(
                 f"{member.mention} was appointed a {picked.name} moderator by the server "
@@ -703,12 +737,22 @@ class TeamMods(commands.Cog):
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
         """A fan-bound team moderator who drops the team role (switches teams) stops
-        being one; cross-team moderators keep their teams."""
+        being one; cross-team moderators keep their teams. One who gets the minor
+        role loses every team unless minors may moderate (revoke_minor_mods)."""
         if {r.id for r in before.roles} == {r.id for r in after.roles}:
             return
-        for mod in await store.all_team_mods(self.bot.db):
+        mods = [m for m in await store.all_team_mods(self.bot.db) if m.user_id == after.id]
+        if not mods:
+            return
+        if not self.bot.config.teammods.minors_can_moderate and await is_minor(self.bot, after):
+            for mod in mods:
+                await revoke_team_mod(self.bot, after.guild, after, BY_ABBREV[mod.team])
+            # never names the minor role, not even in the log
+            log.info("revoked %s as moderator of every team: no longer eligible", after.id)
+            return
+        for mod in mods:
             team = BY_ABBREV[mod.team]
-            if mod.user_id == after.id and mod.fan_bound and not holds_team(after, team):
+            if mod.fan_bound and not holds_team(after, team):
                 await revoke_team_mod(self.bot, after.guild, after, team)
                 log.info(
                     "revoked %s as %s moderator: no longer holds the team role", after, mod.team
@@ -716,10 +760,12 @@ class TeamMods(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        """Catch up on team mods who left while offline (also runs on reconnects)."""
+        """Catch up on team mods who left, or became known minors, while offline
+        (also runs on reconnects)."""
         guild = main_guild(self.bot)
         if guild is not None:
             await revoke_departed_mods(self.bot, guild)
+            await revoke_minor_mods(self.bot, guild)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:

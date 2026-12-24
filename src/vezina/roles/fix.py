@@ -10,9 +10,11 @@ Two jobs:
   several teams, or who is still in onboarding (Unverified), is left alone.
 - News roles: every role whose name ends in "news" ("Bruins News") is deleted.
 
-Roles Vezina's layout defines (vezina.layout.spec) are never touched, nor are
-roles the bot can't manage (managed, @everyone, above the bot's top role), nor
-roles at or above the top role of the moderator running it (cogs.fix_roles).
+Roles Vezina's layout defines (vezina.layout.spec) are never touched, nor is
+any configured moderator role (matched by ID: `[roles] moderator_id` and
+`moderator_ids`, whatever it is called), nor are roles the bot can't manage
+(managed, @everyone, above the bot's top role), nor roles at or above the top
+role of the moderator running it (cogs.fix_roles).
 """
 
 from __future__ import annotations
@@ -111,14 +113,17 @@ def plan_fix(
     members: Iterable[MemberInfo],
     team_roles: Mapping[str, int],
     protected: Iterable[str] = (),
+    protected_ids: Iterable[int] = (),
 ) -> FixPlan:
     """What /fix-roles does. `team_roles`: abbreviation -> id of the guild's
-    Vezina team role; `protected`: role names Vezina's layout defines."""
+    Vezina team role; `protected`: role names Vezina's layout defines;
+    `protected_ids`: roles never touched whatever their name (the moderator roles)."""
     roles = list(roles)
     keep = set(protected) | {t.name for t in TEAMS}
+    keep_ids = set(protected_ids)
     p = FixPlan()
     for r in roles:
-        if r.name in keep:
+        if r.name in keep or r.id in keep_ids:
             continue
         team = legacy_team(r.name) if r.color == 0 else None
         if team is None and not is_news_role(r.name):

@@ -1,12 +1,17 @@
 # Vezina under rootless podman:  podman compose up -d --build
-# Setup and operation: README "Podman".
+# Setup and operation: README "Podman". To update, `podman compose build`, then
+# `podman compose down`, copy var/vezina.sqlite3* aside, `podman compose up -d`:
+# `up -d --build` on a running bot rebuilds the image but keeps the old
+# container (and the old code). Backups: README "Backups".
 #
 # Everything persistent lives in the repo root (all gitignored):
 #   .env            DISCORD_TOKEN, VEZINA_GUILD_ID (passed as environment)
-#   config.toml     settings (a copy of config.example.toml is fine)
+#   config.toml     settings, required (may be empty: missing, podman makes a
+#                   directory there); a copy of config.example.toml is fine
 #   var/            the SQLite database (members' ages and genders: keep private)
 #   data/team_gifs/ approved team GIF copies
-#   datasets/, content/ (tracked) mounted from the checkout
+#   datasets/, content/ (tracked) mounted from the checkout; /wordlist writes
+#                   datasets/custom.txt (gitignored)
 # VEZINA_DB_PATH below overrides config.toml's [bot] db_path, so the database
 # always lands in var/. The root filesystem is read-only: anything that tries
 # to write outside the mounts fails loudly instead of losing data with the
@@ -19,6 +24,14 @@ services:
     image: localhost/vezina:latest
     container_name: vezina
     restart: unless-stopped
+    # SIGINT (or SIGTERM) closes the bot cleanly: cogs unloaded (the VirusTotal
+    # queue saved), then the gateway and the database; `podman compose down`
+    # waits this long before killing it
+    stop_signal: SIGINT
+    stop_grace_period: 30s
+    # a leak or a runaway conversion can't take the host down (it uses ~200 MB)
+    mem_limit: 1g
+    pids_limit: 256
     env_file: .env
     environment:
       VEZINA_DB_PATH: /app/var/vezina.sqlite3  # wins over .env and config.toml

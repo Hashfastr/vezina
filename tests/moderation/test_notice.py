@@ -49,3 +49,18 @@ def test_fake_discord_link_mute_says_why():
     text = action_notice("Freaks", "#general", ["discord_lookalike"], 60, 1)
     assert text is not None and "a fake Discord link (a common scam)" in text
     assert QUOTED_LINK_HINT in text
+
+
+def test_too_many_links_warning_says_why():
+    from vezina.moderation.notice import warning_notice
+
+    text = warning_notice("Srv", "#general", ["too_many_links"])
+    assert "more links than can be checked" in text
+
+
+def test_link_flood_warning_names_the_per_message_cap():
+    from vezina.moderation.notice import warning_notice
+    from vezina.moderation.virustotal import MESSAGE_LINKS_MAX
+
+    text = warning_notice("Srv", "#general", ["link_flood"])
+    assert f"more new links than can be checked at once (over {MESSAGE_LINKS_MAX})" in text

@@ -69,6 +69,17 @@ def skrum_notice(mentions: Sequence[str], source: str, moved: int) -> str:
     )
 
 
+def move_summary(moved: int, failed: int, held: int, muted: int, minutes: int) -> str:
+    """The moderator's answer: `moved` messages (`failed` of them not
+    reposted), `held` left behind (links still being checked), `muted` members."""
+    text = f"Moved {moved - failed} messages; muted {muted} member(s) here for {minutes} min."
+    if failed:
+        text += f" {failed} couldn't be reposted."
+    if held:
+        text += f" {held} left here: their links are still being checked."
+    return text
+
+
 def source_notice(mentions: Sequence[str], skrum: str, minutes: int) -> str:
     """Note left in the original channel (sent without pings)."""
     return f"➡️ {' '.join(mentions)} moved to {skrum} (muted here for {minutes} min)."

@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 import discord
 import pytest
 
-from tests.fakes import FakeChannel, FakeMessage, member, role
+from tests.fakes import FakeChannel, FakeMessage, member, role, stale_cache
 from vezina.cogs import roles as roles_cog
 from vezina.nhl.teams import TEAMS, team
 from vezina.onboarding import store as profiles
@@ -92,6 +92,16 @@ async def test_ensure_reposts_deleted_message(db):
     assert await db.kv_get("team_select:west") != old_west
 
 
+async def test_ensure_skips_an_archived_namesake(db):
+    """After /archive #team-select and /setup, the selector goes to the live one."""
+    archived = FakeChannel("team-select", 499, SimpleNamespace(name="Archive"))
+    channel = selector_channel()
+    guild = fake_guild(channel)
+    guild.text_channels.insert(0, archived)
+    await roles_cog.ensure_selector_messages(SimpleNamespace(db=db), guild)
+    assert archived.sent == [] and len(channel.sent) == 2
+
+
 async def test_ensure_without_channel(db):
     result = await roles_cog.ensure_selector_messages(SimpleNamespace(db=db), fake_guild())
     assert result is not None and "not found" in result
@@ -135,12 +145,13 @@ async def test_switch_removes_old_role_and_reaction(env):
     await set_user_team(env.db, 7, "TOR")
     env.member.roles = [role("@everyone"), role("Fan"), role("Toronto Maple Leafs")]
     await env.cog.on_raw_reaction_add(payload(WEST_ID, emoji(env.guild, "EDM")))
-    # one request for the swap, @everyone left out
-    env.member.edit.assert_awaited_once_with(
-        roles=[role("Fan"), role("Edmonton Oilers")], reason=roles_cog.REASON
+    # two atomic requests, never a full role list (see the stale-cache test below)
+    env.member.remove_roles.assert_awaited_once_with(
+        role("Toronto Maple Leafs"), reason=roles_cog.REASON
     )
-    env.member.remove_roles.assert_not_awaited()
-    env.member.add_roles.assert_not_awaited()
+    env.member.add_roles.assert_awaited_once_with(role("Edmonton Oilers"), reason=roles_cog.REASON)
+    env.member.edit.assert_not_awaited()
+    assert env.member.roles == [role("@everyone"), role("Fan"), role("Edmonton Oilers")]
     env.east.remove_reaction.assert_awaited_once_with(emoji(env.guild, "TOR"), env.member)
     assert await get_user_team(env.db, 7) == "EDM"
 
@@ -344,3 +355,30 @@ async def test_ensure_clears_same_named_reactions_of_other_emojis(db):
     await roles_cog.ensure_selector_messages(bot, guild)
     east.clear_reaction.assert_awaited_once_with(stale)
     east.add_reaction.assert_awaited_once_with(real_tor)
+
+
+# --- vezina-9nf.35: picks on a stale member snapshot ---------------------------
+
+
+async def test_quick_picks_on_a_stale_snapshot_leave_one_team_role(env):
+    """Two picks whose reaction events both predate the first change carry the
+    same member snapshot (Toronto): the second still swaps Edmonton for
+    Montréal, as the profile says, instead of keeping both team roles."""
+    await set_user_team(env.db, 7, "TOR")
+    env.member.roles = [role("Toronto Maple Leafs")]
+    stale_cache(env.member)  # the gateway's member updates never arrive here
+    await env.cog.on_raw_reaction_add(payload(WEST_ID, emoji(env.guild, "EDM"), member=env.member))
+    await env.cog.on_raw_reaction_add(payload(EAST_ID, emoji(env.guild, "MTL"), member=env.member))
+    assert env.member.discord_roles == [role("Montréal Canadiens")]
+    assert await get_user_team(env.db, 7) == "MTL"
+
+
+async def test_unreacting_right_after_a_pick_takes_the_role_off(env):
+    """The cache doesn't show the role just added yet: the unreact still takes
+    it off, so the roles agree with the cleared profile."""
+    stale_cache(env.member)
+    tor = emoji(env.guild, "TOR")
+    await env.cog.on_raw_reaction_add(payload(EAST_ID, tor))
+    await env.cog.on_raw_reaction_remove(payload(EAST_ID, tor))
+    assert env.member.discord_roles == []
+    assert await get_user_team(env.db, 7) is None

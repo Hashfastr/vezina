@@ -150,6 +150,9 @@ podman compose down && podman compose up -d --build
 podman logs --since 1m vezina   # verify: "logged in as ..."
 ```
 
+That is the dev restart. Production updates follow README "Podman" → Updating:
+build first, then stop, back up `var/vezina.sqlite3*` while stopped, then start.
+
 Leave `vezina-dev` alone (separate checkout). `ps`/`systemctl` can't see the bot
 from agent sandboxes; use `podman ps -a`/`podman inspect vezina`, untruncated
 (no `| head`).

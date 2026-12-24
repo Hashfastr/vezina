@@ -24,7 +24,7 @@ from discord.ext import commands, tasks
 from vezina.contracts import players as roster
 from vezina.contracts.capwages import current_season
 from vezina.contracts.client import CapWagesClient
-from vezina.contracts.players import PlayerIndex
+from vezina.contracts.players import MAX_QUERY_LENGTH, PlayerIndex
 from vezina.contracts.view import contract_embed, did_you_mean, not_found
 from vezina.nhl.teams import TEAMS
 from vezina.services.choices import MAX_CHOICES
@@ -108,7 +108,11 @@ class Contracts(commands.Cog):
     @per_member()
     @app_commands.describe(player="The player's name, e.g. quinn hughes")
     @app_commands.guild_only()
-    async def contract(self, interaction: discord.Interaction, player: str) -> None:
+    async def contract(
+        self,
+        interaction: discord.Interaction,
+        player: app_commands.Range[str, 1, MAX_QUERY_LENGTH],
+    ) -> None:
         text = player.strip()
         resolution = self.index.resolve(text)
         if resolution.player is None and resolution.candidates:
@@ -142,7 +146,7 @@ class Contracts(commands.Cog):
     ) -> list[app_commands.Choice[str]]:
         return [
             app_commands.Choice(name=p.label, value=str(p.nhl_id))
-            for p in self.index.search(current, MAX_CHOICES)
+            for p in self.index.search(current[:MAX_QUERY_LENGTH], MAX_CHOICES)
         ]
 
     async def fail(self, interaction: discord.Interaction, text: str) -> None:

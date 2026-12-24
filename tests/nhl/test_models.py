@@ -56,6 +56,30 @@ def test_parse_standings(nhl_fixture):
     assert top.l10 == "8-0-2" and top.streak == "W5"
 
 
+def test_parse_standings_skips_a_malformed_row(nhl_fixture, caplog):
+    """One bad row must not fail the whole refresh (the stocks game then waits for
+    complete standings, see cogs.stocks.complete_prices)."""
+    data = nhl_fixture("standings")
+    bad = {**data["standings"][3], "points": None}
+    del bad["divisionName"]
+    data["standings"][3] = bad
+    rows = parse_standings(data)
+    assert len(rows) == 31 and bad["teamAbbrev"]["default"] not in {r.abbrev for r in rows}
+    assert "malformed NHL standings row" in caplog.text
+
+
+def test_schedule_game_type(nhl_fixture):
+    from vezina.nhl.models import REGULAR_SEASON
+
+    raw = nhl_fixture("schedule")["gameWeek"][0]["games"][0]
+    assert ScheduledGame.from_api(raw).game_type == REGULAR_SEASON == 2
+    assert ScheduledGame.from_api({**raw, "gameType": 1}).game_type == 1  # preseason
+    assert ScheduledGame.from_api({**raw, "gameType": 3}).game_type == 3  # playoffs
+    bare = {k: v for k, v in raw.items() if k != "gameType"}
+    assert ScheduledGame.from_api(bare).game_type is None
+    assert ScheduledGame.from_api({**raw, "gameType": "x"}).game_type is None
+
+
 def test_play_by_play(nhl_fixture):
     pbp = PlayByPlay.from_api(nhl_fixture("pbp_final"))
     assert pbp.state == "OFF"

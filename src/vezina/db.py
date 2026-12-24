@@ -8,6 +8,12 @@ so a multi-statement write must run inside `async with db.transaction():` —
 otherwise another task's `execute` could commit it half done. Every method
 here waits while another task holds a transaction; inside its own transaction
 a task calls the same methods, which then neither wait nor commit.
+
+The database runs in WAL mode: a commit appends to `<db>-wal` instead of
+rewriting pages behind a rollback journal (a commit per call stays cheap), and
+readers (an operator's `sqlite3` session, scripts/backup_db.py) never block the
+bot's writes. Its `-wal` and `-shm` files sit beside the database: copy
+`vezina.sqlite3*` together, and only while the bot is stopped.
 """
 
 from __future__ import annotations
@@ -94,9 +100,13 @@ class Database:
     async def open(cls, path: str) -> Database:
         conn = await aiosqlite.connect(path)
         conn.row_factory = aiosqlite.Row
-        await conn.execute("PRAGMA foreign_keys = ON")
         db = cls(conn)
         try:
+            await conn.execute("PRAGMA foreign_keys = ON")
+            # WAL is stored in the file (set once); NORMAL is safe with WAL: a
+            # power loss may drop the last commits, never corrupt the database
+            await conn.execute("PRAGMA journal_mode = WAL")
+            await conn.execute("PRAGMA synchronous = NORMAL")
             await db.migrate()
         except BaseException:
             # aiosqlite's worker thread isn't a daemon: left open, it would keep

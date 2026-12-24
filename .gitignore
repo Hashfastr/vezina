@@ -27,7 +27,6 @@ var/
 # Approved team GIF copies (runtime)
 data/team_gifs/
 
-grapes
 .beads/issues.jsonl
 datasets/custom.txt
 

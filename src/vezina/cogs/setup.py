@@ -2,6 +2,8 @@
 
 Thin Discord layer over vezina.layout: snapshot the guild, reconcile, apply the
 actions, then run the extra setup steps declared by loaded cogs (collect_steps).
+One run at a time (services.setup_lock, shared with /cutover run): a second one
+is refused.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from vezina.cutover.role_guard import team_role_refusal
 from vezina.cutover.team_roles import RoleRename, team_role_renames
 from vezina.layout.materialize import (
     PermissionOverwrites,
+    SpecRoles,
     bot_flags,
     granted_flags,
     guild_roles,
@@ -45,6 +48,7 @@ from vezina.permissions import ADMIN
 from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel
 from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
 from vezina.services.replies import reply_late
+from vezina.services.setup_lock import SETUP_RUNNING, setup_lock
 from vezina.services.text import join_lines
 
 if TYPE_CHECKING:
@@ -93,6 +97,13 @@ def live_channels(guild: discord.Guild) -> list[discord.abc.GuildChannel]:
     ]
 
 
+def shared_flags(roles: list[discord.Role]) -> frozenset[str]:
+    """The permissions every one of `roles` holds (the moderator name stands for
+    several roles: SyncRolePermissions is due while one of them lacks a flag)."""
+    first, *rest = (granted_flags(role.permissions) for role in roles)
+    return first.intersection(*rest)
+
+
 def snapshot_guild(guild: discord.Guild, config: Any) -> GuildSnapshot:
     categories: dict[str, dict] = {c.name: {} for c in guild.categories}
     locations: dict[str, str | None] = {}
@@ -104,27 +115,47 @@ def snapshot_guild(guild: discord.Guild, config: Any) -> GuildSnapshot:
             categories[parent][ch.name] = kind
     by_name = guild_roles(guild, config)
     roles = set(by_name)
-    role_perms = {name: granted_flags(role.permissions) for name, role in by_name.items()}
-    role_colours = {name: role.colour.value for name, role in by_name.items()}
-    if config.roles.moderator_id:
-        # the configured staff role is the server's own: keep its colour
+    role_perms = {name: shared_flags(found) for name, found in by_name.items()}
+    role_colours = {name: found[0].colour.value for name, found in by_name.items()}
+    if config.roles.moderator_role_ids:
+        # the configured staff roles are the server's own: keep their colours,
+        # and create none even when none of them is in the guild: a fresh
+        # "Moderator" would get staff access nobody configured
+        # (missing_moderator_notes names the missing IDs)
         role_colours.pop(config.roles.moderator, None)
-    if config.roles.moderator_id and config.roles.moderator not in roles:
-        # The configured role is gone: a fresh "Moderator" would get staff access
-        # nobody configured, so don't create one. Fix moderator_id instead.
-        log.warning("moderator_id %s not in the guild; not creating it", config.roles.moderator_id)
         roles.add(config.roles.moderator)
     return GuildSnapshot(roles, categories, locations, role_perms, role_colours)
 
 
+def missing_moderator_notes(guild: discord.Guild, config: Any) -> list[str]:
+    """A note for each configured moderator role ID the guild has no role for:
+    /setup never creates one (a new role would get staff access nobody configured)."""
+    notes = []
+    for role_id in config.roles.moderator_role_ids:
+        if guild.get_role(role_id) is None:
+            log.warning("moderator role %s not in the guild; not creating it", role_id)
+            notes.append(
+                f"⚠️ No role has the moderator role ID {role_id} (`[roles]` in config.toml): "
+                "it gets no moderator access and /setup doesn't create one. Fix the ID."
+            )
+    return notes
+
+
 def permission_label(flag: str) -> str:
     """'manage_guild' -> 'Manage Server' (Discord's names where they differ)."""
-    special = {"manage_guild": "Manage Server", "moderate_members": "Timeout Members"}
+    special = {
+        "manage_guild": "Manage Server",
+        "moderate_members": "Timeout Members",
+        "mention_everyone": "Mention @everyone",
+        "view_guild_insights": "View Server Insights",
+    }
     return special.get(flag, flag.replace("_", " ").title())
 
 
 class Applier:
-    """Applies reconcile actions to a guild, tracking what it creates by name."""
+    """Applies reconcile actions to a guild, tracking what it creates by name.
+    The moderator name stands for every moderator role (`guild_roles`): its
+    overwrites, permissions and colour go to each of them."""
 
     def __init__(self, guild: discord.Guild, config: Any) -> None:
         self.guild = guild
@@ -132,7 +163,7 @@ class Applier:
         self.bot_flags = bot_flags(guild)
         # overwrite flags left out because the bot doesn't hold them
         self.unsettable: set[str] = set()
-        self.roles = guild_roles(guild, config)
+        self.roles: SpecRoles = guild_roles(guild, config)
         self.categories = {c.name: c for c in guild.categories}
         # every non-category channel is movable; the filter only narrows the type
         self.channels: dict[str, MovableChannel] = {
@@ -162,7 +193,7 @@ class Applier:
         g = self.guild
         match action:
             case CreateRole(name, color, hoist, mentionable):
-                self.roles[name] = await g.create_role(
+                created = await g.create_role(
                     name=name,
                     colour=discord.Colour(color),
                     # explicit for clarity (discord.py sends none by default too): spec
@@ -172,6 +203,7 @@ class Applier:
                     mentionable=mentionable,
                     reason=REASON,
                 )
+                self.roles[name] = [created]
             case CreateCategory(name, ow):
                 self.categories[name] = await g.create_category(
                     name, overwrites=self._ow(ow), reason=REASON
@@ -207,25 +239,28 @@ class Applier:
         return True
 
     async def _recolour(self, name: str, color: int) -> bool:
-        role = self.roles.get(name)
-        if role is None:
-            return False
-        try:
-            await role.edit(colour=discord.Colour(color), reason=REASON)
-        except discord.Forbidden:  # the role sits above the bot's
-            self.notes.append(
-                f"⚠️ Set the {name} role's colour to #{color:06X} yourself "
-                "(Server Settings → Roles)."
-            )
-            return False
-        return True
+        changed = False
+        for role in self.roles.get(name, []):
+            try:
+                await role.edit(colour=discord.Colour(color), reason=REASON)
+                changed = True
+            except discord.Forbidden:  # the role sits above the bot's
+                self.notes.append(
+                    f"⚠️ Set the {role.name} role's colour to #{color:06X} yourself "
+                    "(Server Settings → Roles)."
+                )
+        return changed
 
     async def _grant(self, name: str, wanted: frozenset[str]) -> bool:
+        """Add `wanted` to every role `name` stands for (see `_grant_role`)."""
+        changed = False
+        for role in self.roles.get(name, []):
+            changed = await self._grant_role(role, wanted) or changed
+        return changed
+
+    async def _grant_role(self, role: discord.Role, wanted: frozenset[str]) -> bool:
         """Add the flags of `wanted` the bot may grant (Discord only lets it grant
         permissions it holds itself); note the rest for an admin."""
-        role = self.roles.get(name)
-        if role is None:
-            return False
         held = granted_flags(role.permissions)
         grant = wanted - held if self.bot_flags is None else (wanted - held) & self.bot_flags
         manual = set(wanted - held - grant)
@@ -241,12 +276,15 @@ class Applier:
                 manual |= grant
         if manual:
             flags = ", ".join(sorted(permission_label(f) for f in manual))
-            self.notes.append(f"⚠️ Give the {name} role {flags} yourself (Server Settings → Roles).")
+            self.notes.append(
+                f"⚠️ Give the {role.name} role {flags} yourself (Server Settings → Roles)."
+            )
         return changed
 
     def _merged(self, target: Any, ow: Overwrites) -> tuple[bool, PermissionOverwrites]:
         """(whether the role overwrites differ, the overwrites to set). The spec
-        owns role overwrites only. Member overwrites (team-mod grants, team and
+        owns role overwrites only, every moderator role's included (each gets the
+        moderator's overwrite). Member overwrites (team-mod grants, team and
         /skrum mutes, the bot's Archive access, manual per-user tweaks) are kept
         as they are."""
         current = target.overwrites
@@ -371,6 +409,7 @@ async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | Non
     if not settled:  # reconcile would create the renamed roles again
         return join_lines([*extra, "⚠️ Discord is slow to show the renamed roles: rerun /setup."])
     actions = reconcile(build_spec(bot.config), snapshot_guild(guild, bot.config))
+    extra.extend(missing_moderator_notes(guild, bot.config))
     try:
         counts = await apply_actions(guild, actions, bot.config, extra)
     except LayoutError as exc:  # the steps need the layout: rerun once fixed
@@ -398,13 +437,20 @@ class Setup(commands.Cog):
     @app_commands.default_permissions(ADMIN)
     @app_commands.checks.has_permissions(administrator=True)
     async def setup_command(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        assert interaction.guild is not None
-        try:
-            summary = await run_setup(self.bot, interaction.guild, self.steps)
-        except Exception as exc:
-            log.exception("/setup failed")
-            summary = f"Setup failed part way ({type(exc).__name__}); see the bot log, then rerun."
+        lock = setup_lock(self.bot)
+        if lock.locked():
+            await interaction.response.send_message(SETUP_RUNNING, ephemeral=True)
+            return
+        async with lock:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            assert interaction.guild is not None
+            try:
+                summary = await run_setup(self.bot, interaction.guild, self.steps)
+            except Exception as exc:
+                log.exception("/setup failed")
+                summary = (
+                    f"Setup failed part way ({type(exc).__name__}); see the bot log, then rerun."
+                )
         await reply_late(interaction, summary)  # a first run can outlive the token
 
 

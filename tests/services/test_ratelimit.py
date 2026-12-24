@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from yarl import URL
 
-from vezina.services.ratelimit import RetryAfterPacer, retry_after, route_key
+from vezina.services.ratelimit import DECAY_AFTER, RetryAfterPacer, retry_after, route_key
 
 EDIT = "PATCH /channels/7/messages/{id}"
 
@@ -89,6 +89,86 @@ def test_global_429_holds_every_route():
     assert pacer.reserve("GET /guilds/5") == pytest.approx(3.0)
 
 
+def busy_waits(pacer, clock, key, every=10.0, n=10):
+    """Waits of `n` requests on `key`, one every `every` seconds."""
+    waits = []
+    for _ in range(n):
+        clock.now += every
+        waits.append(pacer.reserve(key))
+    return waits
+
+
+def test_global_429_after_an_idle_gap_paces_no_route():
+    # used at t=0 and t=50, then a 0.5s global 429: it learned a 50.5s interval
+    # and a request every 10s afterwards waited 0, 40.5, 81, ... without bound
+    clock = Clock()
+    pacer = RetryAfterPacer(clock=clock)
+    pacer.reserve(EDIT)
+    clock.now += 50
+    pacer.reserve(EDIT)
+    pacer.rate_limited(EDIT, 0.5, is_global=True)
+    assert pacer.routes[EDIT].interval == 0
+    assert pacer.reserve("GET /guilds/5") == pytest.approx(0.5)  # still holds every route
+    assert busy_waits(pacer, clock, EDIT) == [0] * 10
+
+
+def test_route_429_after_an_idle_gap_counts_the_gap_only_up_to_the_retry_after():
+    clock = Clock()
+    pacer = RetryAfterPacer(clock=clock)
+    pacer.reserve(EDIT)
+    clock.now += 50
+    pacer.reserve(EDIT)
+    pacer.rate_limited(EDIT, 0.5)
+    assert pacer.routes[EDIT].interval == pytest.approx(1.0)  # not 50.5
+    assert busy_waits(pacer, clock, EDIT) == [0] * 10
+
+
+def test_interval_halves_after_requests_without_a_429():
+    clock = Clock()
+    pacer = RetryAfterPacer(clock=clock)
+    pacer.reserve(EDIT)
+    clock.now += 1.0
+    pacer.reserve(EDIT)
+    pacer.rate_limited(EDIT, 5.0)
+    assert pacer.routes[EDIT].interval == pytest.approx(6.0)
+    for _ in range(DECAY_AFTER - 1):
+        pacer.passed(EDIT)
+    assert pacer.routes[EDIT].interval == pytest.approx(6.0)
+    pacer.rate_limited(EDIT, 5.0)  # a 429 starts the count again
+    for _ in range(DECAY_AFTER - 1):
+        pacer.passed(EDIT)
+    assert pacer.routes[EDIT].interval == pytest.approx(6.0)
+    pacer.passed(EDIT)
+    assert pacer.routes[EDIT].interval == pytest.approx(3.0)
+    for _ in range(DECAY_AFTER):
+        pacer.passed(EDIT)
+    assert pacer.routes[EDIT].interval == pytest.approx(1.5)
+    pacer.passed("GET /channels/8")  # an unpaced route: nothing to decay
+    assert "GET /channels/8" not in pacer.routes
+
+
+def test_busy_route_recovers_from_one_stray_429():
+    # a request every 2s and one 1.5s 429: a 3.5s interval used to stay until the
+    # route idled for 15 minutes, its queue (and every post's delay) growing
+    clock = Clock()
+    pacer = RetryAfterPacer(clock=clock)
+    pacer.reserve(EDIT)
+    clock.now += 2
+    pacer.reserve(EDIT)
+    pacer.rate_limited(EDIT, 1.5)
+    starts: list[float] = []
+    waits = []
+    for _ in range(60):  # 2 minutes; each request goes through when it starts
+        clock.now += 2
+        for start in [s for s in starts if s <= clock.now]:
+            starts.remove(start)
+            pacer.passed(EDIT)
+        waits.append(wait := pacer.reserve(EDIT))
+        starts.append(clock.now + wait)
+    assert max(waits) < 10
+    assert waits[-30:] == [0] * 30  # unpaced again within the first minute
+
+
 def test_interval_is_capped_and_forgotten_when_idle():
     clock = Clock()
     pacer = RetryAfterPacer(clock=clock, max_interval=60, idle_forget=900)
@@ -124,6 +204,22 @@ async def test_trace_callbacks_sleep_after_a_429():
     await pacer.on_request_end(None, None, params(429, {}))  # no Retry-After: ignored
     await pacer.on_request_start(None, None, params(url="https://example.com/x"))
     assert len(slept) == 1
+
+
+async def test_trace_callbacks_decay_on_success_and_keep_global_429s_off_the_route():
+    clock = Clock()
+    pacer = RetryAfterPacer(clock=clock)
+    await pacer.on_request_start(None, None, params())
+    await pacer.on_request_end(None, None, params(429, {"Retry-After": "4"}))
+    key = next(iter(pacer.routes))
+    assert pacer.routes[key].interval == pytest.approx(4.0)
+    for _ in range(DECAY_AFTER):
+        await pacer.on_request_end(None, None, params(200))
+    assert pacer.routes[key].interval == pytest.approx(2.0)
+    global_429 = {"Retry-After": "30", "X-RateLimit-Global": "true"}
+    await pacer.on_request_end(None, None, params(429, global_429))
+    assert pacer.routes[key].interval == pytest.approx(2.0)
+    assert pacer.global_until == pytest.approx(clock.now + 30)
 
 
 def test_trace_config_registers_callbacks():
