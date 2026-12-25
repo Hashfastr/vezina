@@ -1,4 +1,9 @@
 # Copy to config.toml. Every key is optional; defaults shown.
+# Under podman the file itself must exist (it may be empty): a missing one is
+# mounted as a directory and the bot refuses to start.
+# Values are checked at start: an unknown key, a wrong type, a negative number,
+# 0 for an interval or count marked "> 0", or a value outside the range given
+# stops the bot with a message naming the key.
 # (tests/test_config.py checks this file lists every setting in vezina/config.py)
 
 [bot]
@@ -11,6 +16,8 @@ admin = "Bettmens"        # the admin role (not created): /role-order wants it a
 moderator = "Moderator"   # matched by name only while no moderator role ID is set (/setup then creates it)
 moderator_id = 0          # the main moderator role's ID (0 = match by name); /setup then uses it, never a new "Moderator"
 moderator_ids = []        # every other moderator role's ID, e.g. [123456789012345678]: each is a moderator everywhere
+                          # (commands, Staff/Archive access, event permissions, /role-order, report pings).
+                          # /setup owns role overwrites on its channels: a staff role not listed here loses its Staff access.
 unverified = "Unverified"
 minor = "Junior"          # deliberately innocuous; hidden, not hoisted
 male = "Male"
@@ -24,37 +31,37 @@ exiled = "Exiled"         # /exile list members: this role only, sees #exile onl
 [games]
 open_before_minutes = 30  # game channels open this long before puck drop
 archive_after_minutes = 30  # ... and are archived this long after the final
-live_poll_seconds = 5.0
-schedule_poll_seconds = 60.0
+live_poll_seconds = 5.0   # > 0
+schedule_poll_seconds = 60.0  # > 0
 placeholder_gif = "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fmedia.tenor.com%2FRJbxIevMtuIAAAAC%2Fhockey-hockey-slide.gif"  # events without a built-in GIF (goal, power play and win have their own)
 events_enabled = true     # put upcoming games on the server as Discord scheduled events
 events_days = 14          # ... every game starting within this many days (earliest first: max 100 events per server)
-events_sync_minutes = 15.0  # how often the events are checked against the NHL schedule
+events_sync_minutes = 15.0  # how often the events are checked against the NHL schedule (> 0)
 events_reserve = 10       # event slots (of 100) left free for the server's own events (under 100)
 
 [standings]
-refresh_minutes = 10
+refresh_minutes = 10      # > 0; stock trading pauses while the standings are out of date
 
 [moderation]
 timeout_minutes = 60      # automatic timeout on a HIGH verdict (1 to 40320: Discord's 28 days)
 keep_muted_hours = 24     # "Keep muted" on a report extends the timeout to this (1 to 672: 28 days)
 burst_channels = 4        # same message in this many channels (2 or more) ...
-burst_window_seconds = 30  # ... within this window: hacked-account burst
+burst_window_seconds = 30  # ... within this window (> 0): hacked-account burst
 spam_messages = 8         # this many messages (2 or more) ...
-spam_window_seconds = 10  # ... within this window: spam
+spam_window_seconds = 10  # ... within this window (> 0): spam
 new_account_days = 7      # accounts younger than this can't post links
 datasets_dir = ""         # word/domain lists and custom.txt; "" = datasets/ in the checkout
-hop_messages = 3          # this many messages ...
-hop_channels = 3          # ... in this many different channels ...
-hop_window_seconds = 10   # ... within this window: quarantined (muted until a mod acts), messages deleted, mods pinged
+hop_messages = 3          # this many messages (> 0) ...
+hop_channels = 3          # ... in this many different channels (> 0) ...
+hop_window_seconds = 10   # ... within this window (> 0): quarantined (muted until a mod acts), messages deleted, mods pinged
 hop_ignore_game_channels = true  # game channels (and their threads) don't count toward a hop: goal bursts
-excess_cussing = 4        # a message with this many mild swears is removed (warning)
+excess_cussing = 4        # a message with this many mild swears is removed (warning); > 0
 vertical_blank_lines = 5  # a message with this many extra empty lines (beyond one between paragraphs) is removed (warning) ...
-vertical_short_lines = 8  # ... or with this many lines of at most 5 words (list lines like "A - B - C", "GP: 30", "1. X" excluded)
+vertical_short_lines = 8  # ... or with this many lines of at most 5 words (list lines like "A - B - C", "GP: 30", "1. X" excluded); both > 0
 discord_lookalike_allow = []  # real sites with Discord-like names (and their subdomains) never treated as fake Discord links, e.g. ["discord-hockey.example"]; top.gg, disboard.org, discord.me and the like are built in
 
 [teammods]
-poll_timezone = "America/New_York"  # polls close at midnight ending the day after they open
+poll_timezone = "America/New_York"  # polls close at midnight ending the day after they open (an IANA time zone name)
 min_turnout = 5
 min_account_days = 7      # nominators, nominees and voters: Discord account age
 min_member_days = 3       # ... and time in this server
@@ -62,12 +69,12 @@ minors_can_moderate = false
 max_open_per_nominator = 1
 
 [feeds]
-poll_minutes = 10
+poll_minutes = 10         # > 0
 
 [links]                   # fix links members post: embed proxies + tracking parameters removed
 enabled = false           # x.com -> fxtwitter.com, instagram.com -> kkinstagram.com, tiktok, bsky; utm_*, si, fbclid ...
 mode = "repost"           # "repost": delete and re-send through a webhook as the member (falls back to reply); "reply": answer with the fixed links
-twitter_proxy = "fxtwitter.com"  # or "fixupx.com", "vxtwitter.com"
+twitter_proxy = "fxtwitter.com"  # "fxtwitter.com", "fixupx.com" or "vxtwitter.com"
 
 [archive]
 retain_days = 14          # archived channels are deleted after this many days, 1 or more (50 per category max)
@@ -83,9 +90,9 @@ dir = "content"           # /post reads announcement.md and rules.md from here
 
 [boarding]                # #boarding: posts far more popular than usual are reposted there
 enabled = true
-min_reactors = 3          # never board a post with fewer unique reactors (one per member, however many emojis)
+min_reactors = 3          # never board a post with fewer unique reactors (one per member, however many emojis); > 0
 min_history = 20          # reacted posts needed before the server average is trusted
-max_age_days = 7          # older posts aren't boarded; who reacted is then forgotten
+max_age_days = 7          # older posts aren't boarded; who reacted is then forgotten; > 0
 min_account_days = 7      # reactors with a newer Discord account don't count (alt guard)
 min_member_days = 3       # nor do reactors who joined the server more recently
 
@@ -94,16 +101,17 @@ user_ids = []             # user IDs kept in #exile (they see nothing else), e.g
 
 [virustotal]              # look up links members post on VirusTotal; flagged ones quarantine the poster
 api_key = ""              # "" = off; or env VIRUSTOTAL_API_KEY (wins); free key at virustotal.com
-threshold = 10            # engines flagging a link (malicious + suspicious), the "10" of VirusTotal's "10/94": at or above it, act
+threshold = 10            # engines flagging a link (malicious + suspicious), the "10" of VirusTotal's "10/94": at or above it, act (1 or more)
 min_malicious = 0         # and at least this many engines say "malicious" (0 = off; e.g. 5 to tighten)
 # The defaults are the free public API's limits: 4 requests/min, 500/day, 15.5K/month
-# (each lookup, submit and poll is a request; day and month are UTC, counts survive restarts).
+# (each lookup, submit and poll is a request; day and month are UTC, counts survive restarts);
+# all five request limits below are > 0.
 # The free public API is for non-commercial use only: fine for this fan server, but don't
 # use the key in any business workflow or commercial product.
 requests_per_minute = 4
 requests_per_day = 500
 requests_per_month = 15500
-member_lookups_per_hour = 10  # VirusTotal requests one member's links may cost an hour (lookups, submits, polls); past it: deferred, LOW report
+member_lookups_per_hour = 10  # VirusTotal requests one member's links (and uploaded files) may cost an hour (lookups, submits, polls); past it: deferred, LOW report
 member_requests_per_day = 50  # ... and in a day (rolling); past it: deferred too
 clean_cache_days = 1      # a clean result is reused this long (1 to 30); a malicious one forever
 # VirusTotal's own result older than this is submitted for a new analysis (a submit and polls):
