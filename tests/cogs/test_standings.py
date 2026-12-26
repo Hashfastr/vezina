@@ -9,7 +9,6 @@ import discord
 import httpx
 import pytest
 
-from tests.fakes import fake_interaction
 from vezina.cogs import standings as cog_mod
 from vezina.config import Config
 from vezina.nhl.models import parse_standings
@@ -243,7 +242,7 @@ async def test_unchanged_standings_are_posted_to_a_recreated_channel(make_bot, d
 
 
 async def test_an_archived_namesake_is_not_used(make_bot, db, monkeypatch):
-    """After /archive #standings and /setup, the images go to the live one."""
+    """After archiving #standings and /setup, the images go to the live one."""
     fake_render(monkeypatch)
     archived = fake_channel(channel_id=9, category=SimpleNamespace(name="Archive"))
     live = fake_channel(channel_id=11)
@@ -282,12 +281,9 @@ async def test_loop_survives_httpx_error(make_bot):
     assert failing.await_count == 2
 
 
-async def test_refresh_command(make_bot):
-    bot, guild = make_bot([fake_channel()])
-    cog = cog_mod.Standings(bot)
-    interaction = fake_interaction(guild=guild)
-    await cast(Any, cog.refresh.callback)(cog, interaction)
-    assert "refreshed" in interaction.followup.send.await_args.args[0]
+def test_no_standings_command():
+    """/refresh what:standings redraws them instead."""
+    assert cog_mod.Standings.__cog_app_commands__ == []
 
 
 async def test_setup_step_registered_and_handles_errors(make_bot):

@@ -1,0 +1,642 @@
+{
+ "id": 2026020598,
+ "season": 20262027,
+ "gameType": 2,
+ "gameDate": "2026-12-22",
+ "startTimeUTC": "2026-12-23T01:00:00Z",
+ "gameState": "OFF",
+ "gameScheduleState": "OK",
+ "periodDescriptor": {
+  "number": 3,
+  "periodType": "REG",
+  "maxRegulationPeriods": 3
+ },
+ "regPeriods": 3,
+ "awayTeam": {
+  "id": 26,
+  "abbrev": "LAK",
+  "score": 9,
+  "sog": 25
+ },
+ "homeTeam": {
+  "id": 30,
+  "abbrev": "MIN",
+  "score": 3,
+  "sog": 31
+ },
+ "playerByGameStats": {
+  "awayTeam": {
+   "forwards": [
+    {
+     "playerId": 8477960,
+     "sweaterNumber": 9,
+     "name": {
+      "default": "A. Kempe"
+     },
+     "position": "R",
+     "goals": 3,
+     "assists": 2,
+     "points": 5,
+     "sog": 4,
+     "blockedShots": 0,
+     "powerPlayGoals": 1,
+     "toi": "16:08"
+    },
+    {
+     "playerId": 8478550,
+     "sweaterNumber": 10,
+     "name": {
+      "default": "A. Panarin"
+     },
+     "position": "L",
+     "goals": 1,
+     "assists": 3,
+     "points": 4,
+     "sog": 1,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "16:16"
+    },
+    {
+     "playerId": 8479675,
+     "sweaterNumber": 12,
+     "name": {
+      "default": "T. Moore"
+     },
+     "position": "L",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 2,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "15:18"
+    },
+    {
+     "playerId": 8482155,
+     "sweaterNumber": 14,
+     "name": {
+      "default": "A. Laferriere"
+     },
+     "position": "R",
+     "goals": 1,
+     "assists": 3,
+     "points": 4,
+     "sog": 3,
+     "blockedShots": 0,
+     "powerPlayGoals": 1,
+     "toi": "17:39"
+    },
+    {
+     "playerId": 8481532,
+     "sweaterNumber": 15,
+     "name": {
+      "default": "A. Turcotte"
+     },
+     "position": "C",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 0,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "11:20"
+    },
+    {
+     "playerId": 8476872,
+     "sweaterNumber": 21,
+     "name": {
+      "default": "S. Laughton"
+     },
+     "position": "C",
+     "goals": 0,
+     "assists": 1,
+     "points": 1,
+     "sog": 0,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "12:38"
+    },
+    {
+     "playerId": 8475692,
+     "sweaterNumber": 36,
+     "name": {
+      "default": "M. Zuccarello"
+     },
+     "position": "R",
+     "goals": 0,
+     "assists": 1,
+     "points": 1,
+     "sog": 2,
+     "blockedShots": 3,
+     "powerPlayGoals": 0,
+     "toi": "16:08"
+    },
+    {
+     "playerId": 8476469,
+     "sweaterNumber": 40,
+     "name": {
+      "default": "J. Armia"
+     },
+     "position": "R",
+     "goals": 1,
+     "assists": 0,
+     "points": 1,
+     "sog": 1,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "13:48"
+    },
+    {
+     "playerId": 8481732,
+     "sweaterNumber": 47,
+     "name": {
+      "default": "A. Lee"
+     },
+     "position": "L",
+     "goals": 1,
+     "assists": 0,
+     "points": 1,
+     "sog": 1,
+     "blockedShots": 2,
+     "powerPlayGoals": 0,
+     "toi": "12:53"
+    },
+    {
+     "playerId": 8482124,
+     "sweaterNumber": 55,
+     "name": {
+      "default": "Q. Byfield"
+     },
+     "position": "R",
+     "goals": 1,
+     "assists": 0,
+     "points": 1,
+     "sog": 2,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "18:25"
+    },
+    {
+     "playerId": 8475287,
+     "sweaterNumber": 56,
+     "name": {
+      "default": "E. Haula"
+     },
+     "position": "L",
+     "goals": 0,
+     "assists": 2,
+     "points": 2,
+     "sog": 1,
+     "blockedShots": 2,
+     "powerPlayGoals": 0,
+     "toi": "14:50"
+    },
+    {
+     "playerId": 8470621,
+     "sweaterNumber": 90,
+     "name": {
+      "default": "C. Perry"
+     },
+     "position": "R",
+     "goals": 1,
+     "assists": 0,
+     "points": 1,
+     "sog": 1,
+     "blockedShots": 0,
+     "powerPlayGoals": 1,
+     "toi": "12:49"
+    }
+   ],
+   "defense": [
+    {
+     "playerId": 8475208,
+     "sweaterNumber": 2,
+     "name": {
+      "default": "B. Dumoulin"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 2,
+     "blockedShots": 3,
+     "powerPlayGoals": 0,
+     "toi": "19:45"
+    },
+    {
+     "playerId": 8476441,
+     "sweaterNumber": 6,
+     "name": {
+      "default": "J. Edmundson"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 1,
+     "points": 1,
+     "sog": 1,
+     "blockedShots": 4,
+     "powerPlayGoals": 0,
+     "toi": "19:00"
+    },
+    {
+     "playerId": 8474563,
+     "sweaterNumber": 8,
+     "name": {
+      "default": "D. Doughty"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 1,
+     "points": 1,
+     "sog": 0,
+     "blockedShots": 2,
+     "powerPlayGoals": 0,
+     "toi": "21:34"
+    },
+    {
+     "playerId": 8479998,
+     "sweaterNumber": 44,
+     "name": {
+      "default": "M. Anderson"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 1,
+     "blockedShots": 2,
+     "powerPlayGoals": 0,
+     "toi": "20:43"
+    },
+    {
+     "playerId": 8476979,
+     "sweaterNumber": 64,
+     "name": {
+      "default": "E. Gustafsson"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 1,
+     "points": 1,
+     "sog": 0,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "17:14"
+    },
+    {
+     "playerId": 8482730,
+     "sweaterNumber": 92,
+     "name": {
+      "default": "B. Clarke"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 1,
+     "points": 1,
+     "sog": 3,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "19:41"
+    }
+   ],
+   "goalies": [
+    {
+     "playerId": 8476341,
+     "sweaterNumber": 31,
+     "name": {
+      "default": "A. Forsberg"
+     },
+     "position": "G",
+     "toi": "59:51",
+     "starter": true,
+     "shotsAgainst": 31,
+     "saves": 28,
+     "goalsAgainst": 3,
+     "decision": "W"
+    },
+    {
+     "playerId": 8484857,
+     "sweaterNumber": 70,
+     "name": {
+      "default": "C. George"
+     },
+     "position": "G",
+     "toi": "00:00",
+     "starter": false,
+     "shotsAgainst": 0,
+     "saves": 0,
+     "goalsAgainst": 0
+    }
+   ]
+  },
+  "homeTeam": {
+   "forwards": [
+    {
+     "playerId": 8481553,
+     "sweaterNumber": 10,
+     "name": {
+      "default": "B. Brink"
+     },
+     "position": "R",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 1,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "13:57"
+    },
+    {
+     "playerId": 8481557,
+     "sweaterNumber": 12,
+     "name": {
+      "default": "M. Boldy"
+     },
+     "position": "L",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 3,
+     "blockedShots": 2,
+     "powerPlayGoals": 0,
+     "toi": "19:15"
+    },
+    {
+     "playerId": 8478493,
+     "sweaterNumber": 14,
+     "name": {
+      "default": "J. Eriksson Ek"
+     },
+     "position": "C",
+     "goals": 0,
+     "assists": 1,
+     "points": 1,
+     "sog": 4,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "17:51"
+    },
+    {
+     "playerId": 8475220,
+     "sweaterNumber": 17,
+     "name": {
+      "default": "M. Foligno"
+     },
+     "position": "L",
+     "goals": 1,
+     "assists": 0,
+     "points": 1,
+     "sog": 3,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "12:16"
+    },
+    {
+     "playerId": 8476399,
+     "sweaterNumber": 20,
+     "name": {
+      "default": "B. Coleman"
+     },
+     "position": "L",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 1,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "11:53"
+    },
+    {
+     "playerId": 8483525,
+     "sweaterNumber": 22,
+     "name": {
+      "default": "D. Yurov"
+     },
+     "position": "R",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 1,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "14:23"
+    },
+    {
+     "playerId": 8477451,
+     "sweaterNumber": 38,
+     "name": {
+      "default": "R. Hartman"
+     },
+     "position": "R",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 2,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "18:13"
+    },
+    {
+     "playerId": 8477446,
+     "sweaterNumber": 47,
+     "name": {
+      "default": "M. McCarron"
+     },
+     "position": "C",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 3,
+     "blockedShots": 2,
+     "powerPlayGoals": 0,
+     "toi": "13:00"
+    },
+    {
+     "playerId": 8485702,
+     "sweaterNumber": 49,
+     "name": {
+      "default": "M. Shabanov"
+     },
+     "position": "R",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 2,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "14:57"
+    },
+    {
+     "playerId": 8473422,
+     "sweaterNumber": 71,
+     "name": {
+      "default": "N. Foligno"
+     },
+     "position": "L",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 0,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "12:27"
+    },
+    {
+     "playerId": 8481477,
+     "sweaterNumber": 78,
+     "name": {
+      "default": "N. Sturm"
+     },
+     "position": "C",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 2,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "12:27"
+    },
+    {
+     "playerId": 8478864,
+     "sweaterNumber": 97,
+     "name": {
+      "default": "K. Kaprizov"
+     },
+     "position": "L",
+     "goals": 0,
+     "assists": 1,
+     "points": 1,
+     "sog": 1,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "20:49"
+    }
+   ],
+   "defense": [
+    {
+     "playerId": 8476874,
+     "sweaterNumber": 3,
+     "name": {
+      "default": "O. Maatta"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 1,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "16:16"
+    },
+    {
+     "playerId": 8482122,
+     "sweaterNumber": 7,
+     "name": {
+      "default": "B. Faber"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 2,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "22:29"
+    },
+    {
+     "playerId": 8474567,
+     "sweaterNumber": 24,
+     "name": {
+      "default": "Z. Bogosian"
+     },
+     "position": "D",
+     "goals": 1,
+     "assists": 1,
+     "points": 2,
+     "sog": 1,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "15:23"
+    },
+    {
+     "playerId": 8476463,
+     "sweaterNumber": 25,
+     "name": {
+      "default": "J. Brodin"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 1,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "19:17"
+    },
+    {
+     "playerId": 8480800,
+     "sweaterNumber": 43,
+     "name": {
+      "default": "Q. Hughes"
+     },
+     "position": "D",
+     "goals": 1,
+     "assists": 0,
+     "points": 1,
+     "sog": 3,
+     "blockedShots": 0,
+     "powerPlayGoals": 0,
+     "toi": "25:45"
+    },
+    {
+     "playerId": 8474716,
+     "sweaterNumber": 46,
+     "name": {
+      "default": "J. Spurgeon"
+     },
+     "position": "D",
+     "goals": 0,
+     "assists": 0,
+     "points": 0,
+     "sog": 0,
+     "blockedShots": 1,
+     "powerPlayGoals": 0,
+     "toi": "16:57"
+    }
+   ],
+   "goalies": [
+    {
+     "playerId": 8482661,
+     "sweaterNumber": 30,
+     "name": {
+      "default": "J. Wallstedt"
+     },
+     "position": "G",
+     "toi": "33:00",
+     "starter": true,
+     "shotsAgainst": 16,
+     "saves": 12,
+     "goalsAgainst": 4
+    },
+    {
+     "playerId": 8479406,
+     "sweaterNumber": 32,
+     "name": {
+      "default": "F. Gustavsson"
+     },
+     "position": "G",
+     "toi": "27:00",
+     "starter": false,
+     "shotsAgainst": 9,
+     "saves": 4,
+     "goalsAgainst": 5,
+     "decision": "L"
+    }
+   ]
+  }
+ },
+ "gameOutcome": {
+  "lastPeriodType": "REG"
+ }
+}

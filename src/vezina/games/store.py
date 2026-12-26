@@ -157,9 +157,9 @@ async def update(db: Database, game_id: int, **fields: Any) -> None:
 
 
 async def reset_for_reopen(db: Database, game_id: int) -> None:
-    """Make an archived game fresh for /game open: no channels, nothing posted
-    (cursor, summary, intermission, live_posts, last topic), as if it were just
-    scheduled.
+    """Make an archived game fresh when it is rescheduled (upsert): no channels,
+    nothing posted (cursor, summary, intermission, live_posts, last topic), as
+    if it were just scheduled.
     Otherwise the new channel gets no events (cursor already past them), no
     summary (already marked posted) and edits aimed at the old webhook."""
     async with db.transaction():

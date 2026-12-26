@@ -1,0 +1,83 @@
+---
+# yamllint disable rule:line-length
+# Vezina commands (generated from the cogs' app commands).
+# admin: commands a plain member can't run (comment = who can); public: everyone.
+
+admin:
+  change-log: "What changed in Vezina since the last release"  # moderators
+  cutover:  # admins; only registered when [bot] setup = true
+    map: "Keep an old channel (and its history) as a new one"
+    unmap: "Forget a /cutover map choice"
+    map-role: "Keep an old role (and its members) as a team role"
+    unmap-role: "Forget a /cutover map-role choice"
+    plan: "Show what /cutover run will do"
+    run: "Keep mapped old channels and build the layout"
+    swears: "Count the swear jar from earlier messages"
+  debug:  # moderators; only registered when [bot] debug = true
+    wipe-user: "Delete all the bot stores about a user and send them back to onboarding"
+  exile:  # moderators
+    add: "Exile a member (or a user ID) to #exile"
+    list: "Who is exiled"
+  feed:  # moderators
+    add: "Subscribe a channel to an RSS/Atom feed"
+    backfill: "Post the last few days of feed entries"
+    remove: "Remove a feed subscription"
+    list: "List feed subscriptions"
+  gamesim:  # moderators; only registered when [bot] debug = true
+    start: "Replay a finished game in #game-sim"
+    stop: "Stop the running simulation"
+    clear: "Delete every message in #game-sim"
+  links:  # moderators
+    list: "Banned links (or unbanned ones), newest first"
+    add: "Ban a link (and its whole site, unless shared)"
+    remove: "Unban a link, or every ban on a site, for good"
+  parlay:  # moderators; only registered when [parlays] enabled = true
+    void: "Void a bet or one leg: refund or leg dropped (moderators)"
+    status: "The odds source, its calls and credits (moderators)"
+  post: "Post or update a document (content/*.md)"  # moderators
+  refresh: "Refresh standings, tickers, games and feeds now"  # moderators
+  setup: "Create or repair the server layout"  # admins
+  skrum: "Move members' last 5 minutes to #skrum"  # moderators
+  team:  # team moderators
+    mute: "Mute a member in this team category"
+    unmute: "Lift a mute in this team category"
+    purge: "Delete recent messages in this team channel"
+  teamgif:  # team moderators
+    set: "Propose a new GIF for a game event (team moderators)"
+    reset: "Reset a team GIF to the default"
+  teammod:  # moderators
+    veto: "Veto an open nomination (server moderators)"
+    appoint: "Make a fan a team moderator without a vote (server moderators)"
+    remove: "Remove a team moderator (server moderators)"
+    list: "List team moderators (server moderators)"
+  wordlist:  # moderators
+    add: "Remove messages containing a word (with a warning)"
+    remove: "Stop removing a word (custom or shipped list)"
+    check: "Which word lists some text matches"
+
+public:
+  balance: "Your points: cash, shares, open bets"  # only registered when [parlays] enabled = true
+  contract: "An NHL player's contract: cap hit, term, clauses"
+  feedback: "Send anonymous feedback to the moderators"
+  gifs: "Show this team's current GIFs"
+  newsfeed:
+    join: "Get access to the news feed"
+    leave: "Hide the news feed"
+  nominate: "Nominate a fellow fan as team moderator"
+  parlay:  # only registered when [parlays] enabled = true
+    odds: "Odds of the upcoming games"
+    props: "A game's player props: goals, points, shots, saves"
+    place: "Bet points: one leg is a single, more make a parlay"
+    open: "Your bets still open"
+    history: "Your settled bets, newest first, and your record"
+    leaderboard: "Top bettors by profit"
+  period: "Current period, clock and score of this game"
+  schedule: "Upcoming games: this team's next 5 here, or the next 2 days elsewhere"
+  stocks:
+    buy: "Buy shares of a team"
+    sell: "Sell shares of a team (all if no amount)"
+    portfolio: "Your cash, shares and net worth"
+    leaderboard: "Top traders by net worth"
+    chart: "A team's price chart"
+  swearers: "Who swears the most, overall or for one word"
+  "Delete fixed link": "Message menu (Apps): delete a link-fixer repost; the original poster, or anyone who can manage messages there"

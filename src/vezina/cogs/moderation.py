@@ -64,7 +64,7 @@ message's links names them (defanged).
 A flagged link is banned (vezina.moderation.linkbans, the LinkBans cog), so
 its next post, or an edit adding it, is caught at once by `banned_link`
 (SECURITY clickable, HIGH quoted or named without its scheme) and never
-looked up again. A link a moderator unbanned (`/linkban remove`) is allowed:
+looked up again. A link a moderator unbanned (`/links remove`) is allowed:
 never looked up again, and if VirusTotal flags it anyway (a check already
 under way) it isn't banned and its posts are only reported (LOW).
 
@@ -1170,7 +1170,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         await self.report_gone_link_posts(shown, score, gone)
         reason = (
             f"link flagged by VirusTotal {score}, but unbanned by a moderator "
-            f"(/linkban remove): `{shown}`; left up"
+            f"(/links remove): `{shown}`; left up"
         )
         posted = [m for m in messages if not m.author.bot]
         await self.report_link_per_author(shown, posted, reason, "unbanned link")

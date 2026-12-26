@@ -588,7 +588,7 @@ async def test_an_expired_click_releases_the_report(env):
 
 
 async def test_reports_never_go_to_an_archived_mod_reports(env):
-    """/archive parks a channel under its old name and /setup makes a fresh
+    """Archiving parks a channel under its old name and /setup makes a fresh
     one: the report goes to the live #mod-reports."""
     parked = fake_channel("mod-reports", SimpleNamespace(name=mod.names.ARCHIVE), channel_id=901)
     env.guild.text_channels = [parked, env.reports, env.general]

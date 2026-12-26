@@ -2,7 +2,12 @@
 
 The provider client (vezina-dp1.4) parses a fetch into provider-neutral rows
 (Event, Price, Usage) and saves it with `save_fetch`; parlays read the latest
-prices of games not yet started with `upcoming_quotes`.
+prices of games not yet started with `upcoming_quotes`. Player props
+(vezina-bra) are fetched one event at a time (PropPrice rows, a call of kind
+PROPS) and read with `upcoming_props`. Every call is in the quota ledger with
+its kind: LINES (the game markets), PROPS or EVENTS (an event list); the game
+markets' freshness and pacing read LINES calls only, the credits spent count
+every kind (one account).
 """
 
 from __future__ import annotations
@@ -21,6 +26,10 @@ log = logging.getLogger(__name__)
 FILE_NAME = "odds.sqlite3"
 MIGRATIONS = "vezina.odds.migrations"
 OK = "ok"  # odds_fetches.status of a successful fetch
+# odds_fetches.kind: what a call was for
+LINES = "lines"  # the game markets (moneyline, puck line, total)
+PROPS = "props"  # one event's player props
+EVENTS = "events"  # the provider's list of events (their ids)
 
 
 def cache_path(config: Any) -> str:
@@ -70,6 +79,22 @@ class Price:
 
 
 @dataclass(frozen=True)
+class PropPrice:
+    """A player prop's price: `outcome` OVER/UNDER `point` of the player's
+    stat, or YES/NO (point None) on him scoring (vezina.parlays.rules)."""
+
+    event_id: str
+    market: str  # vezina.parlays.rules PROP_MARKETS
+    player_id: int  # NHL player id
+    player: str  # the NHL's name for him
+    outcome: str
+    point: float | None
+    odds_milli: int
+    bookmaker: str
+    last_update: datetime | None = None
+
+
+@dataclass(frozen=True)
 class Usage:
     """A call's quota, from the provider's usage headers (None: not sent)."""
 
@@ -84,6 +109,15 @@ class Quote:
 
     event: Event
     price: Price
+    fetched_at: datetime
+
+
+@dataclass(frozen=True)
+class PropQuote:
+    """A cached player prop with its event, and when it was fetched."""
+
+    event: Event
+    prop: PropPrice
     fetched_at: datetime
 
 
@@ -105,19 +139,23 @@ async def save_fetch(
     usage: Usage,
     events: Sequence[Event] = (),
     prices: Sequence[Price] = (),
+    props: Sequence[PropPrice] = (),
     status: str = OK,
+    kind: str = LINES,
+    event_id: str | None = None,
 ) -> None:
-    """Record one call in the quota ledger, then its events and prices (one
-    transaction). The ledger row is committed first, on its own: a call already
-    paid for is counted even if its data can't be saved. Prices of an event not
-    listed, or not over 1.00, are dropped. Each listed event's prices in
-    `markets` are replaced by this fetch's (a line the bookmaker pulled
-    disappears); an event's NHL game id, once matched, is kept when a later
-    fetch doesn't match it."""
+    """Record one call (of `kind`, for `event_id` if one event's) in the quota
+    ledger, then its events and prices or props (one transaction). The ledger
+    row is committed first, on its own: a call already paid for is counted even
+    if its data can't be saved. Prices and props of an event not listed, or
+    not over 1.00, are dropped. Each listed event's prices in `markets` (its
+    props, for a PROPS call) are replaced by this fetch's (a line the bookmaker
+    pulled disappears); an event's NHL game id, once matched, is kept when a
+    later fetch doesn't match it."""
     fetched = _iso(at)
     await db.execute(
-        "INSERT INTO odds_fetches (at, provider, endpoint, markets, cost, used, remaining, status) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO odds_fetches (at, provider, endpoint, markets, cost, used, remaining, "
+        "status, kind, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             fetched,
             provider,
@@ -127,18 +165,22 @@ async def save_fetch(
             usage.used,
             usage.remaining,
             status,
+            kind,
+            event_id,
         ),
     )
     listed = {event.event_id for event in events}
     kept = [p for p in prices if p.event_id in listed and p.odds_milli > 1000]
-    if len(kept) < len(prices):
+    kept_props = [p for p in props if p.event_id in listed and p.odds_milli > 1000]
+    if len(kept) + len(kept_props) < len(prices) + len(props):
         log.warning(
             "%s: dropped %d prices of unlisted events or odds not over 1.00",
             provider,
-            len(prices) - len(kept),
+            len(prices) + len(props) - len(kept) - len(kept_props),
         )
     if not events:
         return
+    replaced = {LINES: "odds_prices", PROPS: "odds_props"}.get(kind)
     async with db.transaction():
         for event in events:
             await db.execute(
@@ -159,12 +201,34 @@ async def save_fetch(
                     fetched,
                 ),
             )
-            marks = ",".join("?" * len(markets))
-            await db.execute(
-                f"DELETE FROM odds_prices WHERE provider = ? AND event_id = ? "
-                f"AND market IN ({marks})",
-                (provider, event.event_id, *markets),
-            )
+            if replaced and markets:
+                marks = ",".join("?" * len(markets))
+                await db.execute(
+                    f"DELETE FROM {replaced} WHERE provider = ? AND event_id = ? "
+                    f"AND market IN ({marks})",
+                    (provider, event.event_id, *markets),
+                )
+        await db.executemany(
+            "INSERT OR REPLACE INTO odds_props (provider, event_id, market, player_id, player, "
+            "outcome, point, odds_milli, bookmaker, last_update, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    provider,
+                    p.event_id,
+                    p.market,
+                    p.player_id,
+                    p.player,
+                    p.outcome,
+                    p.point,
+                    p.odds_milli,
+                    p.bookmaker,
+                    _iso(p.last_update) if p.last_update else None,
+                    fetched,
+                )
+                for p in kept_props
+            ],
+        )
         await db.executemany(
             "INSERT OR REPLACE INTO odds_prices (provider, event_id, market, outcome, point, "
             "odds_milli, bookmaker, last_update, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -222,12 +286,87 @@ async def upcoming_quotes(db: Database, now: datetime) -> list[Quote]:
     ]
 
 
+async def upcoming_props(
+    db: Database, now: datetime, *, game_id: int | None = None
+) -> list[PropQuote]:
+    """The latest player props of every event matched to an NHL game (or to
+    `game_id`) that starts after `now`, by start time, then market, player,
+    outcome, point and bookmaker."""
+    game = " AND e.nhl_game_id = ?" if game_id is not None else ""
+    rows = await db.fetchall(
+        "SELECT e.provider, e.event_id, e.away, e.home, e.commence_time, e.nhl_game_id, "
+        "p.market, p.player_id, p.player, p.outcome, p.point, p.odds_milli, p.bookmaker, "
+        "p.last_update, p.fetched_at FROM odds_events e JOIN odds_props p "
+        "ON p.provider = e.provider AND p.event_id = e.event_id "
+        f"WHERE e.commence_time > ? AND e.nhl_game_id IS NOT NULL{game} "
+        "ORDER BY e.commence_time, e.event_id, p.market, p.player, p.outcome, p.point, "
+        "p.bookmaker",
+        (_iso(now), *(() if game_id is None else (game_id,))),
+    )
+    return [
+        PropQuote(
+            Event(
+                r["provider"],
+                r["event_id"],
+                r["away"],
+                r["home"],
+                datetime.fromisoformat(r["commence_time"]),
+                r["nhl_game_id"],
+            ),
+            PropPrice(
+                r["event_id"],
+                r["market"],
+                r["player_id"],
+                r["player"],
+                r["outcome"],
+                r["point"],
+                r["odds_milli"],
+                r["bookmaker"],
+                _time(r["last_update"]),
+            ),
+            datetime.fromisoformat(r["fetched_at"]),
+        )
+        for r in rows
+    ]
+
+
+async def provider_event(
+    db: Database, provider: str, game_id: int
+) -> tuple[Event, datetime] | None:
+    """The `provider`'s event matched to NHL game `game_id` (the one listed
+    most recently) and when a fetch last listed it, or None."""
+    row = await db.fetchone(
+        "SELECT * FROM odds_events WHERE provider = ? AND nhl_game_id = ? "
+        "ORDER BY fetched_at DESC LIMIT 1",
+        (provider, game_id),
+    )
+    if row is None:
+        return None
+    event = Event(
+        row["provider"],
+        row["event_id"],
+        row["away"],
+        row["home"],
+        datetime.fromisoformat(row["commence_time"]),
+        row["nhl_game_id"],
+    )
+    return event, datetime.fromisoformat(row["fetched_at"])
+
+
 async def newest_fetch(
-    db: Database, *, ok_only: bool = True, provider: str | None = None
+    db: Database,
+    *,
+    ok_only: bool = True,
+    provider: str | None = None,
+    kind: str = LINES,
+    event_id: str | None = None,
 ) -> datetime | None:
-    """When the newest successful fetch ran (`ok_only=False`: any call,
-    failed ones too), or None before the first; of one `provider` if given."""
-    conditions, params = _where(provider, status=OK if ok_only else None)
+    """When the newest successful call of `kind` ran (`ok_only=False`: any
+    call, failed ones too), or None before the first; of one `provider` and
+    `event_id` if given."""
+    conditions, params = _where(
+        provider, status=OK if ok_only else None, kind=kind, event_id=event_id
+    )
     row = await db.fetchone(f"SELECT MAX(at) AS at FROM odds_fetches{conditions}", params)
     return _time(row["at"]) if row else None
 
@@ -237,12 +376,22 @@ def month_start(now: datetime) -> datetime:
 
 
 def _where(
-    provider: str | None, *, status: str | None = None, since: datetime | None = None
+    provider: str | None,
+    *,
+    status: str | None = None,
+    since: datetime | None = None,
+    kind: str | None = None,
+    event_id: str | None = None,
 ) -> tuple[str, tuple[object, ...]]:
     """An odds_fetches WHERE clause (or "") and its parameters."""
     terms: list[str] = []
     params: list[object] = []
-    for term, value in (("provider = ?", provider), ("status = ?", status)):
+    for term, value in (
+        ("provider = ?", provider),
+        ("status = ?", status),
+        ("kind = ?", kind),
+        ("event_id = ?", event_id),
+    ):
         if value is not None:
             terms.append(term)
             params.append(value)
@@ -254,9 +403,22 @@ def _where(
 
 async def used_this_month(db: Database, now: datetime, *, provider: str | None = None) -> int:
     """Quota spent since the start of `now`'s UTC month (of one `provider` if
-    given): the sum of the calls' reported costs (a call that reported none
-    counts 0)."""
-    conditions, params = _where(provider, since=month_start(now))
+    given), every kind of call: see `credits_used`."""
+    return await credits_used(db, month_start(now), provider=provider)
+
+
+async def credits_used(
+    db: Database,
+    since: datetime,
+    *,
+    provider: str | None = None,
+    kind: str | None = None,
+    event_id: str | None = None,
+) -> int:
+    """Quota spent since `since` (by one `provider`, on one `kind` of call, for
+    one `event_id`, if given): the sum of the calls' reported costs (a call
+    that reported none counts 0)."""
+    conditions, params = _where(provider, since=since, kind=kind, event_id=event_id)
     row = await db.fetchone(
         f"SELECT COALESCE(SUM(cost), 0) AS used FROM odds_fetches{conditions}", params
     )
@@ -281,19 +443,31 @@ async def latest_usage(
     return Usage(row["cost"], row["used"], row["remaining"]) if row else None
 
 
-async def latest_status(db: Database, provider: str) -> tuple[datetime, str] | None:
-    """When the provider was last called and how it went ("ok" or the problem)."""
+async def latest_status(
+    db: Database, provider: str, *, kind: str = LINES
+) -> tuple[datetime, str] | None:
+    """When the provider was last called for `kind` and how it went ("ok" or
+    the problem)."""
     row = await db.fetchone(
-        "SELECT at, status FROM odds_fetches WHERE provider = ? ORDER BY at DESC, id DESC LIMIT 1",
-        (provider,),
+        "SELECT at, status FROM odds_fetches WHERE provider = ? AND kind = ? "
+        "ORDER BY at DESC, id DESC LIMIT 1",
+        (provider, kind),
     )
     return (datetime.fromisoformat(row["at"]), row["status"]) if row else None
 
 
+async def forget_event(db: Database, provider: str, event_id: str) -> None:
+    """Drop an event the provider no longer has (with its prices and props),
+    so its game's event is looked up again."""
+    await db.execute(
+        "DELETE FROM odds_events WHERE provider = ? AND event_id = ?", (provider, event_id)
+    )
+
+
 async def prune(db: Database, started_before: datetime) -> int:
-    """Delete events that started before `started_before`, their prices with
-    them (ON DELETE CASCADE); returns how many events went. The quota ledger
-    is kept."""
+    """Delete events that started before `started_before`, their prices and
+    props with them (ON DELETE CASCADE); returns how many events went. The
+    quota ledger is kept."""
     return await db.execute_count(
         "DELETE FROM odds_events WHERE commence_time < ?", (_iso(started_before),)
     )

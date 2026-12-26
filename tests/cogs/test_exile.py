@@ -9,7 +9,7 @@ import pytest
 from tests.fakes import fake_guild, fake_interaction, fake_member, fake_role, invoke, stale_cache
 from vezina.cogs import exile as cog_mod
 from vezina.cogs import onboarding
-from vezina.config import Config
+from vezina.config import Config, ExileConfig
 from vezina.exile import store
 from vezina.exile.locks import exile_lock
 from vezina.onboarding import store as onboarding_store
@@ -130,19 +130,56 @@ async def test_enforce_step(env):
     assert await cog_mod.enforce_step(env.bot, env.guild) is None
 
 
-async def test_add_and_remove_commands(env):
+def audit_log(*entries):
+    """guild.audit_logs(...) yielding `entries`, newest first."""
+
+    async def entries_iter(**_kwargs):
+        for entry in entries:
+            yield entry
+
+    return MagicMock(side_effect=entries_iter)
+
+
+def exiled_removal(env, by):
+    """The audit entry of moderator `by` taking Exiled off alice just now."""
+    from datetime import UTC, datetime
+
+    return SimpleNamespace(
+        user_id=by,
+        target=SimpleNamespace(id=env.alice.id),
+        before=SimpleNamespace(roles=[env.exiled]),
+        after=SimpleNamespace(roles=[]),
+        created_at=datetime.now(UTC),
+    )
+
+
+async def take_exiled_off_by_hand(env, by=11):
+    """A moderator (`by`) takes the Exiled role off alice in Discord."""
+    env.guild.audit_logs = audit_log(exiled_removal(env, by))
+    before = before_of(env.alice)
+    env.alice.roles.remove(env.exiled)
+    if hasattr(env.alice, "discord_roles"):
+        env.alice.discord_roles.remove(env.exiled)
+    await env.cog.on_member_update(before, env.alice)
+
+
+async def test_add_command_then_exiled_taken_off_by_hand(env, monkeypatch):
     i = inter(env)
     await invoke(env.cog.add, env.cog, i, user_of(env.alice), "spam")
     assert "Exiled" in i.sent[-1][0]
     assert await store.is_exiled(env.bot.db, env.alice.id)
     assert env.exiled in env.alice.roles
 
-    i = inter(env)
-    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
-    assert "back in" in i.sent[-1][0]
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    await take_exiled_off_by_hand(env)
     assert not await store.is_exiled(env.bot.db, env.alice.id)
+    assert store.cached_is_exiled(env.bot.db, env.alice.id) in (None, False)
     assert env.exiled not in env.alice.roles
     assert env.unverified in env.alice.roles  # never onboarded: sent to onboarding
+    assert recorded.call_args.args[1] == "unexile"
+    assert "<@11>" in recorded.call_args.args[2] and "by hand" in recorded.call_args.args[2]
+    assert recorded.call_args.kwargs["by"] == 11
 
 
 async def test_add_refuses_moderators_and_handles_absent_users(env):
@@ -158,10 +195,31 @@ async def test_add_refuses_moderators_and_handles_absent_users(env):
     assert "<@500>" in i.sent[-1][0]
 
 
-async def test_remove_unknown(env):
-    i = inter(env)
-    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
-    assert "isn't exiled" in i.sent[-1][0]
+async def test_exiled_taken_off_an_unlisted_member_changes_nothing(env, monkeypatch):
+    """Not on the list (a hand-given Exiled, or the bot's own release, which
+    takes them off the list first): nothing to let out."""
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    env.alice.roles.append(env.exiled)
+    await take_exiled_off_by_hand(env)
+    recorded.assert_not_called()
+    env.alice.edit.assert_not_awaited()
+    assert env.unverified not in env.alice.roles
+
+
+async def test_exiled_taken_off_a_member_listed_in_config_goes_back_on(env, monkeypatch):
+    """[exile] user_ids lists her: the hand removal is undone, and #mod-log
+    says to edit the config instead."""
+    env.bot.config = Config(exile=ExileConfig(user_ids=(env.alice.id,)))
+    await cog_mod.sync_config(env.bot, env.guild)
+    await cog_mod.exile_member(env.bot, env.alice)
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    await take_exiled_off_by_hand(env)
+    assert await store.is_exiled(env.bot.db, env.alice.id)
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+    assert recorded.call_args.args[1] == "exile_config_kept"
+    assert "[exile] user_ids" in recorded.call_args.args[2]
 
 
 async def test_store_add_is_idempotent(db):
@@ -171,7 +229,6 @@ async def test_store_add_is_idempotent(db):
 
 
 async def test_config_list_exiles_and_unlisting_lets_back_in(env, monkeypatch):
-    from vezina.config import ExileConfig
 
     admitted = AsyncMock()
     monkeypatch.setattr(cog_mod, "admit", admitted)
@@ -209,6 +266,9 @@ async def test_exile_outlives_a_leave_and_a_privacy_purge(env):
 
 async def test_enforce_loop_re_exiles_members(env):
     await store.add(env.bot.db, env.alice.id, "", 11)
+    await env.cog.enforce_loop.coro(env.cog)  # before on_ready's first pass: waits
+    assert env.exiled not in env.alice.roles
+    env.cog.started = True
     await env.cog.enforce_loop.coro(env.cog)
     assert set(env.alice.roles) == {env.exiled, env.booster}
     assert cog_mod.Exile.enforce_loop.minutes == cog_mod.ENFORCE_MINUTES
@@ -232,11 +292,11 @@ async def test_exiling_a_team_mod_revokes_them(env):
 
 
 async def test_enforce_skips_a_member_let_out_meanwhile(env, monkeypatch):
-    """The list is read once per pass: an /exile remove during it must not be
+    """The list is read once per pass: a release during it must not be
     undone, so each member is re-checked before their roles change."""
     roles_before = list(env.alice.roles)
 
-    async def stale(_db):  # read before /exile remove let alice out
+    async def stale(_db):  # read before a release let alice out
         return {env.alice.id}
 
     monkeypatch.setattr(store, "exiled_ids", stale)
@@ -261,9 +321,9 @@ async def test_store_keeps_the_in_memory_list_current(db):
 # --- vezina-d9z: deadline, role gains, races ----------------------------------
 
 
-async def test_add_and_remove_defer_before_the_slow_work(env, monkeypatch):
-    """revoke_exiled walks every team category and release gives roles back:
-    both can outlast Discord's 3 s deadline, so the command acknowledges first."""
+async def test_add_defers_before_the_slow_work(env, monkeypatch):
+    """revoke_exiled walks every team category: it can outlast Discord's 3 s
+    deadline, so the command acknowledges first."""
     i = inter(env)
 
     async def revoke(*_args):
@@ -272,17 +332,6 @@ async def test_add_and_remove_defer_before_the_slow_work(env, monkeypatch):
     monkeypatch.setattr(cog_mod, "revoke_exiled", revoke)
     await invoke(env.cog.add, env.cog, i, user_of(env.alice), "")
     assert i.response.deferred and "Exiled" in i.sent[-1][0]
-
-    i = inter(env)
-    real_release = cog_mod.release
-
-    async def release(*args):
-        assert i.response.done, "release before the defer"
-        return await real_release(*args)
-
-    monkeypatch.setattr(cog_mod, "release", release)
-    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
-    assert i.response.deferred and "back in" in i.sent[-1][0]
 
 
 def before_of(member):
@@ -338,11 +387,12 @@ async def test_gaining_the_exiled_role_itself_changes_nothing(env):
 
 
 async def test_a_release_during_enforce_stands(env, monkeypatch):
-    """enforce read "exiled" and is mid-way through exiling when /exile remove
-    lets the member out: the release runs after the exile, not before it, so
-    the member ends up out (enforce/release race)."""
-    import asyncio
-
+    """enforce read "exiled" and is mid-way through exiling when a moderator
+    takes Exiled off by hand: the release runs after the exile (which put
+    Exiled back), not before it, so the member ends up out (enforce/release
+    race)."""
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    await cog_mod.exile_member(env.bot, env.alice)
     gate = asyncio.Event()
     started = asyncio.Event()
 
@@ -351,15 +401,12 @@ async def test_a_release_during_enforce_stands(env, monkeypatch):
         await gate.wait()
 
     monkeypatch.setattr(cog_mod, "revoke_exiled", slow_revoke)
-    await store.add(env.bot.db, env.alice.id, "", 11)
     enforcing = asyncio.create_task(cog_mod.enforce(env.bot, env.guild))
     await started.wait()
-    i = inter(env)
-    removing = asyncio.create_task(invoke(env.cog.remove, env.cog, i, user_of(env.alice)))
+    removing = asyncio.create_task(take_exiled_off_by_hand(env))
     await asyncio.sleep(0)
     gate.set()
     await asyncio.gather(enforcing, removing)
-    assert "back in" in i.sent[-1][0]
     assert not await store.is_exiled(env.bot.db, env.alice.id)
     assert env.exiled not in env.alice.roles
 
@@ -455,11 +502,17 @@ async def test_release_takes_exiled_off_in_the_restore(env):
     cache, put Exiled straight back. The restore's one request takes it off."""
     male, bos = await onboarded_and_exiled(env)
     stale_cache(env.alice)
-    i = inter(env)
-    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
-    assert i.sent[-1][0] == f"{env.alice.mention} is back in."
+    await store.remove(env.bot.db, env.alice.id)
+    await cog_mod.release(env.bot, env.guild, env.alice.id)
     assert set(env.alice.discord_roles) == {env.booster, male, bos}
     env.alice.remove_roles.assert_not_awaited()
+
+
+async def test_exiled_taken_off_by_hand_gives_the_roles_back(env):
+    male, bos = await onboarded_and_exiled(env)
+    await take_exiled_off_by_hand(env)
+    assert not await store.is_exiled(env.bot.db, env.alice.id)
+    assert set(env.alice.roles) == {env.booster, male, bos}
 
 
 async def test_release_whose_restore_fails_still_lets_them_out(env):
@@ -468,14 +521,14 @@ async def test_release_whose_restore_fails_still_lets_them_out(env):
     await store.add(env.bot.db, env.alice.id, "", 11)
     await cog_mod.exile_member(env.bot, env.alice)
     env.alice.edit = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "down"))
-    i = inter(env)
-    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
-    assert "couldn't be given back yet; /setup retries" in i.sent[-1][0]
+    await store.remove(env.bot.db, env.alice.id)
+    note = await cog_mod.release(env.bot, env.guild, env.alice.id)
+    assert "couldn't be given back yet; /setup retries" in note
     assert set(env.alice.roles) == {env.booster}
 
 
 async def cut_short_release(env):
-    """vezina-9nf.72: /exile remove took alice off the list, then the bot
+    """vezina-9nf.72: a release took alice off the list, then the bot
     stopped before release: she holds Exiled, unlisted."""
     male, bos = await onboarded_and_exiled(env)
     await store.remove(env.bot.db, env.alice.id)
@@ -547,7 +600,7 @@ async def test_release_unlisted_skips_a_member_who_left_meanwhile(env, monkeypat
 
 
 async def test_release_unlisted_skips_a_member_let_out_meanwhile(env, monkeypatch):
-    """A concurrent /exile remove released her first: no second release, and
+    """A concurrent hand release let her out first: no second release, and
     no unexile_repair line next to the moderator's unexile."""
 
     async def let_out():
@@ -566,18 +619,6 @@ async def test_release_unlisted_skips_a_member_exiled_meanwhile(env, monkeypatch
     recorded = await release_unlisted_while_locked(env, monkeypatch, exile_again)
     recorded.assert_not_called()
     assert env.exiled in env.alice.roles
-
-
-async def test_remove_lets_out_a_member_holding_exiled_unlisted(env):
-    """/exile remove no longer answers "isn't exiled" to a cut-short release."""
-    male, bos = await cut_short_release(env)
-    i = inter(env)
-    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
-    assert i.sent[-1][0] == f"{env.alice.mention} is back in."
-    assert set(env.alice.roles) == {env.booster, male, bos}
-    i = inter(env)
-    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
-    assert i.sent[-1][0] == f"{env.alice.mention} isn't exiled."
 
 
 # --- vezina-9nf.41: a member's own View Channel allow -------------------------
@@ -608,8 +649,8 @@ async def test_exiling_takes_a_members_own_view_allow_out(env, monkeypatch):
     assert await cog_mod.enforce(env.bot, env.guild) == 1
     assert den.overwrites[env.alice.id] == discord.PermissionOverwrite(send_messages=True)
     assert exile.overwrites[env.alice.id].view_channel is True
-    assert recorded.call_args.args[1] == "exile_overwrites"
-    assert "#den" in recorded.call_args.args[2]
+    (line,) = [c.args[2] for c in recorded.call_args_list if c.args[1] == "exile_overwrites"]
+    assert "#den" in line
     assert await cog_mod.escapes_report(env.bot, env.guild) is None
 
 
@@ -630,3 +671,113 @@ async def test_add_says_which_own_view_allows_it_took_out(env):
     text = i.sent[-1][0]
     assert "Took their own View Channel allow out in #den." in text
     assert "⚠️" not in text
+
+
+# --- vezina-hvd: a hand removal of Exiled the bot missed -----------------------
+
+
+def exiled_added(env, by):
+    """The audit entry of `by` putting Exiled on alice just now."""
+    from datetime import UTC, datetime
+
+    return SimpleNamespace(
+        user_id=by,
+        target=SimpleNamespace(id=env.alice.id),
+        before=SimpleNamespace(roles=[]),
+        after=SimpleNamespace(roles=[env.exiled]),
+        created_at=datetime.now(UTC),
+    )
+
+
+async def exiled_taken_off_offline(env, monkeypatch, *entries):
+    """alice (onboarded, exiled) lost Exiled while the bot was offline, the
+    audit log showing `entries`; the bot (id 99) then starts. Returns record's
+    mock and her Male and Boston roles."""
+    male, bos = await onboarded_and_exiled(env)
+    env.bot.user = SimpleNamespace(id=99)
+    env.alice.roles.remove(env.exiled)
+    env.guild.audit_logs = audit_log(*entries)
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    await env.cog.on_ready()
+    return recorded, male, bos
+
+
+async def test_exiled_taken_off_by_hand_while_offline_lets_them_out_on_startup(env, monkeypatch):
+    recorded, male, bos = await exiled_taken_off_offline(
+        env, monkeypatch, exiled_removal(env, 11), exiled_added(env, 99)
+    )
+    assert not await store.is_exiled(env.bot.db, env.alice.id)
+    assert set(env.alice.roles) == {env.booster, male, bos}
+    assert recorded.call_args.args[1] == "unexile"
+    assert "<@11>" in recorded.call_args.args[2]
+    assert "while the bot was offline" in recorded.call_args.args[2]
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [],  # no entry: a rejoin while offline, no View Audit Log, or too old
+        ["bot"],  # the bot's own removal
+        ["add", "moderator"],  # a moderator's removal, then Exiled put back
+    ],
+)
+async def test_exiled_lost_otherwise_while_offline_goes_back_on_with_a_mod_log_line(
+    env, monkeypatch, entries
+):
+    by_kind = {
+        "bot": lambda: exiled_removal(env, 99),
+        "add": lambda: exiled_added(env, 11),
+        "moderator": lambda: exiled_removal(env, 11),
+    }
+    recorded, _, _ = await exiled_taken_off_offline(
+        env, monkeypatch, *(by_kind[k]() for k in entries)
+    )
+    assert await store.is_exiled(env.bot.db, env.alice.id)
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+    assert recorded.call_args.args[1] == "exile_reapplied"
+    assert "take it off again while the bot is online" in recorded.call_args.args[2]
+
+
+async def test_a_config_listed_member_whose_exiled_went_offline_gets_it_back(env, monkeypatch):
+    env.bot.config = Config(exile=ExileConfig(user_ids=(env.alice.id,)))
+    await cog_mod.sync_config(env.bot, env.guild)
+    await cog_mod.exile_member(env.bot, env.alice)
+    env.alice.roles.remove(env.exiled)
+    env.guild.audit_logs = audit_log(exiled_removal(env, 11))
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    await env.cog.on_ready()
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+    assert recorded.call_args.args[1] == "exile_reapplied"
+    assert "config.toml" in recorded.call_args.args[2]
+
+
+async def test_the_remover_is_read_before_the_release_removes_exiled(env, monkeypatch):
+    """The release's own removal of Exiled (after an exile pass put it back)
+    mustn't be read as who let them out."""
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    await cog_mod.exile_member(env.bot, env.alice)
+    listed_then = []
+
+    async def remover(member, _role):
+        listed_then.append(await store.is_exiled(env.bot.db, member.id))
+        return 11
+
+    monkeypatch.setattr(cog_mod, "role_remover", remover)
+    await take_exiled_off_by_hand(env)
+    assert listed_then == [True]
+    assert not await store.is_exiled(env.bot.db, env.alice.id)
+
+
+async def test_a_config_kept_exiled_that_fails_to_go_back_on_says_so(env, monkeypatch):
+    env.bot.config = Config(exile=ExileConfig(user_ids=(env.alice.id,)))
+    await cog_mod.sync_config(env.bot, env.guild)
+    await cog_mod.exile_member(env.bot, env.alice)
+    env.alice.edit = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "down"))
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    await take_exiled_off_by_hand(env)
+    assert recorded.call_args.args[1] == "exile_config_kept"
+    assert "couldn't be put back yet" in recorded.call_args.args[2]
+    assert "went back on" not in recorded.call_args.args[2]

@@ -1,6 +1,6 @@
-"""/linkban: moderators list, add and remove banned links
+"""/links: moderators list, add and remove banned links
 (vezina.moderation.linkbans). A removed link is allowed: VirusTotal doesn't
-ban it again until `/linkban add`; `/linkban list allowed:True` lists them.
+ban it again until `/links add`; `/links list allowed:True` lists them.
 
 The bot's one `LinkBans` is `Vezina.link_bans`, opened and loaded before any
 cog (so no cog depends on this one loading first); other cogs reach it
@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 COG_NAME = "LinkBans"
 PAGE_SIZE = 20
 SHOWN_LINK_MAX = 300  # characters of a link shown in a reply (one holds 2000)
-TITLE_MAX = 100  # characters kept for a /linkban list page's title
+TITLE_MAX = 100  # characters kept for a /links list page's title
 
 
 def code(target: str) -> str:
@@ -80,7 +80,7 @@ def link_bans(bot: Any) -> LinkBans | None:
 
 class LinkBansCog(commands.Cog, name=COG_NAME):
     group = app_commands.Group(
-        name="linkban",
+        name="links",
         description="Links auto-moderation quarantines on sight",
         guild_only=True,
         default_permissions=MODERATOR,
@@ -112,7 +112,7 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
     @group.command(name="list", description="Banned links (or unbanned ones), newest first")
     @app_commands.describe(
         page=f"Page (up to {PAGE_SIZE} links each)",
-        allowed="List the links unbanned with /linkban remove instead",
+        allowed="List the links unbanned with /links remove instead",
     )
     @moderator_only()
     async def list_bans(
@@ -178,7 +178,7 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
         record(
             self.bot,
             "linkban",
-            f"⛔ {interaction.user.mention} banned the link {code(ban.url)}{where} (/linkban)",
+            f"⛔ {interaction.user.mention} banned the link {code(ban.url)}{where} (/links)",
             action="add",
             url=ban.url,
             host=ban.host,
@@ -208,7 +208,7 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
         record(
             self.bot,
             "linkban",
-            f"✅ {interaction.user.mention} unbanned {removed} link(s) on {code(what)} (/linkban)",
+            f"✅ {interaction.user.mention} unbanned {removed} link(s) on {code(what)} (/links)",
             action="remove",
             target=what,
             removed=removed,
@@ -222,8 +222,7 @@ class LinkBansCog(commands.Cog, name=COG_NAME):
         else:
             allowed = "VirusTotal won't check or ban it again"
         await interaction.response.send_message(
-            f"Unbanned {removed} link(s) on {code(what)}: {allowed} "
-            "(`/linkban add` bans it again).",
+            f"Unbanned {removed} link(s) on {code(what)}: {allowed} (`/links add` bans it again).",
             ephemeral=True,
         )
 

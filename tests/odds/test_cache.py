@@ -70,14 +70,14 @@ async def test_opens_its_own_file_with_its_own_migrations(tmp_path):
     odds = await cache.open_cache(str(tmp_path / "odds.sqlite3"))
     try:
         tables = {r["name"] for r in await odds.fetchall("SELECT name FROM sqlite_master")}
-        assert {"odds_events", "odds_prices", "odds_fetches"} <= tables
+        assert {"odds_events", "odds_prices", "odds_fetches", "odds_props"} <= tables
         assert "parlays" not in tables and "kv" not in tables  # no main migrations
         assert [
             r["version"] for r in await odds.fetchall("SELECT version FROM schema_version")
-        ] == [1]
+        ] == [1, 2]
         main_tables = {r["name"] for r in await main.fetchall("SELECT name FROM sqlite_master")}
         assert "odds_events" not in main_tables and "parlays" in main_tables
-        assert await odds.migrate() == 1  # idempotent
+        assert await odds.migrate() == 2  # idempotent
     finally:
         await odds.close()
         await main.close()
@@ -238,3 +238,101 @@ async def test_ledger_queries_by_provider(odds_db):
     assert await cache.latest_usage(odds_db, since=cache.month_start(later)) is None
     assert await cache.latest_status(odds_db, "nhl") == (NOW, "HTTP 500")
     assert await cache.latest_status(odds_db, "other") is None
+
+
+# ---- player props (vezina-bra) ------------------------------------------------
+
+MCDAVID, DRAISAITL = 8478402, 8477934
+
+
+def props(event_id: str = "e1", over: int = 1950) -> list[cache.PropPrice]:
+    mcdavid, draisaitl = (event_id, "points", MCDAVID, "Connor McDavid"), "Leon Draisaitl"
+    return [
+        cache.PropPrice(*mcdavid, OVER, 1.5, over, "dk"),
+        cache.PropPrice(*mcdavid, UNDER, 1.5, 1870, "dk"),
+        cache.PropPrice(event_id, "anytime_goal", DRAISAITL, draisaitl, "yes", None, 2300, "dk"),
+    ]
+
+
+async def save_props(db, rows, *, at=NOW, markets=("points", "anytime_goal"), cost=2, ev=None):
+    await cache.save_fetch(
+        db,
+        "theoddsapi",
+        at=at,
+        endpoint="/v4/sports/icehockey_nhl/events/e1/odds",
+        markets=markets,
+        usage=Usage(cost, None, None),
+        events=[ev or event()],
+        props=rows,
+        kind=cache.PROPS,
+        event_id="e1",
+    )
+
+
+async def test_props_round_trip_and_replace_their_markets(odds_db):
+    await save(odds_db, events=[event()], rows=prices())
+    await save_props(odds_db, props())
+    [first] = [q for q in await cache.upcoming_props(odds_db, NOW) if q.prop.point == 1.5][:1]
+    assert first.event == event() and first.fetched_at == NOW
+    assert first.prop == props()[0]
+    # a later call of one market replaces only that market's props, not the prices
+    later = NOW + timedelta(minutes=30)
+    await save_props(odds_db, props(over=2000)[:2], at=later, markets=("points",))
+    found = await cache.upcoming_props(odds_db, later)
+    assert {(q.prop.market, q.prop.odds_milli, q.fetched_at) for q in found} == {
+        ("points", 2000, later),
+        ("points", 1870, later),
+        ("anytime_goal", 2300, NOW),
+    }
+    assert len(await cache.upcoming_quotes(odds_db, later)) == 5
+    # a props answer that drops a market's props removes them
+    await save_props(odds_db, [], at=later, markets=("anytime_goal",))
+    assert {q.prop.market for q in await cache.upcoming_props(odds_db, later)} == {"points"}
+
+
+async def test_props_of_one_game_and_started_games(odds_db):
+    await save_props(odds_db, props())
+    assert len(await cache.upcoming_props(odds_db, NOW, game_id=2026020500)) == 3
+    assert await cache.upcoming_props(odds_db, NOW, game_id=1) == []
+    assert await cache.upcoming_props(odds_db, NOW + timedelta(hours=4)) == []  # started
+    assert await cache.prune(odds_db, NOW + timedelta(hours=5)) == 1
+    assert await odds_db.fetchone("SELECT 1 FROM odds_props") is None  # pruned with it
+
+
+async def test_the_ledger_keeps_props_calls_apart_from_the_game_lines(odds_db):
+    """A props call is no game-lines refresh (their freshness and pacing read
+    LINES calls only) but its credits count for the month like any call."""
+    await save(odds_db, at=NOW - timedelta(hours=2), events=[event()], rows=prices(), cost=3)
+    await save_props(odds_db, props(), at=NOW, cost=2)
+    assert await cache.newest_fetch(odds_db) == NOW - timedelta(hours=2)
+    assert await cache.newest_fetch(odds_db, kind=cache.PROPS) == NOW
+    assert await cache.newest_fetch(odds_db, kind=cache.PROPS, event_id="e2") is None
+    assert await cache.latest_status(odds_db, "theoddsapi") == (NOW - timedelta(hours=2), "ok")
+    assert await cache.used_this_month(odds_db, NOW) == 5
+    since = NOW - timedelta(hours=1)
+    assert await cache.credits_used(odds_db, since, kind=cache.PROPS) == 2
+    assert await cache.credits_used(odds_db, since, kind=cache.LINES) == 0
+
+
+async def test_an_events_call_lists_events_without_prices(odds_db):
+    listed = event("e9", game_id=2026020501)
+    await cache.save_fetch(
+        odds_db,
+        "theoddsapi",
+        at=NOW,
+        endpoint="/v4/sports/icehockey_nhl/events",
+        markets=(),
+        usage=Usage(0, 10, 490),
+        events=[listed],
+        kind=cache.EVENTS,
+    )
+    assert await cache.provider_event(odds_db, "theoddsapi", 2026020501) == (listed, NOW)
+    assert await cache.provider_event(odds_db, "nhl", 2026020501) is None
+    assert await cache.upcoming_quotes(odds_db, NOW) == []
+    assert await cache.latest_usage(odds_db) == Usage(0, 10, 490)  # the account's count
+
+
+async def test_a_prop_priced_twice_is_kept_once(odds_db):
+    twice = props()[:1] * 2
+    await save_props(odds_db, twice)
+    assert len(await cache.upcoming_props(odds_db, NOW)) == 1

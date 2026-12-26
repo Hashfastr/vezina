@@ -10,14 +10,25 @@ from datetime import timedelta
 import discord
 
 from vezina.parlays.rules import (
+    ANYTIME_GOAL,
+    ASSISTS,
+    BLOCKS,
+    FIRST_GOAL,
+    GOALS,
+    LAST_GOAL,
     LOST,
     MONEYLINE,
     OPEN,
     OVER,
+    POINTS,
+    PP_POINTS,
     PUCKLINE,
     PUSH,
+    SAVES,
+    SHOTS,
     VOID,
     WON,
+    YES,
     Selection,
     Slip,
     american_text,
@@ -41,8 +52,40 @@ COLOURS = {
 }
 
 
+# a stat prop's market -> the stat as members read it
+STAT_NAMES = {
+    GOALS: "goals",
+    ASSISTS: "assists",
+    POINTS: "points",
+    SHOTS: "shots on goal",
+    BLOCKS: "blocked shots",
+    PP_POINTS: "power-play points",
+    SAVES: "saves",
+}
+# a scorer prop's market -> what YES and NO back
+SCORER_PICKS = {
+    ANYTIME_GOAL: ("to score", "not to score"),
+    FIRST_GOAL: ("to score the first goal", "not to score the first goal"),
+    LAST_GOAL: ("to score the last goal", "not to score the last goal"),
+}
+
+
+def prop_text(selection: Selection) -> str:
+    """ "Auston Matthews Over 1.5 points", "Auston Matthews to score"."""
+    who = selection.player or f"player {selection.player_id}"
+    if selection.market in SCORER_PICKS:
+        yes, no = SCORER_PICKS[selection.market]
+        return f"{who} {yes if selection.side == YES else no}"
+    side = "Over" if selection.side == OVER else "Under"
+    point = f" {selection.point:g}" if selection.point is not None else ""
+    return f"{who} {side}{point} {STAT_NAMES.get(selection.market, selection.market)}"
+
+
 def pick_text(selection: Selection) -> str:
-    """ "TOR moneyline", "TOR -1.5 puck line", "Over 6.5"."""
+    """ "TOR moneyline", "TOR -1.5 puck line", "Over 6.5"; a player prop's
+    `prop_text`."""
+    if selection.is_prop:
+        return prop_text(selection)
     point = selection.point
     if selection.market == MONEYLINE or point is None:
         return f"{selection.side} moneyline"

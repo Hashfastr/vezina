@@ -1,0 +1,525 @@
+{
+ "id": 2026020595,
+ "season": 20262027,
+ "gameType": 2,
+ "gameDate": "2026-12-22",
+ "startTimeUTC": "2026-12-23T00:00:00Z",
+ "gameState": "OFF",
+ "gameScheduleState": "OK",
+ "periodDescriptor": {
+  "number": 3,
+  "periodType": "REG",
+  "maxRegulationPeriods": 3
+ },
+ "shootoutInUse": true,
+ "otInUse": true,
+ "awayTeam": {
+  "id": 10,
+  "abbrev": "TOR",
+  "score": 3,
+  "sog": 24
+ },
+ "homeTeam": {
+  "id": 17,
+  "abbrev": "DET",
+  "score": 6,
+  "sog": 32
+ },
+ "summary": {
+  "scoring": [
+   {
+    "periodDescriptor": {
+     "number": 1,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1551",
+      "eventId": 55,
+      "strength": "ev",
+      "playerId": 8478458,
+      "firstName": {
+       "default": "Jack"
+      },
+      "lastName": {
+       "default": "Roslovic"
+      },
+      "name": {
+       "default": "J. Roslovic"
+      },
+      "teamAbbrev": {
+       "default": "TOR"
+      },
+      "goalsToDate": 12,
+      "awayScore": 1,
+      "homeScore": 0,
+      "timeInPeriod": "00:35",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8479318,
+        "firstName": {
+         "default": "Auston"
+        },
+        "lastName": {
+         "default": "Matthews"
+        },
+        "name": {
+         "default": "A. Matthews"
+        },
+        "assistsToDate": 23,
+        "sweaterNumber": 34
+       },
+       {
+        "playerId": 8476931,
+        "firstName": {
+         "default": "Jake"
+        },
+        "lastName": {
+         "default": "McCabe"
+        },
+        "name": {
+         "default": "J. McCabe"
+        },
+        "assistsToDate": 7,
+        "sweaterNumber": 22
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 68,
+      "strength": "ev",
+      "playerId": 8481523,
+      "firstName": {
+       "default": "Kirby"
+      },
+      "lastName": {
+       "default": "Dach"
+      },
+      "name": {
+       "default": "K. Dach"
+      },
+      "teamAbbrev": {
+       "default": "DET"
+      },
+      "goalsToDate": 3,
+      "awayScore": 1,
+      "homeScore": 1,
+      "timeInPeriod": "01:49",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8477456,
+        "firstName": {
+         "default": "J.T."
+        },
+        "lastName": {
+         "default": "Compher"
+        },
+        "name": {
+         "default": "J. Compher"
+        },
+        "assistsToDate": 7,
+        "sweaterNumber": 37
+       },
+       {
+        "playerId": 8482171,
+        "firstName": {
+         "default": "William"
+        },
+        "lastName": {
+         "default": "Wallinder"
+        },
+        "name": {
+         "default": "W. Wallinder"
+        },
+        "assistsToDate": 6,
+        "sweaterNumber": 54
+       }
+      ],
+      "isHome": true
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 360,
+      "strength": "ev",
+      "playerId": 8481607,
+      "firstName": {
+       "default": "Albert"
+      },
+      "lastName": {
+       "default": "Johansson"
+      },
+      "name": {
+       "default": "A. Johansson"
+      },
+      "teamAbbrev": {
+       "default": "DET"
+      },
+      "goalsToDate": 1,
+      "awayScore": 1,
+      "homeScore": 2,
+      "timeInPeriod": "13:15",
+      "shotType": "slap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8481542,
+        "firstName": {
+         "default": "Moritz"
+        },
+        "lastName": {
+         "default": "Seider"
+        },
+        "name": {
+         "default": "M. Seider"
+        },
+        "assistsToDate": 21,
+        "sweaterNumber": 53
+       },
+       {
+        "playerId": 8479337,
+        "firstName": {
+         "default": "Alex"
+        },
+        "lastName": {
+         "default": "DeBrincat"
+        },
+        "name": {
+         "default": "A. DeBrincat"
+        },
+        "assistsToDate": 14,
+        "sweaterNumber": 93
+       }
+      ],
+      "isHome": true
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 2,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1451",
+      "eventId": 108,
+      "strength": "pp",
+      "playerId": 8483464,
+      "firstName": {
+       "default": "Marco"
+      },
+      "lastName": {
+       "default": "Kasper"
+      },
+      "name": {
+       "default": "M. Kasper"
+      },
+      "teamAbbrev": {
+       "default": "DET"
+      },
+      "goalsToDate": 3,
+      "awayScore": 1,
+      "homeScore": 3,
+      "timeInPeriod": "15:43",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8477456,
+        "firstName": {
+         "default": "J.T."
+        },
+        "lastName": {
+         "default": "Compher"
+        },
+        "name": {
+         "default": "J. Compher"
+        },
+        "assistsToDate": 8,
+        "sweaterNumber": 37
+       },
+       {
+        "playerId": 8481523,
+        "firstName": {
+         "default": "Kirby"
+        },
+        "lastName": {
+         "default": "Dach"
+        },
+        "name": {
+         "default": "K. Dach"
+        },
+        "assistsToDate": 11,
+        "sweaterNumber": 17
+       }
+      ],
+      "isHome": true
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 3,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1551",
+      "eventId": 907,
+      "strength": "ev",
+      "playerId": 8477429,
+      "firstName": {
+       "default": "Andrew"
+      },
+      "lastName": {
+       "default": "Copp"
+      },
+      "name": {
+       "default": "A. Copp"
+      },
+      "teamAbbrev": {
+       "default": "DET"
+      },
+      "goalsToDate": 8,
+      "awayScore": 1,
+      "homeScore": 4,
+      "timeInPeriod": "11:00",
+      "shotType": "slap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8482762,
+        "firstName": {
+         "default": "Simon"
+        },
+        "lastName": {
+         "default": "Edvinsson"
+        },
+        "name": {
+         "default": "S. Edvinsson"
+        },
+        "assistsToDate": 3,
+        "sweaterNumber": 77
+       },
+       {
+        "playerId": 8482078,
+        "firstName": {
+         "default": "Lucas"
+        },
+        "lastName": {
+         "default": "Raymond"
+        },
+        "name": {
+         "default": "L. Raymond"
+        },
+        "assistsToDate": 23,
+        "sweaterNumber": 23
+       }
+      ],
+      "isHome": true
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 973,
+      "strength": "ev",
+      "playerId": 8479318,
+      "firstName": {
+       "default": "Auston"
+      },
+      "lastName": {
+       "default": "Matthews"
+      },
+      "name": {
+       "default": "A. Matthews"
+      },
+      "teamAbbrev": {
+       "default": "TOR"
+      },
+      "goalsToDate": 17,
+      "awayScore": 2,
+      "homeScore": 4,
+      "timeInPeriod": "15:03",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8477939,
+        "firstName": {
+         "default": "William"
+        },
+        "lastName": {
+         "default": "Nylander"
+        },
+        "name": {
+         "default": "W. Nylander"
+        },
+        "assistsToDate": 17,
+        "sweaterNumber": 88
+       },
+       {
+        "playerId": 8476853,
+        "firstName": {
+         "default": "Morgan"
+        },
+        "lastName": {
+         "default": "Rielly"
+        },
+        "name": {
+         "default": "M. Rielly"
+        },
+        "assistsToDate": 15,
+        "sweaterNumber": 44
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 999,
+      "strength": "ev",
+      "playerId": 8475166,
+      "firstName": {
+       "default": "John"
+      },
+      "lastName": {
+       "default": "Tavares"
+      },
+      "name": {
+       "default": "J. Tavares"
+      },
+      "teamAbbrev": {
+       "default": "TOR"
+      },
+      "goalsToDate": 8,
+      "awayScore": 3,
+      "homeScore": 4,
+      "timeInPeriod": "17:30",
+      "shotType": "backhand",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8478178,
+        "firstName": {
+         "default": "Darren"
+        },
+        "lastName": {
+         "default": "Raddysh"
+        },
+        "name": {
+         "default": "D. Raddysh"
+        },
+        "assistsToDate": 23,
+        "sweaterNumber": 43
+       },
+       {
+        "playerId": 8484158,
+        "firstName": {
+         "default": "Easton"
+        },
+        "lastName": {
+         "default": "Cowan"
+        },
+        "name": {
+         "default": "E. Cowan"
+        },
+        "assistsToDate": 13,
+        "sweaterNumber": 53
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "0651",
+      "eventId": 1022,
+      "strength": "ev",
+      "playerId": 8479337,
+      "firstName": {
+       "default": "Alex"
+      },
+      "lastName": {
+       "default": "DeBrincat"
+      },
+      "name": {
+       "default": "A. DeBrincat"
+      },
+      "teamAbbrev": {
+       "default": "DET"
+      },
+      "goalsToDate": 14,
+      "awayScore": 3,
+      "homeScore": 5,
+      "timeInPeriod": "19:08",
+      "shotType": "snap",
+      "goalModifier": "empty-net",
+      "assists": [
+       {
+        "playerId": 8482762,
+        "firstName": {
+         "default": "Simon"
+        },
+        "lastName": {
+         "default": "Edvinsson"
+        },
+        "name": {
+         "default": "S. Edvinsson"
+        },
+        "assistsToDate": 4,
+        "sweaterNumber": 77
+       },
+       {
+        "playerId": 8484794,
+        "firstName": {
+         "default": "Michael"
+        },
+        "lastName": {
+         "default": "Brandsegg-Nygård"
+        },
+        "name": {
+         "default": "M. Brandsegg-Nygård"
+        },
+        "assistsToDate": 10,
+        "sweaterNumber": 28
+       }
+      ],
+      "isHome": true
+     },
+     {
+      "situationCode": "0651",
+      "eventId": 1039,
+      "strength": "ev",
+      "playerId": 8482078,
+      "firstName": {
+       "default": "Lucas"
+      },
+      "lastName": {
+       "default": "Raymond"
+      },
+      "name": {
+       "default": "L. Raymond"
+      },
+      "teamAbbrev": {
+       "default": "DET"
+      },
+      "goalsToDate": 14,
+      "awayScore": 3,
+      "homeScore": 6,
+      "timeInPeriod": "19:48",
+      "shotType": "snap",
+      "goalModifier": "empty-net",
+      "assists": [],
+      "isHome": true
+     }
+    ]
+   }
+  ]
+ }
+}

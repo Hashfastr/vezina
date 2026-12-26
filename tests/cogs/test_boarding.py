@@ -237,7 +237,7 @@ async def test_deleting_the_original_removes_its_boarding_posts(env):
 
 
 async def test_an_archived_boarding_namesake_is_not_used(env):
-    """After /archive #boarding and /setup, posts are boarded to (and removed
+    """After archiving #boarding and /setup, posts are boarded to (and removed
     from) the live one."""
     archived = text_channel("boarding", 19)
     archived.category = SimpleNamespace(name="Archive")

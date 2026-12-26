@@ -68,7 +68,7 @@ def test_find_accepts_a_tag_name():
 
 
 def test_render_turns_subheadings_bold():
-    assert render("### For moderators\n- `/linkban`") == "**For moderators**\n- `/linkban`"
+    assert render("### For moderators\n- `/links`") == "**For moderators**\n- `/links`"
 
 
 def test_split_text_cuts_between_lines_within_the_limit():

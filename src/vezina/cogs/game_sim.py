@@ -1,4 +1,5 @@
-"""/gamesim: replay a real NHL game into the mods-only #game-sim channel.
+"""/gamesim: replay a real NHL game into the mods-only #game-sim channel,
+registered only with `[bot] debug = true` (setup adds no cog otherwise).
 
 Shows moderators what a game channel looks like: the pre-game embed, every
 live event (same embeds, GIFs and siren as games.live_render via the Live
@@ -106,7 +107,7 @@ class GameSim(commands.Cog):
     async def start_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[int]]:
-        return await game_choices_for(self.bot.db, current, finished=True)
+        return await game_choices_for(self.bot.db, current)
 
     @group.command(name="stop", description="Stop the running simulation")
     @moderator_only()
@@ -197,4 +198,5 @@ class GameSim(commands.Cog):
 
 
 async def setup(bot: Vezina) -> None:
-    await bot.add_cog(GameSim(bot))
+    if bot.config.bot.debug:
+        await bot.add_cog(GameSim(bot))

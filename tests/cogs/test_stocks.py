@@ -125,7 +125,7 @@ async def test_only_changed_or_stale_tickers_are_redrawn(env):
 
 
 async def test_an_archived_tickers_namesake_is_not_used(env):
-    """After /archive #tickers and /setup, the charts go to the live one."""
+    """After archiving #tickers and /setup, the charts go to the live one."""
     archived = ticker_channel(76, SimpleNamespace(name=names.ARCHIVE))
     env.bot.get_guild(1).text_channels.insert(0, archived)
     await env.db.kv_set(cog_mod.BACKFILLED, "2026-11-24")  # history already loaded
@@ -336,26 +336,17 @@ async def test_setup_step_backfills_and_draws_every_ticker(env, frozen):
     assert await env.db.kv_get(cog_mod.BACKFILLED) == NOW.date().isoformat()
 
 
-async def test_ticker_command_is_private_and_defaults_to_the_channels_team(env):
-    from vezina.nhl.teams import BY_ABBREV
-
+async def test_chart_command_is_private(env):
     await env.cog.reprice(env.rows, datetime(2026, 11, 24, tzinfo=UTC))
     inter = interaction()
-    await cast(Any, env.cog.ticker.callback)(env.cog, inter, "Blackhawks")
+    await cast(Any, env.cog.chart_command.callback)(env.cog, inter, "Blackhawks")
     call = inter.followup.send.await_args
     assert call.kwargs["ephemeral"] is True
     assert call.kwargs["file"].filename == "ticker-chi.png"
 
-    in_team_channel = interaction()
-    category = SimpleNamespace(name=names.team_category(BY_ABBREV["TOR"]))
-    in_team_channel.channel = SimpleNamespace(category=category)
-    await cast(Any, env.cog.ticker.callback)(env.cog, in_team_channel, None)
-    assert in_team_channel.followup.send.await_args.kwargs["file"].filename == "ticker-tor.png"
-
-    elsewhere = interaction()
-    elsewhere.channel = SimpleNamespace(category=None)
-    await cast(Any, env.cog.ticker.callback)(env.cog, elsewhere, None)
-    assert "Which team?" in elsewhere.followup.send.await_args.args[0]
+    unknown = interaction()
+    await cast(Any, env.cog.chart_command.callback)(env.cog, unknown, "Nowhere")
+    assert "Unknown team" in unknown.followup.send.await_args.args[0]
 
 
 async def test_first_reprice_loads_the_past_prices_by_itself(env, frozen):

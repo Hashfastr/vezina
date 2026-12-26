@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+import httpx
 import pytest
 
 from vezina.config import Config, OddsConfig, ParlaysConfig
@@ -12,6 +13,14 @@ from vezina.odds.providers import NHL_FEED, THE_ODDS_API, Fetched, FetchError, N
 from vezina.odds.service import (
     NO_GAME_SOON,
     NO_PRICES,
+    PROPS_DAY_SPENT,
+    PROPS_MONTH_SPENT,
+    PROPS_NONE,
+    PROPS_NOT_LISTED,
+    PROPS_OFF,
+    PROPS_ROSTERS,
+    PROPS_STARTED,
+    PROPS_UNAVAILABLE,
     UNAVAILABLE,
     OddsService,
     best_quotes,
@@ -38,6 +47,7 @@ class FakeProvider:
     key: str = "k"
     fail: Exception | None = None
     empty: bool = False
+    unusable: bool = False  # props that cost credits, but none survived parsing
     calls: list[list[NHLGame]] = field(default_factory=list)
     used: int = 0
 
@@ -336,10 +346,11 @@ async def test_status_summary(db, odds_db):
     lines = status_lines(status, m(-590))
     assert lines[0] == "Odds source: nhl (fallback the-odds-api)"
     assert f"Next scheduled call: <t:{int(m(-585).timestamp())}:R>" in lines
-    assert lines[-1] == (
+    assert lines[-2:] == [
         "the-odds-api credits this month: 42 used, 458 left of 500 "
-        "(100 kept for on-demand refreshes)"
-    )
+        "(100 kept for on-demand refreshes)",
+        "Player props: off ([odds] prop_markets is empty)",  # no props source given
+    ]
 
 
 async def test_prune_drops_started_events(db, odds_db):
@@ -348,3 +359,315 @@ async def test_prune_drops_started_events(db, odds_db):
     await odds.scheduled_refresh(m(-600))
     assert await odds.prune(m(60)) == 0
     assert await odds.prune(m(60 * 25)) == 1
+
+
+# ---- player props (vezina-bra) ------------------------------------------------
+
+BOS_PLAYER, TOR_PLAYER = 8477956, 8479318  # David Pastrnak, Auston Matthews
+ROSTERS = {
+    "BOS": {
+        "forwards": [
+            {
+                "id": BOS_PLAYER,
+                "firstName": {"default": "David"},
+                "lastName": {"default": "Pastrnak"},
+                "positionCode": "R",
+            }
+        ]
+    },
+    "TOR": {
+        "forwards": [
+            {
+                "id": TOR_PLAYER,
+                "firstName": {"default": "Auston"},
+                "lastName": {"default": "Matthews"},
+                "positionCode": "C",
+            }
+        ]
+    },
+}
+
+
+@dataclass
+class FakePropsSource:
+    """The Odds API's props side: calls counted; `fail` / `empty` / `listed`
+    change its answers."""
+
+    name: str = THE_ODDS_API
+    metered: bool = True
+    key: str = "k"
+    fail: Exception | None = None
+    empty: bool = False
+    unusable: bool = False  # props that cost credits, but none survived parsing
+    listed: bool = True  # whether its event list has the games
+    used: int = 0
+    calls: list[tuple[str, tuple[str, ...], tuple[int, ...]]] = field(default_factory=list)
+    event_lists: int = 0
+
+    def available(self) -> str | None:
+        return None if self.key else "no key"
+
+    def props_cost(self, markets) -> int:
+        return len(set(markets))
+
+    async def events(self, games):
+        self.event_lists += 1
+        events = tuple(
+            Event(self.name, f"ev{g.game_id}", g.away, g.home, g.start, g.game_id)
+            for g in games
+            if self.listed
+        )
+        return Fetched(self.name, "/events", Usage(0, self.used, None), events, kind=cache.EVENTS)
+
+    async def props(self, event, markets, players):
+        self.calls.append((event.event_id, tuple(markets), tuple(p.nhl_id for p in players)))
+        if self.fail is not None:
+            raise self.fail
+        cost = 0 if self.empty else 2
+        self.used += cost
+        rows = (
+            ()
+            if self.empty or self.unusable
+            else (
+                cache.PropPrice(
+                    event.event_id, "points", TOR_PLAYER, "Auston Matthews", "over", 1.5, 1950, "dk"
+                ),
+                cache.PropPrice(
+                    event.event_id,
+                    "points",
+                    TOR_PLAYER,
+                    "Auston Matthews",
+                    "under",
+                    1.5,
+                    1870,
+                    "dk",
+                ),
+            )
+        )
+        return Fetched(
+            self.name,
+            f"/events/{event.event_id}/odds",
+            Usage(cost, self.used, None),
+            (event,),
+            markets=("points",),
+            kind=cache.PROPS,
+            props=rows,
+            event_id=event.event_id,
+        )
+
+    async def close(self) -> None:
+        pass
+
+
+async def fake_rosters(team: str) -> dict:
+    return ROSTERS[team]
+
+
+def props_service(db, odds_db, source, *, rosters=fake_rosters, **odds) -> OddsService:
+    config = Config(odds=OddsConfig(**odds), parlays=ParlaysConfig(bet_max_age_minutes=60))
+    return OddsService(config, db, odds_db, {NHL_FEED: nhl()}, props_source=source, rosters=rosters)
+
+
+GAME_AT_D = NHLGame(GAME, "BOS", "TOR", D)
+
+
+async def test_props_are_fetched_on_request_then_reused_while_fresh(db, odds_db):
+    await add_game(db)
+    source = FakePropsSource()
+    odds = props_service(db, odds_db, source)
+    board = await odds.fresh_props(GAME_AT_D, m(-120))
+    assert board.problem is None and board.fetched_at == m(-120)
+    assert {(q.prop.outcome, q.prop.odds_milli) for q in board.quotes} == {
+        ("over", 1950),
+        ("under", 1870),
+    }
+    # the event id from the free event list; both teams' players to match
+    assert source.event_lists == 1
+    assert source.calls == [(f"ev{GAME}", OddsConfig().prop_markets, (BOS_PLAYER, TOR_PLAYER))]
+    # fresh for bet_max_age_minutes: no other call (nor event list)
+    again = await odds.fresh_props(GAME_AT_D, m(-70))
+    assert again.quotes == board.quotes and len(source.calls) == 1 and source.event_lists == 1
+    assert [q.prop.player_id for q in await odds.prop_quotes(m(-70))] == [TOR_PLAYER] * 2
+    # older: fetched again
+    await odds.fresh_props(GAME_AT_D, m(-59))
+    assert len(source.calls) == 2
+    # a props call isn't a game-lines refresh, and the lines' ledger is untouched
+    assert not await odds.is_fresh(m(-59))
+    assert await odds.last_call(odds.primary) is None
+
+
+async def test_props_only_near_puck_drop_and_before_it(db, odds_db):
+    await add_game(db)
+    source = FakePropsSource()
+    odds = props_service(db, odds_db, source)
+    early = await odds.fresh_props(GAME_AT_D, m(-8 * 60 - 1))
+    assert early.problem == "Player props open 8 hours before puck drop." and early.quotes == ()
+    started = await odds.fresh_props(GAME_AT_D, m(0))
+    assert started.problem == PROPS_STARTED
+    assert source.calls == [] and source.event_lists == 0
+
+
+async def test_props_off_without_markets_or_key(db, odds_db):
+    await add_game(db)
+    assert (await props_service(db, odds_db, None).fresh_props(GAME_AT_D, m(-60))).problem == (
+        PROPS_OFF
+    )
+    keyless = FakePropsSource(key="")
+    board = await props_service(db, odds_db, keyless).fresh_props(GAME_AT_D, m(-60))
+    assert board.problem == PROPS_OFF and keyless.calls == []
+
+
+async def test_an_unlisted_game_or_unreadable_rosters_cost_nothing(db, odds_db):
+    await add_game(db)
+    unlisted = FakePropsSource(listed=False)
+    odds = props_service(db, odds_db, unlisted)
+    assert (await odds.fresh_props(GAME_AT_D, m(-60))).problem == PROPS_NOT_LISTED
+    # the free event list is asked at most every min_refresh_minutes
+    await odds.fresh_props(GAME_AT_D, m(-50))
+    assert unlisted.event_lists == 1
+    await odds.fresh_props(GAME_AT_D, m(-45))
+    assert unlisted.event_lists == 2 and unlisted.calls == []
+
+    async def down(team):
+        raise httpx.ConnectError("NHL down")
+
+    source = FakePropsSource()
+    odds = props_service(db, odds_db, source, rosters=down)
+    assert (await odds.fresh_props(GAME_AT_D, m(-30))).problem == PROPS_ROSTERS
+    assert source.event_lists == 1 and source.calls == []  # the list is free; props aren't
+
+
+async def test_an_empty_answer_is_asked_again_after_min_refresh_minutes(db, odds_db):
+    await add_game(db)
+    source = FakePropsSource(empty=True)
+    odds = props_service(db, odds_db, source)
+    assert (await odds.fresh_props(GAME_AT_D, m(-120))).problem == PROPS_NONE
+    await odds.fresh_props(GAME_AT_D, m(-110))  # moments later: not again
+    assert len(source.calls) == 1
+    source.empty = False
+    board = await odds.fresh_props(GAME_AT_D, m(-105))
+    assert len(source.calls) == 2 and board.problem is None and len(board.quotes) == 2
+
+
+async def test_a_paid_answer_with_nothing_usable_is_not_bought_again_while_fresh(db, odds_db):
+    await add_game(db)
+    source = FakePropsSource(unusable=True)
+    odds = props_service(db, odds_db, source)
+    assert (await odds.fresh_props(GAME_AT_D, m(-120))).problem == PROPS_NONE
+    assert (await odds.fresh_props(GAME_AT_D, m(-100))).problem == PROPS_NONE
+    assert len(source.calls) == 1  # past min_refresh_minutes, within bet_max_age_minutes
+    source.unusable = False
+    board = await odds.fresh_props(GAME_AT_D, m(-59))  # stale: bought again
+    assert len(source.calls) == 2 and board.problem is None and len(board.quotes) == 2
+
+
+async def test_props_never_touch_the_reserve(db, odds_db):
+    await add_game(db)
+    # the provider says 400 of 500 are used: 100 left, all of it the reserve
+    await cache.save_fetch(
+        odds_db, THE_ODDS_API, at=m(-300), endpoint="/odds", markets=(), usage=Usage(3, 400, 100)
+    )
+    source = FakePropsSource(used=400)  # every answer reports the account's count
+    odds = props_service(db, odds_db, source)
+    assert (await odds.fresh_props(GAME_AT_D, m(-60))).problem == PROPS_MONTH_SPENT
+    assert source.calls == []
+
+
+async def test_props_spend_at_most_the_days_allowance(db, odds_db):
+    await add_game(db)
+    source = FakePropsSource()
+    # 5 markets: 5 credits at worst a call, against 11 a day
+    odds = props_service(db, odds_db, source, props_credits_per_day=11)
+    await cache.save_fetch(
+        odds_db,
+        THE_ODDS_API,
+        at=m(-300),
+        endpoint="/events/x/odds",
+        markets=("points",),
+        usage=Usage(5, 5, None),
+        kind=cache.PROPS,
+        event_id="x",
+    )
+    first = await odds.fresh_props(GAME_AT_D, m(-200))  # 5 spent + 5 <= 11
+    assert len(source.calls) == 1 and first.problem is None
+    # 80 minutes later its props are stale; 5 + 2 spent since + 5 > 11: no call
+    later = await odds.fresh_props(GAME_AT_D, m(-120))
+    assert later.problem == PROPS_DAY_SPENT and later.quotes == ()
+    assert len(source.calls) == 1
+    status = status_lines(await odds.status(m(-120)), m(-120))
+    assert status[-1] == (
+        "Player props: 7 credits in the last 24 h, 11 allowed "
+        "(up to 5 a game, 8 h before puck drop, on request)"
+    )
+    # 24 hours after those calls the window is clear again (well before the game)
+    next_day = NHLGame(GAME + 1, "BOS", "TOR", m(60 * 24))
+    await add_game(db, GAME + 1, m(60 * 24))
+    source.listed = True
+    await odds.fresh_props(next_day, m(60 * 24 - 120))
+    assert len(source.calls) == 2
+
+
+async def test_a_refused_key_stops_props_and_the_game_lines(db, odds_db):
+    await add_game(db)
+    refused = FetchError(THE_ODDS_API, "/events/x/odds", "HTTP 401: bad key", halt=True)
+    source = FakePropsSource(fail=refused)
+    feed = nhl()
+    config = Config(odds=OddsConfig(fallback=THE_ODDS_API, api_key="k"))
+    api = paid()
+    odds = OddsService(
+        config,
+        db,
+        odds_db,
+        {NHL_FEED: feed, THE_ODDS_API: api},
+        props_source=source,
+        rosters=fake_rosters,
+    )
+    assert (await odds.fresh_props(GAME_AT_D, m(-60))).problem == PROPS_UNAVAILABLE
+    assert odds.problem(api, m(-30)) is not None  # the same key: halted for both
+    assert (await odds.fresh_props(GAME_AT_D, m(-30))).problem == PROPS_UNAVAILABLE
+    assert len(source.calls) == 1
+    row = await odds_db.fetchone(
+        "SELECT kind, event_id, status FROM odds_fetches WHERE kind = ?", (cache.PROPS,)
+    )
+    assert dict(row) == {"kind": "props", "event_id": f"ev{GAME}", "status": "HTTP 401: bad key"}
+
+
+def test_the_props_source_is_the_odds_api_client():
+    from vezina.odds.service import make_props_source
+    from vezina.odds.the_odds_api import TheOddsAPI
+
+    providers = make_providers(OddsConfig(fallback=THE_ODDS_API, api_key="k"))
+    assert make_props_source(OddsConfig(api_key="k"), providers) is providers[THE_ODDS_API]
+    alone = make_props_source(OddsConfig(), make_providers(OddsConfig()))
+    assert isinstance(alone, TheOddsAPI) and alone.available() is not None  # no key
+    assert make_props_source(OddsConfig(prop_markets=()), providers) is None
+
+
+async def test_an_event_the_api_no_longer_has_is_looked_up_again(db, odds_db):
+    await add_game(db)
+    gone = FetchError(THE_ODDS_API, "/events/x/odds", "HTTP 404")
+    source = FakePropsSource(fail=gone)
+    odds = props_service(db, odds_db, source)
+    assert (await odds.fresh_props(GAME_AT_D, m(-120))).problem == PROPS_UNAVAILABLE
+    assert await cache.provider_event(odds_db, THE_ODDS_API, GAME) is None  # forgotten
+    assert odds.problem(source, m(-100)) is None  # a 404 halts nothing
+    source.fail = None
+    board = await odds.fresh_props(GAME_AT_D, m(-100))  # listed again, then fetched
+    assert board.problem is None and source.event_lists == 2 and len(source.calls) == 2
+    row = await odds_db.fetchone("SELECT markets FROM odds_fetches WHERE status = 'HTTP 404'")
+    assert row["markets"] == "anytime_goal,points,assists,shots,saves"  # the bets' names
+
+
+async def test_the_configured_service_offers_props_only_with_a_key_and_markets(db, odds_db):
+    from vezina.odds.the_odds_api import TheOddsAPI
+
+    keyed = OddsService(Config(odds=OddsConfig(api_key="k")), db, odds_db)
+    assert isinstance(keyed.props_source, TheOddsAPI) and keyed.props_offered()
+    keyless = OddsService(Config(), db, odds_db)
+    assert keyless.props_source is not None and not keyless.props_offered()
+    status = status_lines(await keyless.status(m(-60)), m(-60))
+    assert status[-1] == "Player props: unavailable: no ODDS_API_KEY (or [odds] api_key) is set"
+    off = OddsService(Config(odds=OddsConfig(api_key="k", prop_markets=())), db, odds_db)
+    assert off.props_source is None and not off.props_offered()
+    for service_ in (keyed, keyless, off):
+        await service_.close()

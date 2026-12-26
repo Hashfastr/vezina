@@ -11,25 +11,28 @@ guild_id = 0              # or env VEZINA_GUILD_ID; the one server the bot serve
 db_path = "vezina.sqlite3"  # or env VEZINA_DB_PATH (compose sets it); systemd: "/opt/vezina/var/vezina.sqlite3"
 log_level = "INFO"        # DEBUG, INFO, WARNING, ERROR or CRITICAL (any case); discord.py's token-bearing loggers stay at INFO
 debug = false             # true registers /debug wipe-user (moderators): deletes all the bot stores about a user
-                          # and sends them back to onboarding, to test it. For a test server only; leave it off.
+                          # and sends them back to onboarding, to test it; and /gamesim (replays a game into
+                          # #game-sim). For a test server only; leave it off.
+setup = false             # true registers /cutover (map, plan, run, swears, ...): enable it for a server migration
+                          # or a swear jar backfill, then turn it off again (restart the bot after changing it)
 
 [roles]                   # role names /setup creates and features look up
-admin = "Bettmens"        # the admin role (not created): /role-order wants it above Moderator and the bot
+admin = "Bettmens"        # the admin role (not created): /setup's role order wants it above Moderator and the bot
 moderator = "Moderator"   # matched by name only while no moderator role ID is set (/setup then creates it)
 moderator_id = 0          # the main moderator role's ID (0 = match by name); /setup then uses it, never a new "Moderator"
 moderator_ids = []        # every other moderator role's ID, e.g. [123456789012345678]: each is a moderator everywhere
-                          # (commands, Staff/Archive access, event permissions, /role-order, report pings).
+                          # (commands, Staff/Archive access, event permissions, /setup's role order, report pings).
                           # /setup owns role overwrites on its channels: a staff role not listed here loses its Staff access.
 unverified = "Unverified"
 minor = "Junior"          # deliberately innocuous; hidden, not hoisted
-male = "Male"
+male = "Male"             # gender roles: moderators give them by hand; the bot remembers the one given
 female = "Female"
 unspecified = "Unspecified"
-women_in_hockey = "Women in Hockey"
+women_in_hockey = "Women in Hockey"  # sees #women-in-hockey; moderators give it by hand
 news = "News Feed"
-swear_jar = "Swear Jar"    # sees #swear-jar; members toggle it with /swearjar join|leave
+swear_jar = "Swear Jar"    # sees #swear-jar; members pick it with 🤬 in #role-select
 team_moderator = "Team Moderator"  # cosmetic badge, no permissions: every team moderator holds it
-exiled = "Exiled"         # /exile list members: this role only, sees #exile only
+exiled = "Exiled"         # /exile list members: this role only, sees #exile only; taking it off by hand lets one out
 
 [games]
 open_before_minutes = 30  # game channels open this long before puck drop
@@ -79,10 +82,10 @@ mode = "repost"           # "repost": delete and re-send through a webhook as th
 twitter_proxy = "fxtwitter.com"  # "fxtwitter.com", "fixupx.com" or "vxtwitter.com"
 
 [archive]
-retain_days = 14          # archived channels are deleted after this many days, 1 or more (50 per category max)
+retain_days = 14          # channels the bot archived are deleted after this many days, 1 or more (50 per category max)
 
 [privacy]
-retain_departed_days = 90  # a departed member's profile, gender requests, reports and swear jar counts are deleted after this (1 or more)
+retain_departed_days = 90  # a departed member's profile, reports and swear jar counts are deleted after this (1 or more)
 
 [modlog]
 path = ""                 # JSON Lines log of every event #mod-log shows (and more); "" = modlog.jsonl next to db_path
@@ -100,6 +103,7 @@ min_member_days = 3       # nor do reactors who joined the server more recently
 
 [exile]
 user_ids = []             # user IDs kept in #exile (they see nothing else), e.g. [123456789012345678]; remove an ID to let them back in
+                          # (taking the Exiled role off a listed user by hand doesn't: the bot puts it back)
 
 [virustotal]              # look up links members post on VirusTotal; flagged ones quarantine the poster
 api_key = ""              # "" = off; or env VIRUSTOTAL_API_KEY (wins); free key at virustotal.com
@@ -133,8 +137,17 @@ reserve = 100             # credits scheduled refreshes leave for on-demand ones
 refresh_minutes_before_first = [600, 120, 30]  # scheduled refreshes on game days: minutes before the day's first puck drop
 refresh_minutes_before_wave = [30]             # ... and before each later wave of puck drops (an hour or more after the first)
 min_refresh_minutes = 15  # the least time between two calls to a source; the free NHL feed refreshes this often on game days; > 0
+# player props (/parlay props): The Odds API only (needs api_key), fetched one game at a time when a member asks;
+# a call costs up to 1 credit per market (see README "Player props" for the credits a night and the plan to pick)
+prop_markets = ["player_goal_scorer_anytime", "player_points", "player_assists", "player_shots_on_goal", "player_total_saves"]
+                          # also: player_goal_scorer_first/_last, player_goals, player_blocked_shots, player_power_play_points,
+                          # and *_alternate of the over/under ones (more lines); [] = no player props
+props_hours_before = 8    # a game's props are fetched only this close to puck drop; 1 to 48
+props_credits_per_day = 100  # props spend at most this in 24 h, never more than the month's credits left (less reserve) / days left; >= the number of prop_markets
 
 [parlays]                 # parlays and straight bets with the stocks game's points
+enabled = false           # true turns betting on: /parlay and /balance, odds calls and their cache, settlement. Off: none of it
+                          # (open bets wait untouched and settle, or void after void_after_hours, once it is back on)
 max_legs = 10             # legs per slip (one leg is a straight bet); 1 to 10 (/parlay place has 10 leg options)
 max_open = 10             # open bets per member; > 0
 max_stake = 0             # points per bet; 0 = up to the member's cash

@@ -191,7 +191,7 @@ async def test_refusals(env, who, where, target, expected):
 
 
 async def test_an_archived_skrum_namesake_is_not_used(env):
-    """After /archive #skrum and /setup, members are moved to the live one."""
+    """After archiving #skrum and /setup, members are moved to the live one."""
     archived = FakeChannel(19, "skrum")
     archived.category = SimpleNamespace(name="Archive")
     env.guild.text_channels.insert(0, archived)

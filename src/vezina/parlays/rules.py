@@ -14,6 +14,25 @@ credits the shootout winner one goal, as sportsbooks grade it):
   exactly level (a whole-number line) is a push.
 - total: both teams' goals over or under the point; exactly on it is a push.
 
+Player props (vezina-bra) are graded on the NHL's official player stats
+(`GameStats`): overtime counts, the shootout never (a shootout goal is no
+goal for the shooter, a shootout save no save), as sportsbooks grade them:
+
+- goals, assists, points, shots (on goal), blocks (blocked shots), pp_points
+  (power-play goals and assists), saves (a goalie's): the player's stat over
+  or under the point; exactly on a whole-number line is a push.
+- anytime_goal, first_goal, last_goal: YES when the player scored at all, the
+  game's first goal or its last one (empty-net and penalty-shot goals count;
+  a game scoreless until the shootout has no first or last scorer); NO when
+  not.
+- A player who didn't play (not in the lineup, or no time on ice) voids the
+  leg; so does a saves bet on a goalie who didn't start (a starter pulled
+  mid-game is graded on the saves he made).
+
+A slip takes one leg per game, props included: a game's legs move together
+(a player's goals, his points, his team's win), so multiplying their odds
+would overpay; sportsbooks price such same-game parlays separately.
+
 A slip is lost as soon as any leg loses. Once every leg is graded it wins at
 the product of its won legs' odds (push and void legs drop out at 1.00, so a
 parlay reduced to one leg pays as a straight bet); when every leg pushed or
@@ -22,8 +41,8 @@ was voided the stake is refunded (status VOID).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
 from math import prod
@@ -45,6 +64,25 @@ MARKETS = (MONEYLINE, PUCKLINE, TOTAL)
 OVER = "over"
 UNDER = "under"
 
+# player props: OVER/UNDER a point of the player's stat in the game
+GOALS = "goals"
+ASSISTS = "assists"
+POINTS = "points"
+SHOTS = "shots"  # shots on goal
+BLOCKS = "blocks"  # blocked shots
+PP_POINTS = "pp_points"  # power-play goals and assists
+SAVES = "saves"  # a goalie's
+STAT_MARKETS = (GOALS, ASSISTS, POINTS, SHOTS, BLOCKS, PP_POINTS, SAVES)
+# ... or YES/NO on the player scoring: at all, the game's first goal, its last
+ANYTIME_GOAL = "anytime_goal"
+FIRST_GOAL = "first_goal"
+LAST_GOAL = "last_goal"
+SCORER_MARKETS = (ANYTIME_GOAL, FIRST_GOAL, LAST_GOAL)
+PROP_MARKETS = STAT_MARKETS + SCORER_MARKETS
+YES = "yes"
+NO = "no"
+MAX_PROP_POINT = 100  # a prop's line is a whole or half number in (0, 100]
+
 # leg grades (None while pending)
 WON = "won"
 LOST = "lost"
@@ -62,13 +100,21 @@ STATUSES = (OPEN, WON, LOST, VOID)
 
 @dataclass(frozen=True)
 class Selection:
-    """What a leg backs: `side` is a team abbrev (moneyline, puck line) or
-    OVER/UNDER (total); `point` is the line (puck line, total), None for a
-    moneyline."""
+    """What a leg backs: `side` is a team abbrev (moneyline, puck line),
+    OVER/UNDER (total, a stat prop) or YES/NO (a scorer prop); `point` is the
+    line (puck line, total, stat prop), else None. A player prop names its
+    player by NHL id; the name is only shown (two selections differing in it
+    alone are the same pick)."""
 
     market: str
     side: str
     point: float | None = None
+    player_id: int | None = None  # a player prop's NHL player id, else None
+    player: str = field(default="", compare=False)  # its name as shown
+
+    @property
+    def is_prop(self) -> bool:
+        return self.market in PROP_MARKETS
 
 
 @dataclass(frozen=True)
@@ -120,6 +166,44 @@ class FinalScore:
     home: str
     away_goals: int  # overtime and shootout included
     home_goals: int
+
+
+@dataclass(frozen=True)
+class PlayerLine:
+    """A player's official line in a finished game: overtime included, the
+    shootout never."""
+
+    played: bool  # dressed and on the ice (time on ice over 0:00)
+    goalie: bool = False
+    started: bool = False  # a goalie in net at the start
+    goals: int = 0
+    assists: int = 0
+    points: int = 0
+    shots: int = 0  # on goal
+    blocks: int = 0  # blocked shots
+    pp_points: int = 0  # power-play goals and assists
+    saves: int = 0
+
+
+@dataclass(frozen=True)
+class GameStats:
+    """What a finished game's player props are graded on."""
+
+    lines: Mapping[int, PlayerLine]  # by NHL player id: everyone who dressed
+    first_scorer: int | None  # of the first and last goals before any shootout
+    last_scorer: int | None  # (None: no such goal)
+
+
+# a stat prop's market -> the stat it is over or under
+STATS: dict[str, Callable[[PlayerLine], int]] = {
+    GOALS: lambda line: line.goals,
+    ASSISTS: lambda line: line.assists,
+    POINTS: lambda line: line.points,
+    SHOTS: lambda line: line.shots,
+    BLOCKS: lambda line: line.blocks,
+    PP_POINTS: lambda line: line.pp_points,
+    SAVES: lambda line: line.saves,
+}
 
 
 # ---- odds math --------------------------------------------------------------
@@ -186,11 +270,40 @@ def slip_kind(legs: int) -> str:
     return "Single" if legs == 1 else f"{legs}-leg parlay"
 
 
+def prop_point_ok(point: float | None) -> bool:
+    """Whether `point` can be a stat prop's line: a whole or half number in
+    (0, MAX_PROP_POINT]."""
+    return point is not None and 0 < point <= MAX_PROP_POINT and (point * 2).is_integer()
+
+
+def prop_error(selection: Selection, game: str) -> str | None:
+    """Why a player prop isn't a valid pick, or None."""
+    if selection.player_id is None or selection.player_id < 1:
+        return f"A player bet on {game} needs its player."
+    who = selection.player or f"player {selection.player_id}"
+    if selection.market in STAT_MARKETS:
+        if selection.side not in (OVER, UNDER):
+            return f"{selection.side} isn't a side of {who}'s {selection.market} in {game}."
+        if not prop_point_ok(selection.point):
+            return f"{who}'s {selection.market} in {game} needs a line like 0.5 or 2.5."
+        return None
+    if selection.side not in (YES, NO):
+        return f"{selection.side} isn't a side of {who}'s {selection.market} in {game}."
+    if selection.point is not None:
+        return f"{who}'s {selection.market} in {game} takes no line."
+    return None
+
+
 def selection_error(leg: Leg) -> str | None:
     """Why a leg's pick isn't a valid bet on its game, or None."""
     sel, game = leg.selection, f"{leg.away} @ {leg.home}"
+    if sel.is_prop:
+        error = prop_error(sel, game)
+        return error or (None if leg.odds_milli > MILLI else f"No valid odds for {game}.")
     if sel.market not in MARKETS:
         return f"Unknown market {sel.market!r} for {game}."
+    if sel.player_id is not None:
+        return f"The {sel.market} for {game} isn't a player bet."
     sides = (OVER, UNDER) if sel.market == TOTAL else (leg.away, leg.home)
     if sel.side not in sides:
         return f"{sel.side} isn't a side of the {sel.market} for {game}."
@@ -253,7 +366,10 @@ def slip_error(
     for leg in legs:
         game = f"{leg.away} @ {leg.home}"
         if leg.game_id in seen:
-            return f"One leg per game: {game} is picked twice."
+            return (
+                f"One leg per game: {game} is picked twice (a game's bets move together, "
+                "so they can't be combined)."
+            )
         seen.add(leg.game_id)
         if (error := selection_error(leg)) is not None:
             return error
@@ -276,6 +392,8 @@ def slip_error(
 
 def grade_leg(selection: Selection, score: FinalScore) -> str:
     """WON, LOST or PUSH for a pick on a game that ended with `score`."""
+    if selection.is_prop:
+        raise ValueError(f"a player prop is graded on player stats: {selection}")
     if selection.market == TOTAL:
         if selection.point is None or selection.side not in (OVER, UNDER):
             raise ValueError(f"not a total pick: {selection}")
@@ -296,6 +414,35 @@ def grade_leg(selection: Selection, score: FinalScore) -> str:
         else:
             raise ValueError(f"not a valid pick: {selection}")
     return WON if margin > 0 else LOST if margin < 0 else PUSH
+
+
+def grade_prop(selection: Selection, stats: GameStats) -> tuple[str, str | None]:
+    """(grade, why it is void) of a player prop on a finished game: VOID when
+    the player didn't play (or a saves bet's goalie didn't start), else WON,
+    LOST or PUSH. Raises ValueError for a pick that isn't a valid prop."""
+    if not selection.is_prop or selection.player_id is None:
+        raise ValueError(f"not a player prop: {selection}")
+    line = stats.lines.get(selection.player_id)
+    if line is None or not line.played:
+        return VOID, "the player didn't play"
+    if selection.market in STAT_MARKETS:
+        if selection.side not in (OVER, UNDER) or selection.point is None:
+            raise ValueError(f"not a stat prop pick: {selection}")
+        if selection.market == SAVES and not (line.goalie and line.started):
+            return VOID, "the goalie didn't start"
+        margin = STATS[selection.market](line) - selection.point
+        if selection.side == UNDER:
+            margin = -margin
+        return (WON if margin > 0 else LOST if margin < 0 else PUSH), None
+    if selection.side not in (YES, NO):
+        raise ValueError(f"not a scorer prop pick: {selection}")
+    if selection.market == ANYTIME_GOAL:
+        scored = line.goals > 0
+    elif selection.market == FIRST_GOAL:
+        scored = stats.first_scorer == selection.player_id
+    else:
+        scored = stats.last_scorer == selection.player_id
+    return (WON if scored == (selection.side == YES) else LOST), None
 
 
 def slip_result(

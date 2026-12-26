@@ -4,7 +4,7 @@ The spec (`layout.spec`) names roles by their configured names. Here those
 names are resolved to guild roles. The moderator name stands for every
 moderator role, always resolved by `permissions.moderator_roles` (by
 `[roles] moderator_id`/`moderator_ids` when set), and each of them gets the
-moderator's overwrite, so /setup, /archive and game archiving all grant
+moderator's overwrite, so /setup, archiving and game archiving all grant
 moderator access to the same roles.
 """
 

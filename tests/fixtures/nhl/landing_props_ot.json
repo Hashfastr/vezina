@@ -1,0 +1,439 @@
+{
+ "id": 2026020594,
+ "season": 20262027,
+ "gameType": 2,
+ "gameDate": "2026-12-22",
+ "startTimeUTC": "2026-12-23T00:00:00Z",
+ "gameState": "OFF",
+ "gameScheduleState": "OK",
+ "periodDescriptor": {
+  "number": 4,
+  "periodType": "OT",
+  "maxRegulationPeriods": 3
+ },
+ "shootoutInUse": true,
+ "otInUse": true,
+ "awayTeam": {
+  "id": 8,
+  "abbrev": "MTL",
+  "score": 3,
+  "sog": 20
+ },
+ "homeTeam": {
+  "id": 29,
+  "abbrev": "CBJ",
+  "score": 4,
+  "sog": 28
+ },
+ "summary": {
+  "scoring": [
+   {
+    "periodDescriptor": {
+     "number": 1,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1551",
+      "eventId": 395,
+      "strength": "ev",
+      "playerId": 8477946,
+      "firstName": {
+       "default": "Dylan"
+      },
+      "lastName": {
+       "default": "Larkin"
+      },
+      "name": {
+       "default": "D. Larkin"
+      },
+      "teamAbbrev": {
+       "default": "MTL"
+      },
+      "goalsToDate": 8,
+      "awayScore": 1,
+      "homeScore": 0,
+      "timeInPeriod": "19:35",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8483457,
+        "firstName": {
+         "default": "Lane"
+        },
+        "lastName": {
+         "default": "Hutson"
+        },
+        "name": {
+         "default": "L. Hutson"
+        },
+        "assistsToDate": 29,
+        "sweaterNumber": 48
+       },
+       {
+        "playerId": 8482775,
+        "firstName": {
+         "default": "Oliver"
+        },
+        "lastName": {
+         "default": "Kapanen"
+        },
+        "name": {
+         "default": "O. Kapanen"
+        },
+        "assistsToDate": 6,
+        "sweaterNumber": 91
+       }
+      ],
+      "isHome": false
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 2,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1551",
+      "eventId": 423,
+      "strength": "ev",
+      "playerId": 8482705,
+      "firstName": {
+       "default": "Cole"
+      },
+      "lastName": {
+       "default": "Sillinger"
+      },
+      "name": {
+       "default": "C. Sillinger"
+      },
+      "teamAbbrev": {
+       "default": "CBJ"
+      },
+      "goalsToDate": 8,
+      "awayScore": 1,
+      "homeScore": 1,
+      "timeInPeriod": "01:04",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8477501,
+        "firstName": {
+         "default": "Valeri"
+        },
+        "lastName": {
+         "default": "Nichushkin"
+        },
+        "name": {
+         "default": "V. Nichushkin"
+        },
+        "assistsToDate": 18,
+        "sweaterNumber": 43
+       },
+       {
+        "playerId": 8475745,
+        "firstName": {
+         "default": "Charlie"
+        },
+        "lastName": {
+         "default": "Coyle"
+        },
+        "name": {
+         "default": "C. Coyle"
+        },
+        "assistsToDate": 14,
+        "sweaterNumber": 3
+       }
+      ],
+      "isHome": true
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 440,
+      "strength": "ev",
+      "playerId": 8478133,
+      "firstName": {
+       "default": "Jake"
+      },
+      "lastName": {
+       "default": "Evans"
+      },
+      "name": {
+       "default": "J. Evans"
+      },
+      "teamAbbrev": {
+       "default": "MTL"
+      },
+      "goalsToDate": 5,
+      "awayScore": 2,
+      "homeScore": 1,
+      "timeInPeriod": "02:25",
+      "shotType": "tip-in",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8484220,
+        "firstName": {
+         "default": "David"
+        },
+        "lastName": {
+         "default": "Reinbacher"
+        },
+        "name": {
+         "default": "D. Reinbacher"
+        },
+        "assistsToDate": 4,
+        "sweaterNumber": 64
+       },
+       {
+        "playerId": 8475184,
+        "firstName": {
+         "default": "Chris"
+        },
+        "lastName": {
+         "default": "Kreider"
+        },
+        "name": {
+         "default": "C. Kreider"
+        },
+        "assistsToDate": 7,
+        "sweaterNumber": 22
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1451",
+      "eventId": 607,
+      "strength": "pp",
+      "playerId": 8478500,
+      "firstName": {
+       "default": "Ivan"
+      },
+      "lastName": {
+       "default": "Provorov"
+      },
+      "name": {
+       "default": "I. Provorov"
+      },
+      "teamAbbrev": {
+       "default": "CBJ"
+      },
+      "goalsToDate": 3,
+      "awayScore": 2,
+      "homeScore": 2,
+      "timeInPeriod": "08:39",
+      "shotType": "slap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8476923,
+        "firstName": {
+         "default": "Damon"
+        },
+        "lastName": {
+         "default": "Severson"
+        },
+        "name": {
+         "default": "D. Severson"
+        },
+        "assistsToDate": 12,
+        "sweaterNumber": 78
+       },
+       {
+        "playerId": 8478856,
+        "firstName": {
+         "default": "Conor"
+        },
+        "lastName": {
+         "default": "Garland"
+        },
+        "name": {
+         "default": "C. Garland"
+        },
+        "assistsToDate": 4,
+        "sweaterNumber": 83
+       }
+      ],
+      "isHome": true
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 723,
+      "strength": "ev",
+      "playerId": 8482720,
+      "firstName": {
+       "default": "Matthew"
+      },
+      "lastName": {
+       "default": "Knies"
+      },
+      "name": {
+       "default": "M. Knies"
+      },
+      "teamAbbrev": {
+       "default": "CBJ"
+      },
+      "goalsToDate": 11,
+      "awayScore": 2,
+      "homeScore": 3,
+      "timeInPeriod": "12:52",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8482660,
+        "firstName": {
+         "default": "Kent"
+        },
+        "lastName": {
+         "default": "Johnson"
+        },
+        "name": {
+         "default": "K. Johnson"
+        },
+        "assistsToDate": 20,
+        "sweaterNumber": 91
+       },
+       {
+        "playerId": 8478500,
+        "firstName": {
+         "default": "Ivan"
+        },
+        "lastName": {
+         "default": "Provorov"
+        },
+        "name": {
+         "default": "I. Provorov"
+        },
+        "assistsToDate": 4,
+        "sweaterNumber": 9
+       }
+      ],
+      "isHome": true
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 3,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1551",
+      "eventId": 838,
+      "strength": "ev",
+      "playerId": 8482737,
+      "firstName": {
+       "default": "Zachary"
+      },
+      "lastName": {
+       "default": "Bolduc"
+      },
+      "name": {
+       "default": "Z. Bolduc"
+      },
+      "teamAbbrev": {
+       "default": "MTL"
+      },
+      "goalsToDate": 9,
+      "awayScore": 3,
+      "homeScore": 3,
+      "timeInPeriod": "02:20",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8477946,
+        "firstName": {
+         "default": "Dylan"
+        },
+        "lastName": {
+         "default": "Larkin"
+        },
+        "name": {
+         "default": "D. Larkin"
+        },
+        "assistsToDate": 10,
+        "sweaterNumber": 89
+       },
+       {
+        "playerId": 8483457,
+        "firstName": {
+         "default": "Lane"
+        },
+        "lastName": {
+         "default": "Hutson"
+        },
+        "name": {
+         "default": "L. Hutson"
+        },
+        "assistsToDate": 30,
+        "sweaterNumber": 48
+       }
+      ],
+      "isHome": false
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 4,
+     "periodType": "OT",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1331",
+      "eventId": 1081,
+      "strength": "ev",
+      "playerId": 8475745,
+      "firstName": {
+       "default": "Charlie"
+      },
+      "lastName": {
+       "default": "Coyle"
+      },
+      "name": {
+       "default": "C. Coyle"
+      },
+      "teamAbbrev": {
+       "default": "CBJ"
+      },
+      "goalsToDate": 11,
+      "awayScore": 3,
+      "homeScore": 4,
+      "timeInPeriod": "02:11",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8478460,
+        "firstName": {
+         "default": "Zach"
+        },
+        "lastName": {
+         "default": "Werenski"
+        },
+        "name": {
+         "default": "Z. Werenski"
+        },
+        "assistsToDate": 25,
+        "sweaterNumber": 8
+       }
+      ],
+      "isHome": true
+     }
+    ]
+   }
+  ]
+ }
+}

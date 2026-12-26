@@ -27,7 +27,14 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord.ext import commands
 
-from vezina.layout.guides import COLOUR, Guide, all_guides
+from vezina.layout.guides import (
+    COLOUR,
+    STOCKS_CHAT,
+    STOCKS_CHAT_NO_BETTING,
+    STOCKS_CHAT_NO_PROPS,
+    Guide,
+    all_guides,
+)
 from vezina.layout.spec import build_spec
 from vezina.posts import link_channels
 from vezina.services.guild import live_text_channels
@@ -169,6 +176,12 @@ async def guides_step(bot: Any, guild: discord.Guild) -> str | None:
     counts: Counter[str] = Counter()
     failed: list[str] = []
     for guide in all_guides():
+        if guide is STOCKS_CHAT and not bot.config.parlays.enabled:
+            guide = STOCKS_CHAT_NO_BETTING  # no betting commands to point at
+        elif guide is STOCKS_CHAT and not (
+            bot.config.odds.prop_markets and bot.config.odds.api_key
+        ):
+            guide = STOCKS_CHAT_NO_PROPS  # /parlay props would say they aren't offered
         channel = layout_channel(guild, guide.category, guide.channel)
         if channel is None:
             continue

@@ -2,7 +2,7 @@
 startup, every GATE_SWEEP_MINUTES and by /setup for anyone who never finished
 onboarding (joins while the bot was down; members from before the bot are
 grandfathered in instead, see grandfather_existing), the #welcome "Get started"
-flow, and the self-service /women-in-hockey and /newsfeed role toggles. A member
+flow, and the self-service /newsfeed role toggle. A member
 who finished onboarding and rejoins gets their completion roles back instead (on
 join, or on startup for rejoins while offline); a profile purged after the
 retention period (see vezina.privacy) means onboarding afresh.
@@ -12,11 +12,18 @@ retention period (see vezina.privacy) means onboarding afresh.
 Its button has a stable custom_id and the callback re-reads the profile from
 the DB, so it survives restarts. The age and gender questions are gone; their
 buttons, still on older ephemeral messages, get a note (RetiredQuestionButton).
+The removed gender requests' buttons on old #mod-approvals posts get a note
+too (RetiredGenderRequestButton).
 The minor role is never named in any message members see, public or ephemeral.
 A minor role added by hand is remembered in the profile (store.mark_minor), so
 a rejoin restores it; one a moderator takes off is forgotten (store.clear_minor),
 also while the bot was offline if the audit log shows it
-(minor_roles_taken_offline).
+(minor_roles_taken_offline). Moderators change a member's gender by giving
+the gender role by hand: it is stored too (store.set_gender with force, see
+hand_given_gender), live or on startup for changes made while the bot was
+offline, so restores re-apply it instead of undoing it. Women in Hockey is
+given by hand as well; restores never take it off (flow.gender_roles), nor give
+it back: exile or a leave loses it.
 A team role that grants permissions is never handed out here (see apply_roles).
 The other roles members get by themselves are handed out whatever they grant,
 but /setup warns about dangerous permissions on them (self_service_roles_step).
@@ -27,8 +34,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Sequence
-from dataclasses import replace
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -47,12 +53,14 @@ from vezina.modlog import record
 from vezina.nhl import teams
 from vezina.onboarding import store
 from vezina.onboarding.flow import (
+    GENDERS,
     Profile,
     RoleChange,
     completion_roles,
     gated_roles,
+    gender_role,
+    gender_roles,
     is_onboarded,
-    may_join_women_in_hockey,
 )
 from vezina.onboarding.locks import member_lock
 from vezina.permissions import is_server_mod
@@ -72,7 +80,7 @@ DRAWN_KEY = "onboarding:message_drawn"  # render_state of the #welcome message
 GRANDFATHERED_KEY = "onboarding:grandfathered"  # when members from before the bot were let in
 WELCOME_REDRAW_AFTER = timedelta(days=7)  # re-edit an unchanged message this often anyway
 GENDER_LABELS = {"male": "Male", "female": "Female", "unspecified": "Not specified"}
-GENDER_NOTE = "To change your profile gender, ask the moderators with `/gender-request`."
+GENDER_NOTE = "To change your profile gender, ask a moderator."
 
 
 # --- Discord helpers ---------------------------------------------------------
@@ -232,6 +240,30 @@ class RetiredQuestionButton(
         await handle_retired_question(interaction)
 
 
+GENDER_REQUESTS_GONE = "Gender requests are gone: give the gender role by hand."
+
+
+class RetiredGenderRequestButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"gender:(?P<action>approve|deny|overrule):(?P<id>\d+)",
+):
+    """The Approve/Deny/"Approve anyway" buttons of the removed gender
+    requests, which older #mod-approvals posts may still show: the click takes
+    the buttons off with a note, nothing else."""
+
+    def __init__(self, custom_id: str) -> None:
+        super().__init__(discord.ui.Button(label="Retired", custom_id=custom_id))
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+    ) -> RetiredGenderRequestButton:
+        return cls(match.string)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.edit_message(content=GENDER_REQUESTS_GONE, view=None)
+
+
 # --- /setup step: the persistent #welcome message -----------------------------
 
 
@@ -387,15 +419,19 @@ async def restore_onboarded(bot: Any, guild: discord.Guild) -> int:
         if not (m.bot or m.id in exiled or (exiled_role is not None and exiled_role in m.roles))
         and m.id in profiles
     ]
-    for user_id in await minor_roles_taken_offline(bot, guild, members, profiles):
-        profiles[user_id] = replace(profiles[user_id], is_minor=False)
+    await minor_roles_taken_offline(bot, guild, members, profiles)
     restored = 0
     for member in members:
-        profile = profiles[member.id]
-        try:
-            restored += await restore_member(bot, member, profile)
-        except discord.HTTPException:
-            log.exception("could not restore the onboarding roles of %s", member)
+        async with member_lock(member.id):  # see current_screen
+            # re-read: a gender role given by hand meanwhile (gender_role_given)
+            # is stored, and the snapshot's gender would undo it
+            profile = await store.get_profile(bot.db, member.id)
+            if profile is None or not is_onboarded(profile):
+                continue
+            try:
+                restored += await restore_member(bot, member, profile)
+            except discord.HTTPException:
+                log.exception("could not restore the onboarding roles of %s", member)
     if restored:
         log.info("restored onboarding roles of %d member(s)", restored)
     return restored
@@ -489,10 +525,69 @@ async def admit(
     return await send_to_onboarding(bot, member, retry_delays, also_remove)
 
 
+def hand_given_gender(roles: Any, held: Iterable[str], stored: str | None) -> str | None:
+    """The gender whose role a member holds (`held`: role names) besides their
+    stored one's: a moderator gave it by hand, as the bot only gives the
+    stored gender's role. None if there is none, or several (no telling which
+    is meant)."""
+    by_role = {gender_role(g, roles): g for g in GENDERS}
+    given = {by_role[name] for name in held if name in by_role} - {stored}
+    return given.pop() if len(given) == 1 else None
+
+
+async def remember_genders(bot: Any, guild: discord.Guild) -> int:
+    """Store the gender of every member holding a gender role a moderator gave
+    by hand while the bot was offline (hand_given_gender): restore_onboarded
+    would otherwise put the stored one back. Exiled members are left to
+    cogs.exile. Returns how many profiles changed."""
+    roles = bot.config.roles
+    genders = {gender_role(g, roles) for g in GENDERS}
+    profiles = await store.onboarded_profiles(bot.db)
+    exiled = await exile_store.exiled_ids(bot.db)
+    changed = 0
+    for member in guild.members:
+        held = [r.name for r in member.roles if r.name in genders]
+        if member.bot or not held or member.id in exiled:
+            continue
+        profile = profiles.get(member.id) or await store.get_profile(bot.db, member.id)
+        gender = hand_given_gender(roles, held, profile.gender if profile else None)
+        if gender is not None:
+            changed += await store.set_gender(bot.db, member.id, gender, force=True)
+    if changed:
+        log.info("stored %d gender role(s) given by hand while offline", changed)
+    return changed
+
+
+async def gender_role_given(bot: Any, before: discord.Member, after: discord.Member) -> bool:
+    """A moderator gave `after` a gender role by hand: store that gender (so
+    rejoins and restores keep it) and take the other gender roles off, as a
+    restore would. The bot's own adds are the stored gender's, so they change
+    nothing. Exiled members are left to cogs.exile. Not in #mod-log: gender
+    roles stay out of it (vezina.privacy.private_roles). Returns whether the
+    stored gender changed."""
+    roles = bot.config.roles
+    genders = {gender_role(g, roles) for g in GENDERS}
+    added = [r.name for r in after.roles if r not in before.roles and r.name in genders]
+    if not added:  # every member update lands here: no DB read for the rest
+        return False
+    async with member_lock(after.id):  # see current_screen; read under it, see restore_onboarded
+        profile = await store.get_profile(bot.db, after.id)
+        gender = hand_given_gender(roles, added, profile.gender if profile else None)
+        if gender is None or await exile_store.is_exiled(bot.db, after.id):
+            return False
+        await store.set_gender(bot.db, after.id, gender, force=True)
+        try:
+            await apply_roles(after, gender_roles(gender, roles))
+        except discord.HTTPException:  # role left unnamed: gender roles are private
+            log.exception("could not take the other gender roles off %s", after.id)
+    return True
+
+
 async def catch_up(bot: Any, guild: discord.Guild, *, setup: bool) -> tuple[int, int, int]:
     """Members from before the bot (`setup`: run by /setup), then joins and
     rejoins missed while offline: (grandfathered, restored, gated)."""
     await remember_minors(bot, guild)  # before restoring: a minor's role comes back
+    await remember_genders(bot, guild)  # before restoring: a hand-given gender stays
     grandfathered = await grandfather_existing(bot, guild, setup=setup)
     if grandfathered is None:
         return 0, 0, 0
@@ -640,13 +735,15 @@ async def gate_step(bot: Any, guild: discord.Guild) -> str | None:
 
 
 async def self_service_roles_step(bot: Any, guild: discord.Guild) -> str | None:
-    """/setup step: warn about each role members get by themselves (onboarding's
-    Unverified, minor and gender roles; /women-in-hockey, /newsfeed, /swearjar)
-    that grants a dangerous permission (cutover.role_guard.DANGEROUS_PERMS):
-    every member who gets the role gets that too. Only reported, nothing changed or refused:
+    """/setup step: warn about each role ordinary members get (onboarding's
+    Unverified, minor and gender roles; Women in Hockey, given by hand;
+    /newsfeed, #role-select) that grants a dangerous permission
+    (cutover.role_guard.DANGEROUS_PERMS): every member who gets the role gets
+    that too. Only reported, nothing changed or refused:
     hand-made roles from before the bot may still hold Discord's old defaults
     (Mention @everyone), and holding the roles back would break onboarding.
-    Team roles are refused instead (apply_roles, cogs.roles)."""
+    Team roles and #role-select's roles are refused instead (cogs.roles,
+    cogs.role_select)."""
     r = bot.config.roles
     self_service = {r.unverified, r.minor, r.male, r.female, r.unspecified}
     self_service |= {r.women_in_hockey, r.news, r.swear_jar}
@@ -656,7 +753,7 @@ async def self_service_roles_step(bot: Any, guild: discord.Guild) -> str | None:
             granted = ", ".join(permission_label(f) for f in flags)
             them = "it" if len(flags) == 1 else "them"
             lines.append(
-                f"⚠️ @{role.name} grants {granted}: members get it by themselves; "
+                f"⚠️ @{role.name} grants {granted}: ordinary members get it; "
                 f"remove {them} (Server Settings → Roles)"
             )
     return "\n".join(lines) or None
@@ -690,7 +787,6 @@ async def toggle_role(
     try:
         await apply_roles(member, change)
     except discord.HTTPException:
-        # role left unnamed: Women in Hockey says something about the member's gender
         log.exception("could not change a self-service role of %s", member.id)
         await interaction.response.send_message(
             "Your roles couldn't be changed right now. Please try again later.", ephemeral=True
@@ -702,9 +798,6 @@ async def toggle_role(
 class Onboarding(commands.Cog):
     # run by /setup, see cogs.setup.collect_steps
     setup_steps = ((20, onboarding_step), (21, gate_step), (25, self_service_roles_step))
-    women_in_hockey = app_commands.Group(
-        name="women-in-hockey", description="Join or leave Women in Hockey", guild_only=True
-    )
     newsfeed = app_commands.Group(
         name="newsfeed", description="Join or leave the news feed", guild_only=True
     )
@@ -715,7 +808,7 @@ class Onboarding(commands.Cog):
 
     async def cog_load(self) -> None:
         self.bot.add_view(StartView())
-        self.bot.add_dynamic_items(RetiredQuestionButton)
+        self.bot.add_dynamic_items(RetiredQuestionButton, RetiredGenderRequestButton)
         self.sweep.start()
 
     async def cog_unload(self) -> None:
@@ -751,9 +844,11 @@ class Onboarding(commands.Cog):
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
         """A minor role added (by a moderator, usually) is remembered: Discord
         drops roles on leave, and a rejoin restores them from the profile. One
-        a moderator takes off is forgotten (see minor_role_taken)."""
+        a moderator takes off is forgotten (see minor_role_taken). So is a
+        gender role a moderator gives (gender_role_given)."""
         if after.bot:
             return
+        await gender_role_given(self.bot, before, after)
         minor = self.bot.config.roles.minor
         had = any(r.name == minor for r in before.roles)
         has = any(r.name == minor for r in after.roles)
@@ -768,26 +863,6 @@ class Onboarding(commands.Cog):
                 )
         elif had and not has:
             await minor_role_taken(self.bot, before, after)
-
-    @women_in_hockey.command(name="join", description="Join Women in Hockey")
-    @per_member()
-    async def wih_join(self, interaction: discord.Interaction) -> None:
-        profile = await store.get_profile(self.bot.db, interaction.user.id)
-        if not may_join_women_in_hockey(profile):
-            await interaction.response.send_message(
-                "Sorry, Women in Hockey is open to members whose profile gender is Female. "
-                "If your profile is wrong, you can ask the moderators with `/gender-request`.",
-                ephemeral=True,
-            )
-            return
-        if await toggle_role(interaction, self.bot.config.roles.women_in_hockey, True):
-            await interaction.response.send_message("Welcome to Women in Hockey!", ephemeral=True)
-
-    @women_in_hockey.command(name="leave", description="Leave Women in Hockey")
-    @per_member()
-    async def wih_leave(self, interaction: discord.Interaction) -> None:
-        if await toggle_role(interaction, self.bot.config.roles.women_in_hockey, False):
-            await interaction.response.send_message("You left Women in Hockey.", ephemeral=True)
 
     @newsfeed.command(name="join", description="Get access to the news feed")
     @per_member()

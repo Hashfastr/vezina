@@ -1,4 +1,4 @@
-"""/role-order: pure planning for the server's role order.
+"""Pure planning for the server's role order (/setup's last step, cogs.role_order).
 
 Wanted order, top to bottom:
 
@@ -169,7 +169,7 @@ def plan_role_order(
     team_names: Iterable[str],
     extra_pinned: frozenset[int] = frozenset(),
 ) -> RoleOrderPlan:
-    """The order /role-order sets. `bot_top_id`: the bot's highest role (usually
+    """The order /setup sets. `bot_top_id`: the bot's highest role (usually
     its own); `moderator_ids`: every moderator role (empty when the server has
     none); `extra_pinned`: roles kept in place whatever their permissions (the
     top roles of the members holding HIERARCHY_PERMS)."""
@@ -302,47 +302,6 @@ def plan_role_order(
                 "and moving it would change which roles it outranks. Drag it yourself if intended."
             )
     return p
-
-
-def describe_order(p: RoleOrderPlan) -> list[str]:
-    """Preview lines: what changes, the planned order below the bot, the notes."""
-    lines: list[str] = []
-    if p.strip:
-        lines.append("Team roles losing their role permissions:")
-        lines += [f"• @{r.name}: {labels(r.permissions)}" for r in p.strip]
-    if p.changed:
-        lines.append("New order below the bot's role (top to bottom):")
-        lines += _compact([r for r in p.target if r.id in p.movable], p.teams)
-    else:
-        lines.append("Role order: already as planned.")
-    if p.pinned:
-        lines.append(
-            "Kept in place (they moderate by rank): " + ", ".join(f"@{r.name}" for r in p.pinned)
-        )
-    return [*lines, *p.notes]
-
-
-def _compact(roles: list[RoleInfo], teams: frozenset[int]) -> list[str]:
-    """One line per role, but a run of 3+ team roles in alphabetical order as
-    one line."""
-    out: list[str] = []
-    i = 0
-    while i < len(roles):
-        j = i + 1
-        while (
-            roles[i].id in teams
-            and j < len(roles)
-            and roles[j].id in teams
-            and roles[j - 1].name.casefold() <= roles[j].name.casefold()
-        ):
-            j += 1
-        if j - i >= 3:
-            out.append(f"• @{roles[i].name} … @{roles[j - 1].name} ({j - i} roles, A→Z)")
-            i = j
-        else:
-            out.append(f"• @{roles[i].name}")
-            i += 1
-    return out
 
 
 def with_permissions(roles: Iterable[RoleInfo], cleared: Iterable[int]) -> list[RoleInfo]:

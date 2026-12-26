@@ -370,4 +370,27 @@ async def test_hiding_old_channels_needs_the_roles(env):
 
 
 def test_hide_step_runs_before_onboarding_lets_anyone_in():
-    assert (19, cog_mod.hide_old_channels_step) in cog_mod.Cutover.setup_steps
+    assert (19, cog_mod.hide_old_channels_step) in cog_mod.HideOldChannels.setup_steps
+
+
+async def test_cutover_is_registered_only_with_setup_on_but_old_channels_are_always_hidden():
+    from dataclasses import replace
+
+    from discord.ext import commands
+
+    from vezina.cogs.setup import collect_steps
+
+    async def loaded(config: Config) -> Any:
+        bot: Any = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+        bot.config = config
+        await cog_mod.setup(bot)
+        return bot
+
+    cfg = Config()
+    assert cfg.bot.setup is False
+    off = await loaded(cfg)
+    assert "cutover" not in {c.name for c in off.tree.get_commands()}
+    assert cog_mod.hide_old_channels_step in collect_steps(off)
+    on = await loaded(replace(cfg, bot=replace(cfg.bot, setup=True)))
+    assert "cutover" in {c.name for c in on.tree.get_commands()}
+    assert collect_steps(on).count(cog_mod.hide_old_channels_step) == 1

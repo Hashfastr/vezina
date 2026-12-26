@@ -210,14 +210,40 @@ async def test_setup_hook_survives_sync_403(monkeypatch, tmp_path, caplog):
         from vezina.exile import store as exile_store
 
         assert exile_store.cached_is_exiled(bot.db, 1) is False
+        # [parlays] enabled is false by default: no odds cache, not even its file
+        assert bot.odds_db is None
+        assert not (tmp_path / "odds.sqlite3").exists()
+    finally:
+        await bot.db.close()
+        await bot.nhl.close()
+    assert "not a member of guild 5" in caplog.text and "oauth2/authorize" in caplog.text
+
+
+async def test_setup_hook_opens_the_odds_cache_only_with_parlays_enabled(monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from vezina.bot import Vezina
+    from vezina.config import BotConfig, Config, ParlaysConfig
+
+    bot = Vezina(
+        Config(
+            bot=BotConfig(db_path=str(tmp_path / "v.sqlite3")),
+            parlays=ParlaysConfig(enabled=True),
+        )
+    )
+    monkeypatch.setattr("vezina.bot.cog_modules", lambda: [])
+    monkeypatch.setattr(bot.tree, "sync", AsyncMock())
+    await bot.setup_hook()
+    try:
         # the odds cache opens beside the database, in its own file
         assert (tmp_path / "odds.sqlite3").is_file()
+        assert bot.odds_db is not None
         assert await bot.odds_db.fetchone("SELECT 1 FROM odds_events") is None
     finally:
         await bot.db.close()
-        await bot.odds_db.close()
         await bot.nhl.close()
-    assert "not a member of guild 5" in caplog.text and "oauth2/authorize" in caplog.text
+        if bot.odds_db is not None:
+            await bot.odds_db.close()
 
 
 def test_bot_paces_requests_by_retry_after():

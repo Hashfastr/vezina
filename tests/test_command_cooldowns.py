@@ -8,14 +8,15 @@ import pytest
 from discord import app_commands
 
 from vezina.cogs.contracts import Contracts
+from vezina.cogs.parlays import Parlays
 from vezina.cogs.schedule import Schedule
 from vezina.cogs.stocks import Stocks
 
 PACED = {
     "/contract": Contracts.contract,
+    "/parlay props": Parlays.props_command,  # may spend The Odds API's credits
     "/schedule": Schedule.schedule,
     "/stocks chart": Stocks.chart_command,
-    "/ticker": Stocks.ticker,
 }
 
 

@@ -70,7 +70,6 @@ from vezina.services.text import EMBED_FIELD_MAX, NO_PINGS
 from vezina.stocks import chart, market
 from vezina.stocks import store as stocks
 from vezina.stocks.store import TradeError
-from vezina.teammods.store import team_for_channel
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -585,19 +584,6 @@ class Stocks(commands.Cog):
         )
         await interaction.followup.send(embed=embed, allowed_mentions=NO_PINGS)
 
-    @group.command(name="prices", description="Every team's current price")
-    async def prices(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            price = await self.current_prices()
-        except httpx.HTTPError:
-            await interaction.followup.send("Couldn't reach the NHL; try again.", ephemeral=True)
-            return
-        ranked = sorted(price.items(), key=lambda kv: (-kv[1], kv[0]))
-        lines = [f"`{team}` **{p}**" for team, p in ranked]
-        embed = discord.Embed(title="Team prices", description="\n".join(lines), colour=COLOUR)
-        await interaction.followup.send(embed=embed, ephemeral=True)
-
     @group.command(name="chart", description="A team's price chart")
     @per_member()
     @app_commands.autocomplete(team=team_autocomplete)
@@ -605,25 +591,12 @@ class Stocks(commands.Cog):
     async def chart_command(self, interaction: discord.Interaction, team: str) -> None:
         await self.show_ticker(interaction, team)
 
-    @app_commands.command(name="ticker", description="A team's stock ticker, just for you")
-    @per_member()
-    @app_commands.autocomplete(team=team_autocomplete)
-    @app_commands.describe(team="Team abbreviation or name (default: this channel's team)")
-    @app_commands.guild_only()
-    async def ticker(self, interaction: discord.Interaction, team: str | None = None) -> None:
-        await self.show_ticker(interaction, team)
-
-    async def show_ticker(self, interaction: discord.Interaction, text: str | None) -> None:
-        """The team's chart, visible only to the caller. Without a team, the
-        channel's team (team categories); elsewhere the member is asked for one."""
+    async def show_ticker(self, interaction: discord.Interaction, text: str) -> None:
+        """The team's chart, visible only to the caller."""
         await interaction.response.defer(ephemeral=True, thinking=True)
-        found = find_team(text) if text else team_for_channel(interaction.channel)
+        found = find_team(text)
         if found is None:
-            message = (
-                f"Unknown team {text!r}; use an abbreviation like CHI."
-                if text
-                else "Which team? Use `/ticker team:CHI` (or run it in a team's channel)."
-            )
+            message = f"Unknown team {text!r}; use an abbreviation like CHI."
             await interaction.followup.send(message, ephemeral=True)
             return
         history = await stocks.history(self.bot.db, found.abbrev)

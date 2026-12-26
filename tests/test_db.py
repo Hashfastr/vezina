@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime
+from importlib.resources import files
 
 import pytest
 
@@ -57,7 +58,8 @@ async def test_open_applies_the_given_migrations_package(tmp_path):
         names = {r["name"] for r in await d.fetchall("SELECT name FROM sqlite_master")}
         assert "odds_fetches" in names and "kv" not in names
         assert d.migrations == "vezina.odds.migrations"
-        assert await d.migrate() == 1  # its own package again, not the main one
+        # its own package again, not the main one
+        assert await d.migrate() == _migrations(files("vezina.odds.migrations"))[-1][0]
     finally:
         await d.close()
 
@@ -84,10 +86,6 @@ async def test_open_uses_the_write_ahead_log(tmp_path):
         (
             "SELECT * FROM gif_proposals WHERE approval_message_id = ?",
             "gif_proposals_approval_message",
-        ),
-        (
-            "SELECT * FROM gender_requests WHERE message_id = ? AND status = ?",
-            "gender_requests_message",
         ),
         ("SELECT * FROM nominations WHERE message_id = ? AND status = ?", "nominations_message"),
         ("DELETE FROM link_check_posts WHERE author_id = ?", "link_check_posts_author"),

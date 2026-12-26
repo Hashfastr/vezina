@@ -84,12 +84,14 @@ def swears_in(message: Any, matcher: WordMatcher) -> MessageSwears | None:
     )
 
 
-def feed_line(user_id: int, channel_id: int | None, at: datetime, added: int, total: int) -> str:
-    """'🤬 <@member> swore in <#channel> · <t:…:t> · total **142**', plus
-    ' · +3' when the message held several; never the word. Without a
-    `channel_id` (a channel not everyone sees) it is 'in a private channel'."""
+def feed_line(name: str, channel_id: int | None, at: datetime, added: int, total: int) -> str:
+    """'username swore in <#channel> · <t:…:t> · total **142**', plus ' · +3'
+    when the message held several; never the word. The member by username
+    (markdown escaped), not a mention. Without a `channel_id` (a channel not
+    everyone sees) it is 'in a private channel'."""
     where = "a private channel" if channel_id is None else f"<#{channel_id}>"
-    line = f"🤬 <@{user_id}> swore in {where} · <t:{int(at.timestamp())}:t>"
+    who = discord.utils.escape_markdown(name)
+    line = f"{who} swore in {where} · <t:{int(at.timestamp())}:t>"
     line += f" · total **{total}**"
     return f"{line} · +{added}" if added > 1 else line
 

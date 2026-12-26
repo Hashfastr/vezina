@@ -17,10 +17,12 @@ it). Exiled members may only run /feedback; every other interaction of theirs
 (bot.Vezina.guard_interactions), and role grants elsewhere refuse them too.
 
 The list: `[exile] user_ids` in config.toml (synced on startup and by /setup:
-an ID taken out of it is let back in), and /exile add/remove/list for
-moderators; a user need not be in the server to be listed. A member holding
-Exiled who isn't listed (a restart cut a release short) is let out on startup
-and by /setup (release_unlisted), or by /exile remove. #exile shows
+an ID taken out of it is let back in), and /exile add/list for moderators; a
+user need not be in the server to be listed. A moderator lets a member out by
+taking the Exiled role off them by hand (exiled_role_taken; one listed in
+config.toml gets it back), also while the bot was offline if the audit log
+shows it (exiled_roles_taken_offline). A member holding Exiled who isn't listed (a restart
+cut a release short) is let out on startup and by /setup (release_unlisted). #exile shows
 content/exile.md, posted by /setup (cogs.posts).
 """
 
@@ -34,7 +36,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina.cogs.onboarding import admit
+from vezina.cogs.onboarding import OFFLINE_REMOVALS_SCAN, admit, role_remover
 from vezina.cogs.teammods import revoke_exiled
 from vezina.exile import store
 from vezina.exile.escapes import channel_list, describe, member_escapes, own_allows
@@ -234,9 +236,9 @@ def holds_exiled(bot: Any, guild: discord.Guild, user_id: int) -> bool:
 
 async def release_unlisted(bot: Any, guild: discord.Guild) -> int:
     """Let out (release) every member holding Exiled who isn't listed: a restart
-    between /exile remove (or sync_config) taking them off the list and
-    release leaves them there, and /exile remove then answers "isn't exiled".
-    Logged to #mod-log. Returns how many were let out."""
+    between a release taking them off the list (a hand removal of Exiled, or
+    sync_config) and giving their roles back leaves them there. Logged to
+    #mod-log. Returns how many were let out."""
     role = exiled_role(guild, bot.config)
     if role is None:
         return 0
@@ -244,7 +246,7 @@ async def release_unlisted(bot: Any, guild: discord.Guild) -> int:
     for member in [m for m in guild.members if role in m.roles and not m.bot]:
         async with exile_lock(member.id):
             # re-checked under the lock: they may have left, been let out by
-            # /exile remove, or been exiled by /exile add meanwhile (which stands)
+            # a hand removal of Exiled, or been exiled by /exile add meanwhile (which stands)
             if not holds_exiled(bot, guild, member.id) or await store.is_exiled(bot.db, member.id):
                 continue
             note = await release(bot, guild, member.id)
@@ -260,18 +262,109 @@ async def release_unlisted(bot: Any, guild: discord.Guild) -> int:
 
 
 async def enforce(bot: Any, guild: discord.Guild) -> int:
-    """Exile every listed member present; returns how many needed a change."""
+    """Exile every listed member present; returns how many needed a change.
+    Putting Exiled back on a member who lacked it is logged to #mod-log: it
+    undoes a hand removal of Exiled the bot missed (exiled_roles_taken_offline
+    couldn't tell from the audit log)."""
     ids = await store.exiled_ids(bot.db)
+    role = exiled_role(guild, bot.config)
     changed = 0
     for user_id in ids:
         member = guild.get_member(user_id)
         if member is None or member.bot:
             continue
-        try:  # re-reads the list: an /exile remove since `ids` was read stands
-            changed += await enforce_member(bot, member)
+        lacked = role is not None and role not in member.roles
+        try:  # re-reads the list: a release since `ids` was read stands
+            if not await enforce_member(bot, member):
+                continue
         except discord.HTTPException:
             log.exception("could not exile %s", user_id)
+            continue
+        changed += 1
+        if lacked:
+            record_exiled_put_back(bot, member)
     return changed
+
+
+def record_exiled_put_back(bot: Any, member: discord.Member) -> None:
+    """#mod-log line for enforce putting Exiled back on a listed member."""
+    if member.id in bot.config.exile.user_ids:
+        hint = " (listed in config.toml `[exile] user_ids`)"
+    else:
+        hint = (
+            ". If a moderator took it off to let them out, take it off again "
+            "while the bot is online."
+        )
+    record(
+        bot,
+        "exile_reapplied",
+        f"⛓️ {member.mention} is exiled but lacked the Exiled role: put it back on{hint}",
+        user_id=member.id,
+    )
+
+
+async def exiled_role_removers(
+    bot: Any, guild: discord.Guild, role: discord.Role, user_ids: set[int]
+) -> dict[int, int]:
+    """{member: remover} for those of `user_ids` whose latest change of the
+    Exiled role (`role`), among the OFFLINE_REMOVALS_SCAN newest role updates
+    in the audit log, is someone other than the bot taking it off. Empty
+    without View Audit Log."""
+    me = getattr(getattr(bot, "user", None), "id", None)
+    latest: dict[int, int | None] = {}  # member -> remover, None: an add or the bot's own
+    try:
+        async for entry in guild.audit_logs(
+            limit=OFFLINE_REMOVALS_SCAN, action=discord.AuditLogAction.member_role_update
+        ):
+            target = getattr(entry.target, "id", None)
+            removed = getattr(entry.before, "roles", None) or ()
+            added = getattr(entry.after, "roles", None) or ()
+            touched = any(r.id == role.id for r in (*removed, *added))
+            if target not in user_ids or target in latest or not touched:
+                continue  # newest first: only their latest change of the role counts
+            taken = not any(r.id == role.id for r in added)
+            latest[target] = entry.user_id if taken and entry.user_id not in (None, me) else None
+    except discord.HTTPException:
+        log.debug("could not read the audit log for Exiled removals", exc_info=True)
+    return {uid: by for uid, by in latest.items() if by is not None}
+
+
+async def exiled_roles_taken_offline(bot: Any, guild: discord.Guild) -> int:
+    """Let out every listed member present whose Exiled role a moderator took
+    off while the bot was offline (or a reconnect missed the update), as
+    exiled_role_taken does live; enforce would otherwise put it straight
+    back. Only on the audit log's word (exiled_role_removers): after a rejoin
+    while offline (Discord drops every role, with no entry), without View
+    Audit Log, or when the entry is too old to find, they stay exiled (enforce
+    logs putting Exiled back). Members listed in config.toml `[exile]
+    user_ids` stay exiled. Returns how many were let out."""
+    role = exiled_role(guild, bot.config)
+    if role is None:
+        return 0
+    missing = set()
+    for user_id in await store.exiled_ids(bot.db):
+        member = guild.get_member(user_id)
+        if member is None or member.bot or user_id in bot.config.exile.user_ids:
+            continue
+        if role not in member.roles:
+            missing.add(user_id)
+    if not missing:
+        return 0
+    released = 0
+    for user_id, by in (await exiled_role_removers(bot, guild, role, missing)).items():
+        async with exile_lock(user_id):
+            # re-checked under the lock: they may have left, been let out, or
+            # got Exiled back (/exile add) meanwhile
+            member = guild.get_member(user_id)
+            if member is None or holds_exiled(bot, guild, user_id):
+                continue
+            if not await store.is_exiled(bot.db, user_id):
+                continue
+            await store.remove(bot.db, user_id)
+            note = await release(bot, guild, user_id)
+        record_hand_release(bot, member, by, note, " while the bot was offline")
+        released += 1
+    return released
 
 
 async def escapes_report(bot: Any, guild: discord.Guild) -> str | None:
@@ -310,6 +403,56 @@ async def enforce_step(bot: Any, guild: discord.Guild) -> str | None:
     return line or None
 
 
+async def exiled_role_taken(bot: Any, member: discord.Member, role: discord.Role) -> None:
+    """A moderator took the Exiled role (`role`) off a listed member by hand:
+    let them out as a release does (off the list, roles back, #mod-log),
+    unless config.toml `[exile] user_ids` lists them: then Exiled goes back
+    on, and #mod-log says to edit the config. The bot never takes Exiled off
+    a listed member itself (every release takes them off the list first)."""
+    async with exile_lock(member.id):
+        # re-checked under the lock: a release meanwhile stands. An exile pass
+        # that put Exiled back meanwhile doesn't: release takes it off again.
+        if not await store.is_exiled(bot.db, member.id):
+            return
+        if member.id in bot.config.exile.user_ids:
+            try:
+                await exile_roles(bot, member)
+                put_back = "went back on"
+            except discord.HTTPException:
+                log.exception("could not put the Exiled role back on %s", member.id)
+                put_back = f"couldn't be put back yet (retried every {ENFORCE_MINUTES} minutes)"
+            record(
+                bot,
+                "exile_config_kept",
+                f"⛓️ {member.mention} is listed in config.toml `[exile] user_ids`: the Exiled "
+                f"role {put_back}. To let them out, take their ID out of `[exile] user_ids` "
+                "and restart the bot.",
+                user_id=member.id,
+            )
+            return
+        # read before the release: its own removal of Exiled (after an exile
+        # pass put it back meanwhile) would be the newest entry
+        by = await role_remover(member, role)
+        await store.remove(bot.db, member.id)
+        note = await release(bot, member.guild, member.id)
+    record_hand_release(bot, member, by, note)
+
+
+def record_hand_release(
+    bot: Any, member: discord.Member, by: int | None, note: str, when: str = ""
+) -> None:
+    """#mod-log line for a member let out by a hand removal of Exiled."""
+    who = f"<@{by}>" if by is not None else "A moderator"
+    record(
+        bot,
+        "unexile",
+        f"🔓 {who} let {member.mention} `{member}` out of exile "
+        f"(took the Exiled role off by hand{when}).{note}",
+        user_id=member.id,
+        by=by,
+    )
+
+
 ENFORCE_MINUTES = 10  # re-exile members whose roles changed (e.g. a failed join)
 
 
@@ -325,6 +468,9 @@ class Exile(commands.Cog):
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.released_unlisted = False  # release_unlisted ran at startup
+        # on_ready's first pass finished: until then enforce_loop's exile pass
+        # could put back an Exiled role exiled_roles_taken_offline would let go
+        self.started = False
 
     async def cog_load(self) -> None:
         self.enforce_loop.start()
@@ -335,21 +481,25 @@ class Exile(commands.Cog):
     @commands.Cog.listener()
     async def on_ready(self) -> None:
         guild = main_guild(self.bot)
-        if guild is not None:
-            await sync_config(self.bot, guild)
-            await enforce(self.bot, guild)
-            # once per process: on_ready also follows reconnects, and an Exiled
-            # role a moderator gave by hand shouldn't vanish at a random one
-            # (/setup still runs it)
-            if not self.released_unlisted:
-                self.released_unlisted = True
-                await release_unlisted(self.bot, guild)
+        try:
+            if guild is not None:
+                await sync_config(self.bot, guild)
+                await exiled_roles_taken_offline(self.bot, guild)  # before enforce undoes them
+                await enforce(self.bot, guild)
+                # once per process: on_ready also follows reconnects, and an Exiled
+                # role a moderator gave by hand shouldn't vanish at a random one
+                # (/setup still runs it)
+                if not self.released_unlisted:
+                    self.released_unlisted = True
+                    await release_unlisted(self.bot, guild)
+        finally:
+            self.started = True
 
     @tasks.loop(minutes=ENFORCE_MINUTES)
     @survive
     async def enforce_loop(self) -> None:
         guild = main_guild(self.bot)
-        if guild is not None:
+        if guild is not None and self.started:
             await enforce(self.bot, guild)
 
     @enforce_loop.before_loop
@@ -372,10 +522,15 @@ class Exile(commands.Cog):
         """An exiled member who gains a role (a moderator's hand, another bot, an
         onboarding or team-selector race) loses it again at once: any role that
         allows a view beats the Exiled deny. A managed role, which can't be
-        taken, is reported to #mod-log if it shows them channels."""
+        taken, is reported to #mod-log if it shows them channels. The Exiled
+        role taken off a listed member is a moderator letting them out
+        (exiled_role_taken)."""
         if after.bot:
             return
         exiled = exiled_role(after.guild, self.bot.config)
+        if exiled is not None and exiled in before.roles and exiled not in after.roles:
+            await exiled_role_taken(self.bot, after, exiled)
+            return
         gained = [r for r in after.roles if r not in before.roles and r != exiled]
         if not gained or not await store.is_exiled(self.bot.db, after.id):
             return
@@ -454,34 +609,6 @@ class Exile(commands.Cog):
         )
         head = f"Exiled {user.mention}." if new else f"{user.mention} was already exiled."
         await interaction.followup.send(head + note, ephemeral=True)
-
-    @group.command(name="remove", description="Let an exiled member back in")
-    @app_commands.describe(user="Member, or paste a user ID")
-    @moderator_only()
-    async def remove(self, interaction: discord.Interaction, user: discord.User) -> None:
-        guild = interaction.guild
-        assert guild is not None
-        # acknowledge now: giving their roles back (and waiting for an exile
-        # in progress) can outlast Discord's 3 s deadline
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        async with exile_lock(user.id):
-            # not listed but holding Exiled: a release cut short (release_unlisted)
-            if not await store.remove(self.bot.db, user.id) and not holds_exiled(
-                self.bot, guild, user.id
-            ):
-                await interaction.followup.send(f"{user.mention} isn't exiled.", ephemeral=True)
-                return
-            note = await release(self.bot, guild, user.id)
-        if user.id in self.bot.config.exile.user_ids:
-            note += " They're still in config.toml `[exile] user_ids`: remove them there too."
-        record(
-            self.bot,
-            "unexile",
-            f"🔓 {interaction.user.mention} let {user.mention} `{user}` out of exile",
-            user_id=user.id,
-            by=interaction.user.id,
-        )
-        await interaction.followup.send(f"{user.mention} is back in.{note}", ephemeral=True)
 
     @group.command(name="list", description="Who is exiled")
     @moderator_only()

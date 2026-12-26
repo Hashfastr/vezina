@@ -16,7 +16,6 @@ from tests.fakes import (
     fake_member,
     fake_role,
     invoke,
-    role_names,
 )
 from tests.swearjar.seed import AT, seed
 from vezina import names
@@ -25,7 +24,6 @@ from vezina.cogs import swearjar as cog_mod
 from vezina.cogs.cutover import Cutover
 from vezina.config import Config
 from vezina.moderation.wordlists import Wordlists
-from vezina.onboarding import store as profiles
 from vezina.services.choices import CHOICE_NAME_MAX
 from vezina.swearjar import store
 
@@ -84,7 +82,7 @@ def message(
         id=next(_message_ids) if mid is None else mid,
         guild=env.guild if guild else None,
         webhook_id=webhook_id,
-        author=SimpleNamespace(id=author, bot=bot),
+        author=SimpleNamespace(id=author, name=f"user{author}", bot=bot),
         channel=channel or general,
         content=content,
         created_at=AT,
@@ -103,8 +101,8 @@ async def test_swearing_is_counted_and_announced_without_the_word(env):
     (text,) = posted(env)
     stamp = f"<t:{int(AT.timestamp())}:t>"
     assert text.splitlines() == [
-        f"🤬 <@7> swore in <#8> · {stamp} · total **3** · +3",
-        f"🤬 <@7> swore in <#8> · {stamp} · total **4**",
+        f"user7 swore in <#8> · {stamp} · total **3** · +3",
+        f"user7 swore in <#8> · {stamp} · total **4**",
     ]
     for word in ("shit", "fuck", "damn"):
         assert word not in text
@@ -128,7 +126,7 @@ async def test_members_who_never_joined_are_counted_and_announced(env):
     """The role only decides who sees #swear-jar: the author doesn't hold it."""
     await env.cog.on_clean_message(message(env, "damn", author=12))
     assert await store.total(env.bot.db, 12) == 1
-    assert env.cog.pending[0].startswith("🤬 <@12> swore in")
+    assert env.cog.pending[0].startswith("user12 swore in")
 
 
 def staff_thread():
@@ -177,7 +175,7 @@ async def test_a_channel_not_everyone_sees_is_counted_but_not_named(env, channel
     await env.cog.on_clean_message(message(env, "shit damn", channel=channel))
     assert await store.total(env.bot.db, 7) == 2
     (line,) = env.cog.pending
-    assert line.startswith("🤬 <@7> swore in a private channel · ")
+    assert line.startswith("user7 swore in a private channel · ")
     assert "<#" not in line
 
 
@@ -592,35 +590,14 @@ async def test_cutover_swears_starts_the_swear_jar_backfill(env, server):
     assert text == "The swear jar isn't loaded."
 
 
-# --- /swearjar join | leave ------------------------------------------------------
+# --- /swearers ----------------------------------------------------------------------
 
 
-def test_swearjar_commands_have_no_cooldown():
-    for command in (cog_mod.SwearJar.join, cog_mod.SwearJar.leave, cog_mod.SwearJar.leaders):
-        assert command.checks == [], command.name
-
-
-async def test_join_and_leave_toggle_the_role(env):
-    member = fake_member(7, guild=env.guild)
-    await profiles.complete_onboarding(env.bot.db, 7)
-    inter = fake_interaction(client=env.bot, user=member, guild=env.guild)
-    await invoke(env.cog.join, env.cog, inter)
-    assert role_names(member) == {CFG.roles.swear_jar}
-    inter = fake_interaction(client=env.bot, user=member, guild=env.guild)
-    await invoke(env.cog.leave, env.cog, inter)
-    assert role_names(member) == set()
-    ((text, kwargs),) = inter.sent
-    assert "still counted" in text and kwargs["ephemeral"] is True
-
-
-async def test_join_waits_for_onboarding(env):
-    member = fake_member(7, guild=env.guild)
-    inter = fake_interaction(client=env.bot, user=member, guild=env.guild)
-    await invoke(env.cog.join, env.cog, inter)
-    assert role_names(member) == set()
-
-
-# --- /swearjar leaders -------------------------------------------------------------
+def test_swearers_is_top_level_without_a_cooldown():
+    assert [c.name for c in cog_mod.SwearJar.__cog_app_commands__] == ["swearers"]
+    assert cog_mod.SwearJar.swearers.checks == []
+    assert [p.name for p in cog_mod.SwearJar.swearers.parameters] == ["word"]
+    assert not cog_mod.SwearJar.swearers.parameters[0].required
 
 
 def leaders_interaction(env) -> Any:
@@ -631,7 +608,7 @@ def leaders_interaction(env) -> Any:
 
 async def board(env, word=None) -> tuple[Any, Any]:
     inter = leaders_interaction(env)
-    await invoke(env.cog.leaders, env.cog, inter, word)
+    await invoke(env.cog.swearers, env.cog, inter, word)
     ((content, kwargs),) = inter.sent
     assert content is None
     assert inter.response.deferred == [{"thinking": True}]  # public, not ephemeral
@@ -692,14 +669,14 @@ async def test_leaders_name_a_regex_entry_exactly_as_listed(env):
     assert embed.title == f"Swear jar: {entry}"
     assert embed.description == "1. <@1> · **2**"
     inter = leaders_interaction(env)
-    await invoke(env.cog.leaders, env.cog, inter, r"re:fu+\w+ck")  # not casefolded
+    await invoke(env.cog.swearers, env.cog, inter, r"re:fu+\w+ck")  # not casefolded
     ((text, _),) = inter.sent
     assert "doesn't count that word" in text
 
 
 async def test_leaders_refuse_an_unknown_word_privately(env):
     inter = leaders_interaction(env)
-    await invoke(env.cog.leaders, env.cog, inter, "puck")
+    await invoke(env.cog.swearers, env.cog, inter, "puck")
     ((text, kwargs),) = inter.sent
     assert "doesn't count that word" in text and kwargs["ephemeral"] is True
     assert inter.response.deferred == []  # nothing public was started
@@ -721,7 +698,7 @@ async def test_leaders_keep_a_word_wordlist_removed_since(env):
 async def test_leaders_error_is_answered_privately(env, monkeypatch):
     monkeypatch.setattr(store, "leaders", AsyncMock(side_effect=sqlite3.OperationalError("x")))
     inter = leaders_interaction(env)
-    await invoke(env.cog.leaders, env.cog, inter, None)
+    await invoke(env.cog.swearers, env.cog, inter, None)
     inter.delete_original_response.assert_awaited_once()
     ((text, kwargs),) = inter.sent
     assert "try again" in text and kwargs["ephemeral"] is True

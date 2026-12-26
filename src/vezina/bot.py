@@ -217,7 +217,9 @@ class Vezina(commands.Bot):
     """The bot. Holds config and shared services (db, odds_db, nhl, link_bans) for cogs."""
 
     db: Database
-    odds_db: Database  # the disposable odds cache (vezina.odds), its own file
+    # the disposable odds cache (vezina.odds), its own file: opened only with
+    # [parlays] enabled (cogs.parlays is its one user), else None and no file
+    odds_db: Database | None = None
     nhl: NHLClient
     link_bans: LinkBans
 
@@ -343,7 +345,8 @@ class Vezina(commands.Bot):
 
     async def setup_hook(self) -> None:
         self.db = await Database.open(self.config.bot.db_path)
-        self.odds_db = await odds_cache.open_cache(odds_cache.cache_path(self.config))
+        if self.config.parlays.enabled:
+            self.odds_db = await odds_cache.open_cache(odds_cache.cache_path(self.config))
         await exile_store.load_cache(self.db)  # before the gate admits anything
         self.nhl = NHLClient()
         # before the cogs: moderation checks every message against it
@@ -419,7 +422,7 @@ class Vezina(commands.Bot):
             await self.nhl.close()
         if hasattr(self, "db"):
             await self.db.close()
-        if hasattr(self, "odds_db"):
+        if self.odds_db is not None:
             await self.odds_db.close()
 
 

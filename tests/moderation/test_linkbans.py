@@ -179,7 +179,7 @@ async def test_remove_by_url_keeps_the_host_wide_ban_of_another_url(db):
 def test_normalise_target():
     assert normalise_target("Evil.COM") == (None, "evil.com")
     assert normalise_target("https://www.evil.com/") == (None, "evil.com")
-    # as /linkban list shows it
+    # as /links list shows it
     assert normalise_target("`hxxps://evil[.]com/x`") == ("https://evil.com/x", "evil.com")
     assert normalise_target("evil(dot)com") == (None, "evil.com")
     assert normalise_target("evil.com/x?a=1") == ("https://evil.com/x?a=1", "evil.com")

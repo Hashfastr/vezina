@@ -7,7 +7,6 @@ from vezina.nhl.teams import TEAMS
 from vezina.roles.order import (
     HIERARCHY_PERMS,
     RoleInfo,
-    describe_order,
     hierarchy_changes,
     plan_role_order,
     with_permissions,
@@ -90,7 +89,6 @@ def test_full_order_below_the_bot():
         "Unverified": 2,
         "Junior": 1,
     }
-    assert "@Anaheim Ducks … @Winnipeg Jets (3 roles, A→Z)" in "\n".join(describe_order(p))
 
 
 def test_already_ordered_is_empty():
@@ -103,7 +101,6 @@ def test_already_ordered_is_empty():
     )
     p = plan(roles)
     assert p.empty and not p.changed and p.notes == []
-    assert "already as planned" in describe_order(p)[0]
 
 
 def test_admin_and_moderator_below_the_bot_are_notes_not_moves():
@@ -217,19 +214,6 @@ def test_everyone_with_hierarchy_permissions_moves_nothing():
     assert any("@everyone has Kick Members" in n for n in p.notes)
 
 
-def test_only_team_roles_are_compacted():
-    roles = stack(
-        ("Vezina", {"is_bot_role": True}),
-        "zeta",
-        ("Boston Bruins", {"colour": 3}),
-        ("alpha", {"colour": 1}),
-        ("beta", {"colour": 1}),
-        ("gamma", {"colour": 1}),
-    )
-    lines = describe_order(plan(roles, admin=""))
-    assert lines[1:] == ["• @Boston Bruins", "• @alpha", "• @beta", "• @gamma", "• @zeta"]
-
-
 def test_team_role_permissions_are_stripped_then_it_moves():
     roles = stack(
         ("Bettmens", {"permissions": frozenset({"administrator"})}),
@@ -243,7 +227,6 @@ def test_team_role_permissions_are_stripped_then_it_moves():
     p = plan(roles)
     assert names(p.strip) == ["Boston Bruins"]
     assert names(p.target)[2:] == ["Boston Bruins", "plain"]  # not pinned: it loses Kick
-    assert "• @Boston Bruins: Kick Members, Send Messages" in describe_order(p)
 
 
 def test_team_role_above_the_bot_with_permissions_is_a_note():

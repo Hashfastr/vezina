@@ -1,8 +1,10 @@
-"""/cutover: move an existing server onto Vezina's layout (administrators: /cutover
+"""/cutover: move an existing server onto Vezina's layout, registered only with
+`[bot] setup = true` (setup adds no Cutover cog otherwise; the /setup step
+below is a cog of its own, always loaded). Administrators: /cutover
 run runs /setup, map/unmap choose which old channels (and their history) take a
 Vezina channel's access, and map-role makes a role anyone can self-assign;
 moderators may use /cutover plan, unmap-role and swears, which counts the
-swear jar from earlier messages: cogs.swearjar.SwearJar.start_backfill).
+swear jar from earlier messages: cogs.swearjar.SwearJar.start_backfill.
 
 1. `/cutover map old:#general new:hockey-general` for each old channel that should live
    on as a Vezina channel (history kept). `/cutover unmap` undoes one.
@@ -300,9 +302,15 @@ async def hide_old_channels_step(bot: Any, guild: discord.Guild) -> str | None:
     return "\n".join(lines) or None
 
 
-class Cutover(commands.Cog):
+class HideOldChannels(commands.Cog):
+    """Loaded whatever `[bot] setup` says: /setup always hides old channels."""
+
     # after the layout, before onboarding lets anyone in (20, 21) or exile (22)
     setup_steps = ((19, hide_old_channels_step),)  # run by /setup (cogs.setup)
+
+
+class Cutover(commands.Cog):
+    """The /cutover commands, registered only with `[bot] setup = true`."""
 
     group = app_commands.Group(
         name="cutover",
@@ -460,4 +468,6 @@ class Cutover(commands.Cog):
 
 
 async def setup(bot: Vezina) -> None:
-    await bot.add_cog(Cutover(bot))
+    await bot.add_cog(HideOldChannels())
+    if bot.config.bot.setup:
+        await bot.add_cog(Cutover(bot))

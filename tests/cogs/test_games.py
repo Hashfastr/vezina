@@ -8,7 +8,6 @@ import discord
 import httpx
 import pytest
 
-from tests.fakes import fake_interaction
 from vezina.bot import Vezina
 from vezina.cogs import games as cog_mod
 from vezina.config import Config
@@ -304,54 +303,6 @@ async def test_a_game_archived_while_its_feed_is_fetched_is_left_alone(env, db):
     assert row.state == "archived" and row.final_at is None
 
 
-async def test_force_open_new_game_uses_landing(env, db, nhl_fixture):
-    cog, m = env
-    m.nhl.landing.return_value = nhl_fixture("landing_pre")
-    msg = await cog.force_open(2026020373)
-    assert "car-at-nyr" in msg
-    assert (await get_row(db, 2026020373)).state == "open"
-    assert "already" in await cog.force_open(2026020373)
-
-
-async def test_force_open_reopens_archived_game(env, db):
-    cog, m = env
-    m.nhl.schedule.return_value = scheduled("OFF")
-    await cog.schedule_tick(at(300))
-    # leftovers of the first run of the game
-    await db.execute(
-        "UPDATE games SET last_sort_order = 900, summary_posted = 1, "
-        "intermission_period = 2, intermission_ends = 'x' WHERE game_id = 1"
-    )
-    await db.execute(
-        "INSERT INTO live_posts (game_id, fingerprint, message_id, signature) "
-        "VALUES (1, 'start:1', 5, 'start:1')"
-    )
-    await db.kv_set("topic:1", '{"text": "Final", "at": null}')
-    m.live.forget.reset_mock()
-    await cog.force_open(1)
-    assert await db.kv_get("topic:1") is None
-    m.live.forget.assert_called_once_with(1)
-    row = await get_row(db, 1)
-    assert row.state == "open" and row.text_channel_id is not None
-    assert row.last_sort_order == -1
-    raw = await db.fetchone("SELECT * FROM games WHERE game_id = 1")
-    assert raw["summary_posted"] == 0 and raw["intermission_period"] is None
-    assert await db.fetchall("SELECT * FROM live_posts WHERE game_id = 1") == []
-
-
-async def test_game_open_command_reports_errors(env):
-    cog, m = env
-    m.nhl.landing.side_effect = RuntimeError("404")
-    interaction = fake_interaction()
-    await cog.game_open.callback(cog, interaction, 42)
-    assert "Could not open game 42" in interaction.followup.send.await_args.args[0]
-
-
-def test_command_group():
-    assert cog_mod.Games.game.name == "game"
-    assert [c.name for c in cog_mod.Games.game.commands] == ["open"]
-
-
 async def test_final_games_keep_getting_slow_updates_until_archived(env, db):
     """Late assists / a late game-end play still reach the live handlers after final."""
     cog, m = env
@@ -390,21 +341,6 @@ async def test_archiving_drops_live_posts(env, db):
     assert await db.fetchall("SELECT * FROM live_posts") == []
     assert await db.kv_get("topic:1") is None
     m.live.forget.assert_called_once_with(1)
-
-
-async def test_game_open_suggests_games(db):
-    from datetime import UTC, datetime, timedelta
-
-    start = (datetime.now(UTC) + timedelta(hours=3)).isoformat()
-    await db.execute(
-        "INSERT INTO games (game_id, away, home, start_utc, state) "
-        "VALUES (7, 'TOR', 'MTL', ?, 'scheduled')",
-        (start,),
-    )
-    cog = cog_mod.Games.__new__(cog_mod.Games)
-    cog.bot = cast(Any, SimpleNamespace(db=db))
-    found = await cast(Any, cog).game_open_autocomplete(cast(Any, None), "leafs")
-    assert [c.value for c in found] == [7] and found[0].name.startswith("TOR @ MTL · ")
 
 
 def http_error(cls, status):

@@ -1,5 +1,6 @@
-"""Autocomplete suggestions for game ids: pure, given the games the bot knows
-(plus the games-table lookup and Choice wrapping the cogs share)."""
+"""Autocomplete suggestions for finished game ids (/gamesim start): pure,
+given the games the bot knows (plus the games-table lookup and Choice
+wrapping)."""
 
 from __future__ import annotations
 
@@ -10,12 +11,11 @@ from discord import app_commands
 
 from vezina.db import Database
 from vezina.games import store
-from vezina.games.lifecycle import EASTERN, State
+from vezina.games.lifecycle import EASTERN
 from vezina.games.store import GameRow
 from vezina.nhl.teams import BY_ABBREV
 from vezina.services.choices import MAX_CHOICES
 
-OPEN_WINDOW = timedelta(days=14)  # openable games this far either side of now
 FINISHED_WINDOW = timedelta(days=90)  # replayable games this far back
 
 
@@ -38,36 +38,20 @@ def matches(game: GameRow, text: str) -> bool:
     return all(word in hay for word in text.lower().split())
 
 
-def game_choices(
-    games: Iterable[GameRow], text: str, now: datetime, finished: bool
-) -> list[tuple[str, int]]:
-    """(label, game id) suggestions. `finished` games (to replay) run newest
-    first; the others (to open) by how close their start is to `now`."""
+def game_choices(games: Iterable[GameRow], text: str) -> list[tuple[str, int]]:
+    """(label, game id) suggestions, newest first."""
     hits = [g for g in games if matches(g, text)]
-    if finished:
-        hits.sort(key=lambda g: g.start_utc, reverse=True)
-    else:
-        hits.sort(key=lambda g: abs((g.start_utc - now).total_seconds()))
+    hits.sort(key=lambda g: g.start_utc, reverse=True)
     return [(game_label(g), g.game_id) for g in hits[:MAX_CHOICES]]
 
 
-async def suggest_games(
-    db: Database, text: str, now: datetime, finished: bool
-) -> list[tuple[str, int]]:
-    """Suggestions from the games table: finished games to replay, or games
-    /game open can open (scheduled, or archived to reopen)."""
-    if finished:
-        states, since, until = store.FINISHED, now - FINISHED_WINDOW, now
-    else:
-        states = (State.SCHEDULED.value, State.ARCHIVED.value)
-        since, until = now - OPEN_WINDOW, now + OPEN_WINDOW
-    games = await store.in_states(db, states, since, until)
-    return game_choices(games, text, now, finished)
+async def suggest_games(db: Database, text: str, now: datetime) -> list[tuple[str, int]]:
+    """Suggestions from the games table: finished games to replay."""
+    games = await store.in_states(db, store.FINISHED, now - FINISHED_WINDOW, now)
+    return game_choices(games, text)
 
 
-async def game_choices_for(
-    db: Database, text: str, finished: bool
-) -> list[app_commands.Choice[int]]:
-    """suggest_games as of now, as autocomplete choices (/game open, /gamesim start)."""
-    found = await suggest_games(db, text, datetime.now(UTC), finished)
+async def game_choices_for(db: Database, text: str) -> list[app_commands.Choice[int]]:
+    """suggest_games as of now, as autocomplete choices (/gamesim start)."""
+    found = await suggest_games(db, text, datetime.now(UTC))
     return [app_commands.Choice(name=label, value=gid) for label, gid in found]

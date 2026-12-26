@@ -8,7 +8,7 @@ per-division text embeds are posted instead.
 Each refresh fingerprints the standings (services.render_state, kv
 `standings:drawn`) and only re-uploads the images when they changed, or when
 the drawing is older than REDRAW_AFTER. /setup checks the message still exists
-instead of redrawing it; /refresh and /standings refresh always redraw. The
+instead of redrawing it; /refresh always redraws. The
 footer timestamp is when the images were drawn: unchanged standings keep it.
 """
 
@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import discord
 import httpx
-from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
@@ -33,7 +32,6 @@ from vezina.games.render import LOGO_DIR
 from vezina.games.standings import render_standings
 from vezina.games.standings_lock import standings_lock
 from vezina.nhl.models import StandingRow
-from vezina.permissions import MODERATOR, moderator_only
 from vezina.services import render_state
 from vezina.services.emojis import team_emoji
 from vezina.services.guild import live_text_channel, main_guild
@@ -146,7 +144,7 @@ async def refresh_standings(
         dispatch("standings_updated", rows)
     if channel is None:
         return None
-    async with standings_lock():  # the loop, /standings refresh, /refresh, /setup
+    async with standings_lock():  # the loop, /refresh, /setup
         return await _update(bot, guild, channel, rows, force, verify)
 
 
@@ -195,12 +193,6 @@ async def standings_step(bot: Any, guild: discord.Guild) -> str | None:
 
 class Standings(commands.Cog):
     setup_steps = ((30, standings_step),)  # run by /setup, see cogs.setup.collect_steps
-    group = app_commands.Group(
-        name="standings",
-        description="League standings",
-        guild_only=True,
-        default_permissions=MODERATOR,
-    )
 
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
@@ -227,20 +219,6 @@ class Standings(commands.Cog):
     @refresh_loop.before_loop
     async def _wait_ready(self) -> None:
         await self.bot.wait_until_ready()
-
-    @group.command(name="refresh", description="Refresh the standings message now")
-    @moderator_only()
-    async def refresh(self, interaction: discord.Interaction) -> None:
-        if interaction.guild is None:  # guild_only group
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            posted = await refresh_standings(self.bot, interaction.guild, force=True)
-        except httpx.HTTPError as exc:
-            await interaction.followup.send(f"NHL API error: {exc}", ephemeral=True)
-            return
-        text = "Standings refreshed." if posted else f"No #{names.STANDINGS} channel found."
-        await interaction.followup.send(text, ephemeral=True)
 
 
 async def setup(bot: Vezina) -> None:

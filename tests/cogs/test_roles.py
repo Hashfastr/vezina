@@ -11,6 +11,7 @@ from vezina.cogs import roles as roles_cog
 from vezina.nhl.teams import TEAMS, team
 from vezina.onboarding import store as profiles
 from vezina.roles.selector import get_user_team, set_user_team
+from vezina.services import pick_limit
 
 CHANNEL_ID = 500
 EAST_ID, WEST_ID = 1001, 1002
@@ -93,7 +94,7 @@ async def test_ensure_reposts_deleted_message(db):
 
 
 async def test_ensure_skips_an_archived_namesake(db):
-    """After /archive #team-select and /setup, the selector goes to the live one."""
+    """After archiving #team-select and /setup, the selector goes to the live one."""
     archived = FakeChannel("team-select", 499, SimpleNamespace(name="Archive"))
     channel = selector_channel()
     guild = fake_guild(channel)
@@ -275,7 +276,7 @@ def test_team_picks_rate_limited(monkeypatch):
 
     cog = roles_mod.Roles(cast(Any, SimpleNamespace()))
     clock = [0.0]
-    monkeypatch.setattr(roles_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pick_limit.time, "monotonic", lambda: clock[0])
     assert [cog.too_fast(1) for _ in range(6)] == [False] * 5 + [True]
     assert not cog.too_fast(2)  # per member
     clock[0] += roles_mod.PICK_WINDOW
@@ -310,13 +311,13 @@ async def test_reaction_locks_are_dropped_when_idle():
 def test_stale_team_picks_are_forgotten(monkeypatch):
     cog = roles_cog.Roles(cast(Any, SimpleNamespace()))
     clock = [1000.0]
-    monkeypatch.setattr(roles_cog.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(pick_limit.time, "monotonic", lambda: clock[0])
     for uid in range(100):
         cog.too_fast(uid)
-    assert len(cog.picks) == 100
+    assert len(cog.picks.recent) == 100
     clock[0] += roles_cog.PICK_WINDOW
     cog.too_fast(500)
-    assert set(cog.picks) == {500}
+    assert set(cog.picks.recent) == {500}
 
 
 def foreign(guild, abbrev):

@@ -1,0 +1,648 @@
+{
+ "id": 2026020598,
+ "season": 20262027,
+ "gameType": 2,
+ "gameDate": "2026-12-22",
+ "startTimeUTC": "2026-12-23T01:00:00Z",
+ "gameState": "OFF",
+ "gameScheduleState": "OK",
+ "periodDescriptor": {
+  "number": 3,
+  "periodType": "REG",
+  "maxRegulationPeriods": 3
+ },
+ "shootoutInUse": true,
+ "otInUse": true,
+ "awayTeam": {
+  "id": 26,
+  "abbrev": "LAK",
+  "score": 9,
+  "sog": 25
+ },
+ "homeTeam": {
+  "id": 30,
+  "abbrev": "MIN",
+  "score": 3,
+  "sog": 31
+ },
+ "summary": {
+  "scoring": [
+   {
+    "periodDescriptor": {
+     "number": 1,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1551",
+      "eventId": 126,
+      "strength": "ev",
+      "playerId": 8477960,
+      "firstName": {
+       "default": "Adrian"
+      },
+      "lastName": {
+       "default": "Kempe"
+      },
+      "name": {
+       "default": "A. Kempe"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 11,
+      "awayScore": 1,
+      "homeScore": 0,
+      "timeInPeriod": "04:21",
+      "shotType": "wrist",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8482155,
+        "firstName": {
+         "default": "Alex"
+        },
+        "lastName": {
+         "default": "Laferriere"
+        },
+        "name": {
+         "default": "A. Laferriere"
+        },
+        "assistsToDate": 18,
+        "sweaterNumber": 14
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 167,
+      "strength": "ev",
+      "playerId": 8480800,
+      "firstName": {
+       "default": "Quinn"
+      },
+      "lastName": {
+       "default": "Hughes"
+      },
+      "name": {
+       "default": "Q. Hughes"
+      },
+      "teamAbbrev": {
+       "default": "MIN"
+      },
+      "goalsToDate": 9,
+      "awayScore": 1,
+      "homeScore": 1,
+      "timeInPeriod": "07:19",
+      "shotType": "wrist",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8478864,
+        "firstName": {
+         "default": "Kirill"
+        },
+        "lastName": {
+         "default": "Kaprizov"
+        },
+        "name": {
+         "default": "K. Kaprizov"
+        },
+        "assistsToDate": 32,
+        "sweaterNumber": 97
+       },
+       {
+        "playerId": 8478493,
+        "firstName": {
+         "default": "Joel"
+        },
+        "lastName": {
+         "default": "Eriksson Ek"
+        },
+        "name": {
+         "default": "J. Eriksson Ek"
+        },
+        "assistsToDate": 18,
+        "sweaterNumber": 14
+       }
+      ],
+      "isHome": true
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 190,
+      "strength": "ev",
+      "playerId": 8481732,
+      "firstName": {
+       "default": "Andre"
+      },
+      "lastName": {
+       "default": "Lee"
+      },
+      "name": {
+       "default": "A. Lee"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 5,
+      "awayScore": 2,
+      "homeScore": 1,
+      "timeInPeriod": "09:12",
+      "shotType": "wrist",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8474563,
+        "firstName": {
+         "default": "Drew"
+        },
+        "lastName": {
+         "default": "Doughty"
+        },
+        "name": {
+         "default": "D. Doughty"
+        },
+        "assistsToDate": 12,
+        "sweaterNumber": 8
+       },
+       {
+        "playerId": 8476872,
+        "firstName": {
+         "default": "Scott"
+        },
+        "lastName": {
+         "default": "Laughton"
+        },
+        "name": {
+         "default": "S. Laughton"
+        },
+        "assistsToDate": 5,
+        "sweaterNumber": 21
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 248,
+      "strength": "ev",
+      "playerId": 8476469,
+      "firstName": {
+       "default": "Joel"
+      },
+      "lastName": {
+       "default": "Armia"
+      },
+      "name": {
+       "default": "J. Armia"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 5,
+      "awayScore": 3,
+      "homeScore": 1,
+      "timeInPeriod": "13:00",
+      "shotType": "wrist",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8475287,
+        "firstName": {
+         "default": "Erik"
+        },
+        "lastName": {
+         "default": "Haula"
+        },
+        "name": {
+         "default": "E. Haula"
+        },
+        "assistsToDate": 9,
+        "sweaterNumber": 56
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 303,
+      "strength": "ev",
+      "playerId": 8475220,
+      "firstName": {
+       "default": "Marcus"
+      },
+      "lastName": {
+       "default": "Foligno"
+      },
+      "name": {
+       "default": "M. Foligno"
+      },
+      "teamAbbrev": {
+       "default": "MIN"
+      },
+      "goalsToDate": 2,
+      "awayScore": 3,
+      "homeScore": 2,
+      "timeInPeriod": "13:20",
+      "shotType": "backhand",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8474567,
+        "firstName": {
+         "default": "Zach"
+        },
+        "lastName": {
+         "default": "Bogosian"
+        },
+        "name": {
+         "default": "Z. Bogosian"
+        },
+        "assistsToDate": 5,
+        "sweaterNumber": 24
+       }
+      ],
+      "isHome": true
+     },
+     {
+      "situationCode": "1541",
+      "eventId": 405,
+      "strength": "pp",
+      "playerId": 8482155,
+      "firstName": {
+       "default": "Alex"
+      },
+      "lastName": {
+       "default": "Laferriere"
+      },
+      "name": {
+       "default": "A. Laferriere"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 15,
+      "awayScore": 4,
+      "homeScore": 2,
+      "timeInPeriod": "17:14",
+      "shotType": "wrist",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8477960,
+        "firstName": {
+         "default": "Adrian"
+        },
+        "lastName": {
+         "default": "Kempe"
+        },
+        "name": {
+         "default": "A. Kempe"
+        },
+        "assistsToDate": 18,
+        "sweaterNumber": 9
+       },
+       {
+        "playerId": 8482730,
+        "firstName": {
+         "default": "Brandt"
+        },
+        "lastName": {
+         "default": "Clarke"
+        },
+        "name": {
+         "default": "B. Clarke"
+        },
+        "assistsToDate": 17,
+        "sweaterNumber": 92
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 412,
+      "strength": "ev",
+      "playerId": 8474567,
+      "firstName": {
+       "default": "Zach"
+      },
+      "lastName": {
+       "default": "Bogosian"
+      },
+      "name": {
+       "default": "Z. Bogosian"
+      },
+      "teamAbbrev": {
+       "default": "MIN"
+      },
+      "goalsToDate": 3,
+      "awayScore": 4,
+      "homeScore": 3,
+      "timeInPeriod": "17:24",
+      "shotType": "slap",
+      "goalModifier": "none",
+      "assists": [],
+      "isHome": true
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 2,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1541",
+      "eventId": 461,
+      "strength": "pp",
+      "playerId": 8477960,
+      "firstName": {
+       "default": "Adrian"
+      },
+      "lastName": {
+       "default": "Kempe"
+      },
+      "name": {
+       "default": "A. Kempe"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 12,
+      "awayScore": 5,
+      "homeScore": 3,
+      "timeInPeriod": "00:34",
+      "shotType": "wrist",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8478550,
+        "firstName": {
+         "default": "Artemi"
+        },
+        "lastName": {
+         "default": "Panarin"
+        },
+        "name": {
+         "default": "A. Panarin"
+        },
+        "assistsToDate": 26,
+        "sweaterNumber": 10
+       },
+       {
+        "playerId": 8482155,
+        "firstName": {
+         "default": "Alex"
+        },
+        "lastName": {
+         "default": "Laferriere"
+        },
+        "name": {
+         "default": "A. Laferriere"
+        },
+        "assistsToDate": 19,
+        "sweaterNumber": 14
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 538,
+      "strength": "ev",
+      "playerId": 8482124,
+      "firstName": {
+       "default": "Quinton"
+      },
+      "lastName": {
+       "default": "Byfield"
+      },
+      "name": {
+       "default": "Q. Byfield"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 10,
+      "awayScore": 6,
+      "homeScore": 3,
+      "timeInPeriod": "06:11",
+      "shotType": "wrist",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8475692,
+        "firstName": {
+         "default": "Mats"
+        },
+        "lastName": {
+         "default": "Zuccarello"
+        },
+        "name": {
+         "default": "M. Zuccarello"
+        },
+        "assistsToDate": 5,
+        "sweaterNumber": 36
+       },
+       {
+        "playerId": 8476979,
+        "firstName": {
+         "default": "Erik"
+        },
+        "lastName": {
+         "default": "Gustafsson"
+        },
+        "name": {
+         "default": "E. Gustafsson"
+        },
+        "assistsToDate": 11,
+        "sweaterNumber": 64
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1541",
+      "eventId": 636,
+      "strength": "pp",
+      "playerId": 8470621,
+      "firstName": {
+       "default": "Corey"
+      },
+      "lastName": {
+       "default": "Perry"
+      },
+      "name": {
+       "default": "C. Perry"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 3,
+      "awayScore": 7,
+      "homeScore": 3,
+      "timeInPeriod": "14:51",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8475287,
+        "firstName": {
+         "default": "Erik"
+        },
+        "lastName": {
+         "default": "Haula"
+        },
+        "name": {
+         "default": "E. Haula"
+        },
+        "assistsToDate": 10,
+        "sweaterNumber": 56
+       },
+       {
+        "playerId": 8478550,
+        "firstName": {
+         "default": "Artemi"
+        },
+        "lastName": {
+         "default": "Panarin"
+        },
+        "name": {
+         "default": "A. Panarin"
+        },
+        "assistsToDate": 27,
+        "sweaterNumber": 10
+       }
+      ],
+      "isHome": false
+     },
+     {
+      "situationCode": "1551",
+      "eventId": 740,
+      "strength": "ev",
+      "playerId": 8478550,
+      "firstName": {
+       "default": "Artemi"
+      },
+      "lastName": {
+       "default": "Panarin"
+      },
+      "name": {
+       "default": "A. Panarin"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 14,
+      "awayScore": 8,
+      "homeScore": 3,
+      "timeInPeriod": "19:15",
+      "shotType": "tip-in",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8482155,
+        "firstName": {
+         "default": "Alex"
+        },
+        "lastName": {
+         "default": "Laferriere"
+        },
+        "name": {
+         "default": "A. Laferriere"
+        },
+        "assistsToDate": 20,
+        "sweaterNumber": 14
+       },
+       {
+        "playerId": 8477960,
+        "firstName": {
+         "default": "Adrian"
+        },
+        "lastName": {
+         "default": "Kempe"
+        },
+        "name": {
+         "default": "A. Kempe"
+        },
+        "assistsToDate": 19,
+        "sweaterNumber": 9
+       }
+      ],
+      "isHome": false
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 3,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1551",
+      "eventId": 792,
+      "strength": "ev",
+      "playerId": 8477960,
+      "firstName": {
+       "default": "Adrian"
+      },
+      "lastName": {
+       "default": "Kempe"
+      },
+      "name": {
+       "default": "A. Kempe"
+      },
+      "teamAbbrev": {
+       "default": "LAK"
+      },
+      "goalsToDate": 13,
+      "awayScore": 9,
+      "homeScore": 3,
+      "timeInPeriod": "03:34",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8476441,
+        "firstName": {
+         "default": "Joel"
+        },
+        "lastName": {
+         "default": "Edmundson"
+        },
+        "name": {
+         "default": "J. Edmundson"
+        },
+        "assistsToDate": 5,
+        "sweaterNumber": 6
+       },
+       {
+        "playerId": 8478550,
+        "firstName": {
+         "default": "Artemi"
+        },
+        "lastName": {
+         "default": "Panarin"
+        },
+        "name": {
+         "default": "A. Panarin"
+        },
+        "assistsToDate": 28,
+        "sweaterNumber": 10
+       }
+      ],
+      "isHome": false
+     }
+    ]
+   }
+  ]
+ }
+}

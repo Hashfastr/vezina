@@ -70,7 +70,7 @@ async def test_deliver_posts_anonymously(env):
 
 
 async def test_an_archived_feedback_namesake_is_not_used(env):
-    """After /archive #feedback and /setup, feedback goes to the live one."""
+    """After archiving #feedback and /setup, feedback goes to the live one."""
     archived = fake_channel("feedback", fake_category("Archive"), channel_id=4)
     env.guild.text_channels.insert(0, archived)
     await env.cog.deliver(inter(env), "the refs are bad")

@@ -147,6 +147,22 @@ def test_team_select_read_only_with_reactions():
     assert not can(SPEC, names.ANNOUNCEMENTS, set(), "send_messages")
 
 
+def test_role_select_sits_next_to_team_select_with_the_same_access():
+    """vezina-fse: opt-in roles by reaction (cogs.role_select)."""
+    roles = category(SPEC, names.ROLES)
+    assert [c.name for c in roles.channels] == [names.TEAM_SELECT, names.ROLE_SELECT]
+    team_select, role_select = roles.channels
+    assert role_select.access == team_select.access
+    assert role_select.topic and "🤬" in role_select.topic
+    assert "If 🤬 doesn't match what you see, tap it twice." in role_select.topic
+    assert can(SPEC, names.ROLE_SELECT, set())
+    assert not can(SPEC, names.ROLE_SELECT, set(), "send_messages")
+    assert can(SPEC, names.ROLE_SELECT, set(), "add_reactions")
+    assert not can(SPEC, names.ROLE_SELECT, set(), "use_external_apps")
+    assert not can(SPEC, names.ROLE_SELECT, {ROLES.unverified})
+    assert not can(SPEC, names.ROLE_SELECT, {ROLES.exiled})
+
+
 def test_voice_channels():
     kinds = {c.name: c.kind for c in category(SPEC, names.VOICE).channels}
     voices = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")

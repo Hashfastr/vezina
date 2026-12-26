@@ -25,7 +25,7 @@ def test_main_guild():
 
 
 def test_live_text_channel_skips_parked_namesakes():
-    """After /archive #rules, /setup makes a fresh #rules: lookups by name must
+    """After archiving #rules, /setup makes a fresh #rules: lookups by name must
     find that one, not the mods-only copy in Archive (or a Legacy one)."""
     archive, legacy, info = (
         SimpleNamespace(name=n) for n in ("Archive", "Legacy 2", "Information")

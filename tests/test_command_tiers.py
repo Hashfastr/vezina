@@ -18,21 +18,16 @@ from vezina.config import Config
 EVERYONE = None
 TIERS = {
     "setup": permissions.ADMIN,
-    "role-order": permissions.ADMIN,
-    "cutover": permissions.ADMIN,
+    "cutover": permissions.ADMIN,  # registered only with [bot] setup = true
     "exile": permissions.MODERATOR,
     "wordlist": permissions.MODERATOR,
-    "linkban": permissions.MODERATOR,
+    "links": permissions.MODERATOR,
     "post": permissions.MODERATOR,
     "feed": permissions.MODERATOR,
     "refresh": permissions.MODERATOR,
-    "fix-roles": permissions.MODERATOR,
-    "debug": permissions.MODERATOR,
+    "debug": permissions.MODERATOR,  # registered only with [bot] debug = true
     "change-log": permissions.MODERATOR,
-    "standings": permissions.MODERATOR,
-    "game": permissions.MODERATOR,
-    "archive": permissions.MODERATOR,
-    "gamesim": permissions.MODERATOR,
+    "gamesim": permissions.MODERATOR,  # registered only with [bot] debug = true
     "skrum": permissions.MODERATOR,
     "teammod": permissions.MODERATOR,
     "team": permissions.TEAM_MODERATOR,
@@ -47,11 +42,8 @@ TIERS = {
     # per-subcommand visibility): members see them but are refused
     "parlay": EVERYONE,
     "balance": EVERYONE,
-    "ticker": EVERYONE,
-    "gender-request": EVERYONE,
     "newsfeed": EVERYONE,
-    "swearjar": EVERYONE,
-    "women-in-hockey": EVERYONE,
+    "swearers": EVERYONE,
     "feedback": EVERYONE,
 }
 
@@ -69,6 +61,20 @@ def top_level_commands() -> dict[str, app_commands.Command | app_commands.Group]
 
 def test_every_command_has_a_tier():
     assert set(top_level_commands()) == set(TIERS)
+
+
+def test_stocks_offers_no_prices():
+    """vezina-hvd: /stocks prices and /ticker are gone (#tickers, /stocks chart)."""
+    stocks = top_level_commands()["stocks"]
+    assert isinstance(stocks, app_commands.Group)
+    assert "prices" not in [c.name for c in stocks.commands]
+
+
+def test_exile_offers_add_and_list_only():
+    """vezina-hvd: moderators let a member out by taking the Exiled role off."""
+    exile = top_level_commands()["exile"]
+    assert isinstance(exile, app_commands.Group)
+    assert [c.name for c in exile.commands] == ["add", "list"]
 
 
 def test_visibility_matches_the_tier():

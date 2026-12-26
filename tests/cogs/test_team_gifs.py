@@ -1221,7 +1221,7 @@ async def test_an_upload_is_read_only_with_the_conversion_slot(env, team_mod):
 
 
 async def test_proposals_skip_an_archived_mod_approvals(env, team_mod):
-    """After /archive #mod-approvals and /setup, proposals go to the fresh one."""
+    """After archiving #mod-approvals and /setup, proposals go to the fresh one."""
     archived = quiet_channel(names.MOD_APPROVALS, 9, SimpleNamespace(name=names.ARCHIVE))
     env.guild.text_channels.insert(0, archived)
     assert reply_text(await propose(env)) == PROPOSED

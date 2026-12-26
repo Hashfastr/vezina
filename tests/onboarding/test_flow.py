@@ -10,7 +10,6 @@ from vezina.onboarding.flow import (
     gender_locked,
     gender_roles,
     is_onboarded,
-    may_join_women_in_hockey,
     may_set_gender,
 )
 
@@ -39,7 +38,7 @@ def test_gender_roles():
     assert gender_roles("female", R) == RoleChange(add=(R.female,), remove=(R.male, R.unspecified))
     male = gender_roles("male", R)
     assert male.add == (R.male,)
-    assert set(male.remove) == {R.female, R.unspecified, R.women_in_hockey}
+    assert set(male.remove) == {R.female, R.unspecified}
 
 
 def test_completion_roles():
@@ -60,12 +59,14 @@ def test_completion_never_removes_the_minor_role():
         assert R.minor not in completion_roles(profile, R).remove
 
 
-def test_women_in_hockey_eligibility():
-    assert may_join_women_in_hockey(Profile(1, gender="female"))
-    assert not may_join_women_in_hockey(Profile(1, gender="male"))
-    assert not may_join_women_in_hockey(Profile(1, gender="unspecified"))
-    assert not may_join_women_in_hockey(Profile(1))
-    assert not may_join_women_in_hockey(None)
+def test_completion_never_removes_women_in_hockey():
+    """Moderators give Women in Hockey by hand, whatever the stored gender:
+    restores (startup, rejoin, "Get started") must not take it away."""
+    for gender in (None, "male", "female", "unspecified"):
+        profile = Profile(1, is_minor=False, gender=gender, onboarded_at="t")
+        change = completion_roles(profile, R)
+        assert R.women_in_hockey not in change.remove
+        assert R.women_in_hockey not in change.add
 
 
 def test_completion_restores_the_team_role_after_a_rejoin():

@@ -21,22 +21,40 @@ has a key. Every call, failed ones too, goes to the cache's quota ledger. A
 spent quota stops calls to that source until the next month, a bad key until
 a restart (after fixing the key); a rate limit (HTTP 429 with credits left)
 for the provider's back-off, then the next scheduled call goes ahead.
+
+Player props (vezina-bra) come from The Odds API only (`props_source`, the
+provider's or the fallback's client if it is one), one game at a time and
+only on request: `fresh_props(game)` (/parlay props, or a prop bet on props
+older than bet_max_age_minutes) calls it when the game starts within [odds]
+props_hours_before, its props weren't fetched in the last
+min_refresh_minutes (nor bought in the last bet_max_age_minutes, even if none
+of them was usable), the call's worst cost leaves the month's `reserve`
+untouched and fits the day's allowance (schedule.props_allowance over the
+last 24 hours). The game's event id comes from the cache, else from the
+API's free event list (at most every min_refresh_minutes); its players from
+the NHL's rosters of both teams (`rosters`, kept ROSTER_TTL). A props call
+is paced and halted like the source's other calls (a 401 or a spent quota
+stops both).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+
+import httpx
 
 from vezina.config import Config, OddsConfig
+from vezina.contracts.players import Player, parse_roster
 from vezina.db import Database
 from vezina.games import store as games_store
 from vezina.games.lifecycle import State
 from vezina.odds import cache, schedule
-from vezina.odds.cache import Quote, Usage
+from vezina.odds.cache import EVENTS, LINES, PROPS, Event, PropQuote, Quote, Usage
 from vezina.odds.nhl_feed import NHLPartnerFeed
 from vezina.odds.providers import (
     MARKETS,
@@ -48,7 +66,7 @@ from vezina.odds.providers import (
     NHLGame,
     Provider,
 )
-from vezina.odds.the_odds_api import TheOddsAPI
+from vezina.odds.the_odds_api import PROP_API_MARKETS, TheOddsAPI
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +78,41 @@ NO_PRICES = "The odds source has no prices right now; try again later."
 # decision, 2026-12-25): off days and breaks spend no credits on requests
 ON_DEMAND_METERED = timedelta(hours=24)
 NO_GAME_SOON = "No game starts within a day; the odds are refreshed on game days."
+# player props (member-facing reasons they aren't there)
+PROPS_OFF = "Player props aren't offered here."
+PROPS_UNAVAILABLE = "Player props are unavailable right now; try again later."
+PROPS_STARTED = "That game has started: bets close at puck drop."
+PROPS_NOT_YET = "Player props open {hours} hours before puck drop."
+PROPS_NOT_LISTED = "The odds source doesn't list this game yet; try again later."
+PROPS_NONE = "No player props for this game yet; try again later."
+PROPS_ROSTERS = "Couldn't reach the NHL for the rosters; try again in a minute."
+PROPS_DAY_SPENT = "Today's player props budget is spent; try again tomorrow."
+PROPS_MONTH_SPENT = "This month's odds budget is spent."
+ROSTER_TTL = timedelta(hours=6)  # a team's roster, to match players, is reused this long
+EVENT_LIST_TTL = timedelta(hours=6)  # an event id is looked up again in the list after this
+DAY = timedelta(hours=24)  # the props allowance's window
+
+# a team's NHL roster (vezina.nhl.client NHLClient.roster): /roster/<team>/current
+Rosters = Callable[[str], Awaitable[dict[str, Any]]]
+
+
+class PropsSource(Protocol):
+    """The player props source: The Odds API (vezina.odds.the_odds_api)."""
+
+    name: str
+    metered: bool
+
+    def available(self) -> str | None: ...
+
+    def props_cost(self, markets: Sequence[str]) -> int: ...
+
+    async def events(self, games: Sequence[NHLGame]) -> Fetched: ...
+
+    async def props(
+        self, event: Event, markets: Sequence[str], players: Sequence[Player]
+    ) -> Fetched: ...
+
+    async def close(self) -> None: ...
 
 
 def make_providers(config: OddsConfig) -> dict[str, Provider]:
@@ -73,11 +126,15 @@ def make_providers(config: OddsConfig) -> dict[str, Provider]:
     return made
 
 
-def _month_end(now: datetime) -> datetime:
-    """The start of the next UTC month."""
-    now = now.astimezone(UTC)
-    first = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    return (first + timedelta(days=32)).replace(day=1)
+def make_props_source(config: OddsConfig, providers: Mapping[str, Provider]) -> TheOddsAPI | None:
+    """The Odds API client for player props: the provider's or fallback's if
+    one is The Odds API, else a new one; None with no [odds] prop_markets."""
+    if not config.prop_markets:
+        return None
+    found = providers.get(THE_ODDS_API)
+    if isinstance(found, TheOddsAPI):
+        return found
+    return TheOddsAPI(api_key=config.api_key, bookmakers=config.bookmakers)
 
 
 def _until_text(until: datetime) -> str:
@@ -127,6 +184,19 @@ class OddsBoard:
 
 
 @dataclass(frozen=True)
+class PropBoard:
+    """One game's player props, for /parlay props and placing a prop leg."""
+
+    game_id: int
+    quotes: tuple[PropQuote, ...]  # at most bet_max_age_minutes old
+    fetched_at: datetime | None  # when the oldest of them was fetched; None: none
+    problem: str | None  # member-facing: why there are none (or they couldn't be refreshed)
+
+    def age(self, now: datetime) -> timedelta | None:
+        return now - self.fetched_at if self.fetched_at else None
+
+
+@dataclass(frozen=True)
 class OddsStatus:
     """The moderator summary (`status_lines`)."""
 
@@ -142,6 +212,7 @@ class OddsStatus:
     credits_left: int = 0
     credits_limit: int = 0
     reserve: int = 0
+    props: str = ""  # how player props stand (status_lines' last line)
 
 
 def _when(at: datetime | None, now: datetime) -> str:
@@ -168,6 +239,8 @@ def status_lines(status: OddsStatus, now: datetime) -> list[str]:
             f"{status.credits_left} left of {status.credits_limit} "
             f"({status.reserve} kept for on-demand refreshes)"
         )
+    if status.props:
+        lines.append(f"Player props: {status.props}")
     return lines
 
 
@@ -178,13 +251,28 @@ class OddsService:
         db: Database,
         odds_db: Database,
         providers: Mapping[str, Provider] | None = None,
+        *,
+        props_source: PropsSource | None = None,
+        rosters: Rosters | None = None,
     ) -> None:
+        """`providers` (tests) default to the config's, and so does
+        `props_source` without them (given `providers`, no props unless
+        `props_source` is given too); `rosters` fetches a team's NHL roster
+        (player props need it)."""
         self.config = config.odds
         self.max_age = timedelta(minutes=config.parlays.bet_max_age_minutes)
         self.min_gap = timedelta(minutes=config.odds.min_refresh_minutes)
         self.db = db
         self.odds_db = odds_db
-        self.providers = dict(providers) if providers is not None else make_providers(config.odds)
+        if providers is None:
+            self.providers = make_providers(config.odds)
+            if props_source is None:
+                props_source = make_props_source(config.odds, self.providers)
+        else:
+            self.providers = dict(providers)
+        self.props_source = props_source
+        self.rosters = rosters
+        self.roster_cache: dict[str, tuple[datetime, list[Player]]] = {}  # team -> fetched
         self.primary = self.providers[config.odds.provider]
         fallback = self.providers.get(config.odds.fallback) if config.odds.fallback else None
         self.fallback = fallback if fallback is not None and fallback.available() is None else None
@@ -197,11 +285,13 @@ class OddsService:
     async def close(self) -> None:
         for provider in self.providers.values():
             await provider.close()
+        if self.props_source is not None and self.props_source not in self.providers.values():
+            await self.props_source.close()
 
     def sources(self) -> list[Provider]:
         return [p for p in (self.primary, self.fallback) if p is not None]
 
-    def problem(self, provider: Provider, now: datetime) -> str | None:
+    def problem(self, provider: Provider | PropsSource, now: datetime) -> str | None:
         """Why `provider` can't be called now (no key, halted), or None."""
         if (missing := provider.available()) is not None:
             return missing
@@ -223,8 +313,8 @@ class OddsService:
         )
         return [NHLGame(r.game_id, r.away, r.home, r.start_utc) for r in rows]
 
-    async def credits(self, provider: Provider, now: datetime) -> tuple[int, int]:
-        """(used, left) of a metered source this month."""
+    async def credits(self, provider: Provider | PropsSource, now: datetime) -> tuple[int, int]:
+        """(used, left) of a metered source this month, every kind of call."""
         used = await cache.used_this_month(self.odds_db, now, provider=provider.name)
         reported = await cache.latest_usage(
             self.odds_db, provider=provider.name, since=cache.month_start(now)
@@ -270,6 +360,49 @@ class OddsService:
 
     # ---- calling ----------------------------------------------------------
 
+    async def failed(
+        self,
+        exc: FetchError,
+        now: datetime,
+        *,
+        markets: Sequence[str],
+        kind: str = LINES,
+        event_id: str | None = None,
+    ) -> None:
+        """Record a failed call in the ledger and stop calling its source when
+        it says so (a rate limit, a bad key, the quota spent)."""
+        await cache.save_fetch(
+            self.odds_db,
+            exc.provider,
+            at=now,
+            endpoint=exc.endpoint,
+            markets=markets,
+            usage=exc.usage,
+            status=exc.status,
+            kind=kind,
+            event_id=event_id,
+        )
+        if exc.retry_after is not None:
+            until = now + exc.retry_after
+            self.halted[exc.provider] = (exc.status, until)
+            log.warning(
+                "odds: %s rate-limited (%s); no calls until %s", exc.provider, exc.status, until
+            )
+        elif exc.halt:
+            # a bad key waits for a restart (with the fixed key); a spent
+            # quota for the next month
+            quota = "401" not in exc.status or "quota" in exc.status.lower()
+            stop = schedule.month_end(now) if quota else None
+            self.halted[exc.provider] = (exc.status, stop)
+            log.error(
+                "odds: %s refused (%s); no more calls until %s",
+                exc.provider,
+                exc.status,
+                stop or "a restart",
+            )
+        else:
+            log.warning("odds: %s failed: %s", exc.provider, exc.status)
+
     async def call(
         self, provider: Provider, games: Sequence[NHLGame], now: datetime
     ) -> Fetched | None:
@@ -277,38 +410,7 @@ class OddsService:
         try:
             fetched = await provider.fetch(games)
         except FetchError as exc:
-            await cache.save_fetch(
-                self.odds_db,
-                provider.name,
-                at=now,
-                endpoint=exc.endpoint,
-                markets=MARKETS,
-                usage=exc.usage,
-                status=exc.status,
-            )
-            if exc.retry_after is not None:
-                until = now + exc.retry_after
-                self.halted[provider.name] = (exc.status, until)
-                log.warning(
-                    "odds: %s rate-limited (%s); no calls until %s",
-                    provider.name,
-                    exc.status,
-                    until,
-                )
-            elif exc.halt:
-                # a bad key waits for a restart (with the fixed key); a spent
-                # quota for the next month
-                quota = "401" not in exc.status or "quota" in exc.status.lower()
-                until = _month_end(now) if quota else None
-                self.halted[provider.name] = (exc.status, until)
-                log.error(
-                    "odds: %s refused (%s); no more calls until %s",
-                    provider.name,
-                    exc.status,
-                    until or "a restart",
-                )
-            else:
-                log.warning("odds: %s failed: %s", provider.name, exc.status)
+            await self.failed(exc, now, markets=MARKETS)
             return None
         except Exception as exc:  # a bug or a response nobody foresaw: still counted
             log.exception("odds: %s failed unexpectedly", provider.name)
@@ -420,6 +522,244 @@ class OddsService:
     async def prune(self, now: datetime) -> int:
         return await cache.prune(self.odds_db, now - KEEP_EVENTS)
 
+    # ---- player props -----------------------------------------------------
+
+    def props_offered(self) -> bool:
+        """Whether player props can be fetched at all (prop markets and a key)."""
+        return self.props_source is not None and self.props_source.available() is None
+
+    async def prop_quotes(self, now: datetime, game_id: int | None = None) -> list[PropQuote]:
+        """The cached player props of games not started (or of `game_id`), at
+        most bet_max_age_minutes old. No call is made."""
+        source = self.props_source
+        if source is None:
+            return []
+        quotes = await cache.upcoming_props(self.odds_db, now, game_id=game_id)
+        since = now - self.max_age
+        return [q for q in quotes if q.event.provider == source.name and q.fetched_at >= since]
+
+    async def fresh_props(self, game: NHLGame, now: datetime | None = None) -> PropBoard:
+        """The game's player props, fetched first when none were fetched in the
+        last bet_max_age_minutes and a call is allowed (see the module)."""
+        now = now or datetime.now(UTC)
+        problem = await self.refresh_props(game, now)
+        quotes = await self.prop_quotes(now, game.game_id)
+        if quotes:
+            problem = None  # fresh enough to bet on, refreshed or not
+        elif problem is None:
+            problem = PROPS_NONE
+        fetched_at = min((q.fetched_at for q in quotes), default=None)
+        return PropBoard(game.game_id, tuple(quotes), fetched_at, problem)
+
+    async def refresh_props(self, game: NHLGame, now: datetime) -> str | None:
+        """Fetch the game's props unless they are fresh or a call isn't
+        allowed. None when they are fresh now, else why not (member-facing)."""
+        source = self.props_source
+        if source is None or not self.props_offered():
+            return PROPS_OFF
+        if game.start <= now:
+            return PROPS_STARTED
+        hours = self.config.props_hours_before
+        if game.start - now > timedelta(hours=hours):
+            return PROPS_NOT_YET.format(hours=hours)
+        async with self.lock:
+            if self.problem(source, now) is not None:
+                return PROPS_UNAVAILABLE
+            event = await self.props_event(source, game, now)
+            if event is None:
+                return PROPS_NOT_LISTED
+            if await self.props_fresh(source, event.event_id, now):
+                if await self.prop_quotes(now, game.game_id):
+                    return None  # fetched within bet_max_age_minutes (maybe by another request)
+                if await self.props_paid(source, event.event_id, now):
+                    return PROPS_NONE  # bought lately, nothing usable: not again until stale
+            last = await cache.newest_fetch(
+                self.odds_db,
+                ok_only=False,
+                provider=source.name,
+                kind=PROPS,
+                event_id=event.event_id,
+            )
+            if last is not None and now - last < self.min_gap:
+                return PROPS_NONE  # asked moments ago, with nothing (fresh) to show
+            if (why := await self.props_budget_refusal(source, now)) is not None:
+                return why
+            players = await self.game_players(game, now)
+            if players is None:
+                return PROPS_ROSTERS
+            fetched = await self.call_props(source, event, players, now)
+            if fetched is None:
+                return PROPS_UNAVAILABLE
+            return None if fetched.props else PROPS_NONE
+
+    async def props_fresh(self, source: PropsSource, event_id: str, now: datetime) -> bool:
+        """Whether the event's props were fetched in the last bet_max_age_minutes
+        (an answer without props too: an empty one costs nothing, so it may be
+        asked again after min_refresh_minutes)."""
+        newest = await cache.newest_fetch(
+            self.odds_db, provider=source.name, kind=PROPS, event_id=event_id
+        )
+        return newest is not None and now - newest <= self.max_age
+
+    async def props_paid(self, source: PropsSource, event_id: str, now: datetime) -> bool:
+        """Whether the event's props calls of the last bet_max_age_minutes cost
+        credits (an answer with none usable is then not bought again)."""
+        spent = await cache.credits_used(
+            self.odds_db, now - self.max_age, provider=source.name, kind=PROPS, event_id=event_id
+        )
+        return spent > 0
+
+    async def props_event(self, source: PropsSource, game: NHLGame, now: datetime) -> Event | None:
+        """The source's event of the game: cached, else looked up in its free
+        event list (at most every min_refresh_minutes; again once the cached
+        one was last listed EVENT_LIST_TTL ago, in case it was relisted)."""
+        found = await cache.provider_event(self.odds_db, source.name, game.game_id)
+        cached = found[0] if found is not None else None
+        if found is not None and now - found[1] < EVENT_LIST_TTL:
+            return cached
+        asked = await cache.newest_fetch(
+            self.odds_db, ok_only=False, provider=source.name, kind=EVENTS
+        )
+        if asked is not None and now - asked < self.min_gap:
+            return cached
+        try:
+            fetched = await source.events(await self.nhl_games(now))
+        except FetchError as exc:
+            await self.failed(exc, now, markets=(), kind=EVENTS)
+            return cached
+        except Exception as exc:  # a bug or a response nobody foresaw
+            log.exception("odds: %s event list failed unexpectedly", source.name)
+            await cache.save_fetch(
+                self.odds_db,
+                source.name,
+                at=now,
+                endpoint="?",
+                markets=(),
+                usage=Usage(),
+                status=f"error: {exc!r}"[:200],
+                kind=EVENTS,
+            )
+            return cached
+        await cache.save_fetch(
+            self.odds_db,
+            source.name,
+            at=now,
+            endpoint=fetched.endpoint,
+            markets=(),
+            usage=fetched.usage,
+            events=fetched.events,
+            kind=EVENTS,
+        )
+        found = await cache.provider_event(self.odds_db, source.name, game.game_id)
+        return found[0] if found is not None else None
+
+    async def props_spending(self, source: PropsSource, now: datetime) -> tuple[int, int, int]:
+        """(credits props spent in the last 24 hours, the most they may, the
+        month's credits left)."""
+        cfg = self.config
+        _, left = await self.credits(source, now)
+        spent = await cache.credits_used(self.odds_db, now - DAY, provider=source.name, kind=PROPS)
+        allowed = schedule.props_allowance(
+            cfg.props_credits_per_day, left, cfg.reserve, schedule.days_left(now)
+        )
+        return spent, allowed, left
+
+    async def props_budget_refusal(self, source: PropsSource, now: datetime) -> str | None:
+        """Why a props call (at its worst cost) isn't affordable now, or None."""
+        cost = source.props_cost(self.config.prop_markets)
+        spent, allowed, left = await self.props_spending(source, now)
+        if not schedule.budget_allows(left, cost, self.config.reserve, on_demand=False):
+            return PROPS_MONTH_SPENT  # props never touch the reserve
+        if spent + cost > allowed:
+            return PROPS_DAY_SPENT
+        return None
+
+    async def game_players(self, game: NHLGame, now: datetime) -> list[Player] | None:
+        """Both teams' NHL rosters (kept ROSTER_TTL), or None when one can't
+        be read: props aren't fetched for players that can't be matched."""
+        if self.rosters is None:
+            return None
+        players: list[Player] = []
+        for team in (game.away, game.home):
+            cached = self.roster_cache.get(team)
+            if cached is None or now - cached[0] >= ROSTER_TTL:
+                try:
+                    roster = parse_roster(await self.rosters(team), team)
+                except (httpx.HTTPError, AttributeError, TypeError) as exc:
+                    log.warning("odds: no %s roster for player props: %r", team, exc)
+                    return None
+                if not roster:
+                    log.warning("odds: the %s roster has no players", team)
+                    return None
+                cached = self.roster_cache[team] = (now, roster)
+            players += cached[1]
+        return players
+
+    async def call_props(
+        self, source: PropsSource, event: Event, players: Sequence[Player], now: datetime
+    ) -> Fetched | None:
+        """One props call, recorded in the ledger whatever happens (counted at
+        its worst cost when the provider didn't say); None if it failed."""
+        markets = self.config.prop_markets
+        bets = tuple(dict.fromkeys(PROP_API_MARKETS[m] for m in markets))  # as the ledger says
+        try:
+            fetched = await source.props(event, markets, players)
+        except FetchError as exc:
+            await self.failed(exc, now, markets=bets, kind=PROPS, event_id=event.event_id)
+            if exc.status.startswith("HTTP 404"):  # gone (relisted?): look its game up again
+                await cache.forget_event(self.odds_db, source.name, event.event_id)
+            return None
+        except Exception as exc:  # a bug or a response nobody foresaw: still counted
+            log.exception("odds: %s props failed unexpectedly", source.name)
+            await cache.save_fetch(
+                self.odds_db,
+                source.name,
+                at=now,
+                endpoint="?",
+                markets=bets,
+                usage=Usage(cost=source.props_cost(markets)),
+                status=f"error: {exc!r}"[:200],
+                kind=PROPS,
+                event_id=event.event_id,
+            )
+            return None
+        await cache.save_fetch(
+            self.odds_db,
+            fetched.provider,
+            at=now,
+            endpoint=fetched.endpoint,
+            markets=fetched.markets,
+            usage=fetched.usage,
+            events=fetched.events,
+            props=fetched.props,
+            kind=PROPS,
+            event_id=event.event_id,
+        )
+        log.info(
+            "odds: %s props of %s @ %s: %d prices, %s credits",
+            source.name,
+            event.away,
+            event.home,
+            len(fetched.props),
+            fetched.usage.cost,
+        )
+        return fetched
+
+    async def props_status(self, now: datetime) -> str:
+        """How player props stand, for moderators."""
+        source = self.props_source
+        if source is None:
+            return "off ([odds] prop_markets is empty)"
+        if (problem := self.problem(source, now)) is not None:
+            return f"unavailable: {problem}"
+        cost = source.props_cost(self.config.prop_markets)
+        spent, allowed, _ = await self.props_spending(source, now)
+        return (
+            f"{spent} credits in the last 24 h, {allowed} allowed "
+            f"(up to {cost} a game, {self.config.props_hours_before} h before puck drop, "
+            "on request)"
+        )
+
     # ---- status -----------------------------------------------------------
 
     async def next_call(self, now: datetime) -> datetime | None:
@@ -437,7 +777,10 @@ class OddsService:
     async def status(self, now: datetime | None = None) -> OddsStatus:
         now = now or datetime.now(UTC)
         last = await cache.latest_status(self.odds_db, self.primary.name)
-        metered = next((p for p in self.sources() if p.metered), None)
+        candidates: list[Provider | PropsSource] = [*self.sources()]
+        if self.props_source is not None:
+            candidates.append(self.props_source)
+        metered = next((p for p in candidates if p.metered), None)
         used, left = await self.credits(metered, now) if metered else (0, 0)
         problem = self.problem(self.primary, now)
         return OddsStatus(
@@ -453,4 +796,5 @@ class OddsService:
             credits_left=left,
             credits_limit=self.config.requests_per_month,
             reserve=self.config.reserve,
+            props=await self.props_status(now),
         )

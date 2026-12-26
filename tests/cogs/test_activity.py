@@ -46,16 +46,9 @@ async def test_command_logged_with_options(cog, logged):
     assert logged() == ["/feed backfill days=3 by fan (7) in #maple-leafs-general"]
 
 
-@pytest.mark.parametrize(
-    ("name", "data"),
-    [
-        ("gender-request", {"options": [{"name": "gender", "value": "female"}]}),
-        ("women-in-hockey join", {"options": [{"type": 1, "name": "join"}]}),
-        ("women-in-hockey leave", {"options": [{"type": 1, "name": "leave"}]}),
-    ],
-)
-async def test_private_commands_not_logged(cog, logged, name, data):
-    command = SimpleNamespace(qualified_name=name)
+async def test_private_commands_not_logged(cog, logged):
+    data = {"options": [{"name": "message", "value": "anonymous"}]}
+    command = SimpleNamespace(qualified_name="feedback")
     await cog.on_app_command_completion(cast(Any, interaction(data)), cast(Any, command))
     assert logged() == []
 

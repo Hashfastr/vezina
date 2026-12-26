@@ -391,3 +391,85 @@ async def test_departed_members_bets_are_purged(db):
     assert [r["id"] for r in await db.fetchall("SELECT id FROM parlays")] == [stays.id]
     legs = await db.fetchall("SELECT parlay_id FROM parlay_legs")
     assert [r["parlay_id"] for r in legs] == [stays.id]
+
+
+# ---- player props (vezina-bra) ------------------------------------------------
+
+
+async def test_a_prop_leg_round_trips_with_its_player(db):
+    prop = Selection(rules.POINTS, OVER, 1.5, 8479318, "Auston Matthews")
+    placed = await place(db, 1, 10, leg(1, 1950, prop), leg(2))
+    got = await parlays.get(db, placed.id)
+    assert got is not None
+    first, second = (p.leg.selection for p in got.legs)
+    assert first == prop and first.player == "Auston Matthews"
+    assert second == Selection(MONEYLINE, "TOR") and second.player_id is None
+    assert second.player == ""  # a game market has no player
+
+
+async def add_leg(db, market: str, side: str, point: float | None, player_id: int | None):
+    """A 4th leg on bet 1, straight into parlay_legs (the table's own checks)."""
+    await db.execute(
+        "INSERT INTO parlay_legs (parlay_id, leg_no, nhl_game_id, away, home, provider, "
+        "event_id, market, side, point, player_id, odds_milli, bookmaker, priced_at, "
+        "start_utc) VALUES (1, 4, 14, 'BOS', 'TOR', 'nhl', '14', ?, ?, ?, ?, 1909, 'dk', ?, ?)",
+        (market, side, point, player_id, NOW.isoformat(), NOW.isoformat()),
+    )
+
+
+async def test_the_props_migration_keeps_every_bet(tmp_path, monkeypatch):
+    """061 copies parlay_legs to allow the prop markets: bets placed before it
+    keep every leg, grade and reason, the cascade and the pending-leg index;
+    the table refuses a prop without its player and a game market with one."""
+    import sqlite3
+
+    import vezina.db as dbmod
+    from vezina.db import Database
+
+    real = dbmod._migrations()
+    monkeypatch.setattr(dbmod, "_migrations", lambda files=None: [m for m in real if m[0] < 61])
+    db = await Database.open(str(tmp_path / "v.sqlite3"))
+    try:
+        at = NOW.isoformat()
+        await db.execute(
+            "INSERT INTO parlays (id, user_id, stake, odds_milli, potential_payout, status, "
+            "placed_at) VALUES (1, 7, 10, 3818, 38, 'open', ?)",
+            (at,),
+        )
+        await db.executemany(
+            "INSERT INTO parlay_legs (parlay_id, leg_no, nhl_game_id, away, home, provider, "
+            "event_id, market, side, point, odds_milli, bookmaker, priced_at, start_utc, grade, "
+            "graded_at, void_reason) VALUES (1, ?, ?, 'BOS', 'TOR', 'nhl', ?, ?, ?, ?, 1909, "
+            "'dk', ?, ?, ?, ?, ?)",
+            [
+                (1, 11, "11", MONEYLINE, "TOR", None, at, at, WON, at, None),
+                (2, 12, "12", TOTAL, OVER, 6.5, at, at, VOID, at, "a palpable error"),
+                (3, 13, "13", MONEYLINE, "BOS", None, at, at, None, None, None),
+            ],
+        )
+        monkeypatch.undo()
+        assert await db.migrate() == real[-1][0]
+        got = await parlays.get(db, 1)
+        assert got is not None and got.status == OPEN
+        assert [(p.leg.game_id, p.leg.selection, p.grade, p.void_reason) for p in got.legs] == [
+            (11, Selection(MONEYLINE, "TOR"), WON, None),
+            (12, Selection(TOTAL, OVER, 6.5), VOID, "a palpable error"),
+            (13, Selection(MONEYLINE, "BOS"), None, None),
+        ]
+        assert await parlays.pending_games(db, NOW + timedelta(days=1)) == [13]
+        plan = await db.fetchall(
+            "EXPLAIN QUERY PLAN SELECT * FROM parlay_legs WHERE nhl_game_id = 13 AND grade IS NULL"
+        )
+        assert any("parlay_legs_ungraded" in r["detail"] for r in plan)
+        with pytest.raises(sqlite3.IntegrityError):  # a prop without its player
+            await add_leg(db, rules.POINTS, OVER, 1.5, None)
+        with pytest.raises(sqlite3.IntegrityError):  # a game market with a player
+            await add_leg(db, MONEYLINE, "TOR", None, 8479318)
+        with pytest.raises(sqlite3.IntegrityError):  # not a market
+            await add_leg(db, "props", OVER, 1.5, 8479318)
+        await add_leg(db, rules.SAVES, OVER, 25.5, 8475683)  # a prop with its player
+        await db.execute("DELETE FROM parlays WHERE id = 1")
+        assert await db.fetchone("SELECT 1 FROM parlay_legs") is None  # the cascade
+        assert await db.fetchall("PRAGMA foreign_key_check") == []
+    finally:
+        await db.close()

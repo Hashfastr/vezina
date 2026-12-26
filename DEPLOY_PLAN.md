@@ -23,11 +23,15 @@ server** and about the **systemd/sandbox setup**.
 
 1. **Existing members are let in without onboarding, once, at the first `/setup`.**
    `grandfather_existing` (`cogs/onboarding.py`) marks every member present then as onboarded:
-   adult, gender **Unspecified** (they lose any role named "Women in Hockey"; a
-   `/gender-request` fixes a wrong gender), and the team of the Vezina team role they hold.
+   adult, gender **Unspecified** unless they already hold a role named Male, Female or
+   Unspecified (the bot stores that gender on every start, even before the first `/setup`, and
+   it's kept), and the team of the Vezina team role they hold. A role named "Women in Hockey"
+   stays: moderators manage it by hand; a gender role a moderator gives by hand fixes a wrong
+   gender.
    Before that first `/setup` nobody is gated, even on startup.
    - Team roles are read **after** `/setup` renames the server's own team roles (A3), so map
-     them (`/cutover map-role`) before the first `/setup`. Members holding no team role pick
+     them (`/cutover map-role`, which exists only with `[bot] setup = true`, see step 6) before
+     the first `/setup`. Members holding no team role pick
      one in `#team-select`.
    - Members who already hold a role named like `[roles] unverified` (verification bots often
      have one) are **not** let in: they go through onboarding and lose their team roles. Set
@@ -51,7 +55,7 @@ server** and about the **systemd/sandbox setup**.
    **recoloured** to team colours. Before that, `/setup` **renames** the server's own team
    roles to the full names, keeping their members: a role named exactly a team's abbreviation or
    nickname ("TOR", "Maple Leafs", only if one role does), or one mapped with
-   `/cutover map-role old:@Leafs team:TOR`. `/cutover plan` lists them. The moderator role gets **Manage Server, Manage Messages and
+   `/cutover map-role old:@Leafs team:TOR` (with `[bot] setup = true`). `/cutover plan` lists them. The moderator role gets **Manage Server, Manage Messages and
    Timeout Members** added. If a role sits above the bot's role, the bot can't edit it: `/setup`
    prints "⚠️ do it yourself" notes.
    → Put the bot's role above every role it should manage (Unverified, Junior, gender roles,
@@ -123,7 +127,8 @@ reachable by root).
 - [ ] Fresh DB (recommended). Don't copy a dev DB: its kv message IDs and channel IDs point at
       the dev guild.
 - [ ] Which old roles are team roles? Map the ones not named a team's abbreviation or nickname
-      with `/cutover map-role` before the first `/setup` (A1, A3).
+      with `/cutover map-role` before the first `/setup` (A1, A3; needs `[bot] setup = true`,
+      step 6).
 
 ### 1. Discord application (Developer Portal)
 - [ ] Bot → Privileged Gateway Intents: **Server Members** and **Message Content** ON.
@@ -212,10 +217,14 @@ Watch for:
 - [ ] If you're reusing a staff role, set `moderator_id` in `config.toml` and run
       `systemctl restart vezina` **before** `/setup`. List any other moderator roles in
       `moderator_ids = [<role id>, ...]` under `[roles]` too.
+- [ ] Turn `/cutover` on: `setup = true` under `[bot]` in `config.toml`, then
+      `systemctl restart vezina`.
 - [ ] Map old team roles: `/cutover map-role`, check with `/cutover plan` (A3).
 - [ ] Run `/setup` as an administrator. Read every ⚠️ line it returns.
 - [ ] Give the moderator role **Manage Server** by hand (A8).
 - [ ] Run `/setup` again: it should say "Layout already up to date" plus step lines only.
+- [ ] Once the migration (and any `/cutover swears` backfill) is done, turn `/cutover` off:
+      `setup = false` (or remove the line), then `systemctl restart vezina`.
 
 ### 7. Verify (the README "Dev-guild verification checklist", abbreviated)
 - [ ] An alt account sees only `#welcome`, completes onboarding and lands in `#team-select`. A
@@ -224,7 +233,9 @@ Watch for:
 - [ ] Phishing test domain from the alt → timeout + `#mod-reports` ping. Unmute works.
 - [ ] `/teamgif set goal <mp4 link>` → conversion succeeds, **with no `status=31/SYS` in the
       journal** (B15).
-- [ ] `/gamesim start` in `#game-sim` replays a game end to end.
+- [ ] On the rehearsal server only (`/gamesim` exists only with `[bot] debug = true`, which
+      also turns on `/debug wipe-user`): `/gamesim start` in `#game-sim` replays a game end to
+      end.
 - [ ] `/refresh all` reports every part OK. Team feed channels receive one NHL.com item each.
 - [ ] As a plain member, only the Everyone-tier commands show.
 

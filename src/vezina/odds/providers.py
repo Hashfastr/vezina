@@ -28,7 +28,7 @@ from typing import Protocol
 
 import httpx
 
-from vezina.odds.cache import Event, Price, Usage
+from vezina.odds.cache import LINES, Event, Price, PropPrice, Usage
 from vezina.parlays.rules import MILLI, MONEYLINE, OVER, PUCKLINE, TOTAL, UNDER
 
 log = logging.getLogger(__name__)
@@ -64,6 +64,9 @@ class Fetched:
     events: tuple[Event, ...] = ()
     prices: tuple[Price, ...] = ()
     markets: tuple[str, ...] = MARKETS
+    kind: str = LINES  # vezina.odds.cache LINES, PROPS or EVENTS
+    props: tuple[PropPrice, ...] = ()  # a PROPS call's
+    event_id: str | None = None  # a PROPS call's event
 
 
 class FetchError(Exception):

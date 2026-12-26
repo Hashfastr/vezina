@@ -40,7 +40,6 @@ approve them).
 
 **Commands** (answers only you see)
 `/schedule`: the next 5 {fans} games
-`/ticker`: the {fans} stock chart
 `/gifs`: the team's current game GIFs
 `/nominate`: nominate a fan as team moderator
 
@@ -66,19 +65,14 @@ League-wide hockey talk. Your team's own channels open once you pick it in {#tea
 `/schedule`: every game in the next 2 days (only you see it)
 `/contract`: a player's contract, cap hit, term and clauses
 `/newsfeed join`: show the NHL news feed channel
-`/swearjar leaders`: who swears the most (everyone sees the answer)
-`/women-in-hockey join`: the women fans' space (`/gender-request` first)
+`/swearers`: who swears the most (everyone sees the answer)
 `/feedback`: an anonymous note to the moderators
 
 Game channels open before puck drop; `/period` there shows the clock and score. \
 Stock trading lives in {#stocks-chat}.""",
 )
 
-STOCKS_CHAT = Guide(
-    names.STOCKS,
-    names.STOCKS_CHAT,
-    "Stocks and betting: channel guide",
-    """\
+_STOCKS = """\
 Trade fake points on team stocks. A team's price follows its standings points \
 (the lowest team is 1); everyone starts with 100 points, and a team can't be \
 traded while its game is on. Every chart: {#tickers}.
@@ -87,19 +81,63 @@ traded while its game is on. Every chart: {#tickers}.
 `/stocks buy` · `/stocks sell` (all your shares if no amount)
 `/stocks portfolio`: your cash, shares and net worth
 `/stocks leaderboard`: the top traders
-`/stocks prices`: every team's price
-`/stocks chart` or `/ticker`: a team's price chart (only you see it)
+`/stocks chart`: a team's price chart (only you see it)"""
+
+
+def _betting(props: bool) -> str:
+    """The guide's betting part; player props only when they are offered."""
+    picks = (
+        "moneyline, puck line or total, or a player's goals, points, shots or saves (player props)"
+        if props
+        else "moneyline, puck line or total"
+    )
+    counted = (
+        "Overtime and shootouts count; a player's stats count overtime but not the "
+        "shootout, and a player who doesn't play voids his leg."
+        if props
+        else "Overtime and shootouts count."
+    )
+    props_line = (
+        "`/parlay props`: a game's player props (then type the player in a leg)\n" if props else ""
+    )
+    return f"""
 
 **Betting** (the same points)
-Bet on NHL games before puck drop: moneyline, puck line or total. One leg is a \
-single; two or more (one per game) make a parlay, which pays all its legs' \
-odds multiplied and loses if any leg does. Overtime and shootouts count.
+Bet on NHL games before puck drop: {picks}. One leg is a single; two or more \
+(one per game) make a parlay, which pays all its legs' odds multiplied and loses \
+if any leg does. {counted}
 `/parlay odds`: the next games' odds
-`/parlay place`: stake points and pick your legs, then confirm
+{props_line}`/parlay place`: stake points and pick your legs, then confirm
 `/parlay open` · `/parlay history`: your bets and your record
 `/parlay leaderboard`: the top bettors by profit
 `/balance`: your cash, shares and open bets in one place
-Add `public: True` to show everyone the answer (or your bet slip).""",
+Add `public: True` to show everyone the answer (or your bet slip)."""
+
+
+STOCKS_CHAT = Guide(
+    names.STOCKS,
+    names.STOCKS_CHAT,
+    "Stocks and betting: channel guide",
+    _STOCKS + _betting(props=True),
+)
+
+# #stocks-chat's guide while betting is on but player props can't be offered
+# (no [odds] prop_markets or no Odds API key; cogs.channel_guides pins it
+# instead of STOCKS_CHAT): /parlay props would only say they aren't offered
+STOCKS_CHAT_NO_PROPS = Guide(
+    names.STOCKS,
+    names.STOCKS_CHAT,
+    STOCKS_CHAT.title,
+    _STOCKS + _betting(props=False),
+)
+
+# #stocks-chat's guide while [parlays] enabled is false: no betting commands
+# exist to point at (cogs.channel_guides pins it instead of STOCKS_CHAT)
+STOCKS_CHAT_NO_BETTING = Guide(
+    names.STOCKS,
+    names.STOCKS_CHAT,
+    "Stocks: channel guide",
+    _STOCKS + "\nAdd `public: True` to show everyone the answer.",
 )
 
 NEWS_FEED = Guide(
@@ -120,8 +158,9 @@ SWEAR_JAR = Guide(
 One line each time a member swears: who, where, when and their total. Never the word. \
 Everyone's swearing is counted, whether or not they see this channel.
 
-`/swearjar leaders`: the top swearers, or `word:` for one word (everyone sees the answer)
-`/swearjar leave` hides this channel; `/swearjar join` brings it back.""",
+`/swearers`: the top swearers, or `word:` for one word (everyone sees the answer)
+Remove your 🤬 in {#role-select} to hide this channel; react with 🤬 there to bring it back.
+If 🤬 doesn't match what you see, tap it twice.""",
 )
 
 WOMEN_IN_HOCKEY = Guide(
@@ -131,8 +170,8 @@ WOMEN_IN_HOCKEY = Guide(
     """\
 A space for women hockey fans.
 
-`/women-in-hockey leave` hides this channel; `/women-in-hockey join` brings it back. \
-Profile gender wrong? `/gender-request` asks the moderators.""",
+The moderators give the Women in Hockey role that shows this channel: ask one to \
+join or leave.""",
 )
 
 MODERATORS = Guide(
@@ -142,23 +181,24 @@ MODERATORS = Guide(
     """\
 **Members**
 `/skrum`: move up to 5 members' last 5 minutes to {#skrum}, muting them where they were
-`/archive`: archive a channel
-`/exile add` · `/exile remove` · `/exile list`
+`/exile add` · `/exile list`; let someone out by taking the Exiled role off them \
+(one listed in config.toml gets it back: take their ID out of `[exile] user_ids`)
+Gender (Male, Female, Unspecified) and Women in Hockey: give or take the roles by hand; \
+the bot remembers a gender role you give
 
 **Team moderators**
 `/teammod appoint` · `/teammod remove` · `/teammod veto` · `/teammod list`
 
 **Content**
 `/wordlist add` · `/wordlist remove` · `/wordlist check`
-`/linkban add` · `/linkban remove` · `/linkban list`: links quarantined on sight
+`/links add` · `/links remove` · `/links list`: links quarantined on sight
 `/feed add` · `/feed remove` · `/feed list` · `/feed backfill`
 `/post`: publish or update the announcement or rules
 
 **Bot**
-`/refresh`: run the periodic updates now
+`/refresh`: run the periodic updates now (standings, tickers, games, feeds)
 `/change-log`: what changed in Vezina since the last release
-`/standings refresh` · `/game open`
-`/gamesim start` · `/gamesim stop` · `/gamesim clear` (in {#game-sim})""",
+Archive a channel: drag it into the Archive category and sync its permissions""",
 )
 
 

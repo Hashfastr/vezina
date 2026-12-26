@@ -92,7 +92,7 @@ def _placed_leg(r: Row) -> PlacedLeg:
         away=r["away"],
         home=r["home"],
         start=datetime.fromisoformat(r["start_utc"]),
-        selection=Selection(r["market"], r["side"], r["point"]),
+        selection=Selection(r["market"], r["side"], r["point"], r["player_id"], r["player"] or ""),
         odds_milli=r["odds_milli"],
         bookmaker=r["bookmaker"],
         priced_at=datetime.fromisoformat(r["priced_at"]),
@@ -203,8 +203,8 @@ async def place(
         )
         await db.executemany(
             "INSERT INTO parlay_legs (parlay_id, leg_no, nhl_game_id, away, home, provider, "
-            "event_id, market, side, point, odds_milli, bookmaker, priced_at, start_utc) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "event_id, market, side, point, player_id, player, odds_milli, bookmaker, "
+            "priced_at, start_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     parlay_id,
@@ -217,6 +217,8 @@ async def place(
                     leg.selection.market,
                     leg.selection.side,
                     leg.selection.point,
+                    leg.selection.player_id,
+                    leg.selection.player if leg.selection.is_prop else None,
                     leg.odds_milli,
                     leg.bookmaker,
                     _iso(leg.priced_at),

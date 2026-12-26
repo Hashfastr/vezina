@@ -19,8 +19,9 @@ from tests.fakes import (
 from vezina.cogs import parlays as cog_mod
 from vezina.config import MAX_LEGS, Config, ParlaysConfig
 from vezina.nhl.models import ScheduledGame
-from vezina.odds.cache import Event, Price, Quote
-from vezina.odds.service import OddsBoard, OddsStatus
+from vezina.odds.cache import Event, Price, PropPrice, PropQuote, Quote
+from vezina.odds.providers import NHLGame
+from vezina.odds.service import OddsBoard, OddsStatus, PropBoard
 from vezina.onboarding import store as profiles
 from vezina.parlays import store as parlays
 from vezina.parlays.rules import (
@@ -372,6 +373,13 @@ def cmd(db):
         quotes=AsyncMock(return_value=list(quotes())),
         is_fresh=AsyncMock(return_value=True),
         status=AsyncMock(),
+        # player props (vezina-bra): none until a test gives some
+        props_offered=lambda: False,
+        prop_quotes=AsyncMock(return_value=[]),
+        fresh_props=AsyncMock(return_value=PropBoard(A, (), None, "No player props.")),
+        nhl_games=AsyncMock(
+            return_value=[NHLGame(A, "BOS", "TOR", start), NHLGame(B, "COL", "MIN", start)]
+        ),
     )
     schedule = [
         ScheduledGame(A, "BOS", "TOR", start, "FUT"),
@@ -636,6 +644,7 @@ async def test_odds_command_private_and_public(cmd):
     assert "Moneyline: BOS +130 (2.30) · TOR -150 (1.666)" in embed.fields[0].value
     assert "Total: Over 6.5" in embed.fields[0].value and "dk" in embed.fields[0].value
     assert "Prices 5 min old" in embed.description
+    assert "/parlay props" not in embed.description  # no props offered
     public = asker(cmd)
     await cmd.cog.odds_command.callback(cmd.cog, public, team="Wild", public=True)
     call = public.followup.send.await_args
@@ -810,3 +819,333 @@ async def test_odds_command_stays_within_discords_embed_limits(cmd):
     embed = inter.followup.send.await_args.kwargs["embed"]
     assert 0 < len(embed.fields) <= 25 and len(embed) <= 6000
     assert f"{30 - len(embed.fields)} more games: pick a `team`." in embed.description
+
+
+# ---- [parlays] enabled (vezina-cdq) -------------------------------------------
+
+
+async def _loaded_bot(tmp_path, enabled: bool):
+    """A real Vezina with its databases opened as setup_hook would (odds cache
+    only when enabled), and the parlays extension loaded."""
+    from vezina.bot import Vezina
+    from vezina.config import BotConfig
+    from vezina.db import Database
+    from vezina.odds import cache as odds_cache
+
+    config = Config(
+        bot=BotConfig(db_path=str(tmp_path / "v.sqlite3")),
+        parlays=ParlaysConfig(enabled=enabled),
+    )
+    bot = Vezina(config)
+    bot.db = await Database.open(config.bot.db_path)
+    bot.nhl = cast(Any, SimpleNamespace(roster=AsyncMock()))  # never called here
+    if enabled:
+        bot.odds_db = await odds_cache.open_cache(odds_cache.cache_path(config))
+    await bot.load_extension("vezina.cogs.parlays")
+    return bot
+
+
+async def test_disabled_parlays_register_no_commands_loops_or_odds_cache(tmp_path):
+    bot = await _loaded_bot(tmp_path, enabled=False)
+    try:
+        assert bot.get_cog("Parlays") is None  # so no odds or settlement loop runs
+        assert bot.tree.get_command("parlay") is None
+        assert bot.tree.get_command("balance") is None
+        assert bot.odds_db is None and not (tmp_path / "odds.sqlite3").exists()
+    finally:
+        await bot.unload_extension("vezina.cogs.parlays")
+        await bot.db.close()
+
+
+async def test_enabled_parlays_load_as_before(tmp_path):
+    bot = await _loaded_bot(tmp_path, enabled=True)
+    try:
+        cog: Any = bot.get_cog("Parlays")  # load_extension runs the module anew: its own class
+        assert cog is not None and type(cog).__name__ == "Parlays"
+        assert cog.odds_loop.is_running() and cog.settle_loop.is_running()
+        assert cog.odds.odds_db is bot.odds_db
+        assert bot.tree.get_command("parlay") is not None
+        assert bot.tree.get_command("balance") is not None
+        assert (tmp_path / "odds.sqlite3").is_file()
+    finally:
+        await bot.unload_extension("vezina.cogs.parlays")
+        await bot.db.close()
+        if bot.odds_db is not None:
+            await bot.odds_db.close()
+
+
+def test_the_cog_refuses_to_start_without_the_odds_cache():
+    bot = SimpleNamespace(config=Config(parlays=ParlaysConfig(enabled=True)), db=None, odds_db=None)
+    with pytest.raises(RuntimeError, match="enabled"):
+        cog_mod.Parlays(cast(Any, bot))
+
+
+async def test_open_bets_wait_while_disabled_then_settle_once_enabled(env, db):
+    """Bets placed while betting was on stay open (stake held, nothing graded)
+    with it off; the first sweep once it is back on settles them from the NHL's
+    result, or voids them past void_after_hours."""
+    finished = await bet(db, leg(A, Selection(MONEYLINE, "TOR"), 1666))
+    stale = await bet(db, leg(B, Selection(MONEYLINE, "COL")))
+    before = await cash(db)
+    # while off: no cog, nothing runs; the bets are untouched
+    assert [p.id for p in await parlays.open_for(db, 1)] == [finished.id, stale.id]
+    assert await cash(db) == before
+    # back on, long after: A ended 2-3 for TOR; B never became final
+    env.results[A] = landing(A, 2, 3)
+    env.results[B] = landing(B, state="LIVE")
+    later = START + timedelta(hours=Config().parlays.void_after_hours + 1)
+    await env.cog.sweep(later)
+    won, voided = await parlays.get(db, finished.id), await parlays.get(db, stale.id)
+    assert won and (won.status, won.payout) == (WON, 16)
+    assert voided and (voided.status, voided.payout) == (VOID, 10)
+    assert await cash(db) == before + 16 + 10
+
+
+# ---- player props (vezina-bra) ------------------------------------------------
+
+MATTHEWS = 8479318
+MATTHEWS_OVER = f"{A}:pts:{MATTHEWS}:over:1.5"
+MATTHEWS_UNDER = f"{A}:pts:{MATTHEWS}:under:1.5"
+
+
+def with_props(cmd, over: int = 1950, priced: datetime | None = None, problem=None):
+    """Auston Matthews' points line in BOS @ TOR, as /parlay props fetched it."""
+    priced = priced or datetime.now(UTC) - timedelta(minutes=5)
+    event = Event("the-odds-api", "ev-a", "BOS", "TOR", cmd.start, A)
+
+    def q(side: str, odds: int) -> PropQuote:
+        price = PropPrice("ev-a", "points", MATTHEWS, "Auston Matthews", side, 1.5, odds, "dk")
+        return PropQuote(event, price, priced)
+
+    quotes = (q("over", over), q("under", 1870))
+    cmd.odds.props_offered = lambda: True
+    cmd.odds.prop_quotes.return_value = list(quotes)
+    cmd.odds.fresh_props.return_value = PropBoard(A, quotes, priced, problem)
+    return quotes
+
+
+async def test_props_command_shows_a_games_props(cmd):
+    with_props(cmd)
+    inter = asker(cmd)
+    await cmd.cog.props_command.callback(cmd.cog, inter, str(A))
+    [game, _] = cmd.odds.fresh_props.await_args.args
+    assert game == NHLGame(A, "BOS", "TOR", cmd.start)
+    embed = inter.followup.send.await_args.kwargs["embed"]
+    assert embed.title.startswith("Player props: BOS @ TOR")
+    assert [(f.name, f.value) for f in embed.fields] == [
+        ("Points", "Auston Matthews 1.5: Over -105 (1.95) · Under -115 (1.87)")
+    ]
+    assert "Prices 5 min old" in embed.description and "one leg" in embed.description
+    lines = asker(cmd)
+    await cmd.cog.odds_command.callback(cmd.cog, lines)  # /parlay odds points at them
+    assert "`/parlay props`" in lines.followup.send.await_args.kwargs["embed"].description
+    # a team names its next game; a player filter
+    by_team = asker(cmd)
+    await cmd.cog.props_command.callback(cmd.cog, by_team, "Leafs", player="pastrnak")
+    embed = by_team.followup.send.await_args.kwargs["embed"]
+    assert embed.fields == [] and "No player props for pastrnak" in embed.description
+
+
+async def test_props_command_says_why_there_are_none(cmd):
+    cmd.odds.fresh_props.return_value = PropBoard(A, (), None, "Player props open 8 hours ...")
+    inter = asker(cmd)
+    await cmd.cog.props_command.callback(cmd.cog, inter, str(A))
+    embed = inter.followup.send.await_args.kwargs["embed"]
+    assert embed.fields == [] and embed.description == "Player props open 8 hours ..."
+    unknown = asker(cmd)
+    await cmd.cog.props_command.callback(cmd.cog, unknown, "nope")
+    assert unknown.followup.send.await_args.args[0] == cog_mod.PICK_GAME
+
+
+def test_props_player_filter_is_at_most_100_characters():
+    """It is echoed in the answer when it matches nobody (Discord: 4096 a description)."""
+    player = next(p for p in cog_mod.Parlays.props_command.parameters if p.name == "player")
+    assert (player.min_value, player.max_value, player.required) == (1, 100, False)
+
+
+async def test_game_and_player_autocomplete(cmd):
+    with_props(cmd)
+    games = await cmd.cog.game_autocomplete(None, "wild")
+    assert [(c.name[:9], c.value) for c in games] == [("COL @ MIN", str(B))]
+    inter = SimpleNamespace(namespace=SimpleNamespace(game=str(A)))
+    players = await cmd.cog.player_autocomplete(cast(Any, inter), "aus")
+    assert [c.value for c in players] == ["Auston Matthews"]
+    nothing = SimpleNamespace(namespace=SimpleNamespace(game=None))
+    assert await cmd.cog.player_autocomplete(cast(Any, nothing), "") == []
+
+
+async def test_leg_autocomplete_lists_props_named_not_a_teams_many(cmd):
+    with_props(cmd)
+    named = await cmd.cog.leg_autocomplete(None, "matthews")
+    assert [c.value for c in named] == [MATTHEWS_OVER, MATTHEWS_UNDER]
+    assert "Auston Matthews Over 1.5 points -105 (1.95)" in named[0].name
+    assert [c.value for c in await cmd.cog.leg_autocomplete(None, "matth over")] == [MATTHEWS_OVER]
+    team = await cmd.cog.leg_autocomplete(None, "tor")
+    assert all(":pts:" not in c.value for c in team) and team  # the game's markets only
+    assert [c.value for c in await cmd.cog.leg_autocomplete(None, "leafs points")] == [
+        MATTHEWS_OVER,
+        MATTHEWS_UNDER,
+    ]
+    cmd.odds.fresh_props.assert_not_awaited()  # typing never fetches props
+
+
+async def test_a_prop_single_is_priced_again_then_placed(cmd):
+    await onboard(cmd.db)
+    with_props(cmd)
+    inter, view = await preview(cmd, MATTHEWS_OVER, stake=20)
+    embed = inter.followup.send.await_args.kwargs["embed"]
+    assert embed.title == "Confirm your single"
+    assert "BOS @ TOR: **Auston Matthews Over 1.5 points** -105 (1.95) · dk" in embed.description
+    cmd.odds.fresh_quotes.assert_not_awaited()  # no game market picked: no lines refresh
+    cmd.odds.fresh_props.assert_awaited_once()
+    await click(view)
+    [placed] = await parlays.open_for(cmd.db, 1)
+    selection = placed.legs[0].leg.selection
+    assert selection == Selection("points", "over", 1.5, MATTHEWS)
+    assert selection.player == "Auston Matthews" and placed.potential_payout == 39
+    row = await cmd.db.fetchone("SELECT market, side, point, player_id, player FROM parlay_legs")
+    assert dict(row) == {
+        "market": "points",
+        "side": "over",
+        "point": 1.5,
+        "player_id": MATTHEWS,
+        "player": "Auston Matthews",
+    }
+
+
+async def test_a_prop_and_another_leg_on_its_game_are_refused(cmd):
+    await onboard(cmd.db)
+    with_props(cmd)
+    inter, view = await preview(cmd, TOR_ML, MATTHEWS_OVER)
+    assert view is None
+    assert "One leg per game: BOS @ TOR is picked twice" in inter.followup.send.await_args.args[0]
+
+
+async def test_a_prop_no_longer_offered_says_why(cmd):
+    await onboard(cmd.db)
+    with_props(cmd)
+    stale = "Today's player props budget is spent; try again tomorrow."
+    cmd.odds.fresh_props.return_value = PropBoard(A, (), None, stale)
+    inter, view = await preview(cmd, MATTHEWS_OVER)
+    text = inter.followup.send.await_args.args[0]
+    assert view is None and "Leg 1 isn't on offer any more" in text and stale in text
+
+
+async def test_a_moved_prop_price_asks_again(cmd):
+    await onboard(cmd.db)
+    with_props(cmd)
+    _, view = await preview(cmd, MATTHEWS_OVER)
+    with_props(cmd, over=2100)
+    done = await click(view)
+    assert "odds changed" in edited(done)["embed"].description
+    assert await parlays.open_for(cmd.db, 1) == []
+
+
+# a prop leg on a recorded game: 2026020595 TOR 3 @ DET 6 (Matthews: 1 goal, 1 assist)
+REAL = 2026020595
+
+
+def real_prop(selection: Selection) -> Leg:
+    return Leg(REAL, "TOR", "DET", START, selection, 1950, "dk", START, "the-odds-api", "ev")
+
+
+async def test_a_prop_grades_once_the_game_is_official(env, db, nhl_fixture):
+    points = Selection("points", "over", 1.5, MATTHEWS, "Auston Matthews")
+    placed = await bet(db, real_prop(points), stake=10)
+    landing = nhl_fixture("landing_props_reg")
+    env.results[REAL] = {**landing, "gameState": "FINAL"}
+    env.bot.nhl.boxscore = AsyncMock(return_value=nhl_fixture("boxscore_props_reg"))
+    await env.cog.sweep(NOW)  # final, not yet official: the prop waits
+    still = await parlays.get(db, placed.id)
+    assert still and still.status == OPEN and still.legs[0].grade is None
+    env.bot.nhl.boxscore.assert_not_awaited()
+    env.results[REAL] = landing  # OFF
+    await env.cog.sweep(NOW)
+    won = await parlays.get(db, placed.id)
+    assert won and (won.status, won.payout, won.legs[0].grade) == (WON, 19, WON)
+    env.bot.nhl.boxscore.assert_awaited_once_with(REAL)
+
+
+async def test_a_prop_waits_while_the_boxscore_is_unreadable_then_voids(env, db, nhl_fixture):
+    points = Selection("points", "over", 1.5, MATTHEWS, "Auston Matthews")
+    placed = await bet(db, real_prop(points), stake=10)
+    env.results[REAL] = nhl_fixture("landing_props_reg")
+    env.bot.nhl.boxscore = AsyncMock(return_value={"id": REAL, "gameState": "OFF"})
+    await env.cog.sweep(NOW)
+    still = await parlays.get(db, placed.id)
+    assert still and still.status == OPEN
+    late = START + timedelta(hours=Config().parlays.void_after_hours)
+    await env.cog.sweep(late)
+    voided = await parlays.get(db, placed.id)
+    assert voided and (voided.status, voided.payout) == (VOID, 10)
+    [void] = journaled(env, "parlay_leg_void")
+    assert void["reason"] == "the player stats were unavailable"
+
+
+async def test_a_prop_waits_out_a_failed_boxscore_fetch_however_late(env, db, nhl_fixture):
+    """Past void_after_hours (betting was off), a boxscore that can't be fetched
+    leaves the prop to the next sweep, while the game's other legs are graded;
+    a 404 (the NHL has no boxscore) voids it."""
+    points = Selection("points", "over", 1.5, MATTHEWS, "Auston Matthews")
+    team = Selection(MONEYLINE, "DET")
+    placed = await bet(db, real_prop(points), stake=10)
+    single = await bet(db, real_prop(team), stake=10, user_id=2)
+    env.results[REAL] = nhl_fixture("landing_props_reg")
+    late = START + timedelta(hours=Config().parlays.void_after_hours + 1)
+    for failure in (
+        httpx.ConnectError("down"),
+        httpx.HTTPStatusError(
+            "busy", request=httpx.Request("GET", "x"), response=httpx.Response(429)
+        ),
+    ):
+        env.bot.nhl.boxscore = AsyncMock(side_effect=failure)
+        await env.cog.sweep(late)
+        still = await parlays.get(db, placed.id)
+        assert still and still.status == OPEN and still.legs[0].grade is None
+    won = await parlays.get(db, single.id)
+    assert won and won.status == WON  # DET won 6-3: the game leg doesn't wait
+    assert journaled(env, "parlay_leg_void") == []
+    env.bot.nhl.boxscore = AsyncMock(return_value=nhl_fixture("boxscore_props_reg"))
+    await env.cog.sweep(late)
+    graded = await parlays.get(db, placed.id)  # Matthews had 2 points: over 1.5 wins
+    assert graded and (graded.status, graded.legs[0].grade) == (WON, WON)
+    gone = await bet(db, real_prop(points), stake=10, user_id=3)
+    env.bot.nhl.boxscore = AsyncMock(
+        side_effect=httpx.HTTPStatusError(
+            "gone", request=httpx.Request("GET", "x"), response=httpx.Response(404)
+        )
+    )
+    await env.cog.sweep(late)
+    voided = await parlays.get(db, gone.id)
+    assert voided and (voided.status, voided.payout) == (VOID, 10)
+
+
+async def test_a_prop_waits_for_the_boxscore_to_be_official_too(env, db, nhl_fixture):
+    points = Selection("points", "over", 1.5, MATTHEWS, "Auston Matthews")
+    placed = await bet(db, real_prop(points), stake=10)
+    env.results[REAL] = nhl_fixture("landing_props_reg")  # OFF
+    boxscore = nhl_fixture("boxscore_props_reg")
+    env.bot.nhl.boxscore = AsyncMock(return_value={**boxscore, "gameState": "FINAL"})
+    await env.cog.sweep(NOW)
+    still = await parlays.get(db, placed.id)
+    assert still and still.status == OPEN and still.legs[0].grade is None
+    env.bot.nhl.boxscore = AsyncMock(return_value=boxscore)
+    await env.cog.sweep(NOW)
+    won = await parlays.get(db, placed.id)
+    assert won and won.status == WON
+
+
+async def test_a_player_who_did_not_play_voids_his_leg(env, db, nhl_fixture):
+    scratched = Selection("anytime_goal", "yes", None, 8470000, "Somebody Scratched")
+    goal = Selection("anytime_goal", "yes", None, MATTHEWS, "Auston Matthews")
+    other = leg(B, Selection(MONEYLINE, "COL"))
+    placed = await bet(db, real_prop(scratched), stake=10)
+    parlay = await bet(db, real_prop(goal), other, stake=10)
+    env.results[REAL] = nhl_fixture("landing_props_reg")
+    env.results[B] = landing(B, 3, 2)
+    env.bot.nhl.boxscore = AsyncMock(return_value=nhl_fixture("boxscore_props_reg"))
+    await env.cog.sweep(NOW)
+    refunded = await parlays.get(db, placed.id)
+    assert refunded and (refunded.status, refunded.payout) == (VOID, 10)
+    won = await parlays.get(db, parlay.id)
+    assert won and (won.status, won.payout) == (WON, 39)  # 10 x 1.95 x 2.0

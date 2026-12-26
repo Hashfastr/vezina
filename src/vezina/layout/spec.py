@@ -273,6 +273,13 @@ def build_spec(config: Config) -> ServerSpec:
                     topic="React with your team's logo to join its fan category.",
                     access=Access(read_only=True, allow_reactions=True),
                 ),
+                ChannelSpec(
+                    names.ROLE_SELECT,
+                    topic="React to pick opt-in roles, like 🤬 for the Swear Jar; "
+                    "remove your reaction to drop one. "
+                    "If 🤬 doesn't match what you see, tap it twice.",
+                    access=Access(read_only=True, allow_reactions=True),
+                ),
             ),
         ),
         CategorySpec(
@@ -321,9 +328,10 @@ def build_spec(config: Config) -> ServerSpec:
                     (names.GAMING, "Video games and gaming talk."),
                     (names.HOBBIES, "Hobbies and interests beyond hockey."),
                 ),
-                ChannelSpec(  # opt-in: /swearjar join | leave (cogs.swearjar)
+                ChannelSpec(  # opt-in: 🤬 in #role-select (cogs.role_select)
                     names.SWEAR_JAR,
-                    topic="Who swore, where and when; never the word. /swearjar leave hides it.",
+                    topic="Who swore, where and when; never the word. "
+                    "Remove your 🤬 in #role-select to hide it.",
                     access=Access(view=(r.swear_jar,), read_only=True),
                 ),
             ),
@@ -353,9 +361,12 @@ def build_spec(config: Config) -> ServerSpec:
             (
                 ChannelSpec(
                     names.STOCKS_CHAT,
+                    # betting's commands exist only with [parlays] enabled (cogs.parlays)
                     topic=(
                         "Trade fake points on team stocks, bet them on games (/parlay, "
                         "/balance) and talk markets."
+                        if config.parlays.enabled
+                        else "Trade fake points on team stocks and talk markets."
                     ),
                 ),
                 ChannelSpec(
@@ -389,8 +400,8 @@ def build_spec(config: Config) -> ServerSpec:
                 (names.MOD_REPORTS, "Auto-moderation reports and security alerts."),
                 (names.MOD_LOG, "One line per join, leave, deletion and moderator action."),
                 (names.FEEDBACK, "Anonymous notes members send with /feedback."),
-                (names.MOD_APPROVALS, "Gender requests and team GIF changes awaiting a decision."),
-                (names.GAME_SIM, "Replays of finished games from /gamesim, for testing."),
+                (names.MOD_APPROVALS, "Team GIF changes awaiting a decision."),
+                (names.GAME_SIM, "Replays of finished games from /gamesim (debug mode)."),
             ),
             mods_only,
         ),

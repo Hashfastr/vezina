@@ -16,8 +16,8 @@ def main_guild(bot: Any) -> Any:
 
 
 def live_text_channels(guild: Any) -> list[Any]:
-    """`guild`'s text channels outside Archive and Legacy. /archive (and /cutover)
-    park a channel there under its old name and /setup makes a fresh one, so a
+    """`guild`'s text channels outside Archive and Legacy. Archiving (and /cutover)
+    parks a channel there under its old name and /setup makes a fresh one, so a
     lookup by name alone could pick the mods-only parked copy."""
     return [
         c
@@ -32,5 +32,5 @@ def live_text_channel(guild: Any, name: str) -> Any | None:
 
 
 def approvals_channel(guild: Any) -> Any | None:
-    """#mod-approvals (gender requests, team GIFs), never a parked namesake."""
+    """#mod-approvals (team GIFs), never a parked namesake."""
     return live_text_channel(guild, names.MOD_APPROVALS)

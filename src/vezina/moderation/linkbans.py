@@ -2,7 +2,7 @@
 and never looked up on VirusTotal again.
 
 A ban comes from VirusTotal (a link it flagged) or from a moderator
-(`/linkban add`). Each is stored in `link_bans` under the URL as
+(`/links add`). Each is stored in `link_bans` under the URL as
 `vezina.moderation.unmask.extract_urls` writes it. A ban may also cover the
 URL's whole host and its subdomains (`host_wide`): a moderator's does unless
 they ask for the link only (`whole_site`), VirusTotal's only when it flagged
@@ -236,7 +236,7 @@ def ban_host(host: str) -> str:
 
 
 def normalise_target(target: str) -> tuple[str | None, str | None]:
-    """(url, host) for what a moderator typed, defanged or not (as /linkban
+    """(url, host) for what a moderator typed, defanged or not (as /links
     list shows it): url is None for a bare host or a site's root ("evil.com",
     "https://evil.com/"); host is None when nothing link-like was typed."""
     target = refang(target.strip().strip("`"))

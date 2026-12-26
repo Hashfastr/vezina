@@ -31,7 +31,6 @@ async def mark_returned(db: Database, user_id: int) -> None:
 
 # (table, user column): rows about the user, deleted by purge_departed and wipe_user
 PERSONAL_ROWS = (
-    ("gender_requests", "user_id"),
     ("mod_reports", "user_id"),
     ("stock_holdings", "user_id"),
     ("stock_trades", "user_id"),
@@ -66,7 +65,6 @@ _KEPT_WHILE_OPEN = {("nominations", "nominator_id"): f"status = '{OPEN}'"}
 # (table, column) naming the user as the moderator (or member charged) behind
 # someone else's row: wipe_user sets it NULL and keeps the row. All nullable.
 ATTRIBUTION_COLUMNS = (
-    ("gender_requests", "handled_by"),
     ("exiled_users", "added_by"),
     ("link_bans", "banned_by"),
     ("link_allows", "allowed_by"),
@@ -91,8 +89,6 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
 
     - user_profile (age answer, gender, team): deleted, last, since it defines
       who is departed.
-    - gender_requests: their own deleted; as the moderator who handled others'
-      requests their id is cleared (`handled_by`).
     - nominations (as nominee or nominator) and gif_proposals (as proposer):
       closed/resolved ones are deleted. Open ones are left to finish their
       workflow (nominations close on their own within days; a pending proposal
@@ -126,10 +122,6 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
             return 0
         for table, column in PERSONAL_ROWS:
             await db.execute(f"DELETE FROM {table} WHERE {column} IN ({_DEPARTED})", cutoff)
-        await db.execute(
-            f"UPDATE gender_requests SET handled_by = NULL WHERE handled_by IN ({_DEPARTED})",
-            cutoff,
-        )
         await db.execute(
             f"DELETE FROM nominations WHERE status != ? AND "
             f"(nominee_id IN ({_DEPARTED}) OR nominator_id IN ({_DEPARTED}))",

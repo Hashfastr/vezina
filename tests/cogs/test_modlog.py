@@ -186,7 +186,7 @@ async def test_flush_waits_for_the_channel(env):
 
 
 async def test_flush_skips_an_archived_mod_log(env):
-    """After /archive #mod-log and /setup, lines go to the fresh #mod-log."""
+    """After archiving #mod-log and /setup, lines go to the fresh #mod-log."""
     archived = fake_channel("mod-log", SimpleNamespace(name="Archive"), channel_id=78)
     env.guild.text_channels.insert(0, archived)
     env.cog.queue("one")

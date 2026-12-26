@@ -22,10 +22,6 @@ async def test_departed_members_are_purged_after_the_retention(db):
         "INSERT INTO mod_reports (user_id, severity, reason, created_at) VALUES (1, 'low', 'x', ?)",
         (utcnow(),),
     )
-    await db.execute(
-        "INSERT INTO gender_requests (user_id, requested, created_at) VALUES (1, 'male', ?)",
-        (utcnow(),),
-    )
     old = (datetime.now(UTC) - timedelta(days=100)).isoformat()
     await db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 1", (old,))
     await privacy.mark_left(db, 2)
@@ -41,7 +37,6 @@ async def test_departed_members_are_purged_after_the_retention(db):
     assert [r["user_id"] for r in who] == [2]
     assert await profiles.get_profile(db, 1) is None
     assert await db.fetchall("SELECT * FROM mod_reports") == []
-    assert await db.fetchall("SELECT * FROM gender_requests") == []
     assert await profiles.get_profile(db, 2) is not None
     assert await profiles.get_profile(db, 3) is not None
 
@@ -97,19 +92,12 @@ async def test_purge_covers_nominations_proposals_and_handlers(db):
     await _proposal(db, 1, "approved")  # resolved: deleted
     await _proposal(db, 1, "pending")  # awaiting a team mod: kept
     await _proposal(db, 2, "denied")  # not departed: kept
-    await db.execute(
-        "INSERT INTO gender_requests (user_id, requested, status, handled_by, created_at) "
-        "VALUES (2, 'male', 'approved', 1, ?)",
-        (utcnow(),),
-    )
 
     assert await privacy.purge_departed(db, datetime.now(UTC) - timedelta(days=90)) == 1
     noms = await db.fetchall("SELECT nominee_id, nominator_id FROM nominations ORDER BY id")
     assert [tuple(r) for r in noms] == [(3, 1), (2, 3)]
     props = await db.fetchall("SELECT proposer_id, status FROM gif_proposals ORDER BY id")
     assert [tuple(r) for r in props] == [(1, "pending"), (2, "denied")]
-    req = await db.fetchone("SELECT user_id, handled_by FROM gender_requests")
-    assert (req["user_id"], req["handled_by"]) == (2, None)  # kept, handler cleared
 
 
 async def test_purge_is_atomic(db):
@@ -168,10 +156,6 @@ async def seed_everything(db, uid: int) -> None:
         (
             "INSERT INTO user_profile (user_id, is_minor, gender, onboarded_at) "
             "VALUES (?, 0, 'female', ?)",
-            (uid, NOW),
-        ),
-        (
-            "INSERT INTO gender_requests (user_id, requested, created_at) VALUES (?, 'male', ?)",
             (uid, NOW),
         ),
         (
@@ -243,11 +227,6 @@ async def seed_everything(db, uid: int) -> None:
         (post, (f"shared{uid}", uid + 1, 1, NOW)),
         # them as the moderator behind someone else's row
         (
-            "INSERT INTO gender_requests (user_id, requested, status, created_at, handled_by) "
-            "VALUES (?, 'male', 'approved', ?, ?)",
-            (uid + 3000, NOW, uid),
-        ),
-        (
             "INSERT INTO link_bans (url, host, source, banned_by, banned_at) "
             "VALUES (?, 'h', 'moderator', ?, ?)",
             (f"ban{uid}", uid, NOW),
@@ -283,8 +262,8 @@ async def test_wipe_user_clears_every_table_and_spares_others(db):
     assert changed["nominations"] == 1 and changed["link_checks_pending"] == 2  # 1 deleted
     assert set(changed) == {t for t, _ in (*privacy.WIPED_ROWS, *privacy.ATTRIBUTION_COLUMNS)}
     # someone else's rows they only handled are kept, unattributed
-    kept = await db.fetchone("SELECT handled_by FROM gender_requests WHERE user_id = 3042")
-    assert kept is not None and kept["handled_by"] is None
+    kept = await db.fetchone("SELECT banned_by FROM link_bans WHERE url = 'ban42'")
+    assert kept is not None and kept["banned_by"] is None
     pending = {r["url"] for r in await db.fetchall("SELECT url FROM link_checks_pending")}
     assert "shared42" in pending and "only42" not in pending
     assert await privacy.wipe_user(db, 42) == {}

@@ -1,6 +1,11 @@
 """Parlays and straight bets: the commands, odds refreshes and settlement
 (epic vezina-dp1).
 
+Loaded only with [parlays] enabled (vezina-cdq): off, there are no /parlay or
+/balance commands, no loops and no odds cache (bot.odds_db is None); open
+bets wait in the database and the first sweep once it is back on settles them
+(or voids them, past void_after_hours).
+
 - Commands (vezina-dp1.7): /parlay odds | place | open | history |
   leaderboard, /balance, and the moderators' /parlay void | status. Member
   commands answer only the caller unless `public` (posted in the channel,
@@ -12,6 +17,12 @@
   the author's only, CONFIRM_SECONDS): Confirm checks everything again; a
   moved price shows the new slip to confirm instead of placing, a moved line
   is refused (the member starts over).
+- Player props (vezina-bra): /parlay props shows one game's (fetched on
+  request from The Odds API, within its budget: OddsService.fresh_props);
+  the leg autocomplete offers the cached ones once they are fetched, and
+  placing a prop leg prices it again from them (refreshed when stale). A
+  prop is graded from the NHL's boxscore once the game is official
+  (vezina.parlays.settlement.props_ready), fetched only then.
 
 - `odds_loop` (every ODDS_MINUTES): a scheduled odds refresh when one is due
   (vezina.odds.service: game days only, within the monthly budget) and
@@ -47,12 +58,13 @@ from discord.ext import commands, tasks
 from vezina.cogs.stocks import Stocks, onboarding_error
 from vezina.config import MAX_LEGS
 from vezina.modlog import record
-from vezina.nhl.models import ScheduledGame
-from vezina.nhl.teams import find_team
+from vezina.nhl.models import FINAL_STATES, ScheduledGame
+from vezina.nhl.teams import BY_ABBREV, find_team
+from vezina.odds.providers import NHLGame
 from vezina.odds.service import OddsService, status_lines
 from vezina.parlays import offers, settlement, store
 from vezina.parlays.offers import Offer
-from vezina.parlays.rules import VOID, Limits, Slip, slip_error
+from vezina.parlays.rules import VOID, GameStats, Limits, Selection, Slip, slip_error
 from vezina.parlays.settlement import GameResult
 from vezina.parlays.store import BetError, Parlay
 from vezina.parlays.view import (
@@ -86,7 +98,9 @@ CONFIRM_SECONDS = 180  # a slip's Confirm / Cancel buttons work this long
 COLOUR = discord.Colour.blurple()
 NHL_DOWN = "Couldn't reach the NHL right now; try again in a minute."
 PUBLIC = "Post it in the channel for everyone (default: only you)"
-LEG = "A bet: start typing a team, then pick one"
+LEG = "A bet: type a team (or a player, once /parlay props showed the game's), then pick one"
+PROPS_WINDOW = timedelta(hours=36)  # /parlay props lists the games starting this soon
+PICK_GAME = "Pick a game from the list (type a team)."
 
 
 class ResultUnavailable(Exception):
@@ -185,7 +199,11 @@ class Parlays(commands.Cog):
 
     def __init__(self, bot: Vezina, odds: OddsService | None = None) -> None:
         self.bot = bot
-        self.odds = odds or OddsService(bot.config, bot.db, bot.odds_db)
+        if odds is None:
+            if bot.odds_db is None:  # bot.setup_hook opens it with [parlays] enabled
+                raise RuntimeError("the odds cache isn't open: is [parlays] enabled?")
+            odds = OddsService(bot.config, bot.db, bot.odds_db, rosters=bot.nhl.roster)
+        self.odds = odds
         self.settle_lock = asyncio.Lock()  # one settlement pass at a time
         self.background_refresh: asyncio.Task[None] | None = None  # for the autocomplete
 
@@ -260,8 +278,35 @@ class Parlays(commands.Cog):
             raise ResultUnavailable(f"the NHL sent game {result.game_id} for {game_id}")
         return result
 
+    async def player_stats(self, game_id: int, result: GameResult) -> GameStats | None:
+        """The final game's player stats for its props (the boxscore, and the
+        landing's scoring summary), or None when the NHL has none or they are
+        unreadable: the legs wait for a later pass (and void after
+        void_after_hours). Raises ResultUnavailable when the boxscore can't be
+        fetched now: the legs wait, however late."""
+        if result.goals is None:
+            log.warning("game %s: no readable scoring summary for its props", game_id)
+            return None
+        try:
+            boxscore = await self.bot.nhl.boxscore(game_id)
+            if boxscore.get("id") != game_id or boxscore.get("gameState") not in FINAL_STATES:
+                raise ValueError(f"boxscore of game {boxscore.get('id')}, not final")
+            if result.state == settlement.OFFICIAL and boxscore["gameState"] != result.state:
+                raise ValueError("boxscore not yet official")
+            return settlement.game_stats(boxscore, result.goals)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise ResultUnavailable(repr(exc)) from exc
+            log.warning("game %s: no boxscore for its props: %r", game_id, exc)
+        except httpx.HTTPError as exc:
+            raise ResultUnavailable(repr(exc)) from exc
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            log.warning("game %s: unreadable boxscore for its props: %r", game_id, exc)
+        return None
+
     async def settle_game(self, game_id: int, now: datetime) -> None:
-        """Grade the game's pending legs, then settle and show each bet touched."""
+        """Grade the game's pending legs, then settle and show each bet touched.
+        The boxscore is read only when a player prop is ready to grade."""
         db = self.bot.db
         legs = await store.pending_legs(db, game_id)
         if not legs:
@@ -271,10 +316,23 @@ class Parlays(commands.Cog):
         except ResultUnavailable as exc:  # the next sweep tries again
             log.warning("NHL result of game %s unavailable: %s", game_id, exc)
             return
+        stats = None
+        props_wait = False
+        if result is not None and any(
+            p.leg.selection.is_prop and settlement.props_ready(result, p.leg.start, now)
+            for p in legs
+        ):
+            try:
+                stats = await self.player_stats(game_id, result)
+            except ResultUnavailable as exc:  # its props wait for the next sweep
+                log.warning("game %s: boxscore unavailable for its props: %s", game_id, exc)
+                props_wait = True
         void_after = timedelta(hours=self.bot.config.parlays.void_after_hours)
         touched: list[int] = []
         for placed in legs:
-            verdict = settlement.leg_verdict(placed.leg, result, now, void_after)
+            if props_wait and placed.leg.selection.is_prop:
+                continue
+            verdict = settlement.leg_verdict(placed.leg, result, now, void_after, stats)
             if verdict is None:
                 continue
             grade, void_reason = verdict
@@ -358,6 +416,33 @@ class Parlays(commands.Cog):
             found.update({g.id: g for g in await self.bot.nhl.schedule(day)})
         return found
 
+    async def offered_now(
+        self, picks: Sequence[tuple[int, Selection]], now: datetime
+    ) -> tuple[list[Offer], str | None, timedelta | None]:
+        """What the picks can be priced from now: the game markets (only if a
+        pick is one) and each picked game's player props, each refreshed
+        first when stale and allowed; why some couldn't be (member-facing),
+        and how old the oldest prices are."""
+        offered: list[Offer] = []
+        problems: list[str] = []
+        ages: list[timedelta] = []
+        if any(not selection.is_prop for _, selection in picks):
+            board = await self.odds.fresh_quotes(now)
+            offered += offers.offers(board.quotes)
+            problems += [board.problem] if board.problem else []
+            ages += [age] if (age := board.age(now)) is not None else []
+        prop_games = sorted({game_id for game_id, selection in picks if selection.is_prop})
+        if prop_games:
+            upcoming = {g.game_id: g for g in await self.odds.nhl_games(now)}
+            for game_id in prop_games:
+                if (game := upcoming.get(game_id)) is None:
+                    continue  # not an NHL game any more: not on offer
+                props = await self.odds.fresh_props(game, now)
+                offered += offers.prop_offers(props.quotes)
+                problems += [props.problem] if props.problem else []
+                ages += [age] if (age := props.age(now)) is not None else []
+        return offered, " ".join(dict.fromkeys(problems)) or None, max(ages, default=None)
+
     async def prepare(
         self, user_id: int, stake: int, keys: Sequence[str], now: datetime
     ) -> Prepared:
@@ -369,24 +454,23 @@ class Parlays(commands.Cog):
             if parsed is None:
                 return Prepared(None, f"Leg {n}: pick a bet from the list (type a team).", None)
             picks.append(parsed)
-        board = await self.odds.fresh_quotes(now)
-        offered = offers.offers(board.quotes)
+        offered, problem, age = await self.offered_now(picks, now)
         chosen: list[Offer] = []
         for n, (game_id, selection) in enumerate(picks, 1):
             offer = offers.find(offered, game_id, selection)
             if offer is None:
-                why = f" {board.problem}" if board.problem else ""
+                why = f" {problem}" if problem else ""
                 return Prepared(
                     None,
                     f"Leg {n} isn't on offer any more (its game started, its line "
                     f"moved or its odds are too old); pick it again.{why}",
-                    board.age(now),
+                    age,
                 )
             chosen.append(offer)
         try:
             games = await self.nhl_games(chosen)
         except httpx.HTTPError:
-            return Prepared(None, NHL_DOWN, board.age(now))
+            return Prepared(None, NHL_DOWN, age)
         legs = tuple(
             o.leg(games[o.game_id].start_utc if o.game_id in games else o.start) for o in chosen
         )
@@ -401,9 +485,9 @@ class Parlays(commands.Cog):
             game_states={game_id: g.state for game_id, g in games.items()},
             limits=self.limits(),
         )
-        if error is not None and board.problem:
-            error = f"{error} {board.problem}"
-        return Prepared(slip if error is None else None, error, board.age(now))
+        if error is not None and problem:
+            error = f"{error} {problem}"
+        return Prepared(slip if error is None else None, error, age)
 
     def preview(self, view: SlipConfirm, age: timedelta | None, note: str | None) -> discord.Embed:
         return preview_embed(
@@ -541,6 +625,105 @@ class Parlays(commands.Cog):
             f"Prices {age_text(board.age(now))} old. Bet with `/parlay place`: "
             "one leg is a single, more make a parlay."
         )
+        if self.odds.props_offered():
+            notes.append("Player props (goals, points, shots, saves...): `/parlay props`.")
+        embed.description = "\n".join(notes)
+        await answer(interaction, public, embed=embed)
+
+    async def upcoming_games(self, now: datetime) -> list[NHLGame]:
+        """The games not started that start within PROPS_WINDOW, soonest first."""
+        games = await self.odds.nhl_games(now)
+        return sorted(
+            (g for g in games if now < g.start <= now + PROPS_WINDOW),
+            key=lambda g: (g.start, g.game_id),
+        )
+
+    async def props_game(self, text: str, now: datetime) -> NHLGame | None:
+        """The game `text` names: an autocomplete choice (its NHL id) or a
+        team (its next game)."""
+        games = await self.upcoming_games(now)
+        if text.strip().isascii() and text.strip().isdigit():
+            return next((g for g in games if g.game_id == int(text.strip())), None)
+        team = find_team(text)
+        if team is None:
+            return None
+        return next((g for g in games if team.abbrev in (g.away, g.home)), None)
+
+    async def game_autocomplete(
+        self, _interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """The games of the next PROPS_WINDOW whose teams match what is typed."""
+        now = datetime.now(UTC)
+        typed = current.lower().split()
+        found = []
+        for game in await self.upcoming_games(now):
+            teams = [BY_ABBREV.get(game.away), BY_ABBREV.get(game.home)]
+            hay = " ".join([game.away, game.home, *(t.name for t in teams if t)]).lower()
+            if all(word in hay for word in typed):
+                name = f"{game.away} @ {game.home} {offers.start_text(game.start)}"
+                found.append(app_commands.Choice(name=name, value=str(game.game_id)))
+        return found[:MAX_CHOICES]
+
+    async def player_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """The players with cached props in the chosen game (no odds call)."""
+        now = datetime.now(UTC)
+        chosen = getattr(interaction.namespace, "game", None)
+        game = await self.props_game(chosen, now) if isinstance(chosen, str) else None
+        if game is None:
+            return []
+        names = sorted(
+            {
+                o.selection.player
+                for o in offers.prop_offers(await self.odds.prop_quotes(now, game.game_id))
+                if offers.player_matches(o, current[:100])
+            }
+        )
+        return [app_commands.Choice(name=n[:100], value=n[:100]) for n in names[:MAX_CHOICES]]
+
+    @group.command(name="props", description="A game's player props: goals, points, shots, saves")
+    @per_member()
+    @app_commands.autocomplete(game=game_autocomplete, player=player_autocomplete)
+    @app_commands.describe(
+        game="The game: start typing a team", player="Only this player's", public=PUBLIC
+    )
+    async def props_command(
+        self,
+        interaction: discord.Interaction,
+        game: str,
+        player: app_commands.Range[str, 1, 100] | None = None,
+        public: bool = False,
+    ) -> None:
+        await interaction.response.defer(ephemeral=not public, thinking=True)
+        now = datetime.now(UTC)
+        found = await self.props_game(game, now)
+        if found is None:
+            await refuse(interaction, public, PICK_GAME)
+            return
+        board = await self.odds.fresh_props(found, now)
+        offered = offers.prop_offers(board.quotes)
+        if player:
+            offered = [o for o in offered if offers.player_matches(o, player)]
+        title = f"Player props: {found.away} @ {found.home} · {offers.start_text(found.start)}"
+        embed = discord.Embed(title=title, colour=COLOUR)
+        notes = []
+        fields = offers.prop_fields(offered)
+        for name, value in fields:
+            # Discord: 25 fields, 6000 characters (room left for the notes)
+            if len(embed) + len(name) + len(value) > EMBED_BUDGET:
+                notes.append("More markets than fit: pick a `player`.")
+                break
+            embed.add_field(name=name, value=value, inline=False)
+        if board.problem:
+            notes.append(board.problem)
+        elif not fields:  # props, but none of this player's
+            notes.append(f"No player props for {player or 'anyone'} in this game.")
+        if fields:
+            notes.append(
+                f"Prices {age_text(board.age(now))} old. Bet with `/parlay place`: type the "
+                "player's name in a leg. A game takes one leg: same-game bets move together."
+            )
         embed.description = "\n".join(notes)
         await answer(interaction, public, embed=embed)
 
@@ -607,12 +790,16 @@ class Parlays(commands.Cog):
     ) -> list[app_commands.Choice[str]]:
         """Bets on the games not started, from the cached odds: an autocomplete
         must answer within 3 seconds, so stale odds (not offered) are refreshed
-        in the background, for the next keystroke."""
+        in the background, for the next keystroke. Player props are those
+        already fetched (/parlay props): typing never spends props credits."""
         now = datetime.now(UTC)
         if not await self.odds.is_fresh(now):
             self.refresh_in_background()
-        quotes = await self.odds.quotes(now)
-        found = offers.choices(offers.offers(quotes), current[:100], MAX_CHOICES)
+        offered = [
+            *offers.offers(await self.odds.quotes(now)),
+            *offers.prop_offers(await self.odds.prop_quotes(now)),
+        ]
+        found = offers.choices(offered, current[:100], MAX_CHOICES)
         return [app_commands.Choice(name=name, value=key) for name, key in found]
 
     @group.command(name="open", description="Your bets still open")
@@ -768,4 +955,5 @@ class Parlays(commands.Cog):
 
 
 async def setup(bot: Vezina) -> None:
-    await bot.add_cog(Parlays(bot))
+    if bot.config.parlays.enabled:  # off: no commands, loops or odds calls (vezina-cdq)
+        await bot.add_cog(Parlays(bot))

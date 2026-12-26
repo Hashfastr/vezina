@@ -1,0 +1,877 @@
+{
+ "id": 2026020595,
+ "season": 20262027,
+ "gameType": 2,
+ "gameDate": "2026-12-22",
+ "startTimeUTC": "2026-12-23T00:00:00Z",
+ "gameState": "OFF",
+ "gameScheduleState": "OK",
+ "periodDescriptor": {
+  "number": 3,
+  "periodType": "REG",
+  "maxRegulationPeriods": 3
+ },
+ "shootoutInUse": true,
+ "otInUse": true,
+ "awayTeam": {
+  "id": 10,
+  "abbrev": "TOR",
+  "score": 3,
+  "sog": 24
+ },
+ "homeTeam": {
+  "id": 17,
+  "abbrev": "DET",
+  "score": 6,
+  "sog": 32
+ },
+ "plays": [
+  {
+   "eventId": 52,
+   "periodDescriptor": {
+    "number": 1,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "00:00",
+   "timeRemaining": "20:00",
+   "situationCode": "1551",
+   "typeCode": 520,
+   "typeDescKey": "period-start",
+   "sortOrder": 8
+  },
+  {
+   "eventId": 55,
+   "periodDescriptor": {
+    "number": 1,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "00:35",
+   "timeRemaining": "19:25",
+   "situationCode": "1551",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 12,
+   "details": {
+    "xCoord": 63,
+    "yCoord": -2,
+    "zoneCode": "O",
+    "shotType": "snap",
+    "scoringPlayerId": 8478458,
+    "scoringPlayerTotal": 12,
+    "assist1PlayerId": 8479318,
+    "assist1PlayerTotal": 23,
+    "assist2PlayerId": 8476931,
+    "assist2PlayerTotal": 7,
+    "eventOwnerTeamId": 10,
+    "goalieInNetId": 8485545,
+    "awayScore": 1,
+    "homeScore": 0
+   }
+  },
+  {
+   "eventId": 68,
+   "periodDescriptor": {
+    "number": 1,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "01:49",
+   "timeRemaining": "18:11",
+   "situationCode": "1551",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 29,
+   "details": {
+    "xCoord": -88,
+    "yCoord": -4,
+    "zoneCode": "O",
+    "shotType": "snap",
+    "scoringPlayerId": 8481523,
+    "scoringPlayerTotal": 3,
+    "assist1PlayerId": 8477456,
+    "assist1PlayerTotal": 7,
+    "assist2PlayerId": 8482171,
+    "assist2PlayerTotal": 6,
+    "eventOwnerTeamId": 17,
+    "goalieInNetId": 8475683,
+    "awayScore": 1,
+    "homeScore": 1
+   }
+  },
+  {
+   "eventId": 360,
+   "periodDescriptor": {
+    "number": 1,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "13:15",
+   "timeRemaining": "06:45",
+   "situationCode": "1551",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 164,
+   "details": {
+    "xCoord": -64,
+    "yCoord": 26,
+    "zoneCode": "O",
+    "shotType": "slap",
+    "scoringPlayerId": 8481607,
+    "scoringPlayerTotal": 1,
+    "assist1PlayerId": 8481542,
+    "assist1PlayerTotal": 21,
+    "assist2PlayerId": 8479337,
+    "assist2PlayerTotal": 14,
+    "eventOwnerTeamId": 17,
+    "goalieInNetId": 8475683,
+    "awayScore": 1,
+    "homeScore": 2
+   }
+  },
+  {
+   "eventId": 19,
+   "periodDescriptor": {
+    "number": 1,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "20:00",
+   "timeRemaining": "00:00",
+   "situationCode": "1551",
+   "typeCode": 521,
+   "typeDescKey": "period-end",
+   "sortOrder": 246
+  },
+  {
+   "eventId": 454,
+   "periodDescriptor": {
+    "number": 2,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "00:00",
+   "timeRemaining": "20:00",
+   "situationCode": "1551",
+   "typeCode": 520,
+   "typeDescKey": "period-start",
+   "sortOrder": 253
+  },
+  {
+   "eventId": 108,
+   "periodDescriptor": {
+    "number": 2,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "15:43",
+   "timeRemaining": "04:17",
+   "situationCode": "1451",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 446,
+   "details": {
+    "xCoord": 87,
+    "yCoord": 0,
+    "zoneCode": "O",
+    "shotType": "snap",
+    "scoringPlayerId": 8483464,
+    "scoringPlayerTotal": 3,
+    "assist1PlayerId": 8477456,
+    "assist1PlayerTotal": 8,
+    "assist2PlayerId": 8481523,
+    "assist2PlayerTotal": 11,
+    "eventOwnerTeamId": 17,
+    "goalieInNetId": 8475683,
+    "awayScore": 1,
+    "homeScore": 3
+   }
+  },
+  {
+   "eventId": 34,
+   "periodDescriptor": {
+    "number": 2,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "20:00",
+   "timeRemaining": "00:00",
+   "situationCode": "1551",
+   "typeCode": 521,
+   "typeDescKey": "period-end",
+   "sortOrder": 502
+  },
+  {
+   "eventId": 762,
+   "periodDescriptor": {
+    "number": 3,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "00:00",
+   "timeRemaining": "20:00",
+   "situationCode": "1551",
+   "typeCode": 520,
+   "typeDescKey": "period-start",
+   "sortOrder": 509
+  },
+  {
+   "eventId": 907,
+   "periodDescriptor": {
+    "number": 3,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "11:00",
+   "timeRemaining": "09:00",
+   "situationCode": "1551",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 646,
+   "details": {
+    "xCoord": -77,
+    "yCoord": 17,
+    "zoneCode": "O",
+    "shotType": "slap",
+    "scoringPlayerId": 8477429,
+    "scoringPlayerTotal": 8,
+    "assist1PlayerId": 8482762,
+    "assist1PlayerTotal": 3,
+    "assist2PlayerId": 8482078,
+    "assist2PlayerTotal": 23,
+    "eventOwnerTeamId": 17,
+    "goalieInNetId": 8475683,
+    "awayScore": 1,
+    "homeScore": 4
+   }
+  },
+  {
+   "eventId": 973,
+   "periodDescriptor": {
+    "number": 3,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "15:03",
+   "timeRemaining": "04:57",
+   "situationCode": "1551",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 701,
+   "details": {
+    "xCoord": 88,
+    "yCoord": 9,
+    "zoneCode": "O",
+    "shotType": "snap",
+    "scoringPlayerId": 8479318,
+    "scoringPlayerTotal": 17,
+    "assist1PlayerId": 8477939,
+    "assist1PlayerTotal": 17,
+    "assist2PlayerId": 8476853,
+    "assist2PlayerTotal": 15,
+    "eventOwnerTeamId": 10,
+    "goalieInNetId": 8485545,
+    "awayScore": 2,
+    "homeScore": 4
+   }
+  },
+  {
+   "eventId": 999,
+   "periodDescriptor": {
+    "number": 3,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "17:30",
+   "timeRemaining": "02:30",
+   "situationCode": "1551",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 729,
+   "details": {
+    "xCoord": 83,
+    "yCoord": -11,
+    "zoneCode": "O",
+    "shotType": "backhand",
+    "scoringPlayerId": 8475166,
+    "scoringPlayerTotal": 8,
+    "assist1PlayerId": 8478178,
+    "assist1PlayerTotal": 23,
+    "assist2PlayerId": 8484158,
+    "assist2PlayerTotal": 13,
+    "eventOwnerTeamId": 10,
+    "goalieInNetId": 8485545,
+    "awayScore": 3,
+    "homeScore": 4
+   }
+  },
+  {
+   "eventId": 1022,
+   "periodDescriptor": {
+    "number": 3,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "19:08",
+   "timeRemaining": "00:52",
+   "situationCode": "0651",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 747,
+   "details": {
+    "xCoord": -65,
+    "yCoord": 12,
+    "zoneCode": "O",
+    "shotType": "snap",
+    "scoringPlayerId": 8479337,
+    "scoringPlayerTotal": 14,
+    "assist1PlayerId": 8482762,
+    "assist1PlayerTotal": 4,
+    "assist2PlayerId": 8484794,
+    "assist2PlayerTotal": 10,
+    "eventOwnerTeamId": 17,
+    "awayScore": 3,
+    "homeScore": 5
+   }
+  },
+  {
+   "eventId": 1039,
+   "periodDescriptor": {
+    "number": 3,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "19:48",
+   "timeRemaining": "00:12",
+   "situationCode": "0651",
+   "typeCode": 505,
+   "typeDescKey": "goal",
+   "sortOrder": 764,
+   "details": {
+    "xCoord": 2,
+    "yCoord": 28,
+    "zoneCode": "N",
+    "shotType": "snap",
+    "scoringPlayerId": 8482078,
+    "scoringPlayerTotal": 14,
+    "eventOwnerTeamId": 17,
+    "awayScore": 3,
+    "homeScore": 6
+   }
+  },
+  {
+   "eventId": 1044,
+   "periodDescriptor": {
+    "number": 3,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "20:00",
+   "timeRemaining": "00:00",
+   "situationCode": "1551",
+   "typeCode": 521,
+   "typeDescKey": "period-end",
+   "sortOrder": 768
+  },
+  {
+   "eventId": 502,
+   "periodDescriptor": {
+    "number": 3,
+    "periodType": "REG",
+    "maxRegulationPeriods": 3
+   },
+   "timeInPeriod": "20:00",
+   "timeRemaining": "00:00",
+   "situationCode": "1551",
+   "typeCode": 524,
+   "typeDescKey": "game-end",
+   "sortOrder": 772
+  }
+ ],
+ "rosterSpots": [
+  {
+   "teamId": 10,
+   "playerId": 8475166,
+   "firstName": {
+    "default": "John"
+   },
+   "lastName": {
+    "default": "Tavares"
+   },
+   "sweaterNumber": 91,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8475683,
+   "firstName": {
+    "default": "Sergei"
+   },
+   "lastName": {
+    "default": "Bobrovsky"
+   },
+   "sweaterNumber": 72,
+   "positionCode": "G"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8475753,
+   "firstName": {
+    "default": "Justin"
+   },
+   "lastName": {
+    "default": "Faulk"
+   },
+   "sweaterNumber": 72,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8476853,
+   "firstName": {
+    "default": "Morgan"
+   },
+   "lastName": {
+    "default": "Rielly"
+   },
+   "sweaterNumber": 44,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8476925,
+   "firstName": {
+    "default": "Colton"
+   },
+   "lastName": {
+    "default": "Sissons"
+   },
+   "sweaterNumber": 15,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8476927,
+   "firstName": {
+    "default": "Teddy"
+   },
+   "lastName": {
+    "default": "Blueger"
+   },
+   "sweaterNumber": 73,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8476931,
+   "firstName": {
+    "default": "Jake"
+   },
+   "lastName": {
+    "default": "McCabe"
+   },
+   "sweaterNumber": 22,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8476932,
+   "firstName": {
+    "default": "Anthony"
+   },
+   "lastName": {
+    "default": "Stolarz"
+   },
+   "sweaterNumber": 41,
+   "positionCode": "G"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8477426,
+   "firstName": {
+    "default": "Nick"
+   },
+   "lastName": {
+    "default": "Paul"
+   },
+   "sweaterNumber": 20,
+   "positionCode": "L"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8477429,
+   "firstName": {
+    "default": "Andrew"
+   },
+   "lastName": {
+    "default": "Copp"
+   },
+   "sweaterNumber": 18,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8477456,
+   "firstName": {
+    "default": "J.T."
+   },
+   "lastName": {
+    "default": "Compher"
+   },
+   "sweaterNumber": 37,
+   "positionCode": "L"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8477541,
+   "firstName": {
+    "default": "Dakota"
+   },
+   "lastName": {
+    "default": "Mermis"
+   },
+   "sweaterNumber": 36,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8477939,
+   "firstName": {
+    "default": "William"
+   },
+   "lastName": {
+    "default": "Nylander"
+   },
+   "sweaterNumber": 88,
+   "positionCode": "R"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8478042,
+   "firstName": {
+    "default": "Viktor"
+   },
+   "lastName": {
+    "default": "Arvidsson"
+   },
+   "sweaterNumber": 33,
+   "positionCode": "L"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8478057,
+   "firstName": {
+    "default": "Dakota"
+   },
+   "lastName": {
+    "default": "Joshua"
+   },
+   "sweaterNumber": 81,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8478178,
+   "firstName": {
+    "default": "Darren"
+   },
+   "lastName": {
+    "default": "Raddysh"
+   },
+   "sweaterNumber": 43,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8478434,
+   "firstName": {
+    "default": "Keegan"
+   },
+   "lastName": {
+    "default": "Kolesar"
+   },
+   "sweaterNumber": 55,
+   "positionCode": "R"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8478458,
+   "firstName": {
+    "default": "Jack"
+   },
+   "lastName": {
+    "default": "Roslovic"
+   },
+   "sweaterNumber": 96,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8479318,
+   "firstName": {
+    "default": "Auston"
+   },
+   "lastName": {
+    "default": "Matthews"
+   },
+   "sweaterNumber": 34,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8479337,
+   "firstName": {
+    "default": "Alex"
+   },
+   "lastName": {
+    "default": "DeBrincat"
+   },
+   "sweaterNumber": 93,
+   "positionCode": "R"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8479442,
+   "firstName": {
+    "default": "Troy"
+   },
+   "lastName": {
+    "default": "Stecher"
+   },
+   "sweaterNumber": 28,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8479520,
+   "firstName": {
+    "default": "Brandon"
+   },
+   "lastName": {
+    "default": "Duhaime"
+   },
+   "sweaterNumber": 24,
+   "positionCode": "L"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8480193,
+   "firstName": {
+    "default": "Daniil"
+   },
+   "lastName": {
+    "default": "Tarasov"
+   },
+   "sweaterNumber": 80,
+   "positionCode": "G"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8480893,
+   "firstName": {
+    "default": "Kirill"
+   },
+   "lastName": {
+    "default": "Marchenko"
+   },
+   "sweaterNumber": 86,
+   "positionCode": "R"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8481523,
+   "firstName": {
+    "default": "Kirby"
+   },
+   "lastName": {
+    "default": "Dach"
+   },
+   "sweaterNumber": 17,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8481542,
+   "firstName": {
+    "default": "Moritz"
+   },
+   "lastName": {
+    "default": "Seider"
+   },
+   "sweaterNumber": 53,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8481607,
+   "firstName": {
+    "default": "Albert"
+   },
+   "lastName": {
+    "default": "Johansson"
+   },
+   "sweaterNumber": 20,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8482078,
+   "firstName": {
+    "default": "Lucas"
+   },
+   "lastName": {
+    "default": "Raymond"
+   },
+   "sweaterNumber": 23,
+   "positionCode": "L"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8482171,
+   "firstName": {
+    "default": "William"
+   },
+   "lastName": {
+    "default": "Wallinder"
+   },
+   "sweaterNumber": 54,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8482762,
+   "firstName": {
+    "default": "Simon"
+   },
+   "lastName": {
+    "default": "Edvinsson"
+   },
+   "sweaterNumber": 77,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8482802,
+   "firstName": {
+    "default": "Carter"
+   },
+   "lastName": {
+    "default": "Mazur"
+   },
+   "sweaterNumber": 34,
+   "positionCode": "L"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8483464,
+   "firstName": {
+    "default": "Marco"
+   },
+   "lastName": {
+    "default": "Kasper"
+   },
+   "sweaterNumber": 92,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8483679,
+   "firstName": {
+    "default": "Anton"
+   },
+   "lastName": {
+    "default": "Johansson"
+   },
+   "sweaterNumber": 42,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8484158,
+   "firstName": {
+    "default": "Easton"
+   },
+   "lastName": {
+    "default": "Cowan"
+   },
+   "sweaterNumber": 53,
+   "positionCode": "R"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8484160,
+   "firstName": {
+    "default": "Nate"
+   },
+   "lastName": {
+    "default": "Danielson"
+   },
+   "sweaterNumber": 29,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8484471,
+   "firstName": {
+    "default": "Emmitt"
+   },
+   "lastName": {
+    "default": "Finnie"
+   },
+   "sweaterNumber": 58,
+   "positionCode": "C"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8484794,
+   "firstName": {
+    "default": "Michael"
+   },
+   "lastName": {
+    "default": "Brandsegg-Nygård"
+   },
+   "sweaterNumber": 28,
+   "positionCode": "R"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8484805,
+   "firstName": {
+    "default": "Ben"
+   },
+   "lastName": {
+    "default": "Danford"
+   },
+   "sweaterNumber": 38,
+   "positionCode": "D"
+  },
+  {
+   "teamId": 17,
+   "playerId": 8485545,
+   "firstName": {
+    "default": "Michal"
+   },
+   "lastName": {
+    "default": "Postava"
+   },
+   "sweaterNumber": 35,
+   "positionCode": "G"
+  },
+  {
+   "teamId": 10,
+   "playerId": 8486067,
+   "firstName": {
+    "default": "Gavin"
+   },
+   "lastName": {
+    "default": "McKenna"
+   },
+   "sweaterNumber": 92,
+   "positionCode": "L"
+  }
+ ],
+ "gameOutcome": {
+  "lastPeriodType": "REG"
+ }
+}

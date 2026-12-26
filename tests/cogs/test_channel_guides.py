@@ -9,8 +9,12 @@ import pytest
 from tests.fakes import FakeChannel, FakeMessage
 from vezina import names
 from vezina.cogs import channel_guides as cog_mod
-from vezina.config import Config
-from vezina.layout.guides import HOCKEY_GENERAL, STOCKS_CHAT
+from vezina.config import Config, OddsConfig, ParlaysConfig
+from vezina.layout.guides import (
+    HOCKEY_GENERAL,
+    STOCKS_CHAT,
+    STOCKS_CHAT_NO_BETTING,
+)
 from vezina.services.quiet_deletes import QuietDeletes
 
 BOT_USER = SimpleNamespace(id=99)
@@ -105,7 +109,7 @@ async def test_posts_pins_and_removes_the_pin_notice(env):
 
 
 async def test_guide_links_skip_an_archived_namesake(env):
-    """After /archive #team-select and /setup there are two: {#team-select}
+    """After archiving #team-select and /setup there are two: {#team-select}
     links the live one, not the mods-only copy in Archive."""
     archived = GuideChannel(names.TEAM_SELECT, 9, SimpleNamespace(name=names.ARCHIVE))
     env.guild.text_channels.append(archived)
@@ -128,9 +132,43 @@ async def test_changed_text_is_edited_in_place(env):
     message.embeds[0].description = "old text"
     assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
     message.edit.assert_awaited_once()
-    assert message.embeds[0].title == STOCKS_CHAT.title
+    assert message.embeds[0].title == STOCKS_CHAT_NO_BETTING.title  # [parlays] off by default
     assert message.embeds[0].description != "old text"
     assert await stored(env, names.STOCKS_CHAT) == {"channel": 2, "message": message.id}
+
+
+async def test_stocks_guide_points_at_betting_only_while_parlays_are_enabled(env):
+    """vezina-cdq: with [parlays] enabled = false no /parlay or /balance exists,
+    so #stocks-chat's guide leaves betting out; turning it on edits it in place."""
+    await cog_mod.guides_step(env.bot, env.guild)
+    message = guide_message(env.stocks)
+    off = message.embeds[0].description
+    assert message.embeds[0].title == STOCKS_CHAT_NO_BETTING.title
+    assert "/parlay" not in off and "/balance" not in off and "/stocks buy" in off
+    env.bot.config = Config(parlays=ParlaysConfig(enabled=True))
+    assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
+    assert guide_message(env.stocks) is message  # the same pinned message, edited
+    assert message.embeds[0].title == STOCKS_CHAT.title
+    assert "`/parlay place`" in message.embeds[0].description
+
+
+async def test_stocks_guide_points_at_player_props_only_while_they_are_offered(env):
+    """Betting on with no Odds API key (or no [odds] prop_markets): /parlay
+    props only says they aren't offered, so the guide leaves them out."""
+    env.bot.config = Config(parlays=ParlaysConfig(enabled=True))  # no api_key
+    await cog_mod.guides_step(env.bot, env.guild)
+    message = guide_message(env.stocks)
+    off = message.embeds[0].description
+    assert "/parlay props" not in off and "`/parlay place`" in off
+    keyed = OddsConfig(api_key="k")
+    env.bot.config = Config(parlays=ParlaysConfig(enabled=True), odds=keyed)
+    assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
+    assert guide_message(env.stocks) is message
+    assert "`/parlay props`" in message.embeds[0].description
+    no_markets = OddsConfig(api_key="k", prop_markets=())
+    env.bot.config = Config(parlays=ParlaysConfig(enabled=True), odds=no_markets)
+    assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
+    assert message.embeds[0].description == off
 
 
 async def test_deleted_guide_is_posted_again(env):
@@ -210,9 +248,7 @@ async def test_a_failed_pin_keeps_the_message_and_retries_the_pin(env):
 
 async def test_topics_set_only_where_they_differ(env):
     wanted = "League-wide hockey talk: games, trades and news from the NHL."
-    env.stocks.topic = (
-        "Trade fake points on team stocks, bet them on games (/parlay, /balance) and talk markets."
-    )
+    env.stocks.topic = "Trade fake points on team stocks and talk markets."  # [parlays] off
     assert await cog_mod.topics_step(env.bot, env.guild) == "Channel topics set: 2"
     env.general.edit.assert_awaited_once()
     assert env.general.topic == wanted

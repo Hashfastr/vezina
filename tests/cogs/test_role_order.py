@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import discord
 
-from tests.fakes import fake_interaction
 from vezina.cogs import role_order as cog_mod
 from vezina.cogs.setup import collect_steps
 from vezina.config import Config, RolesConfig
@@ -63,29 +62,16 @@ def bot():
     return SimpleNamespace(config=Config(), get_cog=lambda name: None, journal=MagicMock())
 
 
-async def test_preview_changes_nothing():
-    guild, r = make_guild(discord.Permissions(kick_members=True))
-    interaction = fake_interaction(guild=guild)
-    cog = cog_mod.RoleOrder(cast(Any, bot()))
-    await cast(Any, cog.role_order.callback)(cog, interaction)
-    text = interaction.sent[-1][0]
-    assert "@Boston Bruins: Kick Members" in text and "confirm:True" in text
-    guild.edit_role_positions.assert_not_awaited()
-    r.bruins.edit.assert_not_awaited()
-
-
-async def test_confirm_strips_then_reorders_in_one_call():
+async def test_setup_step_strips_then_reorders_in_one_call():
     guild, r = make_guild(discord.Permissions(kick_members=True))
     b = bot()
-    interaction = fake_interaction(guild=guild)
-    cog = cog_mod.RoleOrder(cast(Any, b))
-    await cast(Any, cog.role_order.callback)(cog, interaction, confirm=True)
+    line = await cog_mod.role_order_step(b, cast(Any, guild))
     r.bruins.edit.assert_awaited_once()
     assert r.bruins.edit.await_args.kwargs["permissions"] == discord.Permissions.none()
     guild.edit_role_positions.assert_awaited_once()
     positions = guild.edit_role_positions.await_args.args[0]
     assert positions == {r.booster: 4, r.ducks: 3, r.bruins: 2, r.plain: 1}
-    assert "Roles reordered, 1 team role(s) stripped" in interaction.sent[-1][0]
+    assert line is not None and "Roles reordered, 1 team role(s) stripped" in line
     kind = b.journal.write.call_args.args[0]
     data = b.journal.write.call_args.kwargs
     assert kind == "role_order" and data["stripped"] == ["Boston Bruins"] and data["moved"]
@@ -162,18 +148,12 @@ def test_a_second_moderator_role_is_ordered_as_a_moderator_role():
     assert "⚠️ Drag @Senior Mods above @Vezina yourself (Server Settings → Roles)." in p.notes
 
 
-async def test_non_admins_are_refused():
-    interaction = fake_interaction(guild=make_guild()[0])
-    interaction.user = SimpleNamespace(
-        id=1, guild=SimpleNamespace(owner_id=2), guild_permissions=discord.Permissions.none()
-    )
-    check = cast(Any, cog_mod.RoleOrder.role_order.checks[0])
-    assert await check(interaction) is False
-    assert "administrators" in interaction.sent[-1][0]
-
-
 def test_runs_last_in_setup():
-    cog = cog_mod.RoleOrder(cast(Any, bot()))
+    cog = cog_mod.RoleOrder()
     other = SimpleNamespace(setup_steps=((60, AsyncMock()),))
     steps = collect_steps(SimpleNamespace(cogs={"a": cog, "b": other}))
     assert steps[-1] is cog_mod.role_order_step
+
+
+def test_role_order_is_a_setup_step_not_a_command():
+    assert cog_mod.RoleOrder.__cog_app_commands__ == []

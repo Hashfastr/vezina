@@ -109,7 +109,7 @@ async def test_get_started_finishes_as_an_adult_of_unspecified_gender(bot, membe
     await ob.handle_start(start)
     text = sent_text(start)
     assert start.response.send_message.await_args.kwargs == {"ephemeral": True}  # no view
-    assert "all set" in text and "<#team-select>" in text and "/gender-request" in text
+    assert "all set" in text and "<#team-select>" in text and "ask a moderator" in text
     assert "Not specified" in text and "18" not in text and R.minor not in text
     assert role_names(member) == {R.unspecified}
     profile = await profile_of(bot.db, member.id)
@@ -157,7 +157,9 @@ async def test_views_are_persistent(bot, monkeypatch):
     (view,) = [c.args[0] for c in bot.add_view.call_args_list]
     assert isinstance(view, ob.StartView)
     assert view.timeout is None and view.is_persistent()
-    bot.add_dynamic_items.assert_called_once_with(ob.RetiredQuestionButton)
+    bot.add_dynamic_items.assert_called_once_with(
+        ob.RetiredQuestionButton, ob.RetiredGenderRequestButton
+    )
 
 
 @pytest.mark.parametrize(
@@ -215,7 +217,7 @@ async def test_onboarding_step_reposts_when_message_deleted(bot):
 
 
 async def test_onboarding_step_skips_archived_namesakes(bot):
-    """After /archive and /setup, the message goes to the live #welcome and
+    """After archiving and /setup, the message goes to the live #welcome and
     links the live #rules, never their mods-only copies in Archive."""
     guild = hub_guild()
     archive = fake_category(names.ARCHIVE)
@@ -240,25 +242,6 @@ async def test_onboarding_step_without_welcome_channel(bot):
 
 def test_step_registered_once():
     assert (20, ob.onboarding_step) in ob.Onboarding.setup_steps
-
-
-async def test_women_in_hockey_requires_female(bot, member):
-    cog = ob.Onboarding(bot)
-    await store.set_gender(bot.db, member.id, "male")
-    interaction = fake_interaction(bot, member)
-    await invoke(cog.wih_join, cog, interaction)
-    assert "Sorry" in sent_text(interaction)
-    member.add_roles.assert_not_awaited()
-
-
-async def test_women_in_hockey_join_and_leave(bot, member):
-    cog = ob.Onboarding(bot)
-    await store.set_gender(bot.db, member.id, "female")
-    await store.complete_onboarding(bot.db, member.id)
-    await invoke(cog.wih_join, cog, fake_interaction(bot, member))
-    assert role_names(member) == {R.women_in_hockey}
-    await invoke(cog.wih_leave, cog, fake_interaction(bot, member))
-    assert role_names(member) == set()
 
 
 async def test_newsfeed_toggle(bot, member):
@@ -323,10 +306,9 @@ def test_gate_step_registered():
 async def test_self_service_roles_need_finished_onboarding(bot, member):
     cog = ob.Onboarding(bot)
     await store.set_gender(bot.db, member.id, "female")  # answered, never finished
-    for command in (cog.news_join, cog.wih_join):
-        inter = fake_interaction(bot, member)
-        await invoke(command, cog, inter)
-        assert sent_text(inter) == ob.NOT_ONBOARDED
+    inter = fake_interaction(bot, member)
+    await invoke(cog.news_join, cog, inter)
+    assert sent_text(inter) == ob.NOT_ONBOARDED
     assert role_names(member) == set()
 
 
@@ -920,8 +902,6 @@ def test_sweep_runs_every_ten_minutes():
 @pytest.mark.parametrize(
     "command",
     [
-        ob.Onboarding.wih_join,
-        ob.Onboarding.wih_leave,
         ob.Onboarding.news_join,
         ob.Onboarding.news_leave,
     ],
@@ -1057,11 +1037,11 @@ async def test_setup_warns_about_self_service_roles_granting_dangerous_permissio
     team = team_role(TOR, discord.Permissions(manage_messages=True))  # refused elsewhere
     guild.roles.append(team)
     assert await ob.self_service_roles_step(bot, guild) == (
-        "⚠️ @Female grants Mention @everyone: members get it by themselves; "
+        "⚠️ @Female grants Mention @everyone: ordinary members get it; "
         "remove it (Server Settings → Roles)\n"
-        "⚠️ @News Feed grants Manage Messages, Mention @everyone: members get it by "
-        "themselves; remove them (Server Settings → Roles)\n"
-        "⚠️ @Swear Jar grants Administrator: members get it by themselves; "
+        "⚠️ @News Feed grants Manage Messages, Mention @everyone: ordinary members "
+        "get it; remove them (Server Settings → Roles)\n"
+        "⚠️ @Swear Jar grants Administrator: ordinary members get it; "
         "remove it (Server Settings → Roles)"
     )
     member = fake_member(guild=guild, roles=[role_by(guild, R.unverified)])
@@ -1150,3 +1130,128 @@ async def test_a_minor_role_is_restored_without_audit_log_access(bot):
     assert await ob.restore_onboarded(bot, guild) == 1
     assert role_names(member) == {R.minor, R.female}
     assert (await profile_of(bot.db, 42)).is_minor is True
+
+
+# --- gender and Women in Hockey roles given by hand (vezina-hvd) --------------
+
+
+async def test_a_gender_role_given_by_hand_is_stored_and_the_others_go(bot):
+    guild = hub_guild()
+    unspecified, female = role_by(guild, R.unspecified), role_by(guild, R.female)
+    await finished_profile(bot.db, 42, minor=False, gender="unspecified", team=None)
+    before = fake_member(42, guild=guild, roles=[unspecified])
+    after = fake_member(42, guild=guild, roles=[unspecified, female])
+    await ob.Onboarding(bot).on_member_update(before, after)
+    assert (await profile_of(bot.db, 42)).gender == "female"
+    assert role_names(after) == {R.female}
+    # a rejoin (no roles left) gets the hand-given gender back, not the old one
+    rejoined = fake_member(42, guild=guild)
+    await ob.admit(bot, rejoined)
+    assert role_names(rejoined) == {R.female}
+
+
+async def test_the_bots_own_gender_add_changes_nothing(bot):
+    """A restore adds the stored gender's role: no profile change, no edit."""
+    guild = hub_guild()
+    male = role_by(guild, R.male)
+    await finished_profile(bot.db, 42, minor=False, gender="male", team=None)
+    before = fake_member(42, guild=guild)
+    after = fake_member(42, guild=guild, roles=[male])
+    assert not await ob.gender_role_given(bot, before, after)
+    after.edit.assert_not_awaited()
+    after.remove_roles.assert_not_awaited()
+    assert (await profile_of(bot.db, 42)).gender == "male"
+
+
+async def test_a_gender_role_given_while_offline_survives_the_startup_restore(bot):
+    guild = hub_guild()
+    unspecified, male = role_by(guild, R.unspecified), role_by(guild, R.male)
+    await finished_profile(bot.db, 1, minor=False, gender="unspecified", team=None)
+    member = fake_member(1, guild=guild, roles=[unspecified, male])  # Male added offline
+    guild.members = [member]
+    bot.guilds = [guild]
+    await ob.Onboarding(bot).on_ready()
+    assert (await profile_of(bot.db, 1)).gender == "male"
+    assert role_names(member) == {R.male}
+
+
+def test_hand_given_gender_is_the_one_role_besides_the_stored_genders():
+    assert ob.hand_given_gender(R, [R.unspecified, R.female], "unspecified") == "female"
+    assert ob.hand_given_gender(R, [R.male], "female") == "male"
+    assert ob.hand_given_gender(R, [R.female], "female") is None
+    assert ob.hand_given_gender(R, [R.female], None) == "female"
+    assert ob.hand_given_gender(R, [R.male, R.female], "unspecified") is None  # which one?
+    assert ob.hand_given_gender(R, [R.news], "unspecified") is None
+
+
+async def test_restores_keep_a_hand_given_women_in_hockey_role(bot):
+    """Moderators give Women in Hockey by hand, whatever the stored gender:
+    neither the startup restore nor a later gender change takes it off."""
+    guild = hub_guild()
+    unspecified, wih = role_by(guild, R.unspecified), role_by(guild, R.women_in_hockey)
+    male = role_by(guild, R.male)
+    await finished_profile(bot.db, 1, minor=False, gender="unspecified", team=None)
+    member = fake_member(1, guild=guild, roles=[unspecified, wih])
+    guild.members = [member]
+    bot.guilds = [guild]
+    await ob.Onboarding(bot).on_ready()
+    assert role_names(member) == {R.unspecified, R.women_in_hockey}
+    before = fake_member(1, guild=guild, roles=list(member.roles))
+    member.roles.append(male)
+    await ob.Onboarding(bot).on_member_update(before, member)
+    assert role_names(member) == {R.male, R.women_in_hockey}
+
+
+async def test_a_gender_given_by_hand_during_a_restore_stands(bot, monkeypatch):
+    """restore_onboarded reads every profile once: one whose gender a
+    moderator changed by hand meanwhile is re-read under the member lock, so
+    the restore keeps the hand-given gender instead of undoing it."""
+    guild = hub_guild()
+    unspecified, female = role_by(guild, R.unspecified), role_by(guild, R.female)
+    await finished_profile(bot.db, 1, minor=False, gender="unspecified", team=None)
+    member = fake_member(1, guild=guild, roles=[unspecified])
+    guild.members = [member]
+
+    async def hand_change_meanwhile(*_args):  # after the snapshot, before restoring
+        before = fake_member(1, guild=guild, roles=list(member.roles))
+        member.roles.append(female)
+        assert await ob.gender_role_given(bot, before, member)
+        return []
+
+    monkeypatch.setattr(ob, "minor_roles_taken_offline", hand_change_meanwhile)
+    await ob.restore_onboarded(bot, guild)
+    assert role_names(member) == {R.female}
+    assert (await profile_of(bot.db, 1)).gender == "female"
+
+
+async def test_a_gender_role_given_reads_the_profile_under_the_member_lock(bot):
+    """Another change of the member's gender stored while this one waited on
+    the lock is read: the bot's own add of that gender then changes nothing."""
+    import asyncio
+
+    from vezina.onboarding.locks import member_lock
+
+    guild = hub_guild()
+    female = role_by(guild, R.female)
+    await finished_profile(bot.db, 1, minor=False, gender="unspecified", team=None)
+    before = fake_member(1, guild=guild)
+    after = fake_member(1, guild=guild, roles=[female])
+    async with member_lock(1):
+        task = asyncio.create_task(ob.gender_role_given(bot, before, after))
+        await asyncio.sleep(0)
+        await store.set_gender(bot.db, 1, "female", force=True)
+    assert not await task
+    after.edit.assert_not_awaited()
+    after.remove_roles.assert_not_awaited()
+
+
+@pytest.mark.parametrize("custom_id", ["gender:approve:7", "gender:deny:7", "gender:overrule:7"])
+async def test_an_old_gender_request_button_takes_its_buttons_off(bot, member, custom_id):
+    template = ob.RetiredGenderRequestButton.__discord_ui_compiled_template__
+    match = template.fullmatch(custom_id)
+    assert match is not None
+    click = fake_interaction(bot, member)
+    item = await ob.RetiredGenderRequestButton.from_custom_id(click, MagicMock(), match)
+    await item.callback(click)
+    edit = edited(click)
+    assert edit["view"] is None and "give the gender role by hand" in edit["content"]

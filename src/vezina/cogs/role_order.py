@@ -1,7 +1,6 @@
-"""/role-order: put the server's roles in Vezina's order and strip the team
-roles' role-level permissions (administrators). Decisions come from
-vezina.roles.order; without `confirm:True` it only shows the plan. /setup runs
-the same as its last step."""
+"""/setup's last step: put the server's roles in Vezina's order and strip the
+team roles' role-level permissions. Decisions come from vezina.roles.order;
+what it did (and what it left for an administrator) is in /setup's report."""
 
 from __future__ import annotations
 
@@ -9,29 +8,25 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import discord
-from discord import app_commands
 from discord.ext import commands
 
 from vezina.cutover.role_guard import TEAM_NAMES
 from vezina.modlog import record
-from vezina.permissions import ADMIN, admin_only, moderator_roles
+from vezina.permissions import moderator_roles
 from vezina.roles.order import (
     HIERARCHY_PERMS,
     RoleInfo,
     RoleOrderPlan,
-    describe_order,
     labels,
     plan_role_order,
     with_permissions,
 )
-from vezina.services.replies import reply_late
-from vezina.services.text import join_lines
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
-REASON = "Vezina /role-order"
+REASON = "Vezina /setup: role order"
 
 
 def role_infos(guild: Any) -> list[RoleInfo]:
@@ -108,7 +103,7 @@ async def execute(bot: Any, guild: Any) -> list[str]:
         try:
             await role.edit(permissions=discord.Permissions.none(), reason=REASON)
         except discord.HTTPException as exc:
-            log.warning("/role-order: strip @%s: %s", info.name, exc)
+            log.warning("role order: strip @%s: %s", info.name, exc)
             lines.append(
                 f"⚠️ Couldn't remove @{info.name}'s permissions ({labels(info.permissions)}): "
                 "do it yourself (Server Settings → Roles)."
@@ -127,7 +122,7 @@ async def execute(bot: Any, guild: Any) -> list[str]:
             await guild.edit_role_positions(positions, reason=REASON)
             moved = True
         except discord.HTTPException as exc:
-            log.warning("/role-order: reorder: %s", exc)
+            log.warning("role order: reorder: %s", exc)
             lines.append(f"⚠️ Discord refused the new role order ({exc.text or exc}).")
     if moved or cleared:
         what = []
@@ -149,7 +144,7 @@ async def execute(bot: Any, guild: Any) -> list[str]:
 
 
 async def role_order_step(bot: Any, guild: discord.Guild) -> str | None:
-    """/setup step: the same as `/role-order confirm:True`."""
+    """/setup step: execute, reported in /setup's output."""
     lines = await execute(bot, guild)
     return "\n".join(lines) if lines else None
 
@@ -158,36 +153,6 @@ class RoleOrder(commands.Cog):
     # last: after the layout created the team roles and the other steps ran
     setup_steps = ((90, role_order_step),)
 
-    def __init__(self, bot: Vezina) -> None:
-        self.bot = bot
-
-    @app_commands.command(
-        name="role-order",
-        description="Order the roles: admin, moderators, Vezina, boosters, teams, the rest",
-    )
-    @app_commands.describe(confirm="True to go ahead (run without it first to see the plan)")
-    @app_commands.guild_only()
-    @app_commands.default_permissions(ADMIN)
-    @admin_only()
-    async def role_order(self, interaction: discord.Interaction, confirm: bool = False) -> None:
-        guild = interaction.guild
-        if guild is None:
-            return
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        p = guild_plan(guild, self.bot.config)
-        if not confirm or p.empty:
-            tail = "Nothing to do." if p.empty else "Nothing done: rerun with `confirm:True`."
-            await reply_late(interaction, join_lines([*describe_order(p), tail]))
-            return
-        try:
-            lines = await execute(self.bot, guild)
-        except Exception as exc:
-            log.exception("/role-order failed")
-            lines = [
-                f"/role-order failed part way ({type(exc).__name__}); see the log, then rerun."
-            ]
-        await reply_late(interaction, join_lines(lines))
-
 
 async def setup(bot: Vezina) -> None:
-    await bot.add_cog(RoleOrder(bot))
+    await bot.add_cog(RoleOrder())

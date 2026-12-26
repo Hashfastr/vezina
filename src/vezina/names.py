@@ -32,6 +32,7 @@ ANNOUNCEMENTS = "announcements"
 RULES = "rules"
 HELP = "help"
 TEAM_SELECT = "team-select"
+ROLE_SELECT = "role-select"  # opt-in roles by reaction (cogs.role_select)
 STANDINGS = "standings"
 NEWS_FEED = "news-feed"
 MOD_REPORTS = "mod-reports"

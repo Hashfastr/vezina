@@ -34,7 +34,7 @@ async def get_profile(db: Database, user_id: int) -> Profile | None:
 async def assume_defaults(db: Database, user_id: int) -> Profile:
     """Fill in what onboarding no longer asks: an adult (is_minor 0) whose gender
     is DEFAULT_GENDER. Answers already stored (an earlier member's, a minor role a
-    moderator added, an approved gender request) are kept. Returns the profile."""
+    moderator added, a gender role a moderator gave) are kept. Returns the profile."""
     await db.execute(
         "INSERT INTO user_profile (user_id, is_minor, gender) VALUES (?, 0, ?) "
         "ON CONFLICT (user_id) DO UPDATE SET "
@@ -72,8 +72,9 @@ async def clear_minor(db: Database, user_id: int) -> bool:
 
 async def set_gender(db: Database, user_id: int, gender: str, *, force: bool = False) -> bool:
     """Store the gender. Refuses (returns False) to overwrite an existing one
-    unless force=True, which the moderator-approved gender request flow uses
-    (onboarding stores DEFAULT_GENDER, which only a request changes)."""
+    unless force=True, which a gender role given by hand uses
+    (cogs.onboarding.gender_role_given; onboarding stores DEFAULT_GENDER,
+    which only a moderator changes)."""
     if not may_set_gender(await get_profile(db, user_id), gender, force=force):
         return False
     await ensure_profile(db, user_id)

@@ -299,6 +299,17 @@ def test_odds_source_settings(tmp_path):
     assert load_config(p, env={}).parlays.dm_results is False
 
 
+def test_props_credits_per_day_covers_one_props_call(tmp_path):
+    """A call costs up to a credit per prop market: a smaller daily allowance
+    would refuse every /parlay props, forever."""
+    p = tmp_path / "c.toml"
+    p.write_text("[odds]\nprops_credits_per_day = 4\n")  # the 5 default markets
+    with pytest.raises(ValueError, match=r"props_credits_per_day: at least one per prop market"):
+        load_config(p, env={})
+    p.write_text('[odds]\nprops_credits_per_day = 1\nprop_markets = ["player_points"]\n')
+    assert load_config(p, env={}).odds.props_credits_per_day == 1
+
+
 def test_odds_cache_on_the_main_database_fails_at_load(tmp_path):
     p = tmp_path / "c.toml"
     db = str(tmp_path / "vezina.sqlite3")

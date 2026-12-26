@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from vezina.odds.cache import Event, Usage
-from vezina.odds.providers import FetchError, NHLGame
+from vezina.odds.providers import THE_ODDS_API, FetchError, NHLGame
 from vezina.odds.the_odds_api import RATE_LIMIT_BACKOFF, TheOddsAPI, parse_odds, team_abbrev
 from vezina.parlays.rules import MONEYLINE, OVER, PUCKLINE, TOTAL, UNDER
 
@@ -228,3 +228,248 @@ async def test_server_error_does_not_halt():
     with pytest.raises(FetchError, match="HTTP 500") as caught:
         await TheOddsAPI(http=client(lambda r: httpx.Response(500)), api_key="k").fetch(GAMES)
     assert not caught.value.halt
+
+
+# ---- player props (vezina-bra) ------------------------------------------------
+# Hand-written from the documented /events/{eventId}/odds response: one event,
+# outcomes named Over/Under or Yes/No, the player in `description`.
+
+PROPS_EVENT = Event(THE_ODDS_API, "ev-tor-det", "TOR", "DET", START, 2026020595)
+MATTHEWS, COMPHER, BOBROVSKY = 8479318, 8477456, 8475683
+
+
+def player_outcome(name: str, player: str, price: object, point: float | None = None) -> dict:
+    return {**outcome(name, price, point), "description": player}
+
+
+def props_response(*books: dict, event_id: str = "ev-tor-det") -> dict:
+    return {
+        "id": event_id,
+        "sport_key": "icehockey_nhl",
+        "commence_time": "2026-12-27T00:10:00Z",
+        "home_team": "Detroit Red Wings",
+        "away_team": "Toronto Maple Leafs",
+        "bookmakers": list(books),
+    }
+
+
+@pytest.fixture
+def players(nhl_fixture):
+    from vezina.contracts.players import parse_roster
+
+    return parse_roster(nhl_fixture("roster_TOR"), "TOR") + parse_roster(
+        nhl_fixture("roster_DET"), "DET"
+    )
+
+
+DK_PROPS = book(
+    "draftkings",
+    market(
+        "player_points",
+        player_outcome("Over", "Auston Matthews", 1.95, 1.5),
+        player_outcome("Under", "Auston Matthews", 1.87, 1.5),
+        player_outcome("Over", "A. Johansson", 3.1, 0.5),  # Albert or Anton: dropped
+        player_outcome("Under", "A. Johansson", 1.35, 0.5),
+    ),
+    market(
+        "player_goal_scorer_anytime",
+        player_outcome("Yes", "Auston Matthews", 2.2),  # one-sided, as books post it
+        player_outcome("Yes", "JT Compher", 4.5),
+    ),
+    market(
+        "player_total_saves",
+        player_outcome("Over", "Sergei Bobrovsky", 1.9, 27.5),
+        player_outcome("Under", "Sergei Bobrovsky", 1.9, 27.5),
+        player_outcome("Over", "Auston Matthews", 1.9, 0.5),  # a skater's saves: dropped
+    ),
+)
+FD_PROPS = book(
+    "fanduel",
+    market(
+        "player_points",
+        player_outcome("Over", "Auston Matthews", 1.5, 1.5),  # DK's 1.5 line wins
+        player_outcome("Under", "Auston Matthews", 2.5, 1.5),
+        player_outcome("Over", "Auston Matthews", 1.25, 0.5),  # a line DK hasn't: kept
+        player_outcome("Under", "Auston Matthews", 3.9, 0.5),
+        player_outcome("Over", "Jake McCabe", 1.3, 0.5),  # margin 1.4: implausible
+        player_outcome("Under", "Jake McCabe", 1.3, 0.5),
+        player_outcome("Over", "Morgan Rielly", 2.0, 1.25),  # not a half point
+        player_outcome("Over", "John Tavares", 2.1, 0.5),  # Over priced twice
+        player_outcome("Over", "John Tavares", 2.2, 0.5),
+    ),
+    market(
+        "player_goal_scorer_anytime",
+        player_outcome("Yes", "Auston Matthews", 2.4),  # DK has him: ignored
+        player_outcome("No", "Auston Matthews", 1.6),
+        player_outcome("Yes", "Dakota Joshua", 151.0),  # past MAX_PROP_ODDS
+    ),
+    market(
+        "player_points_alternate",
+        player_outcome("Over", "Auston Matthews", 9.9, 1.5),  # main lines first
+        player_outcome("Over", "Auston Matthews", 4.0, 2.5),  # a new line: kept
+    ),
+)
+ALL_PROPS = (
+    "player_points",
+    "player_goal_scorer_anytime",
+    "player_total_saves",
+    "player_points_alternate",
+)
+
+
+def lines_of(parsed) -> set[tuple]:
+    return {(p.market, p.player_id, p.outcome, p.point, p.odds_milli, p.bookmaker) for p in parsed}
+
+
+def test_props_are_read_per_player_line_by_bookmaker_priority(players):
+    from vezina.odds.the_odds_api import parse_props
+
+    data = props_response(FD_PROPS, DK_PROPS)
+    parsed = parse_props(data, PROPS_EVENT, ALL_PROPS, ("draftkings", "fanduel"), players)
+    assert lines_of(parsed.props) == {
+        ("points", MATTHEWS, OVER, 1.5, 1950, "draftkings"),
+        ("points", MATTHEWS, UNDER, 1.5, 1870, "draftkings"),
+        ("points", MATTHEWS, OVER, 0.5, 1250, "fanduel"),
+        ("points", MATTHEWS, UNDER, 0.5, 3900, "fanduel"),
+        ("points", MATTHEWS, OVER, 2.5, 4000, "fanduel"),
+        ("anytime_goal", MATTHEWS, "yes", None, 2200, "draftkings"),
+        ("anytime_goal", COMPHER, "yes", None, 4500, "draftkings"),
+        ("saves", BOBROVSKY, OVER, 27.5, 1900, "draftkings"),
+        ("saves", BOBROVSKY, UNDER, 27.5, 1900, "draftkings"),
+    }
+    assert {p.player for p in parsed.props} == {
+        "Auston Matthews",
+        "J.T. Compher",  # the NHL's name, not the bookmaker's
+        "Sergei Bobrovsky",
+    }
+    assert parsed.unmatched == ["A. Johansson", "Auston Matthews"]  # ... and a skater's saves
+    assert all(p.event_id == "ev-tor-det" for p in parsed.props)
+
+
+def test_a_prop_line_with_a_side_unusably_priced_is_dropped(players):
+    """Its other side alone would be offered with no margin check."""
+    from vezina.odds.the_odds_api import parse_props
+
+    dk = book(
+        "draftkings",
+        market(
+            "player_points",
+            player_outcome("Over", "Auston Matthews", 9.0, 1.5),
+            player_outcome("Under", "Auston Matthews", 1.0, 1.5),  # not over 1.00
+            player_outcome("Over", "Auston Matthews", 3.0, 2.5),
+            player_outcome("Under", "Auston Matthews", 151.0, 2.5),  # past MAX_PROP_ODDS
+            player_outcome("Over", "Auston Matthews", 1.25, 0.5),
+            player_outcome("Under", "Auston Matthews", 3.9, 0.5),
+        ),
+    )
+    parsed = parse_props(props_response(dk), PROPS_EVENT, ("player_points",), (), players)
+    assert lines_of(parsed.props) == {
+        ("points", MATTHEWS, OVER, 0.5, 1250, "draftkings"),
+        ("points", MATTHEWS, UNDER, 0.5, 3900, "draftkings"),
+    }
+
+
+def test_two_of_a_bookmakers_names_on_one_player_drop_his_lines_there(players):
+    """A namesake not on the cached rosters (or a name written two ways): which
+    lines are the rostered player's is unknown; the next bookmaker's are used."""
+    from vezina.odds.the_odds_api import parse_props
+
+    dk = book(
+        "draftkings",
+        market(
+            "player_points",
+            player_outcome("Over", "Auston Matthews", 1.95, 1.5),
+            player_outcome("Under", "Auston Matthews", 1.87, 1.5),
+            player_outcome("Over", "A. Matthews", 1.5, 2.5),  # resolves to him too
+        ),
+    )
+    fd = book(
+        "fanduel",
+        market(
+            "player_points",
+            player_outcome("Over", "Auston Matthews", 2.0, 1.5),
+            player_outcome("Under", "Auston Matthews", 1.8, 1.5),
+        ),
+    )
+    data = props_response(dk, fd)
+    parsed = parse_props(data, PROPS_EVENT, ("player_points",), ("draftkings", "fanduel"), players)
+    assert lines_of(parsed.props) == {
+        ("points", MATTHEWS, OVER, 1.5, 2000, "fanduel"),
+        ("points", MATTHEWS, UNDER, 1.5, 1800, "fanduel"),
+    }
+    assert parsed.unmatched == ["Auston Matthews", "A. Matthews"]
+
+
+def test_props_of_another_event_are_refused(players):
+    from vezina.odds.the_odds_api import parse_props
+
+    with pytest.raises(ValueError, match="not ev-tor-det"):
+        parse_props(props_response(DK_PROPS, event_id="other"), PROPS_EVENT, ALL_PROPS, (), [])
+    with pytest.raises(ValueError):
+        parse_props([], PROPS_EVENT, ALL_PROPS, (), players)
+
+
+def test_every_configurable_prop_market_is_read():
+    from vezina.config import PROP_MARKET_KEYS
+    from vezina.odds.the_odds_api import PROP_API_MARKETS
+    from vezina.parlays.rules import PROP_MARKETS
+
+    assert set(PROP_API_MARKETS) == set(PROP_MARKET_KEYS)
+    assert set(PROP_API_MARKETS.values()) == set(PROP_MARKETS)
+
+
+async def test_props_call_one_event_and_count_its_markets(players):
+    from vezina.odds.cache import PROPS
+
+    seen = []
+    headers = {"x-requests-used": "45", "x-requests-remaining": "455", "x-requests-last": "3"}
+
+    def handler(request):
+        seen.append(request.url)
+        return httpx.Response(200, json=props_response(DK_PROPS), headers=headers)
+
+    api = TheOddsAPI(http=client(handler), api_key="k", bookmakers=("draftkings",))
+    fetched = await api.props(PROPS_EVENT, ALL_PROPS, players)
+    [url] = seen
+    assert url.path == "/v4/sports/icehockey_nhl/events/ev-tor-det/odds"
+    assert url.params["markets"] == ",".join(ALL_PROPS)
+    assert url.params["bookmakers"] == "draftkings" and url.params["apiKey"] == "k"
+    assert fetched.kind == PROPS and fetched.event_id == "ev-tor-det"
+    assert fetched.usage == Usage(3, 45, 455)  # the markets that had data, as billed
+    assert fetched.markets == ("points", "anytime_goal", "saves")  # alternates merge in
+    assert "apiKey" not in fetched.endpoint and "ev-tor-det" in fetched.endpoint
+    assert len(fetched.props) == 6
+    assert api.props_cost(ALL_PROPS) == 4
+    # a new start time from the API is kept for the event
+    assert fetched.events[0].commence_time == datetime(2026, 12, 27, 0, 10, tzinfo=UTC)
+
+
+async def test_props_without_usage_headers_count_their_worst_cost(players):
+    def handler(request):
+        return httpx.Response(200, json=props_response())  # no bookmakers yet
+
+    api = TheOddsAPI(http=client(handler), api_key="k")
+    fetched = await api.props(PROPS_EVENT, ALL_PROPS, players)
+    assert fetched.props == () and fetched.usage.cost == 4
+
+
+async def test_a_props_call_refused_for_the_key_halts():
+    def handler(request):
+        return httpx.Response(401, json={"message": "API key is not valid"})
+
+    with pytest.raises(FetchError, match="HTTP 401") as caught:
+        await TheOddsAPI(http=client(handler), api_key="bad").props(PROPS_EVENT, ALL_PROPS, [])
+    assert caught.value.halt
+
+
+async def test_the_event_list_is_free_and_matched_to_nhl_games():
+    from vezina.odds.cache import EVENTS
+
+    def handler(request):
+        assert request.url.path == "/v4/sports/icehockey_nhl/events"
+        listed = [{k: v for k, v in event().items() if k != "bookmakers"}]
+        return httpx.Response(200, json=listed, headers={"x-requests-last": "0"})
+
+    fetched = await TheOddsAPI(http=client(handler), api_key="k").events(GAMES)
+    assert fetched.kind == EVENTS and fetched.usage.cost == 0 and fetched.prices == ()
+    assert [(e.event_id, e.nhl_game_id) for e in fetched.events] == [("abc123", 2026020500)]

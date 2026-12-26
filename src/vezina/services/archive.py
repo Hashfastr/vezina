@@ -174,7 +174,7 @@ async def archive_channel(
         log.warning("moderator role missing; archive visible to admins only")
     category = await ensure_archive_category(guild, moderators)
     # Archiving a channel already in the Archive category needs no room and keeps
-    # its original archived_at, so re-running /archive can't extend its retention.
+    # its original archived_at, so archiving it again can't extend its retention.
     already = current == names.ARCHIVE
     if not already and len(category.channels) >= CATEGORY_LIMIT:
         await adopt_untracked_games(category, db)

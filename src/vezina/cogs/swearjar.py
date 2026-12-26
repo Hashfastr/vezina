@@ -19,18 +19,18 @@ history of every counted channel and thread the bot can read, with the same
 rules, in the background. Each message is counted once, so a rerun, or a
 message live counting already counted, adds nothing; #swear-jar gets no line.
 
-#swear-jar gets one line per swearing message: who, where, when and their
-total, never the word (vezina.swearjar.rules.feed_line). "Where" is "a private
+#swear-jar gets one line per swearing message: who (username, no mention),
+where, when and their total, never the word (vezina.swearjar.rules.feed_line). "Where" is "a private
 channel" for a channel #boarding wouldn't repost from (cogs.boarding.boardable:
 not every member, minors included, sees it; a private thread), so #swear-jar
 shows no one which hidden channel a member swore in. Lines are batched every
 FLUSH_SECONDS into as few messages as fit (like #mod-log), ping no one, and are
 dropped, not kept, while the channel is missing.
 
-/swearjar join | leave toggles the role that sees the channel (like
-/newsfeed); /swearjar leaders [word] answers publicly, without pings. Counts
-are filed under the term the matcher names (WordMatcher.find: "pricks" under
-pr1ck, "fucks" under fuck), so word: is resolved the same way.
+Members pick the role that sees the channel with 🤬 in #role-select
+(cogs.role_select). /swearers [word] answers publicly, without pings.
+Counts are filed under the term the matcher names (WordMatcher.find: "pricks"
+under pr1ck, "fucks" under fuck), so word: is resolved the same way.
 """
 
 from __future__ import annotations
@@ -52,7 +52,6 @@ from vezina.bot import bot_of
 from vezina.cogs.boarding import boardable
 from vezina.cogs.moderation import COG_NAME as MODERATION_COG
 from vezina.cogs.moderation import Moderation
-from vezina.cogs.onboarding import toggle_role
 from vezina.moderation.wordlists import REGEX_PREFIX, WordMatcher
 from vezina.modlog import record
 from vezina.modlog.format import pack
@@ -112,10 +111,6 @@ async def word_autocomplete(
 
 
 class SwearJar(commands.Cog, name=COG_NAME):
-    group = app_commands.Group(
-        name="swearjar", description="The swear jar: who swears the most", guild_only=True
-    )
-
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.pending: list[str] = []
@@ -153,7 +148,7 @@ class SwearJar(commands.Cog, name=COG_NAME):
         # a channel #boarding keeps private stays unnamed (a thread: its parent decides)
         public = boardable(message.channel, message.guild, self.bot.config.roles.minor)
         where = message.channel.id if public else None
-        self.queue(feed_line(swears.user_id, where, swears.at, added, total))
+        self.queue(feed_line(message.author.name, where, swears.at, added, total))
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
@@ -345,26 +340,13 @@ class SwearJar(commands.Cog, name=COG_NAME):
 
     # --- Commands --------------------------------------------------------------
 
-    @group.command(name="join", description="Show #swear-jar")
-    async def join(self, interaction: discord.Interaction) -> None:
-        if await toggle_role(interaction, self.bot.config.roles.swear_jar, True):
-            await interaction.response.send_message(
-                f"You joined the swear jar: #{names.SWEAR_JAR} is now visible.", ephemeral=True
-            )
-
-    @group.command(name="leave", description="Hide #swear-jar")
-    async def leave(self, interaction: discord.Interaction) -> None:
-        if await toggle_role(interaction, self.bot.config.roles.swear_jar, False):
-            await interaction.response.send_message(
-                f"You left the swear jar: #{names.SWEAR_JAR} is hidden. "
-                "Your swearing is still counted.",
-                ephemeral=True,
-            )
-
-    @group.command(name="leaders", description="Who swears the most, overall or for one word")
+    @app_commands.command(
+        name="swearers", description="Who swears the most, overall or for one word"
+    )
     @app_commands.describe(word="One word (its listed longer forms count too)")
     @app_commands.autocomplete(word=word_autocomplete)
-    async def leaders(self, interaction: discord.Interaction, word: str | None = None) -> None:
+    @app_commands.guild_only()
+    async def swearers(self, interaction: discord.Interaction, word: str | None = None) -> None:
         terms: frozenset[str] | None = None
         term = None
         if word is not None:

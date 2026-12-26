@@ -10,7 +10,6 @@ yet) is never self-assigned: team roles get access only through overwrites.
 from __future__ import annotations
 
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -36,6 +35,7 @@ from vezina.roles.selector import (
 from vezina.services.emojis import team_emoji, team_from_emoji
 from vezina.services.guild import live_text_channel
 from vezina.services.locks import KeyedLocks
+from vezina.services.pick_limit import PickLimit
 from vezina.services.refs import format_ref, parse_ref
 
 if TYPE_CHECKING:
@@ -165,8 +165,7 @@ class Roles(commands.Cog):
         # before either wrote, and the member kept two team roles
         # (a member's lock lives only while a reaction of theirs is being handled)
         self.locks = KeyedLocks[int]()
-        self.picks: dict[int, list[float]] = {}  # member -> recent team picks (monotonic)
-        self.picks_swept = 0.0  # when stale `picks` entries were last dropped
+        self.picks = PickLimit(PICK_LIMIT, PICK_WINDOW)
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -247,16 +246,7 @@ class Roles(commands.Cog):
 
     def too_fast(self, user_id: int) -> bool:
         """True once a member made PICK_LIMIT team picks within PICK_WINDOW seconds."""
-        now = time.monotonic()
-        if now - self.picks_swept >= PICK_WINDOW:  # forget members with no recent pick
-            self.picks = {u: ts for u, ts in self.picks.items() if now - ts[-1] < PICK_WINDOW}
-            self.picks_swept = now
-        recent = [t for t in self.picks.get(user_id, []) if now - t < PICK_WINDOW]
-        if len(recent) >= PICK_LIMIT:
-            self.picks[user_id] = recent
-            return True
-        self.picks[user_id] = [*recent, now]
-        return False
+        return self.picks.too_fast(user_id)
 
     async def remove_old_reaction(self, guild: Any, old: Team, member: Any) -> None:
         """Drop the member's reaction for their previous team (on either message)."""

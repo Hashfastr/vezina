@@ -8,15 +8,13 @@ Web requests (NHL API, feeds) are kept out of the INFO log instead
 
 Private details stay out:
 - role changes leave out the age and gender roles;
-- PRIVATE_COMMANDS (/gender-request, /women-in-hockey: using them says
-  something about the member's gender; /feedback: it is anonymous) aren't
-  logged at all;
+- PRIVATE_COMMANDS (/feedback: it is anonymous) aren't logged at all;
 - buttons whose custom_id carries an answer (REDACTED_BUTTONS: the retired
   onboarding age and gender choices, still on older messages, team moderator
   ballots, which the bot clears when a vote closes) are logged by their
   generic part only, e.g. "pressed onboarding:age button";
 - the bot's DMs are logged as "bot sent a DM", without recipient or text (they
-  answer private requests, e.g. a gender change);
+  may answer private requests);
 - the bot's posts in staff channels (#mod-log, #mod-reports, #mod-approvals and
   the rest of the Staff category) are logged by channel and size only: they
   quote deleted messages, reports and minor-role notes, and the journald log
@@ -41,8 +39,8 @@ if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger("vezina.activity")
-# commands whose use alone implies the member's gender, or is anonymous: not logged
-PRIVATE_COMMANDS = frozenset({"gender-request", "women-in-hockey", "feedback"})
+# anonymous commands: not logged
+PRIVATE_COMMANDS = frozenset({"feedback"})
 # custom_id prefixes whose rest is the member's answer: logged as the prefix only
 REDACTED_BUTTONS = ("onboarding:age:", "onboarding:gender:", "teammod:vote:")
 PREVIEW = 80  # characters of a bot message shown
@@ -60,7 +58,7 @@ def where(channel: Any) -> str:
 
 
 def is_private_command(name: str) -> bool:
-    """Whether `name` (a qualified name, e.g. "women-in-hockey join") is private."""
+    """Whether `name` (a qualified name, e.g. "feedback") is private."""
     return name.split(" ")[0] in PRIVATE_COMMANDS
 
 

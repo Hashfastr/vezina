@@ -114,3 +114,21 @@ def test_bets_embed_shows_every_bet_that_fits():
     embed = bets_embed("Your open bets", many)
     assert len(embed.fields) == 25
     assert embed.footer.text == "5 more not shown."
+
+
+def test_prop_picks_name_the_player():
+    from vezina.parlays.view import pick_text
+
+    def pick(market, side, point=None):
+        return pick_text(Selection(market, side, point, 8479318, "Auston Matthews"))
+
+    assert pick("points", "over", 1.5) == "Auston Matthews Over 1.5 points"
+    assert pick("shots", "under", 3.5) == "Auston Matthews Under 3.5 shots on goal"
+    assert pick("blocks", "over", 0.5) == "Auston Matthews Over 0.5 blocked shots"
+    assert pick("pp_points", "over", 0.5) == "Auston Matthews Over 0.5 power-play points"
+    assert pick("saves", "over", 25.0) == "Auston Matthews Over 25 saves"
+    assert pick("anytime_goal", "yes") == "Auston Matthews to score"
+    assert pick("anytime_goal", "no") == "Auston Matthews not to score"
+    assert pick("first_goal", "yes") == "Auston Matthews to score the first goal"
+    assert pick("last_goal", "no") == "Auston Matthews not to score the last goal"
+    assert pick_text(Selection("goals", "over", 0.5, 8479318)) == "player 8479318 Over 0.5 goals"

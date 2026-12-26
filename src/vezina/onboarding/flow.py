@@ -3,8 +3,9 @@
 Members aren't asked their age or gender: finishing onboarding ("Get started")
 assumes an adult whose gender is "unspecified" (store.assume_defaults), keeping
 any answer already stored. Moderators opt members in later: the minor role by
-hand (completion_roles never takes it away), the gender through an approved
-/gender-request (store.set_gender with force).
+hand (completion_roles never takes it away), the gender by giving its role by
+hand (cogs.onboarding stores it, store.set_gender with force). Women in Hockey
+is given by hand too: nothing here takes it away from a finished member.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ def gender_locked(profile: Profile | None) -> bool:
 
 
 def may_set_gender(profile: Profile | None, gender: str, *, force: bool = False) -> bool:
-    """Gender may be set once; afterwards only with force (moderator approval)."""
+    """Gender may be set once; afterwards only with force (a moderator's hand)."""
     if gender not in GENDERS:
         raise ValueError(f"unknown gender: {gender!r}")
     return force or not gender_locked(profile)
@@ -60,10 +61,9 @@ def gender_role(gender: str, roles: RolesConfig) -> str:
 
 
 def gender_roles(gender: str, roles: RolesConfig) -> RoleChange:
-    """Exactly one gender role; also drops Women in Hockey when not female."""
+    """Exactly one gender role. Women in Hockey is left alone: moderators give
+    it by hand, whatever the stored gender."""
     others = tuple(gender_role(g, roles) for g in GENDERS if g != gender)
-    if gender != "female":
-        others += (roles.women_in_hockey,)
     return RoleChange(add=(gender_role(gender, roles),), remove=others)
 
 
@@ -81,10 +81,6 @@ def completion_roles(profile: Profile, roles: RolesConfig) -> RoleChange:
     if (team := teams.BY_ABBREV.get(profile.team or "")) is not None:
         change += RoleChange(add=(team.name,))  # their team pick survives a rejoin too
     return change
-
-
-def may_join_women_in_hockey(profile: Profile | None) -> bool:
-    return profile is not None and profile.gender == "female"
 
 
 def gated_roles(roles: RolesConfig) -> RoleChange:

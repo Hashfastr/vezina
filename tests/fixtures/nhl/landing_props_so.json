@@ -1,0 +1,321 @@
+{
+ "id": 2026020590,
+ "season": 20262027,
+ "gameType": 2,
+ "gameDate": "2026-12-22",
+ "startTimeUTC": "2026-12-23T00:00:00Z",
+ "gameState": "OFF",
+ "gameScheduleState": "OK",
+ "periodDescriptor": {
+  "number": 5,
+  "periodType": "SO",
+  "maxRegulationPeriods": 3
+ },
+ "shootoutInUse": true,
+ "otInUse": true,
+ "awayTeam": {
+  "id": 19,
+  "abbrev": "STL",
+  "score": 2,
+  "sog": 32
+ },
+ "homeTeam": {
+  "id": 14,
+  "abbrev": "TBL",
+  "score": 1,
+  "sog": 30
+ },
+ "summary": {
+  "scoring": [
+   {
+    "periodDescriptor": {
+     "number": 1,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1551",
+      "eventId": 152,
+      "strength": "ev",
+      "playerId": 8480459,
+      "firstName": {
+       "default": "Pius"
+      },
+      "lastName": {
+       "default": "Suter"
+      },
+      "name": {
+       "default": "P. Suter"
+      },
+      "teamAbbrev": {
+       "default": "STL"
+      },
+      "goalsToDate": 8,
+      "awayScore": 1,
+      "homeScore": 0,
+      "timeInPeriod": "07:04",
+      "shotType": "bat",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8480281,
+        "firstName": {
+         "default": "Alexey"
+        },
+        "lastName": {
+         "default": "Toropchenko"
+        },
+        "name": {
+         "default": "A. Toropchenko"
+        },
+        "assistsToDate": 5,
+        "sweaterNumber": 13
+       },
+       {
+        "playerId": 8483463,
+        "firstName": {
+         "default": "Aleksanteri"
+        },
+        "lastName": {
+         "default": "Kaskimaki"
+        },
+        "name": {
+         "default": "A. Kaskimaki"
+        },
+        "assistsToDate": 7,
+        "sweaterNumber": 41
+       }
+      ],
+      "isHome": false
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 2,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": []
+   },
+   {
+    "periodDescriptor": {
+     "number": 3,
+     "periodType": "REG",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "1560",
+      "eventId": 1154,
+      "strength": "ev",
+      "playerId": 8477404,
+      "firstName": {
+       "default": "Jake"
+      },
+      "lastName": {
+       "default": "Guentzel"
+      },
+      "name": {
+       "default": "J. Guentzel"
+      },
+      "teamAbbrev": {
+       "default": "TBL"
+      },
+      "goalsToDate": 19,
+      "awayScore": 1,
+      "homeScore": 1,
+      "timeInPeriod": "19:09",
+      "shotType": "deflected",
+      "goalModifier": "none",
+      "assists": [
+       {
+        "playerId": 8476453,
+        "firstName": {
+         "default": "Nikita"
+        },
+        "lastName": {
+         "default": "Kucherov"
+        },
+        "name": {
+         "default": "N. Kucherov"
+        },
+        "assistsToDate": 26,
+        "sweaterNumber": 86
+       },
+       {
+        "playerId": 8474590,
+        "firstName": {
+         "default": "John"
+        },
+        "lastName": {
+         "default": "Carlson"
+        },
+        "name": {
+         "default": "J. Carlson"
+        },
+        "assistsToDate": 20,
+        "sweaterNumber": 74
+       }
+      ],
+      "isHome": true
+     }
+    ]
+   },
+   {
+    "periodDescriptor": {
+     "number": 4,
+     "periodType": "OT",
+     "maxRegulationPeriods": 3
+    },
+    "goals": []
+   },
+   {
+    "periodDescriptor": {
+     "number": 5,
+     "periodType": "SO",
+     "maxRegulationPeriods": 3
+    },
+    "goals": [
+     {
+      "situationCode": "0101",
+      "eventId": 160,
+      "strength": "ev",
+      "playerId": 8481580,
+      "firstName": {
+       "default": "Connor"
+      },
+      "lastName": {
+       "default": "McMichael"
+      },
+      "name": {
+       "default": "C. McMichael"
+      },
+      "teamAbbrev": {
+       "default": "STL"
+      },
+      "goalsToDate": null,
+      "awayScore": 2,
+      "homeScore": 1,
+      "timeInPeriod": "00:00",
+      "shotType": "snap",
+      "goalModifier": "none",
+      "assists": [],
+      "isHome": false
+     }
+    ]
+   }
+  ],
+  "shootout": [
+   {
+    "sequence": 1,
+    "playerId": 8480426,
+    "teamAbbrev": {
+     "default": "TBL"
+    },
+    "firstName": {
+     "default": "Charle-Edouard"
+    },
+    "lastName": {
+     "default": "D'Astous"
+    },
+    "shotType": "snap",
+    "result": "save",
+    "gameWinner": false,
+    "homeScore": 0,
+    "awayScore": 0
+   },
+   {
+    "sequence": 2,
+    "playerId": 8482089,
+    "teamAbbrev": {
+     "default": "STL"
+    },
+    "firstName": {
+     "default": "Jake"
+    },
+    "lastName": {
+     "default": "Neighbours"
+    },
+    "shotType": "backhand",
+    "result": "save",
+    "gameWinner": false,
+    "homeScore": 0,
+    "awayScore": 0
+   },
+   {
+    "sequence": 3,
+    "playerId": 8481624,
+    "teamAbbrev": {
+     "default": "TBL"
+    },
+    "firstName": {
+     "default": "Ilya"
+    },
+    "lastName": {
+     "default": "Mikheyev"
+    },
+    "shotType": "snap",
+    "result": "save",
+    "gameWinner": false,
+    "homeScore": 0,
+    "awayScore": 0
+   },
+   {
+    "sequence": 4,
+    "playerId": 8482745,
+    "teamAbbrev": {
+     "default": "STL"
+    },
+    "firstName": {
+     "default": "Mason"
+    },
+    "lastName": {
+     "default": "McTavish"
+    },
+    "shotType": "snap",
+    "result": "save",
+    "gameWinner": false,
+    "homeScore": 0,
+    "awayScore": 0
+   },
+   {
+    "sequence": 5,
+    "playerId": 8478519,
+    "teamAbbrev": {
+     "default": "TBL"
+    },
+    "firstName": {
+     "default": "Anthony"
+    },
+    "lastName": {
+     "default": "Cirelli"
+    },
+    "shotType": "snap",
+    "result": "save",
+    "gameWinner": false,
+    "homeScore": 0,
+    "awayScore": 0
+   },
+   {
+    "sequence": 6,
+    "playerId": 8481580,
+    "teamAbbrev": {
+     "default": "STL"
+    },
+    "firstName": {
+     "default": "Connor"
+    },
+    "lastName": {
+     "default": "McMichael"
+    },
+    "shotType": "snap",
+    "result": "goal",
+    "gameWinner": true,
+    "homeScore": 0,
+    "awayScore": 1
+   }
+  ]
+ }
+}

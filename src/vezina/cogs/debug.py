@@ -50,8 +50,9 @@ REASON = "Vezina /debug wipe-user"
 
 
 def managed_roles(roles: RolesConfig) -> set[str]:
-    """The roles the bot hands out or takes away by itself (Unverified aside):
-    a wiped member loses them all, as a new member holds none."""
+    """The roles the bot or the moderators hand out (Unverified aside; gender
+    and Women in Hockey by hand): a wiped member loses them all, as a new
+    member holds none."""
     return {
         roles.minor,
         roles.male,

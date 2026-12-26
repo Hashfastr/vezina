@@ -822,7 +822,7 @@ async def test_unbanned_link_flagged_anyway_is_reported_only_not_banned(env):
     report = env.reports.send.await_args.kwargs
     assert report["content"] is None  # LOW: no ping
     detected = report["embed"].fields[0].value
-    assert "but unbanned by a moderator (/linkban remove)" in detected
+    assert "but unbanned by a moderator (/links remove)" in detected
     assert "`https://evil[.]example/login`" in detected and "evil.example" not in detected
 
 

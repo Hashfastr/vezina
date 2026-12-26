@@ -99,7 +99,7 @@ async def test_a_failed_send_part_way_leaves_nothing_untracked(env):
 
 
 async def test_the_document_goes_to_the_live_channel_not_an_archived_namesake(env):
-    """After /archive #announcements and /setup, there are two: the archived one
+    """After archiving #announcements and /setup, there are two: the archived one
     (mods only) is neither posted in nor linked to."""
     archived = PostChannel("announcements", cid=9, category=SimpleNamespace(name="Archive"))
     rules = PostChannel("rules", cid=4, category=SimpleNamespace(name="Information"))

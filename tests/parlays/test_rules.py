@@ -306,3 +306,112 @@ def test_push_and_void_legs_drop_out_at_one():
 
 def test_a_won_slip_is_capped():
     assert rules.slip_result(100, [(2500, WON), (2500, WON)], max_payout=300) == (WON, 300)
+
+
+# ---- player props (vezina-bra) ------------------------------------------------
+
+MCDAVID = 8478402
+
+
+def pick(market: str, side: str, point: float | None = None, player: int | None = MCDAVID):
+    return Selection(market, side, point, player, "Connor McDavid")
+
+
+def test_a_prop_names_its_player_by_id_not_by_name():
+    assert pick(rules.POINTS, OVER, 1.5) == Selection(rules.POINTS, OVER, 1.5, MCDAVID, "C. McD")
+    assert pick(rules.POINTS, OVER, 1.5) != pick(rules.POINTS, OVER, 1.5, 8477934)
+    assert pick(rules.POINTS, OVER, 1.5).is_prop and not TOR_WIN.is_prop
+    assert set(rules.PROP_MARKETS) == set(rules.STATS) | set(rules.SCORER_MARKETS)
+
+
+def test_props_are_accepted_as_legs():
+    assert check(leg(selection=pick(rules.SHOTS, UNDER, 3.5))) is None
+    assert check(leg(selection=pick(rules.ANYTIME_GOAL, rules.YES))) is None
+    assert check(leg(selection=pick(rules.SAVES, OVER, 25.0)), leg(2)) is None
+
+
+@pytest.mark.parametrize(
+    ("selection", "message"),
+    [
+        (pick(rules.POINTS, OVER, 1.5, None), "needs its player"),
+        (pick(rules.POINTS, OVER, 1.5, 0), "needs its player"),
+        (pick(rules.POINTS, rules.YES, 1.5), "yes isn't a side of Connor McDavid's points"),
+        (pick(rules.POINTS, OVER), "needs a line like 0.5"),
+        (pick(rules.POINTS, OVER, 0), "needs a line like 0.5"),
+        (pick(rules.POINTS, OVER, 1.25), "needs a line like 0.5"),
+        (pick(rules.SAVES, OVER, 100.5), "needs a line like 0.5"),
+        (pick(rules.FIRST_GOAL, OVER), "over isn't a side of Connor McDavid's first_goal"),
+        (pick(rules.LAST_GOAL, rules.NO, 0.5), "takes no line"),
+        (Selection(MONEYLINE, "TOR", None, MCDAVID), "isn't a player bet"),
+    ],
+)
+def test_prop_refusals(selection, message):
+    error = check(leg(selection=selection))
+    assert error is not None and message in error
+
+
+def test_a_prop_and_another_leg_on_its_game_are_refused():
+    """Same-game legs move together (his goal, his point, his team's win):
+    multiplying their odds would overpay, so a game still takes one leg."""
+    goal = leg(1, pick(rules.ANYTIME_GOAL, rules.YES))
+    error = check(goal, leg(1, pick(rules.POINTS, OVER, 0.5)))
+    assert error is not None and error.startswith("One leg per game: BOS @ TOR is picked twice")
+    assert check(goal, leg(1)) == error
+    assert check(goal, leg(2, pick(rules.ANYTIME_GOAL, rules.YES))) is None  # his next game
+
+
+LINE = rules.PlayerLine(played=True, goals=1, assists=1, points=2, shots=4, blocks=0, pp_points=1)
+GOALIE = rules.PlayerLine(played=True, goalie=True, started=True, saves=28)
+RELIEF = rules.PlayerLine(played=True, goalie=True, started=False, saves=9)
+STATS_OF_GAME = rules.GameStats(
+    {MCDAVID: LINE, 1: GOALIE, 2: RELIEF, 3: rules.PlayerLine(played=False)},
+    first_scorer=MCDAVID,
+    last_scorer=5,
+)
+
+
+@pytest.mark.parametrize(
+    ("selection", "verdict"),
+    [
+        (pick(rules.POINTS, OVER, 1.5), (WON, None)),
+        (pick(rules.POINTS, UNDER, 1.5), (LOST, None)),
+        (pick(rules.POINTS, OVER, 2.0), (PUSH, None)),  # a whole line hit exactly
+        (pick(rules.GOALS, OVER, 0.5), (WON, None)),
+        (pick(rules.ASSISTS, UNDER, 0.5), (LOST, None)),
+        (pick(rules.SHOTS, OVER, 4.5), (LOST, None)),
+        (pick(rules.BLOCKS, UNDER, 0.5), (WON, None)),
+        (pick(rules.PP_POINTS, OVER, 0.5), (WON, None)),
+        (pick(rules.ANYTIME_GOAL, rules.YES), (WON, None)),
+        (pick(rules.ANYTIME_GOAL, rules.NO), (LOST, None)),
+        (pick(rules.FIRST_GOAL, rules.YES), (WON, None)),
+        (pick(rules.LAST_GOAL, rules.YES), (LOST, None)),
+        (pick(rules.LAST_GOAL, rules.NO), (WON, None)),
+        (pick(rules.SAVES, OVER, 27.5, 1), (WON, None)),
+        (pick(rules.SAVES, UNDER, 27.5, 2), (VOID, "the goalie didn't start")),
+        (pick(rules.SAVES, OVER, 0.5, MCDAVID), (VOID, "the goalie didn't start")),
+        (pick(rules.GOALS, OVER, 0.5, 3), (VOID, "the player didn't play")),  # 0:00 on ice
+        (pick(rules.GOALS, OVER, 0.5, 4), (VOID, "the player didn't play")),  # not dressed
+        (pick(rules.FIRST_GOAL, rules.YES, None, 4), (VOID, "the player didn't play")),
+    ],
+)
+def test_grade_prop(selection, verdict):
+    assert rules.grade_prop(selection, STATS_OF_GAME) == verdict
+
+
+def test_a_game_without_goals_before_the_shootout_has_no_scorer():
+    stats = rules.GameStats({MCDAVID: LINE}, first_scorer=None, last_scorer=None)
+    assert rules.grade_prop(pick(rules.FIRST_GOAL, rules.YES), stats) == (LOST, None)
+    assert rules.grade_prop(pick(rules.LAST_GOAL, rules.NO), stats) == (WON, None)
+
+
+def test_props_and_game_markets_grade_apart():
+    with pytest.raises(ValueError):
+        rules.grade_leg(pick(rules.POINTS, OVER, 1.5), score(1, 2))
+    for selection in (
+        TOR_WIN,
+        pick(rules.POINTS, rules.YES, 1.5),
+        pick(rules.POINTS, OVER, None),
+        pick(rules.ANYTIME_GOAL, OVER),
+    ):
+        with pytest.raises(ValueError):
+            rules.grade_prop(selection, STATS_OF_GAME)

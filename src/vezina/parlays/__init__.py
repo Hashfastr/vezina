@@ -3,6 +3,8 @@
 A member stakes stocks cash (stock_accounts.cash, the one wallet) on a slip of
 1..max_legs legs, one per NHL game, before those games start. One leg is a
 straight bet, two or more a parlay. Each leg's odds are locked at placement.
+A leg backs a game market (moneyline, puck line, total) or a player prop
+(vezina-bra: a player's stat over/under a line, or him scoring).
 
 - `rules`: pure (no Discord or database I/O): markets and selections, integer
   odds math (odds_milli: decimal odds in thousandths), slip validation, leg
@@ -11,7 +13,8 @@ straight bet, two or more a parlay. Each leg's odds are locked at placement.
   (debits the wallet), grading legs, settling (pays the wallet, once),
   moderator voids, and the member/leaderboard queries.
 - `settlement` (pure): a game's result from the NHL landing and each leg's
-  grade (final, postponed, or void after void_after_hours).
+  grade (final, postponed, or void after void_after_hours); a prop's from the
+  official player stats (boxscore and scoring summary).
 - `view`: the slip embed (leg marks, result) and the settlement DM's text.
 - `offers` (pure): the cached odds as what a member can bet on, the leg
   options' autocomplete and their compact keys, the odds board's lines.

@@ -39,7 +39,7 @@ async def test_assume_defaults_makes_an_adult_of_unspecified_gender(db):
 
 async def test_assume_defaults_keeps_stored_answers(db):
     await store.mark_minor(db, 1)  # a minor role a moderator added
-    await store.set_gender(db, 2, "female", force=True)  # an approved request
+    await store.set_gender(db, 2, "female", force=True)  # a gender role a moderator gave
     assert (await store.assume_defaults(db, 1)).is_minor is True
     assert (await store.assume_defaults(db, 2)).gender == "female"
 

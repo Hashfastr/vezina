@@ -17,14 +17,16 @@ not yet started, from the games table):
 Budget: a metered source's credits left this month are the configured
 requests_per_month minus what was used, where the provider's own count (its
 usage headers, the newest call this month) wins over the local sum of costs.
-Scheduled refreshes keep `reserve` credits for on-demand ones.
+Scheduled refreshes keep `reserve` credits for on-demand ones. Player props
+(vezina-bra) keep it too, and spend at most `props_allowance` in 24 hours.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from vezina.odds.cache import Usage
 
@@ -149,3 +151,22 @@ def credits_left(limit: int, used_locally: int, reported: Usage | None) -> int:
 def budget_allows(left: int, cost: int, reserve: int, *, on_demand: bool) -> bool:
     """Whether a call costing `cost` fits: scheduled calls keep `reserve`."""
     return left - cost >= (0 if on_demand else reserve)
+
+
+def month_end(now: datetime) -> datetime:
+    """The start of the next UTC month (when the credits reset)."""
+    first = now.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    return (first + timedelta(days=32)).replace(day=1)
+
+
+def days_left(now: datetime) -> int:
+    """Days left in `now`'s UTC month, today included."""
+    return max(1, math.ceil((month_end(now) - now) / timedelta(days=1)))
+
+
+def props_allowance(per_day: int, left: int, reserve: int, days: int) -> int:
+    """Credits player props may spend in 24 hours: `per_day` ([odds]
+    props_credits_per_day), or the month's credits `left` less the `reserve`
+    shared evenly over its `days` left (today included), whichever is less:
+    a busy night can't spend what the rest of the month needs."""
+    return max(0, min(per_day, (left - reserve) // max(days, 1)))

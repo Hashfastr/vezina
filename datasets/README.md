@@ -32,7 +32,7 @@ news (crimes, history) are allowed.
 | `praise.txt` | Not moderation: thanks aimed at Vezina get a ❤️ (`[praise] praise_emoji`) and a #mod-log entry with the messages before them. See below. | `vezina.praise` |
 | `insults.txt` | Not moderation: insults aimed at Vezina get a 😢 (`[praise] insult_emoji`) and the same entry; they beat praise. | `vezina.praise` |
 
-Banned links are not a dataset: moderators manage them with `/linkban`
+Banned links are not a dataset: moderators manage them with `/links`
 (stored in the database, `vezina.moderation.linkbans`), and VirusTotal adds
 the links it flags.
 

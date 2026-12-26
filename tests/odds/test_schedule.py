@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
+from vezina.odds import schedule
 from vezina.odds.cache import Usage
 from vezina.odds.schedule import (
     Target,
@@ -101,3 +102,23 @@ def test_budget_keeps_the_reserve_for_on_demand_refreshes():
     assert not budget_allows(102, 3, 100, on_demand=False)
     assert budget_allows(3, 3, 100, on_demand=True)
     assert not budget_allows(2, 3, 100, on_demand=True)
+
+
+def test_days_left_in_the_month_today_included():
+    assert schedule.month_end(datetime(2026, 12, 26, 4, 53, tzinfo=UTC)) == datetime(
+        2027, 1, 1, tzinfo=UTC
+    )
+    assert schedule.days_left(datetime(2026, 12, 26, 4, 53, tzinfo=UTC)) == 6
+    assert schedule.days_left(datetime(2026, 12, 31, 23, 59, tzinfo=UTC)) == 1
+    assert schedule.days_left(datetime(2027, 2, 1, tzinfo=UTC)) == 28
+
+
+def test_props_allowance_spreads_what_is_left_of_the_month():
+    # the free plan: 500 a month, 100 kept back, 30 days left -> 13 a day
+    assert schedule.props_allowance(100, 500, 100, 30) == 13
+    # a paid plan: the configured cap binds
+    assert schedule.props_allowance(100, 20_000, 100, 30) == 100
+    # the last day of the month may spend what's left
+    assert schedule.props_allowance(100, 160, 100, 1) == 60
+    # nothing left beyond the reserve: nothing
+    assert schedule.props_allowance(100, 90, 100, 5) == 0

@@ -36,7 +36,9 @@ class BotConfig:
     guild_id: int = 0
     db_path: str = "vezina.sqlite3"
     log_level: str = "INFO"
-    debug: bool = False  # registers the /debug commands (cogs.debug); off in production
+    # registers /debug and /gamesim (cogs.debug, cogs.game_sim); off in production
+    debug: bool = False
+    setup: bool = False  # registers /cutover (cogs.cutover): on for a server migration only
 
     def __post_init__(self) -> None:
         # an unknown name would fail in logging.basicConfig at every start
@@ -47,7 +49,7 @@ class BotConfig:
 
 @dataclass(frozen=True)
 class RolesConfig:
-    admin: str = "Bettmens"  # the server's admin role: /role-order keeps it on top
+    admin: str = "Bettmens"  # the server's admin role: /setup's role order keeps it on top
     # the moderator role's name: matched only while no moderator role ID is set,
     # and the role /setup creates then
     moderator: str = "Moderator"
@@ -60,7 +62,7 @@ class RolesConfig:
     unspecified: str = "Unspecified"
     women_in_hockey: str = "Women in Hockey"
     news: str = "News Feed"
-    swear_jar: str = "Swear Jar"  # self-service: sees #swear-jar (/swearjar join)
+    swear_jar: str = "Swear Jar"  # self-service: sees #swear-jar (🤬 in #role-select)
     team_moderator: str = "Team Moderator"  # cosmetic, no permissions: team mods hold it
     exiled: str = "Exiled"  # sees only #exile (see cogs.exile)
 
@@ -290,6 +292,27 @@ class VirusTotalConfig:
 
 ODDS_PROVIDERS = ("nhl", "the-odds-api")  # vezina.odds.providers NHL_FEED, THE_ODDS_API
 MAX_ODDS_BOOKMAKERS = 10  # The Odds API bills up to 10 bookmakers as one region
+# The Odds API's NHL player prop markets [odds] prop_markets may name
+# (vezina.odds.the_odds_api PROP_API_MARKETS maps them to bets)
+PROP_MARKET_KEYS = (
+    "player_goal_scorer_anytime",
+    "player_goal_scorer_first",
+    "player_goal_scorer_last",
+    "player_goals",
+    "player_assists",
+    "player_points",
+    "player_shots_on_goal",
+    "player_blocked_shots",
+    "player_power_play_points",
+    "player_total_saves",
+    "player_goals_alternate",
+    "player_assists_alternate",
+    "player_points_alternate",
+    "player_shots_on_goal_alternate",
+    "player_blocked_shots_alternate",
+    "player_power_play_points_alternate",
+    "player_total_saves_alternate",
+)
 
 
 @dataclass(frozen=True)
@@ -317,6 +340,20 @@ class OddsConfig:
     # the least time between two calls to a source; the free NHL feed is
     # refreshed this often on game days (until the last puck drop)
     min_refresh_minutes: int = 15
+    # player props (vezina-bra): The Odds API markets (PROP_MARKET_KEYS) fetched
+    # one game at a time, only when a member asks (/parlay props, or a prop bet
+    # on stale odds); a call costs up to one credit per market. () = no props
+    prop_markets: tuple[str, ...] = (
+        "player_goal_scorer_anytime",
+        "player_points",
+        "player_assists",
+        "player_shots_on_goal",
+        "player_total_saves",
+    )
+    props_hours_before: int = 8  # a game's props are fetched only this close to puck drop
+    # props spend at most this many credits in 24 hours, and never more than the
+    # month's credits left (less the reserve) shared evenly over its days left
+    props_credits_per_day: int = 100
 
     def __post_init__(self) -> None:
         if self.provider not in ODDS_PROVIDERS:
@@ -348,6 +385,18 @@ class OddsConfig:
             )
         for key in "refresh_minutes_before_first", "refresh_minutes_before_wave":
             object.__setattr__(self, key, _refresh_minutes(key, getattr(self, key)))
+        markets = tuple(self.prop_markets)
+        if len(set(markets)) != len(markets) or not set(markets) <= set(PROP_MARKET_KEYS):
+            raise ValueError(
+                f"[odds] prop_markets: distinct keys among {', '.join(PROP_MARKET_KEYS)}, "
+                f"got {self.prop_markets!r}"
+            )
+        object.__setattr__(self, "prop_markets", markets)
+        if self.props_credits_per_day < len(markets):  # a call's worst cost never fits
+            raise ValueError(
+                f"[odds] props_credits_per_day: at least one per prop market "
+                f"({len(markets)}), got {self.props_credits_per_day}"
+            )
 
 
 def _refresh_minutes(key: str, value: Any) -> tuple[int, ...]:
@@ -367,6 +416,9 @@ MAX_LEGS = 10
 
 @dataclass(frozen=True)
 class ParlaysConfig:
+    # betting (cogs.parlays): off = no /parlay or /balance commands, no odds calls,
+    # no odds cache file, no settlement; open bets wait, untouched, until it is on
+    enabled: bool = False
     max_legs: int = MAX_LEGS  # legs per slip (1 is a straight bet)
     max_open: int = 10  # open bets per member
     max_stake: int = 0  # points per bet; 0 = no limit but the member's cash
@@ -490,6 +542,7 @@ POSITIVE = frozenset(
         # 0 would leave no budget / call the odds source non-stop
         "odds.requests_per_month",
         "odds.min_refresh_minutes",
+        "odds.props_credits_per_day",  # 0 would refuse every props call: prop_markets = [] does
     }
 )
 
@@ -509,6 +562,8 @@ BOUNDS: dict[str, tuple[int, int | None]] = {
     "virustotal.clean_cache_days": (1, 30),
     # a slip has 1 leg (a straight bet) up to the leg options /parlay place has
     "parlays.max_legs": (1, MAX_LEGS),
+    # props are posted the day of the game: farther ahead only spends credits
+    "odds.props_hours_before": (1, 48),
     "praise.context_messages": (0, MAX_PRAISE_CONTEXT),
 }
 

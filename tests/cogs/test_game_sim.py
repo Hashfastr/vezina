@@ -159,7 +159,7 @@ async def test_clear(env):
 
 
 async def test_clear_leaves_an_archived_namesake_alone(env):
-    """After /archive #game-sim and /setup, only the live one is purged: the
+    """After archiving #game-sim and /setup, only the live one is purged: the
     archived copy keeps its history."""
     archived = SimpleNamespace(
         name="game-sim", category=SimpleNamespace(name="Archive"), purge=AsyncMock()
@@ -228,3 +228,22 @@ async def test_deleted_webhook_is_forgotten_so_the_next_run_makes_one(env):
     await env.cog.run(env.channel, env.pbp, 0)
     assert env.channel.create_webhook.await_count == 2
     assert env.send.await_count == 1 + 29 + 1
+
+
+async def loaded_commands(config: Config) -> set[str]:
+    import discord
+    from discord.ext import commands
+
+    bot: Any = commands.Bot(command_prefix="!", intents=discord.Intents.none())
+    bot.config = config
+    await cog_mod.setup(bot)
+    return {c.name for c in bot.tree.get_commands()}
+
+
+async def test_gamesim_is_registered_only_in_debug_mode():
+    from dataclasses import replace
+
+    cfg = Config()
+    assert cfg.bot.debug is False
+    assert "gamesim" not in await loaded_commands(cfg)
+    assert "gamesim" in await loaded_commands(replace(cfg, bot=replace(cfg.bot, debug=True)))

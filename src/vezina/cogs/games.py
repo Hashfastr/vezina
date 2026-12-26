@@ -34,12 +34,10 @@ from typing import TYPE_CHECKING, cast
 
 import discord
 import httpx
-from discord import app_commands
 from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.games import store
-from vezina.games.choices import game_choices_for
 from vezina.games.lifecycle import (
     Action,
     Archive,
@@ -54,7 +52,6 @@ from vezina.games.lifecycle import (
 from vezina.games.render import pregame_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay, ScheduledGame
-from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.archive import archive_channel
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
@@ -78,13 +75,6 @@ LiveHandler = Callable[[GameRow, PlayByPlay], Awaitable[None]]
 
 
 class Games(commands.Cog):
-    game = app_commands.Group(
-        name="game",
-        description="Game channel tools (moderators)",
-        default_permissions=MODERATOR,
-        guild_only=True,
-    )
-
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.lock = asyncio.Lock()
@@ -356,45 +346,6 @@ class Games(commands.Cog):
         live = cast("Live | None", self.bot.get_cog("Live"))
         if live is not None:
             live.forget(game_id)
-
-    # ---- commands ------------------------------------------------------------
-
-    async def force_open(self, game_id: int, now: datetime | None = None) -> str:
-        """Open channels for a game right now, whatever its start time (debug aid)."""
-        now = now or datetime.now(UTC)
-        db = self.bot.db
-        async with self.lock:
-            row = await store.get(db, game_id)
-            if row is None:
-                await store.upsert(db, ScheduledGame.from_api(await self.bot.nhl.landing(game_id)))
-            elif row.state == State.ARCHIVED:
-                await store.reset_for_reopen(db, game_id)
-                self.forget_live(game_id)
-            elif row.state != State.SCHEDULED:
-                return f"Game {game_id} is already {row.state}."
-            row = await store.get(db, game_id)
-            if row is None:  # just upserted above
-                raise RuntimeError(f"game {game_id} missing after upsert")
-            await self.apply(row, OpenChannels(), now)
-        return f"Opened #{names.game_channel(row.away, row.home)} for game {game_id}."
-
-    @game.command(name="open", description="Force-create the channels for a game now")
-    @app_commands.describe(game_id="NHL game id, e.g. 2026020373 (type a team to search)")
-    @moderator_only()
-    async def game_open(self, interaction: discord.Interaction, game_id: int) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            message = await self.force_open(game_id)
-        except Exception as exc:
-            log.exception("/game open %s failed", game_id)
-            message = f"Could not open game {game_id} ({type(exc).__name__}); see the bot log."
-        await interaction.followup.send(message, ephemeral=True)
-
-    @game_open.autocomplete("game_id")
-    async def game_open_autocomplete(
-        self, interaction: discord.Interaction, current: str
-    ) -> list[app_commands.Choice[int]]:
-        return await game_choices_for(self.bot.db, current, finished=False)
 
 
 def _existing(guild: discord.Guild, channel_id: int | None) -> discord.abc.GuildChannel | None:

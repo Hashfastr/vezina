@@ -190,3 +190,9 @@ def test_pages_fit_every_line():
     assert [line for page in paged for line in page] == lines
     assert all(len("\n".join(page)) <= 1500 and len(page) <= cog_mod.PAGE_SIZE for page in paged)
     assert cog_mod.pages(["x" * 3000], 1500) == [["x" * 1499 + "…"]]
+
+
+def test_command_is_links_with_list_add_remove():
+    group = cog_mod.LinkBansCog.group
+    assert group.name == "links"
+    assert [c.name for c in group.commands] == ["list", "add", "remove"]

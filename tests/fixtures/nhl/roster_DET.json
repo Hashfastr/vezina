@@ -1,0 +1,283 @@
+{
+ "forwards": [
+  {
+   "id": 8478891,
+   "firstName": {
+    "default": "Mason"
+   },
+   "lastName": {
+    "default": "Appleton"
+   },
+   "sweaterNumber": 22,
+   "positionCode": "C"
+  },
+  {
+   "id": 8478042,
+   "firstName": {
+    "default": "Viktor"
+   },
+   "lastName": {
+    "default": "Arvidsson"
+   },
+   "sweaterNumber": 33,
+   "positionCode": "L"
+  },
+  {
+   "id": 8484794,
+   "firstName": {
+    "default": "Michael"
+   },
+   "lastName": {
+    "default": "Brandsegg-Nygård"
+   },
+   "sweaterNumber": 28,
+   "positionCode": "R"
+  },
+  {
+   "id": 8477456,
+   "firstName": {
+    "default": "J.T."
+   },
+   "lastName": {
+    "default": "Compher"
+   },
+   "sweaterNumber": 37,
+   "positionCode": "L"
+  },
+  {
+   "id": 8477429,
+   "firstName": {
+    "default": "Andrew"
+   },
+   "lastName": {
+    "default": "Copp"
+   },
+   "sweaterNumber": 18,
+   "positionCode": "C"
+  },
+  {
+   "id": 8481523,
+   "firstName": {
+    "default": "Kirby"
+   },
+   "lastName": {
+    "default": "Dach"
+   },
+   "sweaterNumber": 17,
+   "positionCode": "C"
+  },
+  {
+   "id": 8484160,
+   "firstName": {
+    "default": "Nate"
+   },
+   "lastName": {
+    "default": "Danielson"
+   },
+   "sweaterNumber": 29,
+   "positionCode": "C"
+  },
+  {
+   "id": 8479337,
+   "firstName": {
+    "default": "Alex"
+   },
+   "lastName": {
+    "default": "DeBrincat"
+   },
+   "sweaterNumber": 93,
+   "positionCode": "R"
+  },
+  {
+   "id": 8484471,
+   "firstName": {
+    "default": "Emmitt"
+   },
+   "lastName": {
+    "default": "Finnie"
+   },
+   "sweaterNumber": 58,
+   "positionCode": "C"
+  },
+  {
+   "id": 8483464,
+   "firstName": {
+    "default": "Marco"
+   },
+   "lastName": {
+    "default": "Kasper"
+   },
+   "sweaterNumber": 92,
+   "positionCode": "C"
+  },
+  {
+   "id": 8478434,
+   "firstName": {
+    "default": "Keegan"
+   },
+   "lastName": {
+    "default": "Kolesar"
+   },
+   "sweaterNumber": 55,
+   "positionCode": "R"
+  },
+  {
+   "id": 8482802,
+   "firstName": {
+    "default": "Carter"
+   },
+   "lastName": {
+    "default": "Mazur"
+   },
+   "sweaterNumber": 34,
+   "positionCode": "L"
+  },
+  {
+   "id": 8479992,
+   "firstName": {
+    "default": "Michael"
+   },
+   "lastName": {
+    "default": "Rasmussen"
+   },
+   "sweaterNumber": 27,
+   "positionCode": "C"
+  },
+  {
+   "id": 8482078,
+   "firstName": {
+    "default": "Lucas"
+   },
+   "lastName": {
+    "default": "Raymond"
+   },
+   "sweaterNumber": 23,
+   "positionCode": "L"
+  }
+ ],
+ "defensemen": [
+  {
+   "id": 8475279,
+   "firstName": {
+    "default": "Ben"
+   },
+   "lastName": {
+    "default": "Chiarot"
+   },
+   "sweaterNumber": 8,
+   "positionCode": "D"
+  },
+  {
+   "id": 8482762,
+   "firstName": {
+    "default": "Simon"
+   },
+   "lastName": {
+    "default": "Edvinsson"
+   },
+   "sweaterNumber": 77,
+   "positionCode": "D"
+  },
+  {
+   "id": 8475753,
+   "firstName": {
+    "default": "Justin"
+   },
+   "lastName": {
+    "default": "Faulk"
+   },
+   "sweaterNumber": 72,
+   "positionCode": "D"
+  },
+  {
+   "id": 8481607,
+   "firstName": {
+    "default": "Albert"
+   },
+   "lastName": {
+    "default": "Johansson"
+   },
+   "sweaterNumber": 20,
+   "positionCode": "D"
+  },
+  {
+   "id": 8483679,
+   "firstName": {
+    "default": "Anton"
+   },
+   "lastName": {
+    "default": "Johansson"
+   },
+   "sweaterNumber": 42,
+   "positionCode": "D"
+  },
+  {
+   "id": 8481542,
+   "firstName": {
+    "default": "Moritz"
+   },
+   "lastName": {
+    "default": "Seider"
+   },
+   "sweaterNumber": 53,
+   "positionCode": "D"
+  },
+  {
+   "id": 8482171,
+   "firstName": {
+    "default": "William"
+   },
+   "lastName": {
+    "default": "Wallinder"
+   },
+   "sweaterNumber": 54,
+   "positionCode": "D"
+  }
+ ],
+ "goalies": [
+  {
+   "id": 8476434,
+   "firstName": {
+    "default": "John"
+   },
+   "lastName": {
+    "default": "Gibson"
+   },
+   "sweaterNumber": 36,
+   "positionCode": "G"
+  },
+  {
+   "id": 8478470,
+   "firstName": {
+    "default": "Samuel"
+   },
+   "lastName": {
+    "default": "Montembeault"
+   },
+   "sweaterNumber": 32,
+   "positionCode": "G"
+  },
+  {
+   "id": 8485545,
+   "firstName": {
+    "default": "Michal"
+   },
+   "lastName": {
+    "default": "Postava"
+   },
+   "sweaterNumber": 35,
+   "positionCode": "G"
+  },
+  {
+   "id": 8480193,
+   "firstName": {
+    "default": "Daniil"
+   },
+   "lastName": {
+    "default": "Tarasov"
+   },
+   "sweaterNumber": 80,
+   "positionCode": "G"
+  }
+ ]
+}
