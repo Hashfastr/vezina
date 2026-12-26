@@ -22,6 +22,7 @@ from vezina.nhl.models import ScheduledGame
 from vezina.nhl.teams import Team
 from vezina.services.cooldowns import per_member
 from vezina.services.emojis import team_emoji
+from vezina.services.text import EMBED_DESCRIPTION_MAX
 from vezina.teammods.store import team_for_channel
 
 if TYPE_CHECKING:
@@ -29,7 +30,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 COLOUR = 0x4B5260
-EMBED_DESCRIPTION_MAX = 4096
 
 
 class Schedule(commands.Cog):

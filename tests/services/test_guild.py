@@ -1,6 +1,11 @@
 from types import SimpleNamespace
 
-from vezina.services.guild import live_text_channel, live_text_channels, main_guild
+from vezina.services.guild import (
+    approvals_channel,
+    live_text_channel,
+    live_text_channels,
+    main_guild,
+)
 
 
 def bot(guild_id, guilds):
@@ -35,3 +40,11 @@ def test_live_text_channel_skips_parked_namesakes():
     assert live_text_channel(guild, "help") is None
     assert live_text_channels(guild) == [live, loose]
     assert live_text_channel(SimpleNamespace(text_channels=[archived]), "rules") is None
+
+
+def test_approvals_channel_is_the_live_mod_approvals():
+    staff, archive = SimpleNamespace(name="Staff"), SimpleNamespace(name="Archive")
+    parked = SimpleNamespace(name="mod-approvals", category=archive)
+    live = SimpleNamespace(name="mod-approvals", category=staff)
+    assert approvals_channel(SimpleNamespace(text_channels=[parked, live])) is live
+    assert approvals_channel(SimpleNamespace(text_channels=[parked])) is None

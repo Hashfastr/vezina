@@ -89,7 +89,7 @@ from collections.abc import Iterator
 from functools import lru_cache
 from urllib.parse import quote, unquote
 
-from vezina.services.defang import DOTS
+from vezina.services.defang import DOT_TO_PLAIN
 
 MAX_URLS = 200  # safety bound on links read from one text
 MAX_DECODES = 3  # "%2536" is "%36" is "6": unwrap a few layers
@@ -165,7 +165,6 @@ _SUBSTITUTE_LETTERS = frozenset(
 )
 _TOKEN_RUN = re.compile(r"\S+")
 
-_DOTS = str.maketrans(dict.fromkeys(DOTS[1:], "."))
 _HXXP = re.compile(r"\bhxxp(s?)(?=:)", re.IGNORECASE)
 _TRAILING = ".,!?;:'\"*_~"
 # Host scanning, over text that _readable has deobfuscated and lowercased.
@@ -286,7 +285,7 @@ def fold_word_confusables(text: str) -> str:
 
 
 def _tidy(text: str) -> str:
-    return unicodedata.normalize("NFKC", _drop_invisible(text)).translate(_DOTS)
+    return unicodedata.normalize("NFKC", _drop_invisible(text)).translate(DOT_TO_PLAIN)
 
 
 # UTS-46 non-transitional processing (browsers' "domain to ASCII") keeps sharp

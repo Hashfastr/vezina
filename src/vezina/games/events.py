@@ -63,8 +63,7 @@ WIN = "win"
 GIF_EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, WIN)
 
 # Built-in GIFs (local files, uploaded as attachments) used when a team has no
-# approved GIF for the event; an event missing here falls back to
-# games.placeholder_gif.
+# approved GIF for the event: one for each of GIF_EVENT_KEYS.
 GIF_DIR = Path(__file__).parent / "data"
 DEFAULT_GIFS: dict[str, str] = {
     GOAL: str(GIF_DIR / "goal.gif"),
@@ -643,10 +642,10 @@ def plan(
     return Plan(summary, (*late, *resumed, *kept), through, reach)
 
 
-async def latest_gif(db: Database, team: str | None, event_key: str, placeholder: str) -> str:
-    """The team's approved GIF for `event_key`, else the built-in default, else
-    `placeholder`. Returns a URL or a local file path (see services.gifs)."""
-    default = DEFAULT_GIFS.get(event_key, placeholder)
+async def latest_gif(db: Database, team: str | None, event_key: str) -> str:
+    """The team's approved GIF for `event_key` (one of GIF_EVENT_KEYS), else the
+    built-in default. Returns a URL or a local file path (see services.gifs)."""
+    default = DEFAULT_GIFS[event_key]
     if team is None:
         return default
     row = await db.fetchone(

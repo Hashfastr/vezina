@@ -1,6 +1,13 @@
 import pytest
 
-from vezina.config import Config, RolesConfig, VirusTotalConfig, load_config
+from vezina.config import (
+    MAX_LEGS,
+    MAX_PRAISE_CONTEXT,
+    Config,
+    RolesConfig,
+    VirusTotalConfig,
+    load_config,
+)
 
 
 def test_defaults_without_file(tmp_path):
@@ -83,13 +90,13 @@ def test_example_config_lists_every_setting_with_its_default():
 def test_removed_keys_are_ignored_with_a_warning(tmp_path, caplog):
     """A config.toml copied from an older example still boots."""
     p = tmp_path / "c.toml"
-    p.write_text("[teammods]\npoll_hours = 48\nmin_turnout = 3\n")
+    p.write_text('[games]\nplaceholder_gif = "https://example.com/x.gif"\nevents_days = 7\n')
     with caplog.at_level("WARNING", logger="vezina.config"):
         cfg = load_config(p, env={})
-    assert cfg.teammods.min_turnout == 3
-    assert "poll_hours" in caplog.text
-    p.write_text("[games]\npoll_hours = 48\n")  # only where it was removed from
-    with pytest.raises(ValueError, match="poll_hours"):
+    assert cfg.games.events_days == 7
+    assert "placeholder_gif" in caplog.text
+    p.write_text('[teammods]\nplaceholder_gif = "x"\n')  # only where it was removed from
+    with pytest.raises(ValueError, match="placeholder_gif"):
         load_config(p, env={})
 
 
@@ -224,6 +231,82 @@ def test_db_path_env_overrides_the_file(tmp_path):
     assert load_config(p, env={"VEZINA_DB_PATH": ""}).bot.db_path == "vezina.sqlite3"
 
 
+def test_odds_and_parlays_sections(tmp_path):
+    from vezina.odds.cache import cache_path
+
+    defaults = load_config(tmp_path / "none.toml", env={"VEZINA_DB_PATH": "/app/var/v.sqlite3"})
+    assert defaults.odds.cache_path == ""
+    # the cache follows the database onto its volume
+    assert cache_path(defaults) == "/app/var/odds.sqlite3"
+    parlays = defaults.parlays
+    assert (parlays.max_legs, parlays.max_open, parlays.max_stake, parlays.max_payout) == (
+        10,
+        10,
+        0,
+        0,
+    )
+    p = tmp_path / "c.toml"
+    p.write_text('[odds]\ncache_path = "/data/o.sqlite3"\n[parlays]\nmax_stake = 500\n')
+    cfg = load_config(p, env={})
+    assert (cfg.odds.cache_path, cfg.parlays.max_stake) == ("/data/o.sqlite3", 500)
+    for key in ("max_open", "bet_max_age_minutes", "void_after_hours"):
+        p.write_text(f"[parlays]\n{key} = 0\n")
+        with pytest.raises(ValueError, match=f"{key}: must be greater than 0"):
+            load_config(p, env={})
+    for legs in (0, MAX_LEGS + 1):  # /parlay place has MAX_LEGS leg options
+        p.write_text(f"[parlays]\nmax_legs = {legs}\n")
+        with pytest.raises(ValueError, match=f"max_legs: must be from 1 to {MAX_LEGS}"):
+            load_config(p, env={})
+    p.write_text("[parlays]\nmax_payout = -1\n")
+    with pytest.raises(ValueError, match="max_payout: must be 0 or more"):
+        load_config(p, env={})
+
+
+def test_odds_source_settings(tmp_path):
+    odds = load_config(tmp_path / "none.toml", env={}).odds
+    assert (odds.provider, odds.fallback, odds.nhl_country, odds.api_key) == ("nhl", "", "US", "")
+    assert odds.bookmakers == ("draftkings", "fanduel")
+    assert (odds.requests_per_month, odds.reserve, odds.min_refresh_minutes) == (500, 100, 15)
+    assert odds.refresh_minutes_before_first == (600, 120, 30)
+    assert odds.refresh_minutes_before_wave == (30,)
+    p = tmp_path / "c.toml"
+    p.write_text(
+        '[odds]\nprovider = "the-odds-api"\napi_key = "file"\nbookmakers = [" FanDuel "]\n'
+        'nhl_country = "ca"\nrefresh_minutes_before_first = [30, 600, 30]\n'
+    )
+    odds = load_config(p, env={}).odds
+    assert (odds.provider, odds.api_key, odds.bookmakers) == ("the-odds-api", "file", ("fanduel",))
+    assert odds.nhl_country == "CA" and odds.refresh_minutes_before_first == (600, 30)
+    assert "file" not in repr(odds)  # the key stays out of logs
+    assert load_config(p, env={"ODDS_API_KEY": " env "}).odds.api_key == "env"
+    for bad, message in [
+        ('provider = "pinnacle"', "provider: one of nhl, the-odds-api"),
+        ('fallback = "nhl"', "fallback"),
+        ('provider = "the-odds-api"\nfallback = "the-odds-api"', "fallback"),
+        ('nhl_country = "USA"', "nhl_country"),
+        (f"bookmakers = {[f'b{n}' for n in range(11)]}", "up to 10"),
+        ('bookmakers = [""]', "bookmakers"),
+        ("reserve = 500", "reserve: must be less than requests_per_month"),
+        ("requests_per_month = 0", "requests_per_month: must be greater than 0"),
+        ("min_refresh_minutes = 0", "min_refresh_minutes: must be greater than 0"),
+        ("refresh_minutes_before_wave = [0]", "whole minutes from 1 to 1440"),
+        ("refresh_minutes_before_first = [1441]", "whole minutes from 1 to 1440"),
+    ]:
+        p.write_text(f"[odds]\n{bad}\n")
+        with pytest.raises(ValueError, match=message):
+            load_config(p, env={})
+    p.write_text("[parlays]\ndm_results = false\n")
+    assert load_config(p, env={}).parlays.dm_results is False
+
+
+def test_odds_cache_on_the_main_database_fails_at_load(tmp_path):
+    p = tmp_path / "c.toml"
+    db = str(tmp_path / "vezina.sqlite3")
+    p.write_text(f'[bot]\ndb_path = "{db}"\n[odds]\ncache_path = "{db}"\n')
+    with pytest.raises(ValueError, match="can't be the main database"):
+        load_config(p, env={})
+
+
 def test_bad_guild_id_env_fails_clearly(tmp_path):
     with pytest.raises(ValueError, match="VEZINA_GUILD_ID"):
         load_config(tmp_path / "none.toml", env={"VEZINA_GUILD_ID": "my-server"})
@@ -336,3 +419,63 @@ def test_repr_hides_the_discord_token_and_virustotal_key(tmp_path):
     assert cfg.virustotal.api_key == "vt-secret-key"
     for text in (repr(cfg), str(cfg), repr(cfg.virustotal)):
         assert "discord-secret-token" not in text and "vt-secret-key" not in text
+
+
+def test_praise_section(tmp_path):
+    praise = load_config(tmp_path / "none.toml", env={}).praise
+    assert (praise.enabled, praise.aliases) == (True, ())
+    assert (praise.praise_emoji, praise.insult_emoji) == ("❤️", "😢")
+    assert (praise.log_cooldown_minutes, praise.context_messages) == (10, 5)
+    p = tmp_path / "c.toml"
+    p.write_text(
+        "[praise]\nenabled = false\n"
+        'aliases = [" vez ", "V3z", "Vezzy Bot", "Véz"]\n'
+        'praise_emoji = "<:hug:123456789012345678>"\ninsult_emoji = "💔"\n'
+        f"log_cooldown_minutes = 0\ncontext_messages = {MAX_PRAISE_CONTEXT}\n"
+    )
+    praise = load_config(p, env={}).praise
+    assert praise.enabled is False
+    assert praise.aliases == ("vez", "V3z", "Vezzy Bot", "Véz")
+    assert (praise.praise_emoji, praise.insult_emoji) == ("<:hug:123456789012345678>", "💔")
+    assert (praise.log_cooldown_minutes, praise.context_messages) == (0, MAX_PRAISE_CONTEXT)
+
+
+@pytest.mark.parametrize(
+    "emoji",
+    ["❤️", "😢", "🇨🇦", "👍🏽", "1\ufe0f\u20e3", "\u203c\ufe0f", "<a:dance:123456789012345678>"],
+)
+def test_praise_emojis_discord_takes(tmp_path, emoji):
+    p = tmp_path / "c.toml"
+    p.write_text(f'[praise]\npraise_emoji = "{emoji}"\n')
+    assert load_config(p, env={}).praise.praise_emoji == emoji
+
+
+@pytest.mark.parametrize(
+    ("toml", "match"),
+    [
+        ('[praise]\nenabled = "yes"\n', "enabled: expected bool"),
+        ('[praise]\naliases = "vez"\n', "aliases: expected array"),
+        # "ty" would be thanks, "V" a letter; the word lists read no Cyrillic
+        ('[praise]\naliases = ["ty"]\n', "aliases: names of 3 or more Latin letters or digits"),
+        ('[praise]\naliases = ["V"]\n', "aliases: names of 3 or more"),
+        ("[praise]\naliases = [5]\n", "aliases: names of 3 or more"),
+        # "Vezina" in Cyrillic
+        ('[praise]\naliases = ["\u0412\u0435\u0437\u0438\u043d\u0430"]\n', "aliases: names of 3"),
+        # Discord takes no ":heart:" shortcode, no digits or plain arrow
+        ('[praise]\npraise_emoji = ":heart:"\n', r"praise_emoji: an emoji like"),
+        ('[praise]\npraise_emoji = "123"\n', r"praise_emoji: an emoji like"),
+        ('[praise]\npraise_emoji = "\u2192"\n', r"praise_emoji: an emoji like"),
+        ('[praise]\ninsult_emoji = "sad"\n', "insult_emoji: an emoji like"),
+        ('[praise]\npraise_emoji = ""\n', "praise_emoji: an emoji like"),
+        ('[praise]\npraise_emoji = "❤️ 😢"\n', "praise_emoji: an emoji like"),
+        ('[praise]\ninsult_emoji = "<:sad:12>"\n', "insult_emoji: an emoji like"),
+        ("[praise]\ncontext_messages = 11\n", "context_messages: must be from 0 to 10"),
+        ("[praise]\ncontext_messages = -1\n", "context_messages: must be from 0 to 10"),
+        ("[praise]\nlog_cooldown_minutes = -1\n", "log_cooldown_minutes: must be 0 or more"),
+    ],
+)
+def test_bad_praise_settings_fail_at_load(tmp_path, toml, match):
+    p = tmp_path / "c.toml"
+    p.write_text(toml)
+    with pytest.raises(ValueError, match=match):
+        load_config(p, env={})

@@ -29,3 +29,8 @@ def live_text_channels(guild: Any) -> list[Any]:
 def live_text_channel(guild: Any, name: str) -> Any | None:
     """The text channel called `name`, never a parked namesake; None if missing."""
     return next((c for c in live_text_channels(guild) if c.name == name), None)
+
+
+def approvals_channel(guild: Any) -> Any | None:
+    """#mod-approvals (gender requests, team GIFs), never a parked namesake."""
+    return live_text_channel(guild, names.MOD_APPROVALS)

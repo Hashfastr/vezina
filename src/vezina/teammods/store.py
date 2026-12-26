@@ -33,7 +33,7 @@ class Nomination:
     closes_at: str
     status: str
     created_at: str | None = None
-    vote_buttons: bool = False  # votes in nomination_votes (else legacy ✅/❌ reactions)
+    vote_buttons: bool = False  # 0 only on polls opened before migration 032 (reactions)
 
 
 def _nomination(row: Any) -> Nomination:

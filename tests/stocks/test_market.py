@@ -24,6 +24,12 @@ def test_floor_tops_up_only_accounts_without_shares():
     assert market.top_up(250, {}) == 0
 
 
+def test_an_open_bet_blocks_the_top_up_and_counts_in_net_worth_at_cost():
+    assert market.top_up(0, {}, open_stakes=100) == 0  # all in on a bet: its risk
+    assert market.top_up(0, {}, open_stakes=0) == 100
+    assert market.net_worth(10, {"CHI": 3}, {"CHI": 5}, open_stakes=30) == 55
+
+
 def pbp(nhl_fixture, state="LIVE", **clock):
     feed = PlayByPlay.from_api(nhl_fixture("pbp_final"))
     base = {"period": 2, "period_type": "REG", "time_remaining": "12:00", "running": True}

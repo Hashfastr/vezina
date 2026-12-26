@@ -65,6 +65,8 @@ from vezina.services.choices import team_autocomplete
 from vezina.services.cooldowns import per_member
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.refs import format_ref, message_in
+from vezina.services.replies import answer, refuse
+from vezina.services.text import EMBED_FIELD_MAX, NO_PINGS
 from vezina.stocks import chart, market
 from vezina.stocks import store as stocks
 from vezina.stocks.store import TradeError
@@ -207,6 +209,15 @@ def holdings_lines(acct: stocks.Account, price: dict[str, int]) -> list[str]:
         f"`{team}` {shares} x {price.get(team, 1)} = **{shares * price.get(team, 1)}**"
         for team, shares in sorted(acct.holdings.items())
     ]
+
+
+async def onboarding_error(db: Any, user_id: int, doing: str = "trading") -> str | None:
+    """Why the member can't play the stocks game (trade, or bet: cogs.parlays)
+    yet, or None: it takes a finished onboarding."""
+    profile = await get_profile(db, user_id)
+    if profile is None or profile.onboarded_at is None:
+        return f"Finish onboarding in #welcome before {doing}."
+    return None
 
 
 @dataclass(frozen=True)
@@ -462,10 +473,7 @@ class Stocks(commands.Cog):
         return None
 
     async def member_error(self, interaction: discord.Interaction) -> str | None:
-        profile = await get_profile(self.bot.db, interaction.user.id)
-        if profile is None or profile.onboarded_at is None:
-            return "Finish onboarding in #welcome before trading."
-        return None
+        return await onboarding_error(self.bot.db, interaction.user.id)
 
     # ---- commands -----------------------------------------------------------
 
@@ -530,27 +538,31 @@ class Stocks(commands.Cog):
         )
 
     @group.command(name="portfolio", description="Your cash, shares and net worth")
-    async def portfolio(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
+    @app_commands.describe(public="Post it in the channel for everyone (default: only you)")
+    async def portfolio(self, interaction: discord.Interaction, public: bool = False) -> None:
+        await interaction.response.defer(ephemeral=not public, thinking=True)
         if (error := await self.member_error(interaction)) is not None:
-            await interaction.followup.send(error, ephemeral=True)
+            await refuse(interaction, public, error)
             return
         try:
             price = await self.current_prices()
         except httpx.HTTPError:
-            await interaction.followup.send("Couldn't reach the NHL; try again.", ephemeral=True)
+            await refuse(interaction, public, "Couldn't reach the NHL; try again.")
             return
         acct = await stocks.account(self.bot.db, interaction.user.id)
         lines = holdings_lines(acct, price) or ["No shares yet: `/stocks buy`."]
-        embed = discord.Embed(title="Your portfolio", colour=COLOUR)
+        title = f"{interaction.user.display_name}'s portfolio" if public else "Your portfolio"
+        embed = discord.Embed(title=title, colour=COLOUR)
         embed.add_field(name="Cash", value=str(acct.cash))
         embed.add_field(name="Net worth", value=str(acct.worth(price)))
-        embed.add_field(name="Shares", value="\n".join(lines)[:1024], inline=False)
+        if acct.open_stakes:  # counted in net worth at their stake
+            embed.add_field(name="Open bets", value=f"{acct.open_stakes} staked")
+        embed.add_field(name="Shares", value="\n".join(lines)[:EMBED_FIELD_MAX], inline=False)
         embed.set_footer(
-            text=f"Sold out with under {market.FLOOR} cash? You're topped back up to "
-            f"{market.FLOOR}."
+            text=f"Sold out with under {market.FLOOR} cash and no open bets? You're topped "
+            f"back up to {market.FLOOR}."
         )
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await answer(interaction, public, embed=embed)
 
     @group.command(name="leaderboard", description="Top traders by net worth")
     async def leaderboard(self, interaction: discord.Interaction) -> None:
@@ -571,9 +583,7 @@ class Stocks(commands.Cog):
             description="\n".join(lines) or "No traders yet.",
             colour=COLOUR,
         )
-        await interaction.followup.send(
-            embed=embed, allowed_mentions=discord.AllowedMentions.none()
-        )
+        await interaction.followup.send(embed=embed, allowed_mentions=NO_PINGS)
 
     @group.command(name="prices", description="Every team's current price")
     async def prices(self, interaction: discord.Interaction) -> None:

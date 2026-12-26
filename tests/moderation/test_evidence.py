@@ -12,7 +12,6 @@ from vezina.moderation.evidence import (
     ZIP_MAX_BYTES,
     Download,
     build_evidence,
-    encrypted_zip,
     evidence_dir,
     evidence_messages,
     evidence_text,
@@ -32,36 +31,45 @@ def open_zip(data: bytes, password: bytes = b"infected") -> zipfile.ZipFile:
     return zf
 
 
+def evidence_zip(*files: tuple[str, bytes]) -> bytes:
+    """The evidence ZIP of (name, bytes) pairs; entries are named 01_<name>, 02_..."""
+    downloads = [Download(name, len(data), sha256(data), data) for name, data in files]
+    zip_bytes = build_evidence(downloads, ZIP_MAX_BYTES).zip_bytes
+    assert zip_bytes is not None
+    return zip_bytes
+
+
 def test_stdlib_zipfile_reads_the_encrypted_zip():
-    data = encrypted_zip([("a.exe", MALWARE), ("b.txt", TEXT), ("empty", b"")])
+    data = evidence_zip(("a.exe", MALWARE), ("b.txt", TEXT), ("empty", b""))
     zf = open_zip(data)
     assert zf.testzip() is None
-    assert zf.read("a.exe") == MALWARE and zf.read("b.txt") == TEXT and zf.read("empty") == b""
+    assert zf.read("01_a.exe") == MALWARE and zf.read("02_b.txt") == TEXT
+    assert zf.read("03_empty") == b""
     infos = {i.filename: i for i in zf.infolist()}
     assert all(i.flag_bits & 1 for i in infos.values())  # every entry encrypted
-    assert infos["b.txt"].compress_type == zipfile.ZIP_DEFLATED
-    assert infos["a.exe"].compress_type == zipfile.ZIP_STORED  # random: deflate doesn't help
+    assert infos["02_b.txt"].compress_type == zipfile.ZIP_DEFLATED
+    assert infos["01_a.exe"].compress_type == zipfile.ZIP_STORED  # random: deflate doesn't help
 
 
 def test_wrong_password_and_no_password_fail():
-    data = encrypted_zip([("a.exe", MALWARE)])
+    data = evidence_zip(("a.exe", MALWARE))
     with pytest.raises(RuntimeError):
-        zipfile.ZipFile(io.BytesIO(data)).read("a.exe")
+        zipfile.ZipFile(io.BytesIO(data)).read("01_a.exe")
     with pytest.raises((RuntimeError, zipfile.BadZipFile)):
-        open_zip(data, b"wrong").read("a.exe")
+        open_zip(data, b"wrong").read("01_a.exe")
 
 
 def test_plaintext_does_not_appear_in_the_zip():
-    data = encrypted_zip([("b.txt", TEXT)])
+    data = evidence_zip(("b.txt", TEXT))
     assert b"hello hello" not in data
     # a whole PE header wouldn't survive encryption (2 bytes like "MZ" do by chance)
-    assert MALWARE[:16] not in encrypted_zip([("a", MALWARE)])[30:]
+    assert MALWARE[:16] not in evidence_zip(("a", MALWARE))[30:]
 
 
 @pytest.mark.skipif(shutil.which("unzip") is None, reason="unzip not installed")
 def test_unzip_tool_accepts_it(tmp_path):
     path = tmp_path / "e.zip"
-    path.write_bytes(encrypted_zip([("a.exe", MALWARE), ("b.txt", TEXT)]))
+    path.write_bytes(evidence_zip(("a.exe", MALWARE), ("b.txt", TEXT)))
     result = subprocess.run(["unzip", "-P", "infected", "-t", str(path)], capture_output=True)
     assert result.returncode == 0, result.stdout
 

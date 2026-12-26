@@ -33,6 +33,7 @@ from vezina.modlog.format import (
     stamp,
     without_private_roles,
 )
+from vezina.privacy import private_roles
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.text import NO_PINGS
@@ -43,11 +44,6 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 FLUSH_SECONDS = 5
 PENDING_MAX = 500  # lines kept while #mod-log can't be posted to (all are journaled)
-
-
-def private_roles(config: Any) -> set[str]:
-    r = config.roles
-    return {r.minor, r.male, r.female, r.unspecified, r.women_in_hockey}
 
 
 def audit_info(entry: Any) -> AuditInfo:

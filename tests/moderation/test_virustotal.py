@@ -792,7 +792,7 @@ async def test_scanner_skips_banned_links(db, caplog):
     fake = FakeClient({URL: BAD, "https://ok.example/": CLEAN})
     scan, flagged, _ = scanner(db, fake, link_bans=lambda: bans)
     links = [URL, "https://www.evil.example/other", "https://ok.example/"]
-    assert scan.submit("m1", links, member=1) == 1
+    scan.submit("m1", links, member=1)
     await scan.wait_idle()
     assert fake.checked == ["https://ok.example/"] and flagged == []
     line = (
@@ -805,7 +805,7 @@ async def test_scanner_skips_banned_links(db, caplog):
 async def test_scanner_dedupes_a_link_posted_many_times(db):
     fake = FakeClient({URL: BAD})
     scan, flagged, _ = scanner(db, fake)
-    assert scan.submit("m1", [URL], member=1) == 1
+    scan.submit("m1", [URL], member=1)
     scan.submit("m2", [URL, URL], member=2)
     await scan.wait_idle()
     assert fake.checked == [URL]
@@ -821,7 +821,7 @@ async def test_scanner_clean_skipped_and_failing_links(db):
     fake = FakeClient({"https://clean.example/": CLEAN})
     scan, flagged, _ = scanner(db, fake)
     links = ["https://discord.com/x", "https://clean.example/", "https://boom.example/"]
-    assert scan.submit("m1", links, member=1) == 2
+    scan.submit("m1", links, member=1)
     await scan.wait_idle()
     assert sorted(fake.checked) == ["https://boom.example/", "https://clean.example/"]
     assert flagged == []
@@ -935,7 +935,7 @@ async def test_scanner_skip_listed_decoys_cannot_hide_a_link(db):
     decoys = " ".join(f"https://www.nhl.com/news/{i}" for i in range(20))
     fake = FakeClient({URL: BAD})
     scan, flagged, _ = scanner(db, fake)
-    assert scan.submit("m1", extract_urls(f"{decoys} {URL}"), member=1) == 1
+    scan.submit("m1", extract_urls(f"{decoys} {URL}"), member=1)
     await scan.wait_idle()
     assert fake.checked == [URL]
     assert flagged == [(URL, BAD, ["m1"])]
@@ -1243,7 +1243,7 @@ async def test_scanner_checks_a_skipped_redirect_s_destination(db, caplog):
     fake = FakeClient({URL: BAD})
     scan, flagged, _ = scanner(db, fake)
     redirect = "https://www.google.com/url?q=https%3A%2F%2Fevil.example%2Flogin&sa=D"
-    assert scan.submit("m1", [redirect], member=1) == 1
+    scan.submit("m1", [redirect], member=1)
     await scan.wait_idle()
     assert fake.checked == [URL]
     assert flagged == [(URL, BAD, ["m1"])]
@@ -1293,11 +1293,30 @@ async def test_scanner_caps_a_member_s_deferred_checks(db, monkeypatch, caplog):
     assert "member 1 has 2 deferred checks already, the oldest makes room for" in gave_up[0]
     # the flood is reported with the links it pushed out
     assert over == ["m1"] and len(over.links["m1"].evicted) == 2
+    assert over.given_up == []  # once: with the message, not as given up too
     # someone else's checks aren't capped by it
     fake.budget.pause = 90.0
     scan.submit("m3", ["https://third.example/"], member=3)
     await scan.wait_idle()
     assert "https://third.example/" in await pending_urls(db)
+
+
+async def test_scanner_reports_a_check_evicted_by_a_deferral_not_a_new_post(db, monkeypatch):
+    """vezina-9nf.73: a check deferred without a new post (VirusTotal paused us,
+    no verdict, a full queue) that pushes out the member's oldest deferred one
+    reports that one as given up, like the other given-up checks."""
+    monkeypatch.setattr(vt, "MEMBER_DEFERRED_MAX", 2)
+    links = [f"https://l{i}.example/" for i in range(3)]
+    fake = FakeClient(dict.fromkeys(links, CLEAN))
+    fake.budget.pause = 90.0  # every lookup deferred, refunded: within the member's budget
+    scan, _, over = scanner(db, fake)
+    for i, link in enumerate(links, 1):
+        scan.submit(f"m{i}", [link], member=1)
+        await scan.wait_idle()
+    assert await pending_urls(db) == links[1:]
+    assert over == []  # no message was over the member's budget
+    why = "its member had 2 checks deferred already: the oldest made room for a newer one"
+    assert over.given_up == [({links[0]: ["m1"]}, f"{why}, deferred: VirusTotal paused us (429)")]
 
 
 async def test_scanner_puts_off_a_member_s_due_checks_in_one_go(db, caplog):
@@ -1419,7 +1438,7 @@ async def test_scanner_skips_unbanned_and_banned_redirect_destinations(db, caplo
         "https://r.example/?u=https%3A%2F%2Fok.example%2Fx",
         "https://www.google.com/url?q=https://evil.example/login",
     ]
-    assert scan.submit("m1", redirects, member=1) == 1  # r.example itself
+    scan.submit("m1", redirects, member=1)
     await scan.wait_idle()
     assert fake.checked == ["https://r.example/?u=https%3A%2F%2Fok.example%2Fx"]
     assert (
@@ -1455,7 +1474,7 @@ async def test_whole_site_ban_covers_a_redirect_destination_without_a_scheme(db,
 async def test_scanner_checks_a_redirect_destination_without_a_scheme(db):
     fake = FakeClient({URL: BAD})
     scan, flagged, _ = scanner(db, fake)
-    assert scan.submit("m1", ["https://www.google.com/amp/s/evil.example/login"], member=1) == 1
+    scan.submit("m1", ["https://www.google.com/amp/s/evil.example/login"], member=1)
     await scan.wait_idle()
     assert fake.checked == [URL] and flagged == [(URL, BAD, ["m1"])]
 
@@ -1478,7 +1497,6 @@ async def test_scanner_link_flood_cannot_push_out_a_later_link(db, monkeypatch, 
     # reported though within the member's hour: a flood, every time
     assert over == ["m1", "m2"]
     assert over.links["m2"].deferred == (URL,) and len(over.links["m2"].evicted) == 1
-    assert over.links["m2"].reason == "member 666 over 1 requests an hour"
     room = "the oldest makes room for https://evil[.]example/login"
     assert any(room in m for m in caplog.messages)
     for _ in range(5):

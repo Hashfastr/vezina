@@ -7,9 +7,11 @@ who finished onboarding and rejoins gets their completion roles back instead (on
 join, or on startup for rejoins while offline); a profile purged after the
 retention period (see vezina.privacy) means onboarding afresh.
 
-The flow runs in ephemeral messages. Every button has a stable custom_id and
-every callback re-reads the profile from the DB (see vezina.onboarding.flow), so
-the views survive restarts and stale clicks simply re-show the current step.
+"Get started" asks nothing: it finishes onboarding as an adult of gender
+"unspecified" (see vezina.onboarding.flow) and answers in an ephemeral message.
+Its button has a stable custom_id and the callback re-reads the profile from
+the DB, so it survives restarts. The age and gender questions are gone; their
+buttons, still on older ephemeral messages, get a note (RetiredQuestionButton).
 The minor role is never named in any message members see, public or ephemeral.
 A minor role added by hand is remembered in the profile (store.mark_minor), so
 a rejoin restores it; one a moderator takes off is forgotten (store.clear_minor),
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -46,14 +49,10 @@ from vezina.onboarding import store
 from vezina.onboarding.flow import (
     Profile,
     RoleChange,
-    Step,
-    accepts,
-    age_roles,
     completion_roles,
     gated_roles,
     is_onboarded,
     may_join_women_in_hockey,
-    next_step,
 )
 from vezina.onboarding.locks import member_lock
 from vezina.permissions import is_server_mod
@@ -72,10 +71,8 @@ MESSAGE_KEY = "onboarding:message"
 DRAWN_KEY = "onboarding:message_drawn"  # render_state of the #welcome message
 GRANDFATHERED_KEY = "onboarding:grandfathered"  # when members from before the bot were let in
 WELCOME_REDRAW_AFTER = timedelta(days=7)  # re-edit an unchanged message this often anyway
-GENDER_LABELS = {"male": "Male", "female": "Female", "unspecified": "Prefer not to say"}
-GENDER_LOCK_NOTE = (
-    "Your gender selection is locked. To change it, ask the moderators with `/gender-request`."
-)
+GENDER_LABELS = {"male": "Male", "female": "Female", "unspecified": "Not specified"}
+GENDER_NOTE = "To change your profile gender, ask the moderators with `/gender-request`."
 
 
 # --- Discord helpers ---------------------------------------------------------
@@ -132,27 +129,26 @@ def done_text(guild: discord.Guild, profile: Profile, *, just_finished: bool) ->
     )
     gender = GENDER_LABELS.get(profile.gender or "", "not set")
     team = profile.team or f"not picked yet, choose one in {team_select}"
-    lines = [head, f"Gender: {gender}", f"Team: {team}", GENDER_LOCK_NOTE]
+    lines = [head, f"Gender: {gender}", f"Team: {team}", GENDER_NOTE]
     if just_finished:
         lines.insert(1, f"Next, head to {team_select} to pick your team.")
     return "\n".join(lines)
 
 
-async def current_screen(bot: Any, member: discord.Member) -> tuple[str, discord.ui.View | None]:
-    """Content and view for wherever the member is in the flow. Finalises
-    onboarding once every answer is in, and restores roles for finished members."""
+async def current_screen(bot: Any, member: discord.Member) -> str:
+    """The member's done screen. Finishes onboarding on the first call (the
+    assumed answers, store.assume_defaults, then the completion roles) and
+    restores the roles of members who finished before."""
     profile = await store.get_profile(bot.db, member.id)
-    step = next_step(profile)
-    if step is Step.AGE:
-        return "**Step 1 of 2:** How old are you?", AgeView()
-    if step is Step.GENDER:
-        return "**Step 2 of 2:** What is your gender? This cannot be changed later.", GenderView()
+    just_finished = not is_onboarded(profile)
+    if just_finished:
+        profile = await store.assume_defaults(bot.db, member.id)
     assert profile is not None
     async with member_lock(member.id):  # the gate must not re-add Unverified meanwhile
         await apply_roles(member, completion_roles(profile, bot.config.roles))
-        if step is Step.COMPLETE:  # only once the roles are in place: a failure retries
+        if just_finished:  # only once the roles are in place: a failure retries
             await store.complete_onboarding(bot.db, member.id)
-    return done_text(member.guild, profile, just_finished=step is Step.COMPLETE), None
+    return done_text(member.guild, profile, just_finished=just_finished)
 
 
 def interaction_member(interaction: discord.Interaction) -> discord.Member | None:
@@ -167,56 +163,39 @@ ROLE_ERROR = (
 )
 
 
-async def show_screen(
-    interaction: discord.Interaction, bot: Any, member: discord.Member, *, edit: bool
-) -> None:
-    """Answer the click with the member's current screen: edit the ephemeral flow
-    message (`edit`) or send a new one. A failed role change is answered with a
-    separate ephemeral note, leaving the flow message's buttons to retry with:
-    every answer is already stored, so the next click resumes where it failed."""
+async def show_screen(interaction: discord.Interaction, bot: Any, member: discord.Member) -> None:
+    """Answer the click with the member's current screen, in a new ephemeral
+    message. A failed role change is answered with an ephemeral note instead:
+    the next "Get started" click resumes where it failed."""
     try:
-        content, view = await current_screen(bot, member)
+        content = await current_screen(bot, member)
     except discord.HTTPException:
         log.exception("could not update the onboarding roles of %s", member.id)
         await interaction.response.send_message(ROLE_ERROR, ephemeral=True)
         return
-    if edit:
-        await interaction.response.edit_message(content=content, view=view)
-    elif view is None:
-        await interaction.response.send_message(content, ephemeral=True)
-    else:
-        await interaction.response.send_message(content, ephemeral=True, view=view)
+    await interaction.response.send_message(content, ephemeral=True)
 
 
 async def handle_start(interaction: discord.Interaction) -> None:
     if (member := interaction_member(interaction)) is None:
         return
-    await show_screen(interaction, bot_of(interaction), member, edit=False)
+    await show_screen(interaction, bot_of(interaction), member)
 
 
-async def handle_age(interaction: discord.Interaction, is_minor: bool) -> None:
-    bot, member = bot_of(interaction), interaction_member(interaction)
-    if member is None:
-        return
-    if accepts(await store.get_profile(bot.db, member.id), Step.AGE) and (
-        await store.claim_minor(bot.db, member.id, is_minor)
-    ):
-        try:  # at once, not only on completion: the member may never finish
-            await apply_roles(member, age_roles(is_minor, bot.config.roles))
-        except discord.HTTPException:  # completion_roles adds a minor's again
-            log.exception("could not update the onboarding roles of %s", member.id)
-    await show_screen(interaction, bot, member, edit=True)
+def retired_question_text(guild: discord.Guild | None) -> str:
+    welcome = channel_ref(guild, names.WELCOME) if guild is not None else f"#{names.WELCOME}"
+    return (
+        "Onboarding no longer asks this, so nothing was saved. "
+        f"Press **Get started** in {welcome} to finish."
+    )
 
 
-async def handle_gender(interaction: discord.Interaction, gender: str) -> None:
-    bot, member = bot_of(interaction), interaction_member(interaction)
-    if member is None:
-        return
-    if accepts(await store.get_profile(bot.db, member.id), Step.GENDER):
-        # a lost race (another click answered first) shows the stored answer;
-        # the gender role comes with the completion roles current_screen applies
-        await store.set_gender(bot.db, member.id, gender)
-    await show_screen(interaction, bot, member, edit=True)
+async def handle_retired_question(interaction: discord.Interaction) -> None:
+    """A click on an old age or gender button: replace that flow message's
+    buttons with a pointer back to "Get started"; nothing is stored."""
+    await interaction.response.edit_message(
+        content=retired_question_text(interaction.guild), view=None
+    )
 
 
 # --- Persistent views --------------------------------------------------------
@@ -233,34 +212,24 @@ class StartView(discord.ui.View):
         await handle_start(interaction)
 
 
-class AgeView(discord.ui.View):
-    def __init__(self) -> None:
-        super().__init__(timeout=None)
+class RetiredQuestionButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"onboarding:(?P<question>age|gender):(?P<answer>\w+)",
+):
+    """The buttons of the removed age and gender questions, which older
+    ephemeral onboarding messages may still show: answered, never stored."""
 
-    @discord.ui.button(label="I am under 18", custom_id="onboarding:age:minor")
-    async def minor(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        await handle_age(interaction, True)
+    def __init__(self, custom_id: str) -> None:
+        super().__init__(discord.ui.Button(label="Retired", custom_id=custom_id))
 
-    @discord.ui.button(label="I am 18 or older", custom_id="onboarding:age:adult")
-    async def adult(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        await handle_age(interaction, False)
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Item[Any], match: re.Match[str]
+    ) -> RetiredQuestionButton:
+        return cls(match.string)
 
-
-class GenderView(discord.ui.View):
-    def __init__(self) -> None:
-        super().__init__(timeout=None)
-
-    @discord.ui.button(label="Male", custom_id="onboarding:gender:male")
-    async def male(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        await handle_gender(interaction, "male")
-
-    @discord.ui.button(label="Female", custom_id="onboarding:gender:female")
-    async def female(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        await handle_gender(interaction, "female")
-
-    @discord.ui.button(label="Prefer not to say", custom_id="onboarding:gender:unspecified")
-    async def unspecified(self, interaction: discord.Interaction, _: discord.ui.Button) -> None:
-        await handle_gender(interaction, "unspecified")
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await handle_retired_question(interaction)
 
 
 # --- /setup step: the persistent #welcome message -----------------------------
@@ -316,8 +285,7 @@ def welcome_fingerprint(embed: discord.Embed, view: discord.ui.View) -> str:
 async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
     """Give Unverified to every member who never finished onboarding and lacks it:
     joins while the bot was offline (on_member_join never ran) and members from
-    before the bot. Without it they skip the age question, so the minor role (and
-    every channel it hides) is never applied. Team, Women in Hockey and News roles
+    before the bot. Without it they skip onboarding. Team, Women in Hockey and News roles
     they hold are taken away too: each grants view access past Unverified's deny.
     Staff and bots are left alone. Returns how many members were newly gated."""
     unverified = discord.utils.get(guild.roles, name=bot.config.roles.unverified)
@@ -406,10 +374,19 @@ async def restore_onboarded(bot: Any, guild: discord.Guild) -> int:
     Catches up on rejoins while the bot was offline: on_member_join never ran, so
     a returning minor would otherwise lack the minor role. A minor role a
     moderator took off meanwhile is forgotten first (minor_roles_taken_offline).
-    Returns how many members needed a change."""
+    Skips exiled members and anyone holding Exiled: cogs.exile owns their roles
+    (its release_unlisted lets an unlisted holder out at the same time, and a
+    restore racing it would put Exiled back). Returns how many members needed
+    a change."""
     profiles = await store.onboarded_profiles(bot.db)
     exiled = await exile_store.exiled_ids(bot.db)
-    members = [m for m in guild.members if not (m.bot or m.id in exiled) and m.id in profiles]
+    exiled_role = discord.utils.get(guild.roles, name=bot.config.roles.exiled)
+    members = [
+        m
+        for m in guild.members
+        if not (m.bot or m.id in exiled or (exiled_role is not None and exiled_role in m.roles))
+        and m.id in profiles
+    ]
     for user_id in await minor_roles_taken_offline(bot, guild, members, profiles):
         profiles[user_id] = replace(profiles[user_id], is_minor=False)
     restored = 0
@@ -664,15 +641,15 @@ async def gate_step(bot: Any, guild: discord.Guild) -> str | None:
 
 async def self_service_roles_step(bot: Any, guild: discord.Guild) -> str | None:
     """/setup step: warn about each role members get by themselves (onboarding's
-    Unverified, minor and gender roles; /women-in-hockey, /newsfeed) that grants
-    a dangerous permission (cutover.role_guard.DANGEROUS_PERMS): every member
-    who gets the role gets that too. Only reported, nothing changed or refused:
+    Unverified, minor and gender roles; /women-in-hockey, /newsfeed, /swearjar)
+    that grants a dangerous permission (cutover.role_guard.DANGEROUS_PERMS):
+    every member who gets the role gets that too. Only reported, nothing changed or refused:
     hand-made roles from before the bot may still hold Discord's old defaults
     (Mention @everyone), and holding the roles back would break onboarding.
     Team roles are refused instead (apply_roles, cogs.roles)."""
     r = bot.config.roles
     self_service = {r.unverified, r.minor, r.male, r.female, r.unspecified}
-    self_service |= {r.women_in_hockey, r.news}
+    self_service |= {r.women_in_hockey, r.news, r.swear_jar}
     lines = []
     for role in guild.roles:
         if role.name in self_service and (flags := dangerous_flags(role.permissions)):
@@ -696,7 +673,7 @@ async def toggle_role(
 ) -> discord.Role | None:
     """Add or remove a self-service role; replies and returns None if it is missing
     or (joining) the member hasn't finished onboarding: a role that grants view
-    access would otherwise override Unverified's deny and skip the age gate."""
+    access would otherwise override Unverified's deny and skip onboarding."""
     db = bot_of(interaction).db
     if join and not is_onboarded(await store.get_profile(db, interaction.user.id)):
         await interaction.response.send_message(NOT_ONBOARDED, ephemeral=True)
@@ -737,8 +714,8 @@ class Onboarding(commands.Cog):
         self.catching_up = asyncio.Lock()  # on_ready and the sweep: one pass at a time
 
     async def cog_load(self) -> None:
-        for view in (StartView(), AgeView(), GenderView()):
-            self.bot.add_view(view)
+        self.bot.add_view(StartView())
+        self.bot.add_dynamic_items(RetiredQuestionButton)
         self.sweep.start()
 
     async def cog_unload(self) -> None:
@@ -781,7 +758,7 @@ class Onboarding(commands.Cog):
         had = any(r.name == minor for r in before.roles)
         has = any(r.name == minor for r in after.roles)
         if has and not had:
-            # the age button stores the profile first: only a hand-added role is new here
+            # completion_roles adds a stored minor's role: only a hand-added one is new here
             if await store.mark_minor(self.bot.db, after.id):
                 record(
                     self.bot,

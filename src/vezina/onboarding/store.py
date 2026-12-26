@@ -6,7 +6,7 @@ Every writer upserts, so callers never need to create the row first.
 from __future__ import annotations
 
 from vezina.db import Database, Row, utcnow
-from vezina.onboarding.flow import Profile, may_set_gender
+from vezina.onboarding.flow import DEFAULT_GENDER, Profile, may_set_gender
 
 
 async def ensure_profile(db: Database, user_id: int) -> None:
@@ -31,12 +31,20 @@ async def get_profile(db: Database, user_id: int) -> Profile | None:
     return _profile(row) if row is not None else None
 
 
-async def claim_minor(db: Database, user_id: int, is_minor: bool) -> bool:
-    """Store the age answer only if none is stored yet; False if another click
-    (e.g. both age buttons in quick succession) already answered."""
-    await ensure_profile(db, user_id)
-    sql = "UPDATE user_profile SET is_minor = ? WHERE user_id = ? AND is_minor IS NULL"
-    return await db.execute_count(sql, (int(is_minor), user_id)) > 0
+async def assume_defaults(db: Database, user_id: int) -> Profile:
+    """Fill in what onboarding no longer asks: an adult (is_minor 0) whose gender
+    is DEFAULT_GENDER. Answers already stored (an earlier member's, a minor role a
+    moderator added, an approved gender request) are kept. Returns the profile."""
+    await db.execute(
+        "INSERT INTO user_profile (user_id, is_minor, gender) VALUES (?, 0, ?) "
+        "ON CONFLICT (user_id) DO UPDATE SET "
+        "is_minor = COALESCE(user_profile.is_minor, 0), "
+        "gender = COALESCE(user_profile.gender, excluded.gender)",
+        (user_id, DEFAULT_GENDER),
+    )
+    profile = await get_profile(db, user_id)
+    assert profile is not None
+    return profile
 
 
 async def mark_minor(db: Database, user_id: int) -> bool:
@@ -64,7 +72,8 @@ async def clear_minor(db: Database, user_id: int) -> bool:
 
 async def set_gender(db: Database, user_id: int, gender: str, *, force: bool = False) -> bool:
     """Store the gender. Refuses (returns False) to overwrite an existing one
-    unless force=True, which the moderator-approved gender request flow uses."""
+    unless force=True, which the moderator-approved gender request flow uses
+    (onboarding stores DEFAULT_GENDER, which only a request changes)."""
     if not may_set_gender(await get_profile(db, user_id), gender, force=force):
         return False
     await ensure_profile(db, user_id)

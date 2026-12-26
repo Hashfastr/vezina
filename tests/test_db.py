@@ -49,6 +49,19 @@ async def test_open_file(tmp_path):
     await d.close()
 
 
+async def test_open_applies_the_given_migrations_package(tmp_path):
+    """The odds cache opens with its own migrations; the main database keeps
+    vezina.migrations (the default)."""
+    d = await Database.open(str(tmp_path / "o.sqlite3"), "vezina.odds.migrations")
+    try:
+        names = {r["name"] for r in await d.fetchall("SELECT name FROM sqlite_master")}
+        assert "odds_fetches" in names and "kv" not in names
+        assert d.migrations == "vezina.odds.migrations"
+        assert await d.migrate() == 1  # its own package again, not the main one
+    finally:
+        await d.close()
+
+
 async def test_open_uses_the_write_ahead_log(tmp_path):
     """WAL: a commit appends to vezina.sqlite3-wal (no page rewrite behind a
     rollback journal), and readers such as scripts/backup_db.py never block it."""
@@ -95,7 +108,7 @@ async def test_out_of_order_migration_applied(db, monkeypatch):
 
     real = dbmod._migrations()
     late = (0, "CREATE TABLE late_one (x INTEGER);")
-    monkeypatch.setattr(dbmod, "_migrations", lambda: sorted([*real, late]))
+    monkeypatch.setattr(dbmod, "_migrations", lambda files=None: sorted([*real, late]))
     await db.migrate()
     assert await db.fetchone("SELECT name FROM sqlite_master WHERE name = 'late_one'")
 
@@ -109,7 +122,7 @@ async def test_failed_migration_leaves_nothing_and_retries(db, monkeypatch):
 
     real = dbmod._migrations()
     broken = (900, "ALTER TABLE kv ADD COLUMN extra TEXT;\nALTER TABLE nope ADD COLUMN x TEXT;")
-    monkeypatch.setattr(dbmod, "_migrations", lambda: [*real, broken])
+    monkeypatch.setattr(dbmod, "_migrations", lambda files=None: [*real, broken])
     with pytest.raises(sqlite3.OperationalError):
         await db.migrate()
     columns = {r["name"] for r in await db.fetchall("PRAGMA table_info(kv)")}
@@ -117,7 +130,7 @@ async def test_failed_migration_leaves_nothing_and_retries(db, monkeypatch):
     assert not await db.fetchone("SELECT 1 FROM schema_version WHERE version = 900")
 
     fixed = (900, "ALTER TABLE kv ADD COLUMN extra TEXT;")
-    monkeypatch.setattr(dbmod, "_migrations", lambda: [*real, fixed])
+    monkeypatch.setattr(dbmod, "_migrations", lambda files=None: [*real, fixed])
     assert await db.migrate() == 900
     columns = {r["name"] for r in await db.fetchall("PRAGMA table_info(kv)")}
     assert "extra" in columns
@@ -229,6 +242,11 @@ async def test_030_prunes_live_posts_and_topics_of_archived_games(db):
     assert await db.kv_get("other") == "kept"
 
 
+async def test_056_drops_legacy_channels(db):
+    tables = {r["name"] for r in await db.fetchall("SELECT name FROM sqlite_master")}
+    assert "cutover_map" in tables and "legacy_channels" not in tables
+
+
 def test_duplicate_migration_versions_raise(tmp_path):
     (tmp_path / "001_init.sql").write_text("SELECT 1;")
     (tmp_path / "002_a.sql").write_text("SELECT 2;")
@@ -261,7 +279,8 @@ async def test_failed_migration_on_open_closes_the_connection(tmp_path, monkeypa
         return conn
 
     monkeypatch.setattr(dbmod.aiosqlite, "connect", connect)
-    monkeypatch.setattr(dbmod, "_migrations", lambda: [(1, "ALTER TABLE nope ADD COLUMN x;")])
+    broken = [(1, "ALTER TABLE nope ADD COLUMN x;")]
+    monkeypatch.setattr(dbmod, "_migrations", lambda files=None: broken)
     with pytest.raises(sqlite3.OperationalError):
         await Database.open(str(tmp_path / "x.sqlite3"))
     [conn] = opened

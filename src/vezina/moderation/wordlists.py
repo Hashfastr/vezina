@@ -40,7 +40,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -252,6 +252,7 @@ class WordMatcher:
     """Matches a word list against message text after normalization."""
 
     def __init__(self, terms: frozenset[str] | set[str]):
+        self.terms = frozenset(terms)
         self._regexes: list[tuple[str, regex.Pattern[str]]] = []
         # first letter -> (term, body): finds the term behind a combined-regex hit
         self._by_first: dict[str, list[tuple[str, str]]] = defaultdict(list)
@@ -307,6 +308,29 @@ class WordMatcher:
                 extra = len(self._unbounded.findall(run)) - len(self._bounded.findall(run))
                 total += max(0, extra)
         return total
+
+    def counts(self, text: str) -> Counter[str]:
+        """`count` per list term ("shit shit fuck" is shit: 2, fuck: 1); the
+        values always add up to `count(text)`."""
+        normalized, runs = _prepare(text)
+        found: Counter[str] = Counter()
+        for term, pattern in list(self._regexes):
+            if hits := self._regex_hits(term, pattern, normalized, first=False):
+                found[term] += hits
+        if self._bounded is not None and self._unbounded is not None:
+            found.update(self._term_for(m) for m in self._bounded.findall(normalized))
+            for run in runs:  # as in `count`: only what the bounded scan missed
+                inside = [self._term_for(m) for m in self._unbounded.findall(run)]
+                seen = Counter(self._term_for(m) for m in self._bounded.findall(run))
+                extra = len(inside) - seen.total()
+                missed = []
+                for term in inside:  # `inside` less `seen`, in order
+                    if seen[term]:
+                        seen[term] -= 1
+                    else:
+                        missed.append(term)
+                found.update(missed[: max(0, extra)])
+        return found
 
     def _regex_hits(
         self, term: str, pattern: regex.Pattern[str], text: str, *, first: bool
@@ -396,6 +420,12 @@ class Wordlists:
     piracy_domains: frozenset[str] = frozenset()
     custom_add: frozenset[str] = frozenset()
     custom_remove: frozenset[str] = frozenset()
+
+    @property
+    def counted_profanity(self) -> frozenset[str]:
+        """profanity.txt less /wordlist removals: what excess cussing and the
+        swear jar count."""
+        return self.profanity - self.custom_remove
 
     @property
     def pg13(self) -> frozenset[str]:

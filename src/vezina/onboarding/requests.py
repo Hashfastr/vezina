@@ -35,7 +35,7 @@ def validate_request(profile: Profile | None, requested: str, has_pending: bool)
     if requested not in GENDERS:
         return "Unknown gender."
     if profile is None or profile.gender is None or profile.onboarded_at is None:
-        return "You haven't picked a gender yet. Please finish onboarding in #welcome first."
+        return "Please finish onboarding in #welcome first."
     if profile.gender == requested:
         return "That is already your profile gender."
     if has_pending:

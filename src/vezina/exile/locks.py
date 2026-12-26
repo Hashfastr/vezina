@@ -11,16 +11,7 @@ could exist twice. Taken before onboarding.locks.member_lock, never after.
 
 from __future__ import annotations
 
-import asyncio
-from weakref import WeakValueDictionary
+from vezina.services.locks import KeyedLocks
 
-# a user's lock lives while someone holds or waits on it
-_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
-
-
-def exile_lock(user_id: int) -> asyncio.Lock:
-    lock = _locks.get(user_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _locks[user_id] = lock
-    return lock
+# exile_lock(user_id): a user's lock, living while someone holds or waits on it
+exile_lock = KeyedLocks[int]()

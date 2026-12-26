@@ -65,10 +65,21 @@ def env(db, monkeypatch):
     )
     live = SimpleNamespace(forget=MagicMock())
     bot = SimpleNamespace(
-        config=Config(), db=db, nhl=nhl, guilds=[guild], get_cog={"Live": live}.get
+        config=Config(),
+        db=db,
+        nhl=nhl,
+        guilds=[guild],
+        get_cog={"Live": live}.get,
+        dispatch=MagicMock(),
     )
     mocks = SimpleNamespace(
-        send=AsyncMock(), delete=AsyncMock(), archive=AsyncMock(), guild=guild, nhl=nhl, live=live
+        send=AsyncMock(),
+        delete=AsyncMock(),
+        archive=AsyncMock(),
+        guild=guild,
+        nhl=nhl,
+        live=live,
+        dispatch=bot.dispatch,
     )
     monkeypatch.setattr(cog_mod, "send_webhook", mocks.send)
     monkeypatch.setattr(cog_mod, "delete_webhook", mocks.delete)
@@ -116,6 +127,7 @@ async def test_full_lifecycle_is_idempotent(env, db):
     assert handler.await_count == 2
     row = await get_row(db, 1)
     assert row.state == "final" and row.final_at == at(150)
+    m.dispatch.assert_called_once_with(cog_mod.GAME_FINAL, 1)  # parlays settle it
 
     m.nhl.schedule.return_value = scheduled("OFF")
     await cog.schedule_tick(at(179))

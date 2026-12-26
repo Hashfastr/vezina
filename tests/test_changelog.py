@@ -2,7 +2,6 @@ from importlib import resources
 
 from vezina import changelog
 from vezina.changelog import (
-    DESCRIPTION_MAX,
     EMBEDS_PER_MESSAGE,
     MESSAGE_CHARS_MAX,
     Page,
@@ -13,6 +12,7 @@ from vezina.changelog import (
     section_pages,
     split_text,
 )
+from vezina.services.text import EMBED_DESCRIPTION_MAX
 
 TEXT = """<!-- notes for editors: ## 9.9 is not a section -->
 <!-- baseline: 1.0 -->
@@ -75,7 +75,7 @@ def test_split_text_cuts_between_lines_within_the_limit():
     lines = [f"- line {i:03} " + "x" * 80 for i in range(200)]
     chunks = split_text("\n".join(lines))
     assert len(chunks) > 1
-    assert all(len(c) <= DESCRIPTION_MAX for c in chunks)
+    assert all(len(c) <= EMBED_DESCRIPTION_MAX for c in chunks)
     assert "\n".join(chunks).splitlines() == lines
 
 
@@ -90,7 +90,7 @@ def test_section_pages_continue_and_fall_back():
     pages = section_pages(Section("1.1", "1.1 (rc)", long_notes, ""))
     assert pages[0].title == "Vezina 1.1 (rc)"
     assert all(p.title == "Vezina 1.1 (rc) (continued)" for p in pages[1:])
-    assert all(len(p.description) <= DESCRIPTION_MAX for p in pages)
+    assert all(len(p.description) <= EMBED_DESCRIPTION_MAX for p in pages)
     (empty,) = section_pages(Section("1.0", "1.0", "", ""), announcement=True)
     assert empty.title == "Vezina 1.0: announcement for members"
     assert empty.description == "(nothing listed)"
@@ -99,7 +99,7 @@ def test_section_pages_continue_and_fall_back():
 def test_batches_respect_the_message_limits():
     small = [Page("t", "d" * 10) for _ in range(23)]
     assert [len(b) for b in batches(small)] == [10, 10, 3]
-    big = [Page("title", "d" * DESCRIPTION_MAX) for _ in range(3)]
+    big = [Page("title", "d" * EMBED_DESCRIPTION_MAX) for _ in range(3)]
     grouped = batches(big)
     assert [len(b) for b in grouped] == [1, 1, 1]
     for batch in grouped:
@@ -114,11 +114,12 @@ def test_the_change_log_ships_inside_the_package():
     log = changelog.load()
     assert log.baseline == "1.1"  # the last tagged release (v1.1)
     assert log.baseline in log.versions()
-    assert log.versions()[:2] == ["1.1", "1.0"]
-    assert log.since_baseline() == ()  # nothing since: a new section goes above
-    current = log.find("1.1")
+    assert log.versions()[:3] == ["1.2", "1.1", "1.0"]
+    assert [s.version for s in log.since_baseline()] == ["1.2"]  # the release in progress
+    current, tagged = log.find("1.2"), log.find("1.1")
     assert current is not None and current.announcement
-    for section in [current]:
+    assert tagged is not None and tagged.announcement
+    for section in [current, tagged]:
         for page in section_pages(section) + section_pages(section, announcement=True):
-            assert len(page.description) <= DESCRIPTION_MAX
+            assert len(page.description) <= EMBED_DESCRIPTION_MAX
         assert "<!--" not in section.notes + section.announcement

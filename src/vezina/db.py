@@ -29,6 +29,9 @@ import aiosqlite
 
 Row = aiosqlite.Row
 
+# the main database's migrations; the odds cache has its own (vezina.odds.migrations)
+MAIN_MIGRATIONS = "vezina.migrations"
+
 
 def utcnow() -> str:
     """Current UTC time as an ISO-8601 string (the DB timestamp format)."""
@@ -38,7 +41,7 @@ def utcnow() -> str:
 def _migrations(files: Any = None) -> list[tuple[int, str]]:
     """(version, sql) for each migration file, in order. Two files sharing a
     version number would make the second one silently skipped, so it raises."""
-    files = files if files is not None else resources.files("vezina.migrations")
+    files = files if files is not None else resources.files(MAIN_MIGRATIONS)
     out: dict[int, tuple[str, str]] = {}
     for f in files.iterdir():
         if f.name.endswith(".sql"):
@@ -52,8 +55,9 @@ def _migrations(files: Any = None) -> list[tuple[int, str]]:
 
 
 class Database:
-    def __init__(self, conn: aiosqlite.Connection) -> None:
+    def __init__(self, conn: aiosqlite.Connection, migrations: str = MAIN_MIGRATIONS) -> None:
         self.conn = conn
+        self.migrations = migrations  # the package of numbered .sql files `migrate` applies
         self._lock = asyncio.Lock()
         self._owner: asyncio.Task[Any] | None = None  # task holding the transaction
 
@@ -97,10 +101,12 @@ class Database:
                 self._owner = None
 
     @classmethod
-    async def open(cls, path: str) -> Database:
+    async def open(cls, path: str, migrations: str = MAIN_MIGRATIONS) -> Database:
+        """Open (creating) the database at `path` and apply the migrations of the
+        package `migrations` (default: the main database's)."""
         conn = await aiosqlite.connect(path)
         conn.row_factory = aiosqlite.Row
-        db = cls(conn)
+        db = cls(conn, migrations)
         try:
             await conn.execute("PRAGMA foreign_keys = ON")
             # WAL is stored in the file (set once); NORMAL is safe with WAL: a
@@ -118,8 +124,9 @@ class Database:
     async def close(self) -> None:
         await self.conn.close()
 
-    async def migrate(self) -> int:
+    async def migrate(self, migrations: str | None = None) -> int:
         """Apply every migration not yet recorded; returns the highest version.
+        `migrations` is the package of .sql files (default: the one it was opened with).
 
         Tracks each applied version (not just the max) so migrations merged out
         of numeric order are still applied. Each migration and its version row
@@ -129,7 +136,7 @@ class Database:
         await self.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER)")
         await self.conn.commit()
         applied = {r["version"] for r in await self.fetchall("SELECT version FROM schema_version")}
-        for version, sql in _migrations():
+        for version, sql in _migrations(resources.files(migrations or self.migrations)):
             if version in applied:
                 continue
             script = (

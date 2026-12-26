@@ -15,14 +15,15 @@ import re
 from dataclasses import dataclass
 from importlib import resources
 
+from vezina.posts import COMMENT
+from vezina.services.text import EMBED_DESCRIPTION_MAX
+
 RESOURCE = "changelog.md"
 ANNOUNCEMENT = "Announcement"  # the "### Announcement" subsection
 BASELINE_MARKER = re.compile(r"<!--\s*baseline:\s*(\S+)\s*-->")
-COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 SUBHEADING = re.compile(r"^###\s+(.*?)\s*$")
 
 # Discord limits
-DESCRIPTION_MAX = 4096
 TITLE_MAX = 256
 MESSAGE_CHARS_MAX = 6000  # titles + descriptions of every embed in one message
 EMBEDS_PER_MESSAGE = 10
@@ -107,7 +108,7 @@ def render(markdown: str) -> str:
     return "\n".join(lines).strip()
 
 
-def split_text(text: str, limit: int = DESCRIPTION_MAX) -> list[str]:
+def split_text(text: str, limit: int = EMBED_DESCRIPTION_MAX) -> list[str]:
     """`text` in chunks of at most `limit` characters, cut between lines where
     possible (a longer line is cut where it must); a blank text gives none."""
     chunks: list[str] = []

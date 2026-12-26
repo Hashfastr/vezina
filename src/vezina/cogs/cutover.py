@@ -1,7 +1,8 @@
 """/cutover: move an existing server onto Vezina's layout (administrators: /cutover
 run runs /setup, map/unmap choose which old channels (and their history) take a
 Vezina channel's access, and map-role makes a role anyone can self-assign;
-moderators may use /cutover plan and unmap-role).
+moderators may use /cutover plan, unmap-role and swears, which counts the
+swear jar from earlier messages: cogs.swearjar.SwearJar.start_backfill).
 
 1. `/cutover map old:#general new:hockey-general` for each old channel that should live
    on as a Vezina channel (history kept). `/cutover unmap` undoes one.
@@ -39,6 +40,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina.cogs.setup import live_channels, parked, planned_team_roles, run_setup
+from vezina.cogs.swearjar import COG_NAME as SWEAR_JAR_COG
+from vezina.cogs.swearjar import SwearJar
 from vezina.cutover import store
 from vezina.cutover.plan import (
     AccessCheck,
@@ -58,9 +61,10 @@ from vezina.modlog import record
 from vezina.nhl.teams import TEAMS, find_team
 from vezina.permissions import ADMIN, admin_only, moderator_only
 from vezina.services.archive import MOVABLE_CHANNELS
+from vezina.services.choices import MAX_CHOICES
 from vezina.services.replies import reply_late
 from vezina.services.setup_lock import SETUP_RUNNING, setup_lock
-from vezina.services.text import join_lines
+from vezina.services.text import NO_PINGS, join_lines
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -371,7 +375,7 @@ class Cutover(commands.Cog):
             await interaction.response.send_message(
                 f"{old.mention} can't become a team role: {refusal}.",
                 ephemeral=True,
-                allowed_mentions=discord.AllowedMentions.none(),
+                allowed_mentions=NO_PINGS,
             )
             return
         await store.set_team_role(self.bot.db, old.id, found.abbrev)
@@ -379,7 +383,7 @@ class Cutover(commands.Cog):
             f"{old.mention} will become @{found.name} on the next /setup "
             "(unless that role already exists).",
             ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
+            allowed_mentions=NO_PINGS,
         )
 
     @map_role.autocomplete("team")
@@ -388,16 +392,14 @@ class Cutover(commands.Cog):
     ) -> list[app_commands.Choice[str]]:
         low = current.lower()
         found = [t for t in TEAMS if low in t.name.lower() or low in t.abbrev.lower()]
-        return [app_commands.Choice(name=t.name, value=t.abbrev) for t in found[:25]]
+        return [app_commands.Choice(name=t.name, value=t.abbrev) for t in found[:MAX_CHOICES]]
 
     @group.command(name="unmap-role", description="Forget a /cutover map-role choice")
     @moderator_only()
     async def unmap_role(self, interaction: discord.Interaction, old: discord.Role) -> None:
         removed = await store.remove_team_role(self.bot.db, old.id)
         text = f"{old.mention} unmapped." if removed else f"{old.mention} wasn't mapped."
-        await interaction.response.send_message(
-            text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none()
-        )
+        await interaction.response.send_message(text, ephemeral=True, allowed_mentions=NO_PINGS)
 
     async def plan_lines(self, guild: discord.Guild) -> tuple[Plan, list[str]]:
         p = await current_plan(self.bot, guild)
@@ -446,6 +448,15 @@ class Cutover(commands.Cog):
                     f"Cutover failed part way ({type(exc).__name__}); see the log, then rerun."
                 ]
         await reply_late(interaction, join_lines(lines))
+
+    @group.command(name="swears", description="Count the swear jar from earlier messages")
+    @moderator_only()
+    async def swears(self, interaction: discord.Interaction) -> None:
+        cog = self.bot.get_cog(SWEAR_JAR_COG)
+        if not isinstance(cog, SwearJar):
+            await interaction.response.send_message("The swear jar isn't loaded.", ephemeral=True)
+            return
+        await cog.start_backfill(interaction)
 
 
 async def setup(bot: Vezina) -> None:

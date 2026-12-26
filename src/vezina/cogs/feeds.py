@@ -27,7 +27,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.feeds.fetch import FeedEntry, fetch_since, is_nhl_stories, nhl_news_url, parse_content
 from vezina.feeds.render import embed_key, entry_embed, entry_key, entry_title_key, title_key
-from vezina.feeds.safe_http import TooLarge, UnsafeURL, reuse_connections, safe_get
+from vezina.feeds.safe_http import USER_AGENT, TooLarge, UnsafeURL, reuse_connections, safe_get
 from vezina.feeds.store import (
     Feed,
     add_feed,
@@ -53,7 +53,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-USER_AGENT = "Vezina Discord bot"
 HTTP_TIMEOUT = 15.0
 MAX_POSTS_PER_FEED = 5  # per tick; older surplus entries are skipped (already marked seen)
 BACKFILL_DEFAULT_DAYS, BACKFILL_MAX_DAYS = 3, 7

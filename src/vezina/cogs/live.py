@@ -4,8 +4,7 @@ Registers `handle` on the Games cog's `live_handlers` (in cog_load if Games is
 already loaded, else on_ready; registration is idempotent). Each live tick it
 posts the events since `games.last_sort_order` through the game's webhook, with
 the team's approved GIF (team_gifs), else the built-in default (events.DEFAULT_GIFS,
-uploaded as an attachment), else the configured placeholder; period-end
-posts carry no GIF (see events.GIF_EVENT_KEYS).
+uploaded as an attachment); period-end posts carry no GIF (see events.GIF_EVENT_KEYS).
 
 Goal and power-play messages are remembered by content fingerprint
 (games.live_posts; see games.events). When the NHL later adds assists, fills
@@ -142,8 +141,11 @@ async def load_topic(db: Database, game_id: int) -> tuple[str | None, datetime |
     raw = await db.kv_get(topic_key(game_id))
     if not raw:
         return None, None
-    data = json.loads(raw)
-    return data["text"], datetime.fromisoformat(data["at"])
+    try:
+        data = json.loads(raw)
+        return data["text"], datetime.fromisoformat(data["at"])
+    except (ValueError, KeyError, TypeError):  # a corrupt value: as if never set
+        return None, None
 
 
 async def save_topic(db: Database, game_id: int, text: str, at: datetime) -> None:
@@ -506,7 +508,6 @@ class Live(commands.Cog):
         db, url = self.bot.db, row.webhook_url
         if not url:  # handle() checks; keeps the type narrow
             return
-        placeholder = self.bot.config.games.placeholder_gif
         posted = await live_posts.load(db, row.game_id)
         try:
             if todo.catch_up is not None:
@@ -530,7 +531,7 @@ class Live(commands.Cog):
                 else:
                     gif = None
                     if event.key in GIF_EVENT_KEYS:
-                        gif = await latest_gif(db, event.team, event.key, placeholder)
+                        gif = await latest_gif(db, event.team, event.key)
                     image, file = media(gif, default_for(event.key))
                     msg = await send_webhook(
                         self.bot,

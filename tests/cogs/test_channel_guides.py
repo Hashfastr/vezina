@@ -210,7 +210,9 @@ async def test_a_failed_pin_keeps_the_message_and_retries_the_pin(env):
 
 async def test_topics_set_only_where_they_differ(env):
     wanted = "League-wide hockey talk: games, trades and news from the NHL."
-    env.stocks.topic = "Trade fake points on team stocks and talk markets."
+    env.stocks.topic = (
+        "Trade fake points on team stocks, bet them on games (/parlay, /balance) and talk markets."
+    )
     assert await cog_mod.topics_step(env.bot, env.guild) == "Channel topics set: 2"
     env.general.edit.assert_awaited_once()
     assert env.general.topic == wanted

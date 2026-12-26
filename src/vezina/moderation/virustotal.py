@@ -68,7 +68,8 @@ is spent (until it resets), VirusTotal paused us (429, until the pause ends),
 or a check ends without a verdict (retried after RETRY_FIRST, doubling up to
 RETRY_MAX). A member has at most MEMBER_DEFERRED_MAX deferred checks: past
 that their oldest is given up for the new one (logged, and `on_over_budget`
-reports every message that pushes one out: a flood of links). The worker
+reports every message that pushes one out: a flood of links; one pushed out by
+a retry or a full queue goes to `on_given_up`). The worker
 retries due checks, those that failed least first, then oldest first, when
 the in-memory queue is empty; while the quota is spent or paused,
 or the retried check's member is over their requests, every due check (of
@@ -679,7 +680,7 @@ class PostedLink:
 @dataclass(frozen=True)
 class UncheckedLinks:
     """A message's links VirusTotal won't check now, for `on_over_budget`.
-    `deferred`: over its member's requests (`reason`), checked later.
+    `deferred`: over its member's requests, checked later.
     `given_up`: never checked, over MESSAGE_LINKS_MAX in the message.
     `evicted`: the member's oldest deferred checks, given up to make room for
     these (they had MEMBER_DEFERRED_MAX: a flood of links)."""
@@ -687,7 +688,6 @@ class UncheckedLinks:
     deferred: tuple[str, ...] = ()
     given_up: tuple[str, ...] = ()
     evicted: tuple[str, ...] = ()
-    reason: str = ""
 
 
 type QuotaPeriod = Literal["daily", "monthly"]
@@ -1225,9 +1225,9 @@ class LinkScanner[T]:
         *,
         member: int,
         signed: Mapping[str, str] | None = None,
-    ) -> int:
+    ) -> None:
         """Check `item`'s links and their nested ones (not skipped, banned or
-        unbanned ones) posted by `member`; returns how many. `signed`: the
+        unbanned ones) posted by `member`. `signed`: the
         Discord attachment links among `urls` as posted
         (`unmask.signed_cdn_urls`), what VirusTotal is asked about; those nested
         in `urls` are read from them (`nested_signed_cdn_urls`). Never waits."""
@@ -1286,7 +1286,6 @@ class LinkScanner[T]:
                 new.append(url)
         if new:
             self._spawn(self._admit(item, member, new))
-        return len(wanted)
 
     def resume(self) -> None:
         """Start (or wake) the worker: it retries the deferred checks that are due."""
@@ -1414,12 +1413,14 @@ class LinkScanner[T]:
             )
             until = self._now() + timedelta(seconds=self.member_lookups.free_in(member))
             for url in over:
-                if gone := await self._defer(url, reason, until, charge_member=member):
+                # an eviction is reported with this message (on_over_budget)
+                defer = self._defer(url, reason, until, charge_member=member, report_eviction=False)
+                if gone := await defer:
                     evicted.append(gone)
         if self.on_over_budget is not None and (
             given_up or evicted or (over and self.member_lookups.first_refusal(member))
         ):
-            unchecked = UncheckedLinks(tuple(over), tuple(given_up), tuple(evicted), reason)
+            unchecked = UncheckedLinks(tuple(over), tuple(given_up), tuple(evicted))
             try:
                 await self.on_over_budget(item, unchecked)
             except Exception:
@@ -1895,6 +1896,7 @@ class LinkScanner[T]:
         *,
         charge_member: int | None = None,
         refund: bool = False,
+        report_eviction: bool = True,
     ) -> str | None:
         """Keep the check of `url` and its posts in the database, retried from
         `until` (None: a failure, retried after RETRY_FIRST doubling with each
@@ -1904,7 +1906,8 @@ class LinkScanner[T]:
         likeliest the real one); returns that one's URL. The row's member is
         the one the check's requests counted for, else `charge_member`;
         `refund`: the lookup granted them wasn't sent. A check given up goes
-        to `on_given_up` with its posts."""
+        to `on_given_up` with its posts; an evicted one too, unless
+        `report_eviction` is False (_admit reports it with the new message)."""
         items = self._waiting.pop(url, [])
         member = self._charges.pop(url, None)
         signed = self._signed.pop(url, None)
@@ -1974,6 +1977,12 @@ class LinkScanner[T]:
                 defang_url(url),
                 posters,
             )
+            if report_eviction:
+                self._report_given_up(
+                    {evicted[0]: evicted[1]},
+                    f"its member had {MEMBER_DEFERRED_MAX} checks deferred already: "
+                    f"the oldest made room for a newer one, deferred: {reason}",
+                )
         if earlier is not None:
             given_up = "; ".join([*map(str, earlier), *map(self.describe, items)]) or "no one"
             log.warning(

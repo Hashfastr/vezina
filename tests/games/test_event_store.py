@@ -7,6 +7,10 @@ from vezina.nhl.models import ScheduledGame
 START = datetime(2026, 11, 22, 0, 0, tzinfo=UTC)
 
 
+async def tracked_of(db, game_id: int) -> Tracked | None:
+    return next((t for t in await event_store.all_tracked(db) if t.game_id == game_id), None)
+
+
 def game(game_id=1, start=START) -> ScheduledGame:
     return ScheduledGame(game_id, "EDM", "CAR", start, "FUT", venue="Lenovo Center")
 
@@ -14,8 +18,8 @@ def game(game_id=1, start=START) -> ScheduledGame:
 async def test_save_and_get(db):
     spec = event_spec(game())
     await event_store.save(db, 500, spec)
-    assert await event_store.get(db, 1) == Tracked(1, 500, START, spec.fingerprint)
-    assert await event_store.get(db, 2) is None
+    assert await tracked_of(db, 1) == Tracked(1, 500, START, spec.fingerprint)
+    assert await tracked_of(db, 2) is None
 
 
 async def test_save_updates_the_row(db):
@@ -23,7 +27,7 @@ async def test_save_updates_the_row(db):
     later = START + timedelta(hours=2)
     moved = event_spec(game(start=later))
     await event_store.save(db, 501, moved)
-    assert await event_store.get(db, 1) == Tracked(1, 501, later, moved.fingerprint)
+    assert await tracked_of(db, 1) == Tracked(1, 501, later, moved.fingerprint)
 
 
 async def test_save_stores_start_as_utc(db):
@@ -32,7 +36,7 @@ async def test_save_stores_start_as_utc(db):
     await event_store.save(db, 500, spec)
     row = await db.fetchone("SELECT start_utc FROM game_events WHERE game_id = 1")
     assert row is not None and row["start_utc"] == START.isoformat()
-    tracked = await event_store.get(db, 1)
+    tracked = await tracked_of(db, 1)
     assert tracked is not None and tracked.start_utc == START
 
 
@@ -40,11 +44,11 @@ async def test_dismiss_then_save_clears_it(db):
     spec = event_spec(game())
     await event_store.save(db, 500, spec)
     await event_store.dismiss(db, 1)
-    assert await event_store.get(db, 1) == Tracked(1, None, START, spec.fingerprint, True)
+    assert await tracked_of(db, 1) == Tracked(1, None, START, spec.fingerprint, True)
     await event_store.dismiss(db, 99)  # unknown game: no-op
-    assert await event_store.get(db, 99) is None
+    assert await tracked_of(db, 99) is None
     await event_store.save(db, 501, spec)
-    assert await event_store.get(db, 1) == Tracked(1, 501, START, spec.fingerprint, False)
+    assert await tracked_of(db, 1) == Tracked(1, 501, START, spec.fingerprint, False)
 
 
 async def test_all_tracked_by_start_then_id(db):
@@ -65,7 +69,7 @@ async def test_forget(db):
 async def test_fingerprint_round_trips(db):
     spec = EventSpec(7, "n", "d", "l", START, START + timedelta(hours=3))
     await event_store.save(db, 500, spec)
-    tracked = await event_store.get(db, 7)
+    tracked = await tracked_of(db, 7)
     assert tracked is not None and tracked.fingerprint == spec.fingerprint
 
 

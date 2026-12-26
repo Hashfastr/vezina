@@ -11,10 +11,10 @@ Private details stay out:
 - PRIVATE_COMMANDS (/gender-request, /women-in-hockey: using them says
   something about the member's gender; /feedback: it is anonymous) aren't
   logged at all;
-- buttons whose custom_id carries an answer (REDACTED_BUTTONS: the onboarding
-  age and gender choices, team moderator ballots, which the bot clears when
-  a vote closes) are logged by their generic part only, e.g. "pressed
-  onboarding:age button";
+- buttons whose custom_id carries an answer (REDACTED_BUTTONS: the retired
+  onboarding age and gender choices, still on older messages, team moderator
+  ballots, which the bot clears when a vote closes) are logged by their
+  generic part only, e.g. "pressed onboarding:age button";
 - the bot's DMs are logged as "bot sent a DM", without recipient or text (they
   answer private requests, e.g. a gender change);
 - the bot's posts in staff channels (#mod-log, #mod-reports, #mod-approvals and
@@ -34,6 +34,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.privacy import private_roles
 from vezina.services.text import clip
 
 if TYPE_CHECKING:
@@ -124,10 +125,6 @@ class Activity(commands.Cog):
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
 
-    def private_roles(self) -> set[str]:
-        r = self.bot.config.roles
-        return {r.minor, r.male, r.female, r.unspecified, r.women_in_hockey}
-
     @commands.Cog.listener()
     async def on_app_command_completion(
         self,
@@ -175,7 +172,7 @@ class Activity(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        change = role_change(list(before.roles), list(after.roles), self.private_roles())
+        change = role_change(list(before.roles), list(after.roles), private_roles(self.bot.config))
         if change:
             log.info("roles of %s: %s", who(after), change)
 

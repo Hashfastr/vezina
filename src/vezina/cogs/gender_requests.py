@@ -36,9 +36,9 @@ from vezina.onboarding.flow import gender_roles
 from vezina.permissions import is_server_mod
 from vezina.services.cooldowns import per_member
 from vezina.services.defang import defang_links
-from vezina.services.guild import live_text_channel
+from vezina.services.guild import approvals_channel
 from vezina.services.replies import reply
-from vezina.services.text import clip
+from vezina.services.text import EMBED_FIELD_MAX, NO_PINGS, clip
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -56,13 +56,10 @@ DECISIONS = {
 # --- Embed and buttons -------------------------------------------------------
 
 
-FIELD_MAX = 1024  # Discord's limit for an embed field's value
-
-
 def shown_reason(reason: str | None) -> str:
     """The member's reason as #mod-approvals shows it: posted under the bot's
     name, so its links are defanged (none clickable), and cut to fit a field."""
-    return clip(defang_links(reason, code=False), FIELD_MAX) if reason else "(none given)"
+    return clip(defang_links(reason, code=False), EMBED_FIELD_MAX) if reason else "(none given)"
 
 
 def request_embed(
@@ -214,7 +211,7 @@ async def handle_request(
         message = await channel.send(
             embed=request_embed(user, profile.gender, requested, reason),
             view=decision_view(request_id),
-            allowed_mentions=discord.AllowedMentions.none(),
+            allowed_mentions=NO_PINGS,
         )
     except discord.HTTPException:
         log.exception("could not post gender request %s", request_id)
@@ -222,10 +219,6 @@ async def handle_request(
         return await reply(interaction, "Something went wrong. Please try again later.")
     await requests.set_message(bot.db, request_id, message.id)
     await reply(interaction, "Your request was sent to the moderators. You'll get a DM.")
-
-
-def approvals_channel(guild: Any) -> Any:
-    return live_text_channel(guild, names.MOD_APPROVALS)
 
 
 UNPOSTED, PARKED, DELETED = "unposted", "parked", "deleted"
@@ -272,7 +265,7 @@ async def deny_deleted(bot: Any, guild: Any, request: requests.GenderRequest) ->
             await channel.send(
                 embed=deleted_embed(request),
                 view=overrule_view(request.id),
-                allowed_mentions=discord.AllowedMentions.none(),
+                allowed_mentions=NO_PINGS,
             )
         except discord.HTTPException:
             log.exception("could not post the denial note of gender request %s", request.id)

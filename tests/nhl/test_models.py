@@ -1,4 +1,10 @@
-from vezina.nhl.models import PlayByPlay, ScheduledGame, parse_schedule, parse_standings
+from vezina.nhl.models import (
+    PlayByPlay,
+    ScheduledGame,
+    parse_clock,
+    parse_schedule,
+    parse_standings,
+)
 
 
 def test_schedule_state(nhl_fixture):
@@ -206,3 +212,9 @@ def test_three_stars_and_goalies_tolerate_nulls():
         },
     }
     assert parse_goalies(box) == []  # no time on ice: did not play
+
+
+def test_parse_clock():
+    assert parse_clock("12:34") == 754
+    assert parse_clock("0:05") == 5
+    assert [parse_clock(t) for t in ("", "--", "12", "1:x", "-1:00")] == [None] * 5

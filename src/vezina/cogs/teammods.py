@@ -419,14 +419,6 @@ async def standing_of(db: Any, member: Any) -> Standing:
     return standing(member, rows.get(member.id), datetime.now(UTC))
 
 
-async def reaction_voters(message: Any, emoji: str) -> set[int]:
-    """Legacy polls (opened before button votes): IDs of users who reacted `emoji`."""
-    reaction = next((r for r in message.reactions if str(r.emoji) == emoji), None)
-    if reaction is None:
-        return set()
-    return {user.id async for user in reaction.users()}
-
-
 async def eligible_voters(
     bot: Any, voter_ids: set[int], guild: Any, team: Team, nom: store.Nomination
 ) -> set[int]:
@@ -455,9 +447,7 @@ async def _current_status(bot: Any, nom: store.Nomination) -> str:
 
 
 async def drop_buttons(bot: Any, nom: store.Nomination, message: Any = None) -> None:
-    """Remove the vote buttons from a closed button poll (best effort)."""
-    if not nom.vote_buttons:
-        return
+    """Remove the vote buttons from a closed poll (best effort)."""
     try:
         if message is None:
             channel: Any = bot.get_channel(nom.channel_id) if nom.channel_id else None
@@ -483,15 +473,7 @@ async def close_nomination(bot: Any, nom: store.Nomination) -> str:
         message = await channel.fetch_message(nom.message_id)
     except discord.NotFound:
         message = None
-    if nom.vote_buttons:
-        yes_ids, no_ids = await store.votes(bot.db, nom.id)
-    elif message is not None:
-        yes_ids, no_ids = await reaction_voters(message, YES), await reaction_voters(message, NO)
-    else:  # a legacy reaction poll whose message is gone: its votes went with it
-        if not await store.set_status(bot.db, nom.id, "failed"):
-            return await _current_status(bot, nom)
-        await channel.send(f"Nomination #{nom.id} failed: the poll message was deleted.")
-        return "failed"
+    yes_ids, no_ids = await store.votes(bot.db, nom.id)
     guild = channel.guild
     yes = await eligible_voters(bot, yes_ids, guild, team, nom)
     no = await eligible_voters(bot, no_ids, guild, team, nom)
@@ -719,7 +701,7 @@ class TeamMods(commands.Cog):
     async def _poll_deleted(self, message_ids: Any) -> None:
         for message_id in message_ids:
             nom = await store.open_nomination_for_message(self.bot.db, message_id)
-            if nom is not None and nom.vote_buttons:
+            if nom is not None:
                 try:
                     await repost_poll(self.bot, nom)
                 except discord.HTTPException:

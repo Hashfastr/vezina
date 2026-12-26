@@ -11,7 +11,7 @@ import math
 from datetime import datetime, timedelta
 
 from vezina.games.live_render import period_label
-from vezina.nhl.models import FINAL_STATES, PlayByPlay
+from vezina.nhl.models import FINAL_STATES, PlayByPlay, parse_clock
 
 MIN_INTERVAL = timedelta(seconds=60)
 FINAL = "🏁 Final"
@@ -19,10 +19,8 @@ FINAL = "🏁 Final"
 
 def minutes_left(time_remaining: str) -> int | None:
     """'12:34' -> 13 (rounded up); None if unparseable."""
-    mins, _, secs = time_remaining.partition(":")
-    if not (mins.isdigit() and secs.isdigit()):
-        return None
-    return math.ceil((int(mins) * 60 + int(secs)) / 60)
+    seconds = parse_clock(time_remaining)
+    return None if seconds is None else math.ceil(seconds / 60)
 
 
 def clock_status(pbp: PlayByPlay) -> str | None:

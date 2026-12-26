@@ -15,7 +15,7 @@ from vezina.cogs import game_events as cog_mod
 from vezina.config import Config, GamesConfig
 from vezina.games import event_store, store
 from vezina.games.lifecycle import State
-from vezina.games.sched_events import EXTEND_TO, GAME_LENGTH, Tracked, event_spec
+from vezina.games.sched_events import EXTEND_TO, GAME_LENGTH, Plan, Tracked, event_spec
 from vezina.nhl.models import ScheduledGame
 
 NOW = datetime(2026, 11, 20, 17, 0, tzinfo=UTC)  # noon in New York
@@ -152,7 +152,7 @@ async def test_sync_creates_events_then_is_idempotent(env, db):
     assert rows[2].event_id == 5001
 
     again = await cog.sync(NOW + timedelta(minutes=15))
-    assert again is not None and again.empty
+    assert again == Plan()
     assert m.guild.create_scheduled_event.await_count == 2
     for ev in m.guild.events.values():
         ev.edit.assert_not_awaited()
@@ -269,7 +269,7 @@ async def test_sync_keeps_finished_game_event_while_channels_open(env, db):
     await open_game(db, g, State.FINAL, 90)
     m.guild.channel(90)
     todo = await cog.sync(NOW)
-    assert todo is not None and todo.empty
+    assert todo == Plan()
     ev.delete.assert_not_awaited()
 
 
@@ -410,7 +410,7 @@ async def test_sync_adopts_event_whose_row_failed_to_save(env, db, monkeypatch):
 
     monkeypatch.setattr(event_store, "save", save)
     todo = await cog.sync(NOW)
-    assert todo is not None and todo.empty  # adopted, already up to date
+    assert todo == Plan()  # adopted, already up to date
     assert m.guild.create_scheduled_event.await_count == 1
     rows = await tracked(db)
     assert rows[1] == Tracked(1, made.id, g.start_utc, event_spec(g).fingerprint)
@@ -569,7 +569,7 @@ async def test_quick_extends_event_of_game_still_on(env, db):
     m.games.append(long_game)
     long_ev.end_time = NOW + EXTEND_TO
     todo = await cog.sync(NOW + timedelta(minutes=1))
-    assert todo is not None and todo.empty  # the sync leaves the end alone
+    assert todo == Plan()  # the sync leaves the end alone
     long_ev.edit.assert_awaited_once()
 
 

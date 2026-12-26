@@ -16,16 +16,20 @@ async def change_roles(
     change still goes that way (atomic: it can't undo a concurrent change);
     more become one request setting the whole role list.
 
-    Both decisions read `member.roles`, which discord.py updates only when the
-    gateway's member update arrives, not when a request returns. So never call
-    this right after another role change of the same member: the full list
-    would undo it. Fold that change into this one instead (cogs.exile.release
-    takes Exiled off in the restore's request), or send atomic changes
-    (cogs.roles swaps team roles that way).
+    `member.roles` is discord.py's cache, updated only when the gateway's member
+    update arrives, not when a request returns: a full list built from it would
+    undo a change made meanwhile (a moderator's, another bot's, our own last
+    request). So the full list is built from the member fetched afresh
+    (fresh_roles), one request more. The cache still decides what is a no-op.
     """
+    wanted_add, wanted_remove = list(add), list(remove)
     held = list(member.roles)
-    add = _unique(r for r in add if r not in held)
-    remove = _unique(r for r in remove if r in held)
+    add = _unique(r for r in wanted_add if r not in held)
+    remove = _unique(r for r in wanted_remove if r in held)
+    if len(add) + len(remove) > 1:
+        held = await fresh_roles(member)
+        add = _unique(r for r in wanted_add if r not in held)
+        remove = _unique(r for r in wanted_remove if r in held)
     if len(add) + len(remove) == 1:
         if add:
             await member.add_roles(*add, reason=reason)
@@ -38,6 +42,12 @@ async def change_roles(
     keep = [r for r in held if r not in remove and r != everyone]
     await member.edit(roles=[*keep, *add], reason=reason)
     return True
+
+
+async def fresh_roles(member: Any) -> list[Any]:
+    """The roles Discord holds for `member` now (a request), not the cached
+    `member.roles`; raises HTTPException (NotFound if they left)."""
+    return list((await member.guild.fetch_member(member.id)).roles)
 
 
 def _unique(roles: Iterable[Any]) -> list[Any]:

@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -10,6 +11,7 @@ from vezina.cogs import exile as cog_mod
 from vezina.cogs import onboarding
 from vezina.config import Config
 from vezina.exile import store
+from vezina.exile.locks import exile_lock
 from vezina.onboarding import store as onboarding_store
 
 
@@ -56,6 +58,25 @@ async def test_exile_member_keeps_only_exiled_and_managed_roles(env):
     assert await cog_mod.exile_member(env.bot, env.alice)
     assert set(env.alice.roles) == {env.exiled, env.booster}
     assert not await cog_mod.exile_member(env.bot, env.alice)  # already
+
+
+async def test_exile_roles_list_is_built_from_discord_not_the_stale_cache(env):
+    """vezina-9nf.71: a managed role (a boost) Discord holds but the cache
+    lacks stays in the list sent, and roles already gone aren't sent back."""
+    boost2 = role("Twitch Sub", 6, True)
+    env.guild.roles.append(boost2)
+    stale_cache(env.alice)
+    env.alice.discord_roles[:] = [env.booster, boost2]  # team role gone, a new boost
+    assert await cog_mod.exile_roles(env.bot, env.alice)
+    env.alice.edit.assert_awaited_once()
+    assert env.alice.discord_roles == [env.booster, boost2, env.exiled]
+
+
+async def test_exile_roles_sends_nothing_if_discord_already_has_it_right(env):
+    stale_cache(env.alice)
+    env.alice.discord_roles[:] = [env.booster, env.exiled]  # the cache still shows the team
+    assert not await cog_mod.exile_roles(env.bot, env.alice)
+    env.alice.edit.assert_not_awaited()
 
 
 async def test_exile_drops_voice(env):
@@ -418,8 +439,8 @@ async def onboarded_and_exiled(env):
     bos = next(r for r in env.guild.roles if r.name == "Boston Bruins")
     bos.permissions = discord.Permissions.none()  # as /setup leaves team roles
     db, uid = env.bot.db, env.alice.id
-    await onboarding_store.claim_minor(db, uid, False)
     await onboarding_store.set_gender(db, uid, "male")
+    await onboarding_store.assume_defaults(db, uid)
     await set_user_team(db, uid, "BOS")
     await onboarding_store.complete_onboarding(db, uid)
     await store.add(db, uid, "", 11)
@@ -451,6 +472,112 @@ async def test_release_whose_restore_fails_still_lets_them_out(env):
     await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
     assert "couldn't be given back yet; /setup retries" in i.sent[-1][0]
     assert set(env.alice.roles) == {env.booster}
+
+
+async def cut_short_release(env):
+    """vezina-9nf.72: /exile remove took alice off the list, then the bot
+    stopped before release: she holds Exiled, unlisted."""
+    male, bos = await onboarded_and_exiled(env)
+    await store.remove(env.bot.db, env.alice.id)
+    return male, bos
+
+
+async def test_startup_lets_out_a_member_holding_exiled_unlisted(env, monkeypatch):
+    male, bos = await cut_short_release(env)
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    await env.cog.on_ready()
+    assert set(env.alice.roles) == {env.booster, male, bos}
+    assert recorded.call_args.args[1] == "unexile_repair"
+    assert env.alice.mention in recorded.call_args.args[2]
+    await env.cog.on_ready()
+    assert recorded.call_count == 1  # nothing left to repair
+
+
+async def test_setup_step_lets_out_a_member_holding_exiled_unlisted(env):
+    male, bos = await cut_short_release(env)
+    line = await cog_mod.enforce_step(env.bot, env.guild)
+    assert line == "let out (held Exiled, not listed): 1"
+    assert set(env.alice.roles) == {env.booster, male, bos}
+
+
+async def test_release_unlisted_leaves_listed_members_exiled(env):
+    await store.add(env.bot.db, env.alice.id, "", 11)
+    await cog_mod.exile_member(env.bot, env.alice)
+    assert await cog_mod.release_unlisted(env.bot, env.guild) == 0
+    assert set(env.alice.roles) == {env.exiled, env.booster}
+
+
+async def test_a_reconnect_leaves_a_hand_given_exiled_role_alone(env):
+    """on_ready also follows gateway reconnects: the repair runs at the first
+    only, so an Exiled role a moderator gave by hand isn't taken off at a
+    random reconnect. /setup still lets them out."""
+    await env.cog.on_ready()  # startup: nothing to repair
+    env.alice.roles.append(env.exiled)  # by hand, not /exile add
+    await env.cog.on_ready()  # a reconnect
+    assert env.exiled in env.alice.roles
+    env.alice.edit.assert_not_awaited()
+    env.alice.remove_roles.assert_not_awaited()
+    assert await cog_mod.enforce_step(env.bot, env.guild) == "let out (held Exiled, not listed): 1"
+    assert env.exiled not in env.alice.roles
+
+
+async def release_unlisted_while_locked(env, monkeypatch, meanwhile):
+    """release_unlisted with alice snapshotted as holding Exiled, unlisted, and
+    `meanwhile` run before it gets her exile_lock. Returns record's mock."""
+    await cut_short_release(env)
+    recorded = MagicMock()
+    monkeypatch.setattr(cog_mod, "record", recorded)
+    async with exile_lock(env.alice.id):
+        task = asyncio.create_task(cog_mod.release_unlisted(env.bot, env.guild))
+        for _ in range(10):  # until it waits for the lock
+            await asyncio.sleep(0)
+        assert not task.done()
+        await meanwhile()
+    assert await task == 0
+    return recorded
+
+
+async def test_release_unlisted_skips_a_member_who_left_meanwhile(env, monkeypatch):
+    async def leave():
+        env.guild.members.remove(env.alice)
+
+    recorded = await release_unlisted_while_locked(env, monkeypatch, leave)
+    recorded.assert_not_called()  # no "let out" line for nobody
+
+
+async def test_release_unlisted_skips_a_member_let_out_meanwhile(env, monkeypatch):
+    """A concurrent /exile remove released her first: no second release, and
+    no unexile_repair line next to the moderator's unexile."""
+
+    async def let_out():
+        await cog_mod.release(env.bot, env.guild, env.alice.id)
+        env.alice.edit.reset_mock()
+
+    recorded = await release_unlisted_while_locked(env, monkeypatch, let_out)
+    recorded.assert_not_called()
+    env.alice.edit.assert_not_awaited()
+
+
+async def test_release_unlisted_skips_a_member_exiled_meanwhile(env, monkeypatch):
+    async def exile_again():
+        await store.add(env.bot.db, env.alice.id, "", 11)
+
+    recorded = await release_unlisted_while_locked(env, monkeypatch, exile_again)
+    recorded.assert_not_called()
+    assert env.exiled in env.alice.roles
+
+
+async def test_remove_lets_out_a_member_holding_exiled_unlisted(env):
+    """/exile remove no longer answers "isn't exiled" to a cut-short release."""
+    male, bos = await cut_short_release(env)
+    i = inter(env)
+    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
+    assert i.sent[-1][0] == f"{env.alice.mention} is back in."
+    assert set(env.alice.roles) == {env.booster, male, bos}
+    i = inter(env)
+    await invoke(env.cog.remove, env.cog, i, user_of(env.alice))
+    assert i.sent[-1][0] == f"{env.alice.mention} isn't exiled."
 
 
 # --- vezina-9nf.41: a member's own View Channel allow -------------------------

@@ -10,6 +10,8 @@
 guild_id = 0              # or env VEZINA_GUILD_ID; the one server the bot serves
 db_path = "vezina.sqlite3"  # or env VEZINA_DB_PATH (compose sets it); systemd: "/opt/vezina/var/vezina.sqlite3"
 log_level = "INFO"        # DEBUG, INFO, WARNING, ERROR or CRITICAL (any case); discord.py's token-bearing loggers stay at INFO
+debug = false             # true registers /debug wipe-user (moderators): deletes all the bot stores about a user
+                          # and sends them back to onboarding, to test it. For a test server only; leave it off.
 
 [roles]                   # role names /setup creates and features look up
 admin = "Bettmens"        # the admin role (not created): /role-order wants it above Moderator and the bot
@@ -25,6 +27,7 @@ female = "Female"
 unspecified = "Unspecified"
 women_in_hockey = "Women in Hockey"
 news = "News Feed"
+swear_jar = "Swear Jar"    # sees #swear-jar; members toggle it with /swearjar join|leave
 team_moderator = "Team Moderator"  # cosmetic badge, no permissions: every team moderator holds it
 exiled = "Exiled"         # /exile list members: this role only, sees #exile only
 
@@ -33,7 +36,6 @@ open_before_minutes = 30  # game channels open this long before puck drop
 archive_after_minutes = 30  # ... and are archived this long after the final
 live_poll_seconds = 5.0   # > 0
 schedule_poll_seconds = 60.0  # > 0
-placeholder_gif = "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fmedia.tenor.com%2FRJbxIevMtuIAAAAC%2Fhockey-hockey-slide.gif"  # events without a built-in GIF (goal, power play and win have their own)
 events_enabled = true     # put upcoming games on the server as Discord scheduled events
 events_days = 14          # ... every game starting within this many days (earliest first: max 100 events per server)
 events_sync_minutes = 15.0  # how often the events are checked against the NHL schedule (> 0)
@@ -80,7 +82,7 @@ twitter_proxy = "fxtwitter.com"  # "fxtwitter.com", "fixupx.com" or "vxtwitter.c
 retain_days = 14          # archived channels are deleted after this many days, 1 or more (50 per category max)
 
 [privacy]
-retain_departed_days = 90  # a departed member's profile, gender requests and reports are deleted after this (1 or more)
+retain_departed_days = 90  # a departed member's profile, gender requests, reports and swear jar counts are deleted after this (1 or more)
 
 [modlog]
 path = ""                 # JSON Lines log of every event #mod-log shows (and more); "" = modlog.jsonl next to db_path
@@ -118,3 +120,33 @@ clean_cache_days = 1      # a clean result is reused this long (1 to 30); a mali
 rescan_clean_after_hours = 24  # a clean one (a site can turn malicious after its first scan); > 0
 rescan_flagged_after_days = 0  # a flagging one; 0 = never: acted on however old, no request beyond the lookup
 skip_domains = []         # never looked up (subdomains too) on top of the built-in list (discord, youtube, nhl.com, x.com, ...)
+
+[odds]                    # betting odds for parlays, cached in their own SQLite file (disposable, not backed up)
+cache_path = ""           # "" = odds.sqlite3 next to db_path (in memory when db_path is ":memory:"); not db_path itself
+provider = "nhl"          # "nhl" = the NHL's own betting-partner feed (free, no key) or "the-odds-api" (needs api_key)
+fallback = ""             # "the-odds-api" = asked when the provider fails or has no prices (only with api_key); "" = none
+nhl_country = "US"        # the NHL feed's partner: "US" = DraftKings, "CA" = FanDuel
+api_key = ""              # The Odds API key (the-odds-api.com); or env ODDS_API_KEY (wins)
+bookmakers = ["draftkings", "fanduel"]  # The Odds API books by priority (up to 10): a market's prices come from the first that has it; [] = any US book
+requests_per_month = 500  # The Odds API credits a month (500 = the free plan; a call costs 3); > 0
+reserve = 100             # credits scheduled refreshes leave for on-demand ones (a bet on stale odds, only within 24 h of a game); less than requests_per_month
+refresh_minutes_before_first = [600, 120, 30]  # scheduled refreshes on game days: minutes before the day's first puck drop
+refresh_minutes_before_wave = [30]             # ... and before each later wave of puck drops (an hour or more after the first)
+min_refresh_minutes = 15  # the least time between two calls to a source; the free NHL feed refreshes this often on game days; > 0
+
+[parlays]                 # parlays and straight bets with the stocks game's points
+max_legs = 10             # legs per slip (one leg is a straight bet); 1 to 10 (/parlay place has 10 leg options)
+max_open = 10             # open bets per member; > 0
+max_stake = 0             # points per bet; 0 = up to the member's cash
+max_payout = 0            # a win pays at most this (never less than the stake); 0 = no cap
+bet_max_age_minutes = 60  # odds older than this are refreshed before a bet, else the leg is refused; > 0
+void_after_hours = 48     # a game not final this long after its scheduled start voids its legs (they drop out of the slip); > 0
+dm_results = true         # DM the owner of a private bet when it settles or a moderator voids it (a public slip is edited instead)
+
+[praise]                  # Vezina reacts to thanks and insults aimed at it (datasets/praise.txt, insults.txt) and logs them to #mod-log
+enabled = true
+aliases = []              # other names members call the bot, 3+ Latin letters or digits, e.g. ["vez"]; "Vezina", its server nickname and its @mention always count
+praise_emoji = "❤️"       # the reaction to thanks: an emoji, or a server emoji as "<:name:123456789012345678>"
+insult_emoji = "😢"       # ... and to insults
+log_cooldown_minutes = 10  # at most one #mod-log entry per member this often (0 = every time); the reaction is always added
+context_messages = 5      # earlier messages the #mod-log entry quotes (0 to 10), the bot's own included

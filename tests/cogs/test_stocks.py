@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
+import discord
 import httpx
 import pytest
 
@@ -66,7 +67,7 @@ def interaction(user_id=5):
 
 
 async def onboard(db, user_id=5):
-    await profiles.claim_minor(db, user_id, False)
+    await profiles.assume_defaults(db, user_id)
     await profiles.complete_onboarding(db, user_id)
 
 
@@ -250,6 +251,34 @@ async def test_portfolio_and_leaderboard(env):
     assert board.description.startswith("1. <@5> · **100**")
 
 
+async def test_portfolio_can_be_public_without_pings(env):
+    await onboard(env.db)
+    inter = fake_interaction(user=SimpleNamespace(id=5, display_name="Ann"))
+    await cast(Any, env.cog.portfolio.callback)(env.cog, inter, public=True)
+    assert inter.response.deferred == [{"ephemeral": False, "thinking": True}]
+    call = inter.followup.send.await_args
+    assert call.kwargs["ephemeral"] is False and call.kwargs["embed"].title == "Ann's portfolio"
+    assert call.kwargs["allowed_mentions"].to_dict() == discord.AllowedMentions.none().to_dict()
+    refused = interaction(user_id=6)  # not onboarded: told privately
+    refused.delete_original_response = AsyncMock()
+    await cast(Any, env.cog.portfolio.callback)(env.cog, refused, public=True)
+    refused.delete_original_response.assert_awaited_once()
+    assert refused.followup.send.await_args.kwargs["ephemeral"] is True
+
+
+async def test_portfolio_shows_open_bets_counted_in_net_worth(env):
+    from vezina.parlays import store as parlays
+    from vezina.parlays.rules import MONEYLINE, Leg, Selection, Slip
+
+    await onboard(env.db)
+    await stocks.account(env.db, 5)
+    leg = Leg(1, "BOS", "TOR", NOW, Selection(MONEYLINE, "TOR"), 1909, "dk", NOW, "p", "e1")
+    await parlays.place(env.db, 5, Slip((leg,), 40), max_open=10)
+    embed = await reply(env, env.cog.portfolio)
+    fields = {f.name: f.value for f in embed.fields}
+    assert (fields["Cash"], fields["Open bets"], fields["Net worth"]) == ("60", "40 staked", "100")
+
+
 async def test_departed_members_stock_data_is_purged(db):
     from vezina import privacy
 
@@ -266,7 +295,8 @@ def test_setup_step_and_layout():
     from vezina.layout.spec import build_spec
 
     assert (40, cog_mod.tickers_step) in cog_mod.Stocks.setup_steps
-    stocks_category = build_spec(Config()).category(names.STOCKS)
+    spec = build_spec(Config())
+    stocks_category = next(c for c in spec.categories if c.name == names.STOCKS)
     assert [c.name for c in stocks_category.channels] == [names.STOCKS_CHAT, names.TICKERS]
 
 

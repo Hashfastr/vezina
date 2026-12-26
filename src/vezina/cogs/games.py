@@ -13,6 +13,9 @@ Two loops share one lock so state changes never interleave:
   nor `schedule_loop`; each game is then handled under the lock, a failure
   logged and skipped for that game only.
 
+A game going final dispatches GAME_FINAL ("game_final", the game id): the
+parlays cog grades the bets on it.
+
 Hook for live game events: append an `async def handler(row, pbp)` to
 `cog.live_handlers` (`bot.get_cog("Games")`). It is called each live tick for
 every game with open channels whose play-by-play is live or final, before the
@@ -67,6 +70,9 @@ MAX_STEPS = 4  # scheduled -> open -> live -> final -> archived in one pass at m
 # Final games keep being polled (slowly) until archived: the NHL adds late
 # assists and scoring changes, and the game-end play can land after "final".
 FINAL_POLL = timedelta(seconds=60)
+
+# dispatched with the game id when a game goes final (listeners: on_game_final)
+GAME_FINAL = "game_final"
 
 LiveHandler = Callable[[GameRow, PlayByPlay], Awaitable[None]]
 
@@ -225,6 +231,7 @@ class Games(commands.Cog):
                 await store.update(db, row.game_id, state=State.LIVE)
             case MarkFinal():
                 await store.update(db, row.game_id, state=State.FINAL, final_at=now)
+                self.bot.dispatch(GAME_FINAL, row.game_id)  # parlays grade its legs
             case Archive():
                 await self.archive_game(row)
                 await store.mark_archived(db, row.game_id)

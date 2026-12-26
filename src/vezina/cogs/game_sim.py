@@ -158,7 +158,6 @@ class GameSim(commands.Cog):
         events = sim.script(pbp)
         url = await self.webhook(channel)
         siren = emojis.siren(channel.guild)
-        placeholder = self.bot.config.games.placeholder_gif
         await channel.send(sim.banner(away, home, pbp.game_id, len(events)))
 
         landing = await self.fetch(nhl.landing, pbp.game_id)
@@ -177,7 +176,7 @@ class GameSim(commands.Cog):
             await asyncio.sleep(delay)
             gif = None
             if event.key in GIF_EVENT_KEYS:
-                gif = await latest_gif(db, event.team, event.key, placeholder)
+                gif = await latest_gif(db, event.team, event.key)
             image, file = media(gif, default_for(event.key))
             await send_webhook(self.bot, url, embed=event_embed(event, image, siren), file=file)
 

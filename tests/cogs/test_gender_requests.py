@@ -84,8 +84,8 @@ def approvals(guild):
 
 
 async def onboarded(db, user_id=42, gender="male"):
-    await store.claim_minor(db, user_id, False)
     await store.set_gender(db, user_id, gender)
+    await store.assume_defaults(db, user_id)
     await store.complete_onboarding(db, user_id)
 
 
@@ -176,6 +176,32 @@ async def test_approve(bot, guild, requester, moderator):
     assert edit["embed"].fields[0].name == "Member"
     assert all(item.disabled for item in edit["view"].children)
     assert "approved" in requester.send.await_args.args[0]
+
+
+async def test_an_approved_request_replaces_the_gender_onboarding_assumed(
+    bot, guild, requester, moderator
+):
+    """Onboarding no longer asks: a new member is "unspecified" until a
+    moderator approves a request, which opens /women-in-hockey."""
+    from vezina.cogs import onboarding as ob
+
+    await ob.handle_start(interaction(bot, requester))  # "Get started"
+    assert (await profile_of(bot.db, 42)).gender == "unspecified"
+    assert role_names(requester) == {R.unspecified}
+    cog = ob.Onboarding(cast(Any, bot))
+    refused = interaction(bot, requester)
+    await invoke(cog.wih_join, cog, refused)
+    assert "/gender-request" in reply_text(refused)
+
+    await make_request(bot, requester, "female")
+    fields = {f.name: f.value for f in approvals(guild).send.await_args.kwargs["embed"].fields}
+    assert fields["Current"] == "Not specified" and fields["Requested"] == "Female"
+    rid = (await pending_of(bot.db, 42)).id
+    await gr.handle_decision(interaction(bot, moderator, request_message(guild)), rid, True)
+    assert (await profile_of(bot.db, 42)).gender == "female"
+    assert role_names(requester) == {R.female}
+    await invoke(cog.wih_join, cog, interaction(bot, requester))
+    assert role_names(requester) == {R.female, R.women_in_hockey}
 
 
 async def test_deny(bot, guild, requester, moderator):
@@ -634,7 +660,7 @@ async def test_request_reason_links_are_not_clickable(bot, guild, requester):
 
 def test_a_defanged_reason_still_fits_an_embed_field():
     reason = "https://" + "a." * 240 + "com"  # 491 characters, ~1450 defanged
-    assert len(gr.shown_reason(reason)) == gr.FIELD_MAX
+    assert len(gr.shown_reason(reason)) == gr.EMBED_FIELD_MAX
     request = SimpleNamespace(user_id=1, requested="female", reason="[x](https://evil.example)")
     fields = {f.name: f.value for f in gr.deleted_embed(cast(Any, request)).fields}
     assert fields["Reason"] == "x (https\\[:\\]//evil\\[.\\]example)"

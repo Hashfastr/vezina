@@ -210,8 +210,12 @@ async def test_setup_hook_survives_sync_403(monkeypatch, tmp_path, caplog):
         from vezina.exile import store as exile_store
 
         assert exile_store.cached_is_exiled(bot.db, 1) is False
+        # the odds cache opens beside the database, in its own file
+        assert (tmp_path / "odds.sqlite3").is_file()
+        assert await bot.odds_db.fetchone("SELECT 1 FROM odds_events") is None
     finally:
         await bot.db.close()
+        await bot.odds_db.close()
         await bot.nhl.close()
     assert "not a member of guild 5" in caplog.text and "oauth2/authorize" in caplog.text
 

@@ -9,16 +9,7 @@ cogs.exile imports cogs.onboarding, so a lock table there could exist twice.
 
 from __future__ import annotations
 
-import asyncio
-from weakref import WeakValueDictionary
+from vezina.services.locks import KeyedLocks
 
-# a member's lock lives while someone holds or waits on it
-_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
-
-
-def member_lock(user_id: int) -> asyncio.Lock:
-    lock = _locks.get(user_id)
-    if lock is None:
-        lock = asyncio.Lock()
-        _locks[user_id] = lock
-    return lock
+# member_lock(user_id): a member's lock, living while someone holds or waits on it
+member_lock = KeyedLocks[int]()

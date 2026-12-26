@@ -21,6 +21,7 @@ from typing import Literal
 
 from vezina import names
 from vezina.layout.spec import ServerSpec
+from vezina.services.text import clip
 
 Kind = Literal["text", "voice", "other"]
 LEGACY_PREFIX = "old-"
@@ -133,11 +134,6 @@ def plan(
     return Plan(tuple(adopt), tuple(renamed), left_alone, old_categories, tuple(problems))
 
 
-def _listing(items: list[str], limit: int) -> str:
-    text = ", ".join(items)
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
 @dataclass(frozen=True)
 class AccessCheck:
     """What the bot lacks for a cutover, by label ("#rules", "category HOCKEY",
@@ -150,21 +146,25 @@ class AccessCheck:
 
 def describe_access(check: AccessCheck, limit: int = 500) -> list[str]:
     """Warnings for /cutover plan; none when the bot can do everything."""
+
+    def listing(items: tuple[str, ...]) -> str:
+        return clip(", ".join(items), limit)
+
     lines = []
     if check.unseen:
         lines.append(
-            f"⚠️ Bot can't see ({len(check.unseen)}): {_listing(list(check.unseen), limit)}. "
+            f"⚠️ Bot can't see ({len(check.unseen)}): {listing(check.unseen)}. "
             "Allow the bot's role View Channel there."
         )
     if check.locked:
         lines.append(
-            f"⚠️ Bot can't manage ({len(check.locked)}): {_listing(list(check.locked), limit)}. "
+            f"⚠️ Bot can't manage ({len(check.locked)}): {listing(check.locked)}. "
             "An overwrite denies one of the bot's roles Manage Channels or Manage "
             "Permissions there: allow them for the bot's own role."
         )
     if check.roles:
         lines.append(
-            f"⚠️ Above the bot's role, can't rename: {_listing(list(check.roles), limit)}. "
+            f"⚠️ Above the bot's role, can't rename: {listing(check.roles)}. "
             "Drag the bot's role above them."
         )
     if lines:
@@ -176,7 +176,7 @@ def describe(p: Plan, limit: int = 1500) -> list[str]:
     """The plan as short lines (a phone screen)."""
 
     def listing(items: list[str]) -> str:
-        return _listing(items, limit)
+        return clip(", ".join(items), limit)
 
     lines = ["**Cutover plan**"]
     if p.adopt:

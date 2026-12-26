@@ -296,7 +296,7 @@ async def test_reaction_locks_are_dropped_when_idle():
     one, two = SimpleNamespace(user_id=1), SimpleNamespace(user_id=2)
     await asyncio.gather(*(cog.handle_reaction(p, True) for p in (one, one, two)))
     assert seen == [True, True, True]
-    assert cog.locks == {} and cog.lock_users == {}
+    assert len(cog.locks) == 0
 
     async def boom(payload, added):
         raise RuntimeError
@@ -304,7 +304,7 @@ async def test_reaction_locks_are_dropped_when_idle():
     cog._handle_reaction = boom
     with pytest.raises(RuntimeError):
         await cog.handle_reaction(one, True)
-    assert cog.locks == {} and cog.lock_users == {}
+    assert len(cog.locks) == 0
 
 
 def test_stale_team_picks_are_forgotten(monkeypatch):

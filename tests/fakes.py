@@ -274,6 +274,8 @@ def fake_member(
     m.id, m.bot, m.mention = member_id, bot, f"<@{member_id}>"
     if guild is not None:
         m.guild = guild
+        if isinstance(getattr(guild, "fetchable", None), dict):
+            guild.fetchable[member_id] = m
     m.roles = list(roles)
     m.top_role = top
     m.guild_permissions = perms or discord.Permissions.none()
@@ -366,6 +368,16 @@ def fake_guild(
     guild.get_member = MagicMock(
         side_effect=lambda uid: next((m for m in guild.members if m.id == uid), None)
     )
+    guild.fetchable = {}  # fake_member(guild=guild) adds itself, in guild.members or not
+
+    def fetch_member(uid):
+        """What Discord holds: a stale_cache member's ``discord_roles``."""
+        m = guild.get_member(uid) or guild.fetchable.get(uid)
+        if m is None:
+            raise discord.NotFound(MagicMock(status=404), "Unknown Member")
+        return SimpleNamespace(id=uid, roles=list(getattr(m, "discord_roles", m.roles)))
+
+    guild.fetch_member = AsyncMock(side_effect=fetch_member)
     guild.ban = AsyncMock()
     guild.create_role = AsyncMock(side_effect=lambda name, **kw: fake_role(name))
     guild.create_category = AsyncMock(side_effect=lambda name, **kw: fake_category(name))

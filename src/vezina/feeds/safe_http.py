@@ -41,6 +41,7 @@ from typing import Any, cast
 import httpcore
 import httpx
 
+USER_AGENT = "Vezina Discord bot"  # what the bot's feed and GIF clients send
 MAX_BYTES = 5 * 1024 * 1024
 DEADLINE_SECONDS = 30.0
 MAX_REDIRECTS = 5

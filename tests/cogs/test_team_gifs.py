@@ -2,6 +2,7 @@ import asyncio
 import io
 import threading
 import time
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -18,6 +19,7 @@ from tests.fakes import FakeChannel, fake_interaction, member
 from vezina import names
 from vezina.cogs import team_gifs as cog_mod
 from vezina.config import Config
+from vezina.services.cooldowns import Cooldown
 from vezina.teamgifs import rehost, rules, store
 from vezina.teammods.store import add_team_mod
 
@@ -135,6 +137,8 @@ def env(db):
     )
     cog = cog_mod.TeamGifs(cast(Any, bot))
     cog.http = MagicMock(spec=httpx.AsyncClient)  # unused: rehost.fetch is faked
+    # most tests propose more than once a minute: see the cooldown's own tests
+    cog.cooldown = Cooldown(timedelta(0))
     return SimpleNamespace(
         db=db,
         bot=bot,
@@ -406,7 +410,6 @@ async def test_show_all_and_one(env):
     assert f"**Goal**: {URL}" in text and "**Win**: (default: win.gif (built-in))" in text
     assert "**Power play**: (default: powerplay.gif (built-in))" in text
     assert cog_mod.gif_status({}, "goal") == "(default: goal.gif (built-in))"
-    assert cog_mod.gif_status({}, "period_end") == "(default placeholder)"
     inter = interaction(env, 11)
     await env.cog.show.callback(env.cog, inter, WIN)
     assert "Goal" not in reply_text(inter)
@@ -1118,20 +1121,66 @@ async def test_a_cross_team_mod_needs_no_team_role(env):
     assert reply_text(await propose(env)) == PROPOSED
 
 
-@pytest.mark.parametrize("name", ["set_gif", "reset"])
-async def test_set_and_reset_have_a_per_member_cooldown(name):
-    """Each proposal downloads and converts up to 25 MB and posts to #mod-approvals."""
-    from datetime import UTC, datetime
+def cooled(env):
+    env.cog.cooldown = Cooldown(timedelta(seconds=cog_mod.TEAMGIF_COOLDOWN))
 
-    command = getattr(cog_mod.TeamGifs, name)
-    now = datetime.now(UTC)
-    member, other = (SimpleNamespace(user=SimpleNamespace(id=i), created_at=now) for i in (1, 2))
-    assert all([await check(member) for check in command.checks])
-    assert all([await check(other) for check in command.checks])  # per member
-    with pytest.raises(app_commands.CommandOnCooldown) as refused:
-        for check in command.checks:
-            await check(member)
-    assert refused.value.retry_after > 50  # cog_mod.TEAMGIF_COOLDOWN
+
+async def reset_by(env, uid):
+    inter = interaction(env, uid)
+    await env.cog.reset.callback(env.cog, inter, GOAL)
+    return inter
+
+
+async def test_set_and_reset_share_a_per_member_cooldown(env, team_mod, fake_download):
+    """Each proposal downloads and converts up to 25 MB and posts to #mod-approvals."""
+    cooled(env)
+    await add_team_mod(env.db, 11, "TOR", fan_bound=False)
+    assert reply_text(await propose(env)) == PROPOSED
+    assert reply_text(await propose(env)).startswith("Slow down: you can use that again in 6")
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    assert reply_text(await reset_by(env, 10)).startswith("Slow down")
+    assert reply_text(await propose(env, uid=11)) == PROPOSED  # per member
+
+
+async def test_a_refused_command_spends_no_cooldown(env, team_mod, fake_download):
+    """vezina-9nf.74: refusals (wrong category, no source, a page link, already
+    the default) come before the cooldown is charged."""
+    cooled(env)
+    assert "team's category" in reply_text(await propose(env, channel=env.elsewhere))
+    assert reply_text(await propose(env, link=None)) == cog_mod.ONE_SOURCE
+    assert "Only" in reply_text(await propose(env, uid=11))
+    assert "already uses the default" in reply_text(await reset_by(env, 10))
+    assert reply_text(await propose(env)) == PROPOSED
+
+
+async def test_an_oversized_upload_spends_no_cooldown(env, team_mod, fake_download):
+    cooled(env)
+    inter, _ = await propose_upload(env, GIF_BYTES, size=rehost.MAX_INPUT_BYTES + 1)
+    assert "larger than 25 MB" in reply_text(inter)
+    assert reply_text(await propose(env)) == PROPOSED
+
+
+async def test_a_reset_refused_for_no_approvals_channel_spends_no_cooldown(
+    env, team_mod, fake_download
+):
+    cooled(env)
+    await store.set_team_gif(env.db, "TOR", "goal", URL)
+    env.guild.text_channels.remove(env.approvals)
+    assert "aren't set up" in reply_text(await reset_by(env, 10))
+    env.guild.text_channels.append(env.approvals)
+    assert "Reset request sent" in reply_text(await reset_by(env, 10))
+
+
+async def test_server_moderators_have_no_cooldown(env, fake_download):
+    """vezina-9nf.74: a server moderator resetting several GIFs doesn't wait."""
+    cooled(env)
+    for event in ("goal", "win"):
+        await store.set_team_gif(env.db, "TOR", event, URL)
+        inter = interaction(env, 12)
+        await env.cog.reset.callback(env.cog, inter, app_commands.Choice(name=event, value=event))
+        assert "reset to the default" in reply_text(inter)
+    assert reply_text(await propose(env, uid=12)) == PROPOSED
+    assert reply_text(await propose(env, uid=12)) == PROPOSED
 
 
 async def started_waiting(inter) -> None:

@@ -128,6 +128,7 @@ from vezina.moderation.actions import (
 from vezina.moderation.clickable import clickable_urls
 from vezina.moderation.detectors import (
     Detector,
+    ExcessCussingDetector,
     MessageInfo,
     Severity,
     UserHistory,
@@ -173,14 +174,14 @@ from vezina.moderation.virustotal import (
     shown_links,
     with_nested_urls,
 )
-from vezina.moderation.wordlists import Wordlists
+from vezina.moderation.wordlists import Wordlists, WordMatcher
 from vezina.modlog import record
 from vezina.permissions import is_admin, is_server_mod, moderator_roles, outranks
 from vezina.services import quiet_deletes
 from vezina.services.defang import defang_url
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
-from vezina.services.text import REASON_MAX, clip
+from vezina.services.text import MESSAGE_MAX, NO_PINGS, REASON_MAX, clip
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -213,7 +214,6 @@ APP_REPLY_TYPES = (
 SCANNED_MAX = 5000  # remembered message scans (edits of older messages are re-scanned)
 LOW_BUTTONS = ("mute", "dismiss", "ban")
 CHANNEL_WARNING_SECONDS = 20  # a warning posted in the channel (DMs closed) then goes
-CONTENT_MAX = 2000  # Discord's message length
 MALICIOUS_LINK = "malicious_link"  # detector name of a VirusTotal-flagged link
 UNCHECKED_LINKS = "unchecked_links"  # detector name: over the member's VirusTotal budget
 LINK_FLOOD = "link_flood"  # detector name: links given up, never checked on VirusTotal
@@ -691,6 +691,13 @@ class Moderation(commands.Cog, name=COG_NAME):
         config = self.bot.config.moderation
         self.detectors = build_detectors(config, wordlists or Wordlists.load(config.datasets_dir))
 
+    def profanity_matcher(self) -> WordMatcher | None:
+        """The excess-cussing detector's matcher (profanity.txt less /wordlist
+        removals, rebuilt by `reload_wordlists`): the swear jar counts with it,
+        so the two never disagree."""
+        found = (d.matcher for d in self.detectors if isinstance(d, ExcessCussingDetector))
+        return next(found, None)
+
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(ReportButton)
         self.prune.start()
@@ -1161,42 +1168,38 @@ class Moderation(commands.Cog, name=COG_NAME):
         banned again, and each poster only gets a LOW report (bots skipped)."""
         log.info("VirusTotal flagged %s: unbanned by a moderator: reported only", shown)
         await self.report_gone_link_posts(shown, score, gone)
-        by_author: dict[int, list[discord.Message]] = {}
-        for message in messages:
-            if not message.author.bot:
-                by_author.setdefault(message.author.id, []).append(message)
-        for author_id, posted in by_author.items():
-            ids = tuple(sorted({m.id for m in posted}))
-            reason = (
-                f"link flagged by VirusTotal {score}, but unbanned by a moderator "
-                f"(/linkban remove): `{shown}`; left up"
-            )
-            log.info(
-                "VirusTotal flagged %s: member %s (%s) -> reported only (unbanned link)",
-                shown,
-                author_id,
-                ", ".join(f"message {i}" for i in ids),
-            )
-            await self.report_staff_link(
-                posted[-1], Verdict(Severity.LOW, reason, MALICIOUS_LINK, ids)
-            )
+        reason = (
+            f"link flagged by VirusTotal {score}, but unbanned by a moderator "
+            f"(/linkban remove): `{shown}`; left up"
+        )
+        posted = [m for m in messages if not m.author.bot]
+        await self.report_link_per_author(shown, posted, reason, "unbanned link")
 
     async def report_flagged_staff_links(
         self, shown: str, score: Score, messages: list[discord.Message]
     ) -> None:
         """One report-only entry per staff member who posted the flagged link
         (`shown`, defanged)."""
+        reason = f"staff link flagged by VirusTotal {score}: `{shown}`"
+        await self.report_link_per_author(shown, messages, reason, "staff")
+
+    async def report_link_per_author(
+        self, shown: str, messages: list[discord.Message], reason: str, why: str
+    ) -> None:
+        """A LOW report (`reason`, report only) per author of `messages` that
+        posted the flagged link (`shown`, defanged), on their latest message;
+        `why` is logged."""
         by_author: dict[int, list[discord.Message]] = {}
         for message in messages:
             by_author.setdefault(message.author.id, []).append(message)
         for author_id, posted in by_author.items():
             ids = tuple(sorted({m.id for m in posted}))
-            reason = f"staff link flagged by VirusTotal {score}: `{shown}`"
             log.info(
-                "VirusTotal flagged %s: member %s (%s) -> reported only (staff)",
+                "VirusTotal flagged %s: member %s (%s) -> reported only (%s)",
                 shown,
                 author_id,
                 ", ".join(f"message {i}" for i in ids),
+                why,
             )
             await self.report_staff_link(
                 posted[-1], Verdict(Severity.LOW, reason, MALICIOUS_LINK, ids)
@@ -1254,7 +1257,7 @@ class Moderation(commands.Cog, name=COG_NAME):
         try:
             await channel.send(
                 embed=embed,
-                allowed_mentions=discord.AllowedMentions.none(),
+                allowed_mentions=NO_PINGS,
                 view=report_view(response.severity, report_id, post.author_id),
             )
         except discord.HTTPException as exc:
@@ -1649,7 +1652,7 @@ class Moderation(commands.Cog, name=COG_NAME):
                 "no #%s channel in %s; report for %s dropped", names.MOD_REPORTS, guild, author
             )
             return None
-        content, mentions = None, discord.AllowedMentions.none()
+        content, mentions = None, NO_PINGS
         now = discord.utils.utcnow()
         # one moderator ping (every moderator role) per PING_SPACING across all
         # reports: N alt accounts posting at once mustn't mean N pings (later
@@ -1798,27 +1801,26 @@ class Moderation(commands.Cog, name=COG_NAME):
             return
         text = evidence_text(report_id, evidence)
         files = []
-        if len(text) > CONTENT_MAX:  # many links: the list goes in a text file
+        if len(text) > MESSAGE_MAX:  # many links: the list goes in a text file
             files.append(discord.File(io.BytesIO(text.encode()), filename="evidence.txt"))
             text = text.split("\n", 1)[0] + " (list attached)"
         if evidence.zip_bytes is not None:
             name = f"evidence-{report_id or 0}.zip"
             files.append(discord.File(io.BytesIO(evidence.zip_bytes), filename=name))
-        none = discord.AllowedMentions.none()
         try:
-            await channel.send(text, files=files, allowed_mentions=none)
+            await channel.send(text, files=files, allowed_mentions=NO_PINGS)
             return
         except discord.HTTPException as exc:
             log.warning("could not post quarantine evidence: %s", exc)
         # e.g. the ZIP refused as too big: the hashes and links still go, as text
-        posts = evidence_messages(report_id, evidence, CONTENT_MAX, " (files not attached)")
+        posts = evidence_messages(report_id, evidence, MESSAGE_MAX, " (files not attached)")
         if len(posts) > EVIDENCE_POSTS_MAX:
             more = len(posts) - EVIDENCE_POSTS_MAX + 1
             posts = posts[: EVIDENCE_POSTS_MAX - 1]
             posts.append(f"(+{more} more message(s) of evidence: in the bot's journal)")
         for post in posts:
             try:
-                await channel.send(post, allowed_mentions=none)
+                await channel.send(post, allowed_mentions=NO_PINGS)
             except discord.HTTPException as exc:
                 log.warning("could not post quarantine evidence text: %s", exc)
                 return

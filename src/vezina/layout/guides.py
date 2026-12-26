@@ -66,7 +66,8 @@ League-wide hockey talk. Your team's own channels open once you pick it in {#tea
 `/schedule`: every game in the next 2 days (only you see it)
 `/contract`: a player's contract, cap hit, term and clauses
 `/newsfeed join`: show the NHL news feed channel
-`/women-in-hockey join`: the women fans' space
+`/swearjar leaders`: who swears the most (everyone sees the answer)
+`/women-in-hockey join`: the women fans' space (`/gender-request` first)
 `/feedback`: an anonymous note to the moderators
 
 Game channels open before puck drop; `/period` there shows the clock and score. \
@@ -76,18 +77,29 @@ Stock trading lives in {#stocks-chat}.""",
 STOCKS_CHAT = Guide(
     names.STOCKS,
     names.STOCKS_CHAT,
-    "Stocks: channel guide",
+    "Stocks and betting: channel guide",
     """\
 Trade fake points on team stocks. A team's price follows its standings points \
 (the lowest team is 1); everyone starts with 100 points, and a team can't be \
 traded while its game is on. Every chart: {#tickers}.
 
-**Commands**
+**Stocks**
 `/stocks buy` · `/stocks sell` (all your shares if no amount)
 `/stocks portfolio`: your cash, shares and net worth
 `/stocks leaderboard`: the top traders
 `/stocks prices`: every team's price
-`/stocks chart` or `/ticker`: a team's price chart (only you see it)""",
+`/stocks chart` or `/ticker`: a team's price chart (only you see it)
+
+**Betting** (the same points)
+Bet on NHL games before puck drop: moneyline, puck line or total. One leg is a \
+single; two or more (one per game) make a parlay, which pays all its legs' \
+odds multiplied and loses if any leg does. Overtime and shootouts count.
+`/parlay odds`: the next games' odds
+`/parlay place`: stake points and pick your legs, then confirm
+`/parlay open` · `/parlay history`: your bets and your record
+`/parlay leaderboard`: the top bettors by profit
+`/balance`: your cash, shares and open bets in one place
+Add `public: True` to show everyone the answer (or your bet slip).""",
 )
 
 NEWS_FEED = Guide(
@@ -98,6 +110,18 @@ NEWS_FEED = Guide(
 NHL news headlines, posted by the bot.
 
 `/newsfeed leave` hides this channel; `/newsfeed join` brings it back.""",
+)
+
+SWEAR_JAR = Guide(
+    names.COMMUNITY,
+    names.SWEAR_JAR,
+    "Swear jar: channel guide",
+    """\
+One line each time a member swears: who, where, when and their total. Never the word. \
+Everyone's swearing is counted, whether or not they see this channel.
+
+`/swearjar leaders`: the top swearers, or `word:` for one word (everyone sees the answer)
+`/swearjar leave` hides this channel; `/swearjar join` brings it back.""",
 )
 
 WOMEN_IN_HOCKEY = Guide(
@@ -144,6 +168,7 @@ def all_guides() -> tuple[Guide, ...]:
         HOCKEY_GENERAL,
         STOCKS_CHAT,
         NEWS_FEED,
+        SWEAR_JAR,
         WOMEN_IN_HOCKEY,
         MODERATORS,
         *(team_guide(t) for t in TEAMS),

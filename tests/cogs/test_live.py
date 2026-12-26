@@ -596,28 +596,28 @@ async def test_penalty_republished_with_details_then_offset(env, pbp):
     player = next(iter(pbp.players))
     away, home = pbp.away.id, pbp.home.id
 
-    def pen(order, team, desc, event_id):
+    def pen(order, team, desc):
         details = {"typeCode": "MIN", "descKey": desc, "duration": 2, "committedByPlayerId": player}
-        return Play(order, "penalty", 2, "10:36", team, details, event_id=event_id)
+        return Play(order, "penalty", 2, "10:36", team, details)
 
     def feed(*plays):
         return dataclasses.replace(pbp, state="LIVE", plays=tuple(plays))
 
-    generic = pen(437, away, "minor", 50)
+    generic = pen(437, away, "minor")
     await env.cog.handle(await resume_from(env.db, 400), feed(generic))
     (first,) = env.send.await_args_list
     assert first.kwargs["embed"].description.endswith("2 min minor (details to come)")
     assert first.kwargs["wait"] is True
 
     env.send.reset_mock()
-    hooking = pen(440, away, "hooking", 643)  # the NHL replaced the play
+    hooking = pen(440, away, "hooking")  # the NHL replaced the play
     await env.cog.handle(await get_row(env.db, 1), feed(hooking))
     env.send.assert_not_awaited()  # no duplicate
     env.edit.assert_awaited_once()
     assert env.edit.await_args.kwargs["embed"].description.endswith("2 min for hooking")
 
     env.edit.reset_mock()
-    partner = pen(441, home, "roughing", 700)
+    partner = pen(441, home, "roughing")
     await env.cog.handle(await get_row(env.db, 1), feed(hooking, partner))
     env.send.assert_not_awaited()
     assert env.edit.await_args.kwargs["embed"].title == "⚖️ No power play"
@@ -637,9 +637,7 @@ async def test_goal_republished_with_corrected_time_is_edited(env, pbp):
 
     await env.cog.handle(await resume_from(env.db, goal.sort_order - 1), feed(goal))
     env.send.reset_mock()
-    moved = dataclasses.replace(
-        goal, sort_order=goal.sort_order + 20, event_id=999, time_in_period="13:00"
-    )
+    moved = dataclasses.replace(goal, sort_order=goal.sort_order + 20, time_in_period="13:00")
     await env.cog.handle(await get_row(env.db, 1), feed(moved))
     env.send.assert_not_awaited()
     assert "13:00" in env.edit.await_args.kwargs["embed"].footer.text
@@ -693,28 +691,28 @@ async def test_republished_period_start_and_end_post_once(env, pbp):
     def feed(*plays):
         return dataclasses.replace(pbp, state="LIVE", plays=tuple(plays))
 
-    start = Play(8, "period-start", 1, "00:00", None, {}, event_id=52)
+    start = Play(8, "period-start", 1, "00:00", None, {})
     await env.cog.handle(await resume_from(env.db, 0), feed(start))
     assert [c.kwargs["embed"].title for c in env.send.await_args_list] == ["🏒 Start of 1st"]
     assert env.send.await_args.kwargs["wait"] is True
 
     env.send.reset_mock()
-    again = dataclasses.replace(start, sort_order=30, event_id=99)
+    again = dataclasses.replace(start, sort_order=30)
     await env.cog.handle(await get_row(env.db, 1), feed(start, again))
     env.send.assert_not_awaited()
     assert await last(env.db) == 30
 
-    end = Play(40, "period-end", 1, "20:00", None, {}, event_id=120)
+    end = Play(40, "period-end", 1, "20:00", None, {})
     await env.cog.handle(await get_row(env.db, 1), feed(start, end))
     assert env.send.await_count == 1
     await intermission.clear(env.db, 1)
     env.send.reset_mock()
-    end_again = dataclasses.replace(end, sort_order=45, event_id=121)
+    end_again = dataclasses.replace(end, sort_order=45)
     await env.cog.handle(await get_row(env.db, 1), feed(start, end, end_again))
     env.send.assert_not_awaited()
     assert await intermission.active(env.db) == []  # countdown not restarted
 
-    start2 = Play(50, "period-start", 2, "00:00", None, {}, event_id=130)
+    start2 = Play(50, "period-start", 2, "00:00", None, {})
     await env.cog.handle(await get_row(env.db, 1), feed(start, end, start2))
     assert env.send.await_args.kwargs["embed"].title == "🏒 Start of 2nd"
 
@@ -738,7 +736,7 @@ async def test_overturned_goal_is_marked_and_next_goal_posts_fresh(env, pbp):
 
     env.send.reset_mock()
     env.edit.reset_mock()
-    later = dataclasses.replace(goal, sort_order=990, event_id=4242)
+    later = dataclasses.replace(goal, sort_order=990)
     again = dataclasses.replace(without, plays=(*without.plays, later))
     await env.cog.handle(await get_row(env.db, 1), again)
     texts = [c.kwargs["embed"].description or "" for c in env.send.await_args_list]
@@ -757,7 +755,7 @@ async def test_goal_republished_past_a_stuck_cursor_is_not_overturned(env, pbp):
     assert await last(env.db) == 804
 
     env.send.side_effect = RuntimeError("discord down")  # the period end won't post
-    moved = dataclasses.replace(goal, sort_order=990, event_id=4242)
+    moved = dataclasses.replace(goal, sort_order=990)
     feed = dataclasses.replace(
         pbp,
         plays=(*(p for p in pbp.plays if p.sort_order != 804 and p.sort_order < 990), moved),

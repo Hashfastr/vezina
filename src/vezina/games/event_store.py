@@ -30,11 +30,6 @@ async def all_tracked(db: Database) -> list[Tracked]:
     return [_tracked(r) for r in rows]
 
 
-async def get(db: Database, game_id: int) -> Tracked | None:
-    row = await db.fetchone("SELECT * FROM game_events WHERE game_id = ?", (game_id,))
-    return _tracked(row) if row else None
-
-
 async def save(db: Database, event_id: int, spec: EventSpec) -> None:
     """Record the event made (or edited) for `spec`'s game and what it says."""
     await db.execute(

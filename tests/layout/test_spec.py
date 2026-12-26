@@ -1,17 +1,29 @@
 from vezina import names
 from vezina.config import Config, RolesConfig
-from vezina.layout.spec import EVERYONE, Access, ServerSpec, build_spec, home_category, overwrites
+from vezina.layout.spec import (
+    EVERYONE,
+    Access,
+    CategorySpec,
+    ServerSpec,
+    build_spec,
+    home_category,
+    overwrites,
+)
 from vezina.nhl.teams import TEAMS, team
 
 ROLES = RolesConfig()
 SPEC = build_spec(Config())
 
 
+def category(spec: ServerSpec, name: str) -> CategorySpec:
+    return next(c for c in spec.categories if c.name == name)
+
+
 def can(spec: ServerSpec, channel: str, member_roles: set[str], flag: str = "view_channel"):
     """Evaluate Discord's overwrite order: @everyone, then role denies, then role allows."""
     home = home_category(spec, channel)
     assert home is not None
-    cat = spec.category(home)
+    cat = category(spec, home)
     ch = next(c for c in cat.channels if c.name == channel)
     ow = overwrites(cat.channel_access(ch), spec.role_names)
     allowed = True
@@ -41,7 +53,7 @@ def test_roles_present():
 
 def test_every_team_has_category_with_three_channels():
     for t in TEAMS:
-        cat = SPEC.category(names.team_category(t))
+        cat = category(SPEC, names.team_category(t))
         assert [c.name for c in cat.channels] == [
             names.team_channel(t, s) for s in names.TEAM_CHANNEL_SUFFIXES
         ]
@@ -102,7 +114,7 @@ def test_staff_and_archive_mods_only():
         assert can(SPEC, ch, {ROLES.moderator})
         assert not can(SPEC, ch, set())
         assert not can(SPEC, ch, {team("TOR").name, ROLES.news})
-    archive = SPEC.category(names.ARCHIVE)
+    archive = category(SPEC, names.ARCHIVE)
     assert archive.channels == ()
     assert EVERYONE in overwrites(archive.access, ROLES)
 
@@ -116,6 +128,17 @@ def test_special_and_news_restrictions():
     assert not can(SPEC, names.NEWS_FEED, {ROLES.news}, "send_messages")
 
 
+def test_swear_jar_is_opt_in_and_read_only():
+    assert home_category(SPEC, names.SWEAR_JAR) == names.COMMUNITY
+    assert ROLES.swear_jar in {r.name for r in SPEC.roles}
+    assert not can(SPEC, names.SWEAR_JAR, set())
+    assert not can(SPEC, names.SWEAR_JAR, {ROLES.news})
+    assert can(SPEC, names.SWEAR_JAR, {ROLES.swear_jar})
+    assert can(SPEC, names.SWEAR_JAR, {ROLES.moderator})
+    assert not can(SPEC, names.SWEAR_JAR, {ROLES.swear_jar}, "send_messages")
+    assert can(SPEC, names.FOOD, set())  # the rest of Community stays open
+
+
 def test_team_select_read_only_with_reactions():
     assert not can(SPEC, names.TEAM_SELECT, set(), "send_messages")
     assert can(SPEC, names.TEAM_SELECT, set(), "add_reactions")
@@ -125,7 +148,7 @@ def test_team_select_read_only_with_reactions():
 
 
 def test_voice_channels():
-    kinds = {c.name: c.kind for c in SPEC.category(names.VOICE).channels}
+    kinds = {c.name: c.kind for c in category(SPEC, names.VOICE).channels}
     voices = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")
     assert kinds == {
         **dict.fromkeys(voices, "voice"),
@@ -174,9 +197,9 @@ def test_external_apps_denied_where_members_cant_post_and_to_unverified_and_exil
     # members may still use them where they may post
     assert can(SPEC, names.GENERAL, set(), flag)
     assert can(SPEC, names.team_channel(team("TOR"), "general"), {team("TOR").name}, flag)
-    info = overwrites(SPEC.category(names.INFORMATION).access, ROLES)
+    info = overwrites(category(SPEC, names.INFORMATION).access, ROLES)
     assert flag in info[ROLES.unverified][1]
-    exile = overwrites(SPEC.category(names.EXILE_CATEGORY).access, ROLES)
+    exile = overwrites(category(SPEC, names.EXILE_CATEGORY).access, ROLES)
     assert flag in exile[ROLES.exiled][1]
 
 
@@ -223,7 +246,8 @@ def test_channel_overwrites_are_the_channels_own():
 
 
 def test_other_sports_category():
-    for channel in (names.FOOTBALL, names.SOCCER, names.F1, names.OTHER_SPORTS):
+    other_sports = (names.FOOTBALL, names.SOCCER, names.F1, names.PLANES, names.OTHER_SPORTS)
+    for channel in other_sports:
         assert home_category(SPEC, channel) == names.OTHER_SPORTS_CATEGORY
         assert can(SPEC, channel, {ROLES.minor}, "send_messages")  # every member
         assert not can(SPEC, channel, {ROLES.unverified})

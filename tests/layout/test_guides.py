@@ -61,9 +61,12 @@ def test_team_general_explains_team_moderators_and_lists_team_commands():
     assert "stocks" not in used and "contract" not in used
 
 
-def test_stocks_guide_is_about_stocks():
+def test_stocks_guide_is_about_stocks_and_betting():
     used = {name for name, _ in mentioned(STOCKS_CHAT.body)}
-    assert used == {"stocks", "ticker"}
+    assert used == {"stocks", "ticker", "parlay", "balance"}
+    # every member's /parlay command; the moderators' void and status aren't for members
+    listed = {sub for name, sub in mentioned(STOCKS_CHAT.body) if name == "parlay"}
+    assert listed == app_commands_by_name()["parlay"] - {"void", "status"}
 
 
 def test_each_guide_sits_in_its_spec_channel_once():
@@ -75,7 +78,7 @@ def test_each_guide_sits_in_its_spec_channel_once():
         assert (guide.category, guide.channel) in homes
         assert guide.body == guide.body.strip()
         assert len(guide.body) < EMBED_DESCRIPTION_MAX
-    assert len(guides) == 5 + len(TEAMS)
+    assert len(guides) == 6 + len(TEAMS)
 
 
 def test_every_spec_text_channel_has_a_one_sentence_topic():

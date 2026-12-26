@@ -9,6 +9,7 @@ from discord import app_commands
 from vezina.nhl.teams import TEAMS
 
 MAX_CHOICES = 25  # Discord's limit per autocomplete response
+CHOICE_NAME_MAX = 100  # Discord's limit on an autocomplete choice's name (and its value)
 
 
 async def team_autocomplete(_interaction: Any, current: str) -> list[app_commands.Choice[str]]:

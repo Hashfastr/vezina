@@ -16,6 +16,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.services.cooldowns import Cooldown
 from vezina.services.defang import defang_links
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.text import MESSAGE_MAX, NO_PINGS, clip
@@ -39,26 +40,6 @@ def feedback_post(text: str) -> str:
     return clip(f"{HEADER}\n{quoted}", MESSAGE_MAX)
 
 
-class Cooldown:
-    """When each member last sent feedback; in memory only (never persisted)."""
-
-    def __init__(self, every: timedelta = COOLDOWN) -> None:
-        self.every = every
-        self._last: dict[int, datetime] = {}
-
-    def wait(self, user_id: int, now: datetime) -> timedelta | None:
-        """How long `user_id` must still wait, or None (and the send is counted)."""
-        last = self._last.get(user_id)
-        if last is not None and now - last < self.every:
-            return self.every - (now - last)
-        self._last = {u: t for u, t in self._last.items() if now - t < self.every}
-        self._last[user_id] = now
-        return None
-
-    def forget(self, user_id: int) -> None:
-        self._last.pop(user_id, None)
-
-
 class FeedbackModal(discord.ui.Modal, title="Anonymous feedback"):
     text: discord.ui.TextInput = discord.ui.TextInput(
         label="What should the moderators know?",
@@ -78,7 +59,7 @@ class FeedbackModal(discord.ui.Modal, title="Anonymous feedback"):
 class Feedback(commands.Cog):
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
-        self.cooldown = Cooldown()
+        self.cooldown = Cooldown(COOLDOWN)
 
     @app_commands.command(name="feedback", description="Send anonymous feedback to the moderators")
     @app_commands.guild_only()

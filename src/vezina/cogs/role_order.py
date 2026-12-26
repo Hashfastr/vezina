@@ -12,8 +12,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from vezina.cutover.role_guard import TEAM_NAMES
 from vezina.modlog import record
-from vezina.nhl.teams import TEAMS
 from vezina.permissions import ADMIN, admin_only, moderator_roles
 from vezina.roles.order import (
     HIERARCHY_PERMS,
@@ -32,7 +32,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /role-order"
-TEAM_NAMES = frozenset(t.name for t in TEAMS)
 
 
 def role_infos(guild: Any) -> list[RoleInfo]:

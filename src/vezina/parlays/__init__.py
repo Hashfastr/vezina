@@ -1,0 +1,24 @@
+"""Parlays and straight bets, paid in the stocks game's points (epic vezina-dp1).
+
+A member stakes stocks cash (stock_accounts.cash, the one wallet) on a slip of
+1..max_legs legs, one per NHL game, before those games start. One leg is a
+straight bet, two or more a parlay. Each leg's odds are locked at placement.
+
+- `rules`: pure (no Discord or database I/O): markets and selections, integer
+  odds math (odds_milli: decimal odds in thousandths), slip validation, leg
+  grading from a final score and the slip's result from its legs' grades.
+- `store`: the main database's parlays and parlay_legs tables: placing
+  (debits the wallet), grading legs, settling (pays the wallet, once),
+  moderator voids, and the member/leaderboard queries.
+- `settlement` (pure): a game's result from the NHL landing and each leg's
+  grade (final, postponed, or void after void_after_hours).
+- `view`: the slip embed (leg marks, result) and the settlement DM's text.
+- `offers` (pure): the cached odds as what a member can bet on, the leg
+  options' autocomplete and their compact keys, the odds board's lines.
+
+cogs.parlays runs the odds refreshes, settles bets when games end and has
+the commands (/parlay ..., /balance).
+
+Odds come from the separate odds cache (vezina.odds); a placed leg keeps its
+own copy of the price, so the cache can be thrown away.
+"""

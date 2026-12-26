@@ -1,4 +1,8 @@
-"""Stocks game persistence: prices, accounts, holdings and trades."""
+"""Stocks game persistence: prices, accounts, holdings and trades.
+
+The account's cash is also the parlays wallet (vezina.parlays.store): open
+bets count in net worth at their stake and block the floor top-up.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from vezina.db import Database, utcnow
+from vezina.parlays import store as parlays
 from vezina.stocks import market
 
 
@@ -19,9 +24,10 @@ class Account:
     user_id: int
     cash: int
     holdings: dict[str, int] = field(default_factory=dict)
+    open_stakes: int = 0  # points staked on open bets (vezina.parlays)
 
     def worth(self, price: Mapping[str, int]) -> int:
-        return market.net_worth(self.cash, self.holdings, price)
+        return market.net_worth(self.cash, self.holdings, price, self.open_stakes)
 
 
 # ---- prices -----------------------------------------------------------------
@@ -111,12 +117,17 @@ async def _load(db: Database, user_id: int) -> Account | None:
     rows = await db.fetchall(
         "SELECT team, shares FROM stock_holdings WHERE user_id = ? ORDER BY team", (user_id,)
     )
-    return Account(user_id, row["cash"], {r["team"]: r["shares"] for r in rows})
+    return Account(
+        user_id,
+        row["cash"],
+        {r["team"]: r["shares"] for r in rows},
+        await parlays.open_stakes(db, user_id),
+    )
 
 
 async def account(db: Database, user_id: int) -> Account:
     """The member's account (opened with STARTING cash on first use), topped up
-    to FLOOR if it holds no shares (market.top_up)."""
+    to FLOOR if it holds no shares and no open bet (market.top_up)."""
     async with db.transaction():
         await db.execute(
             "INSERT OR IGNORE INTO stock_accounts (user_id, cash, created_at) VALUES (?, ?, ?)",
@@ -132,7 +143,7 @@ async def _apply_floor(db: Database, user_id: int) -> int:
     acct = await _load(db, user_id)
     if acct is None:
         return 0
-    add = market.top_up(acct.cash, acct.holdings)
+    add = market.top_up(acct.cash, acct.holdings, acct.open_stakes)
     if add:
         await db.execute(
             "UPDATE stock_accounts SET cash = cash + ? WHERE user_id = ?", (add, user_id)
@@ -145,8 +156,9 @@ async def _apply_floor(db: Database, user_id: int) -> int:
 
 
 async def _accounts(db: Database, *, skip_departed: bool = False) -> list[Account]:
-    """Every account with its holdings, in two queries. With `skip_departed`,
-    members who left the server (user_profile.left_at set) are left out."""
+    """Every account with its holdings and open stakes, in three queries. With
+    `skip_departed`, members who left the server (user_profile.left_at set)
+    are left out."""
     departed = (
         " WHERE user_id NOT IN (SELECT user_id FROM user_profile WHERE left_at IS NOT NULL)"
         if skip_departed
@@ -155,8 +167,11 @@ async def _accounts(db: Database, *, skip_departed: bool = False) -> list[Accoun
     holdings: dict[int, dict[str, int]] = {}
     for r in await db.fetchall(f"SELECT user_id, team, shares FROM stock_holdings{departed}"):
         holdings.setdefault(r["user_id"], {})[r["team"]] = r["shares"]
+    stakes = await parlays.open_stakes_by_user(db)
     return [
-        Account(r["user_id"], r["cash"], holdings.get(r["user_id"], {}))
+        Account(
+            r["user_id"], r["cash"], holdings.get(r["user_id"], {}), stakes.get(r["user_id"], 0)
+        )
         for r in await db.fetchall(f"SELECT user_id, cash FROM stock_accounts{departed}")
     ]
 
@@ -233,6 +248,7 @@ async def sell(
 async def leaderboard(
     db: Database, price: Mapping[str, int], limit: int = 10
 ) -> list[tuple[int, int]]:
-    """[(user_id, net worth)] best first, members who left the server left out."""
+    """[(user_id, net worth)] best first (open bets counted at cost), members
+    who left the server left out."""
     worth = {a.user_id: a.worth(price) for a in await _accounts(db, skip_departed=True)}
     return sorted(worth.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from vezina.db import Database
 from vezina.games.events import GameEvent, PeriodEnd
 from vezina.games.live_render import period_label
-from vezina.nhl.models import PlayByPlay
+from vezina.nhl.models import PlayByPlay, parse_clock
 
 LENGTH = timedelta(minutes=15)
 PERIODS = (1, 2)
@@ -42,10 +42,8 @@ def ends_from_clock(pbp: PlayByPlay, now: datetime) -> datetime | None:
         return None
     if clock.period not in PERIODS:
         return None
-    mins, _, secs = clock.time_remaining.partition(":")
-    if not (mins.isdigit() and secs.isdigit()):
-        return None
-    return now + timedelta(minutes=int(mins), seconds=int(secs))
+    seconds = parse_clock(clock.time_remaining)
+    return None if seconds is None else now + timedelta(seconds=seconds)
 
 
 @dataclass(frozen=True)

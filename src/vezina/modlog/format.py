@@ -2,12 +2,13 @@
 
 Members are mentions (the log posts with no pings), so Discord shows their
 current name; where they may be gone (left, banned) their username follows.
-Pure: audit-log entries come in as `AuditInfo`, built by the cog.
+Pure: audit-log entries come in as `AuditInfo`, built by the cog; the messages
+a praise entry quotes as `Quote`, built by cogs.praise.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -18,6 +19,13 @@ from vezina.services.text import MESSAGE_MAX, clip
 CONTENT_MAX = 300  # characters of a deleted message shown
 REASON_SHOWN = 120
 NICK_SHOWN = 40  # Discord nicknames are at most 32 characters
+QUOTE_SHOWN = 150  # characters of each message a praise entry quotes...
+QUOTE_LEAST = 20  # ... at least: the oldest earlier messages are left out before that
+DATED_AFTER = timedelta(hours=12)  # a quote this much older than the message shows its date
+# a praise entry is one #mod-log message: room left for the time stamp it gets
+PRAISE_ENTRY_MAX = MESSAGE_MAX - 100
+NO_TEXT = "(no text)"
+UNREAD = "> (the messages before it couldn't be read)"
 
 
 def user(uid: int | None) -> str:
@@ -28,9 +36,10 @@ def channel(cid: int | None) -> str:
     return f"<#{cid}>" if cid else "a channel"
 
 
-def stamp(when: datetime) -> str:
-    """Discord timestamp, shown as a short time in each reader's time zone."""
-    return f"<t:{int(when.timestamp())}:t>"
+def stamp(when: datetime, *, dated: bool = False) -> str:
+    """Discord timestamp in each reader's time zone: a short time, or (`dated`)
+    the date and time."""
+    return f"<t:{int(when.timestamp())}:{'f' if dated else 't'}>"
 
 
 def one_line(text: str, limit: int) -> str:
@@ -62,11 +71,16 @@ def leave_line(uid: int, name: str) -> str:
     return f"📤 {user(uid)} `{name}` left"
 
 
+def files_note(files: int) -> str:
+    """'+1 file', '+3 files'; '' for none."""
+    return f"+{files} file{'s' if files != 1 else ''}" if files else ""
+
+
 def delete_line(author_id: int, channel_id: int, content: str, files: int = 0) -> str:
     """The deleted text is shown with its links defanged: it may be the phishing
     link the message was removed for."""
     text = defang_links(one_line(content, CONTENT_MAX)) if content else ""
-    extra = f" +{files} file{'s' if files != 1 else ''}" if files else ""
+    extra = f" {files_note(files)}" if files else ""
     body = f": {text}" if text else ""
     return f"🗑️ {user(author_id)} in {channel(channel_id)}{body}{extra}"
 
@@ -219,3 +233,85 @@ def _structure(info: AuditInfo, actor: str, why: str) -> str | None:
         what = f"@{name}" if name else f"<@&{info.target_id}>"
         return f"🎭 {actor} {verbs[op]} role {what}{why}"
     return None
+
+
+# --- Passive praise (cogs.praise) ------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Quote:
+    """A message a praise entry quotes: its author, when, its text and files.
+    `name`: the name a webhook's post shows (a game post, a fixed link), shown
+    instead of a mention of the webhook, which Discord can't resolve."""
+
+    author_id: int
+    at: datetime
+    text: str
+    files: int = 0
+    name: str | None = None
+
+
+def excerpt(text: str, limit: int) -> str:
+    """`text` on one line with its links defanged, in at most `limit`
+    characters: cut shorter first where defanging lengthens it (a link's
+    dots become "[.]")."""
+    cut = limit
+    shown = defang_links(one_line(text, cut))
+    while len(shown) > limit and cut > 1:
+        cut = max(1, min(cut - 1, cut * limit // len(shown)))
+        shown = defang_links(one_line(text, cut))
+    return shown if len(shown) <= limit else ""
+
+
+def _quote_head(quote: Quote, *, dated: bool = False) -> str:
+    if quote.name is None:
+        who = user(quote.author_id)
+    else:
+        who = excerpt(quote.name, NICK_SHOWN) or "a webhook"
+    return f"> {stamp(quote.at, dated=dated)} {who}: "
+
+
+def quote_line(quote: Quote, limit: int, *, dated: bool = False) -> str:
+    """'> <t:…:t> <@author>: text +2 files' (a quote block line; `dated`:
+    with the date), the text in at most `limit` characters (`excerpt`)."""
+    body = " ".join(p for p in (excerpt(quote.text, limit), files_note(quote.files)) if p)
+    return _quote_head(quote, dated=dated) + (body or NO_TEXT)
+
+
+def praise_entry(
+    member_id: int,
+    channel_id: int,
+    jump_url: str,
+    earlier: Sequence[Quote] | None,
+    said: Quote,
+    *,
+    insult: bool = False,
+) -> str:
+    """#mod-log's entry for thanks (`insult`: an insult) aimed at Vezina: who,
+    where and a jump link, then the messages before it, oldest first (None:
+    they couldn't be read; dated when DATED_AFTER older than the message), and
+    the message itself last, a `quote_line` each. The whole fits
+    PRAISE_ENTRY_MAX: the texts share what the rest leaves, at most QUOTE_SHOWN
+    each, and the oldest earlier messages are left out while a share would be
+    under QUOTE_LEAST."""
+    icon, verb = ("💔", "insulted") if insult else ("💖", "thanked")
+    lines = [f"{icon} {user(member_id)} {verb} Vezina in {channel(channel_id)} · {jump_url}"]
+    if earlier is None:
+        lines.append(UNREAD)
+    quotes = [*(earlier or ()), said]
+
+    def dated(quote: Quote) -> bool:
+        return said.at - quote.at >= DATED_AFTER
+
+    while True:
+        used = sum(len(line) + 1 for line in lines)
+        # each quote's line but its text: the head, and " +N files"
+        used += sum(
+            len(_quote_head(q, dated=dated(q))) + len(files_note(q.files)) + 2 for q in quotes
+        )
+        share = (PRAISE_ENTRY_MAX - used) // len(quotes)
+        if share >= QUOTE_LEAST or len(quotes) == 1:
+            break
+        quotes.pop(0)
+    lines += [quote_line(q, min(share, QUOTE_SHOWN), dated=dated(q)) for q in quotes]
+    return clip("\n".join(lines), PRAISE_ENTRY_MAX)

@@ -31,12 +31,21 @@ async def test_complete_onboarding_keeps_first_timestamp(db):
     assert (await profile_of(db, 1)).onboarded_at == first
 
 
-async def test_first_age_and_gender_answer_wins(db):
-    from vezina.onboarding import store
+async def test_assume_defaults_makes_an_adult_of_unspecified_gender(db):
+    profile = await store.assume_defaults(db, 1)
+    assert profile == Profile(1, is_minor=False, gender="unspecified")
+    assert await store.get_profile(db, 1) == profile
 
-    assert await store.claim_minor(db, 1, True)
-    assert not await store.claim_minor(db, 1, False)  # the racing second click
-    assert (await profile_of(db, 1)).is_minor is True
-    assert await store.set_gender(db, 1, "female")
-    assert not await store.set_gender(db, 1, "male")
-    assert await store.set_gender(db, 1, "male", force=True)
+
+async def test_assume_defaults_keeps_stored_answers(db):
+    await store.mark_minor(db, 1)  # a minor role a moderator added
+    await store.set_gender(db, 2, "female", force=True)  # an approved request
+    assert (await store.assume_defaults(db, 1)).is_minor is True
+    assert (await store.assume_defaults(db, 2)).gender == "female"
+
+
+async def test_an_approved_request_replaces_the_assumed_gender(db):
+    await store.assume_defaults(db, 1)
+    assert not await store.set_gender(db, 1, "female")  # locked to the members themselves
+    assert await store.set_gender(db, 1, "female", force=True)
+    assert (await profile_of(db, 1)).gender == "female"

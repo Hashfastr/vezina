@@ -60,7 +60,7 @@ async def test_incomplete_member_list_marks_nobody(db):
 
 
 async def test_purge_spares_a_member_who_rejoined_while_offline(db):
-    await profiles.claim_minor(db, 1, True)
+    await profiles.mark_minor(db, 1)
     old = (datetime.now(UTC) - timedelta(days=100)).isoformat()
     await db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 1", (old,))
     cog = Privacy(bot_with(db, members=[1]))
@@ -75,7 +75,7 @@ async def test_no_purge_while_the_member_list_is_incomplete(db, caplog):
     was offline still carries the old left_at and would lose their profile."""
     import logging
 
-    await profiles.claim_minor(db, 1, True)
+    await profiles.mark_minor(db, 1)
     old = (datetime.now(UTC) - timedelta(days=100)).isoformat()
     await db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 1", (old,))
     cog = Privacy(bot_with(db, members=[1], chunked=False))

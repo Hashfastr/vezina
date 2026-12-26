@@ -41,16 +41,6 @@ async def established(db, uid, team="TOR"):
     )
 
 
-class FakeReaction:
-    def __init__(self, emoji, users):
-        self.emoji = emoji
-        self._users = users
-
-    async def users(self):
-        for u in self._users:
-            yield u
-
-
 @pytest.fixture
 async def env(db):
     general = FakeChannel("maple-leafs-general", GENERAL_ID, first_id=900)
@@ -167,20 +157,6 @@ async def open_poll(env, yes=(), no=()):
     return await nomination(env.db, 1)
 
 
-async def open_reaction_poll(env, yes=(), no=()):
-    """A legacy poll (opened before button votes) counted from ✅/❌ reactions."""
-    await nominate(env)
-    await env.db.execute("UPDATE nominations SET vote_buttons = 0")
-    nom = await nomination(env.db, 1)
-    msg = env.general.messages[nom.message_id]
-    users = env.members
-    msg.reactions = [
-        FakeReaction("✅", [users[u] for u in yes]),
-        FakeReaction("❌", [users[u] for u in no]),
-    ]
-    return nom
-
-
 async def test_close_counts_only_eligible_voters(env):
     # 3 = other team, 4 = bot, 2 = nominee, 99 = left the server: none count
     nom = await open_poll(env, yes=[2, 3, 4, 10, 11, 99], no=[12])
@@ -188,14 +164,6 @@ async def test_close_counts_only_eligible_voters(env):
     assert "(✅ 2 / ❌ 1)" in env.general.sent[-1]
     assert await store.votes(env.db, 1) == (set(), set())  # forgotten once decided
     env.general.messages[nom.message_id].edit.assert_awaited_once_with(view=None)
-
-
-async def test_legacy_reaction_poll_still_counts(env):
-    nom = await open_reaction_poll(env, yes=[2, 3, 10, 11], no=[12])
-    msg = env.general.messages[nom.message_id]
-    msg.reactions[0]._users.append(SimpleNamespace(id=99))
-    assert await cog_mod.close_nomination(env.bot, nom) == "passed"
-    assert "(✅ 2 / ❌ 1)" in env.general.sent[-1]
 
 
 async def test_close_pass_grants_overwrites(env):
@@ -238,13 +206,6 @@ async def test_close_fails_when_nominee_left_team(env):
     nom = await open_poll(env, yes=[1, 10, 11])
     env.members[2].roles = []
     assert await cog_mod.close_nomination(env.bot, nom) == "failed"
-
-
-async def test_close_deleted_legacy_message_fails(env):
-    nom = await open_reaction_poll(env)
-    env.general.messages.clear()
-    assert await cog_mod.close_nomination(env.bot, nom) == "failed"
-    assert "deleted" in env.general.sent[-1]
 
 
 async def test_close_polls_loop_closes_only_due(env, db):
@@ -427,10 +388,9 @@ async def test_nomination_guards(env):
     assert "account" in reply_text(await nominate(env))
     env.members[1].created_at = cog_mod.datetime(2020, 1, 1, tzinfo=UTC)
 
-    assert await profiles.claim_minor(env.db, 2, True)
+    assert await profiles.mark_minor(env.db, 2)
     assert "can't be a team moderator" in reply_text(await nominate(env))
-    # an age answer can't be re-claimed: correct it directly
-    await env.db.execute("UPDATE user_profile SET is_minor = 0 WHERE user_id = 2")
+    assert await profiles.clear_minor(env.db, 2)  # a moderator took the minor role off
 
     await nominate(env)
     assert "still open" in reply_text(await nominate(env, nominator=1, nominee=13))

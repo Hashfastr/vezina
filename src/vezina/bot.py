@@ -19,6 +19,7 @@ from vezina.exile import store as exile_store
 from vezina.moderation.linkbans import LinkBans
 from vezina.modlog.journal import Journal, journal_path
 from vezina.nhl.client import NHLClient
+from vezina.odds import cache as odds_cache
 from vezina.services.cooldowns import cooldown_text
 from vezina.services.quiet_deletes import QuietDeletes
 from vezina.services.ratelimit import RetryAfterPacer
@@ -213,9 +214,10 @@ def _home_guild(client: Any) -> int:
 
 
 class Vezina(commands.Bot):
-    """The bot. Holds config and shared services (db, nhl, link_bans) for cogs."""
+    """The bot. Holds config and shared services (db, odds_db, nhl, link_bans) for cogs."""
 
     db: Database
+    odds_db: Database  # the disposable odds cache (vezina.odds), its own file
     nhl: NHLClient
     link_bans: LinkBans
 
@@ -341,6 +343,7 @@ class Vezina(commands.Bot):
 
     async def setup_hook(self) -> None:
         self.db = await Database.open(self.config.bot.db_path)
+        self.odds_db = await odds_cache.open_cache(odds_cache.cache_path(self.config))
         await exile_store.load_cache(self.db)  # before the gate admits anything
         self.nhl = NHLClient()
         # before the cogs: moderation checks every message against it
@@ -416,6 +419,8 @@ class Vezina(commands.Bot):
             await self.nhl.close()
         if hasattr(self, "db"):
             await self.db.close()
+        if hasattr(self, "odds_db"):
+            await self.odds_db.close()
 
 
 def bot_of(interaction: discord.Interaction) -> Vezina:

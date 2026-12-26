@@ -4,8 +4,9 @@
 server moderators; /gifs shows a team's GIFs to everyone. Team moderators are
 checked like /team's (teammods.store.may_moderate: a fan-bound one must still
 hold the team role). Each member may use set or reset once per
-TEAMGIF_COOLDOWN seconds. A team moderator's reset is a proposal too (kind
-RESET, no file): ✅ puts the default back.
+TEAMGIF_COOLDOWN seconds (TeamGifs.cooldown_wait: a refused command doesn't
+count; server moderators have no cooldown). A team moderator's reset is a
+proposal too (kind RESET, no file): ✅ puts the default back.
 
 `/teamgif set` (run inside a team category) takes the GIF as an uploaded file
 or a direct link to one (GIF pages such as klipy.com/gifs/... are refused),
@@ -45,6 +46,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -54,12 +56,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.feeds.safe_http import USER_AGENT
 from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, latest_gif
 from vezina.nhl.teams import BY_ABBREV, Team
 from vezina.permissions import TEAM_MODERATOR, is_server_mod
 from vezina.services import gifs
-from vezina.services.cooldowns import per_member
-from vezina.services.guild import live_text_channel
+from vezina.services.cooldowns import Cooldown, wait_text
+from vezina.services.guild import approvals_channel, live_text_channel
 from vezina.services.replies import reply
 from vezina.services.text import NO_PINGS
 from vezina.teamgifs import convert, rehost, rules, store
@@ -69,7 +72,6 @@ if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
-USER_AGENT = "Vezina Discord bot"
 NOT_DOWNLOADABLE = "Couldn't download that link. Check it opens the file itself, or upload it."
 ONE_SOURCE = "Give the GIF either as a link or as an uploaded file (one of them)."
 MEDIA_KINDS = "Use a .gif, .mp4, .webp or .png file."
@@ -154,13 +156,7 @@ def gif_status(approved: dict[str, str], key: str) -> str:
     """What /gifs prints for one event (stored copies by name, never their path)."""
     if key in approved:
         return gifs.label(approved[key])
-    if key in DEFAULT_GIFS:
-        return f"(default: {gifs.label(DEFAULT_GIFS[key])})"
-    return "(default placeholder)"
-
-
-def approvals_channel(guild: Any) -> Any:
-    return live_text_channel(guild, names.MOD_APPROVALS)
+    return f"(default: {gifs.label(DEFAULT_GIFS[key])})"
 
 
 async def stamp_message(channel: Any, message_id: int | None, status: str, by: str) -> None:
@@ -368,6 +364,7 @@ class TeamGifs(commands.Cog):
         self.http: httpx.AsyncClient | None = None
         self.converting = asyncio.Semaphore(1)  # one conversion at a time (CPU, memory)
         self.files = asyncio.Lock()  # approvals moving pending files vs the /setup sweep
+        self.cooldown = Cooldown(timedelta(seconds=TEAMGIF_COOLDOWN))  # set and reset
 
     async def cog_load(self) -> None:
         self.http = httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=15.0)
@@ -388,6 +385,16 @@ class TeamGifs(commands.Cog):
         async with self.converting:
             return await asyncio.to_thread(convert.to_postable, data, ext)
 
+    def cooldown_wait(self, user: Any) -> str | None:
+        """What to tell `user` if they used set or reset less than
+        TEAMGIF_COOLDOWN ago, else None (and this use counts). Server
+        moderators have no cooldown. Called past the refusals: a refused
+        command doesn't spend it."""
+        if is_server_mod(user, self.bot.config):
+            return None
+        wait = self.cooldown.wait(user.id, discord.utils.utcnow())
+        return None if wait is None else wait_text(wait.total_seconds())
+
     async def channel_team(self, interaction: discord.Interaction) -> Team | None:
         """The team whose category the command ran in; replies with an error if none."""
         team = team_for_channel(interaction.channel)
@@ -402,7 +409,6 @@ class TeamGifs(commands.Cog):
         file="Or upload the file (.gif, .mp4, .webp or .png)",
     )
     @app_commands.choices(event=EVENT_CHOICES)
-    @per_member(TEAMGIF_COOLDOWN)
     async def set_gif(
         self,
         interaction: discord.Interaction,
@@ -421,9 +427,14 @@ class TeamGifs(commands.Cog):
             return await reply(interaction, ONE_SOURCE)
         if link is not None and (error := rules.validate_gif_url(link)):
             return await reply(interaction, error)
+        if file is not None and file.size > rehost.MAX_INPUT_BYTES:  # never read
+            too_big = "That isn't a usable GIF: the file is larger than 25 MB."
+            return await reply(interaction, f"{too_big} {MEDIA_KINDS}")
         channel = approvals_channel(interaction.guild)
         if channel is None:
             return await reply(interaction, "GIF approvals aren't set up yet.")
+        if wait := self.cooldown_wait(user):
+            return await reply(interaction, wait)
         await interaction.response.defer(ephemeral=True, thinking=True)
         # read it now: moderators review these bytes and approval stores them
         try:
@@ -438,9 +449,7 @@ class TeamGifs(commands.Cog):
         proposal_id = await store.create_proposal(db, team.abbrev, event.value, source, user.id)
         proposal = await store.get_proposal(db, proposal_id)
         assert proposal is not None  # just created
-        current = await latest_gif(
-            db, team.abbrev, event.value, self.bot.config.games.placeholder_gif
-        )
+        current = await latest_gif(db, team.abbrev, event.value)
         filename = f"proposal-{proposal_id}{ext}"
         try:
             await asyncio.to_thread(rehost.save_pending, proposal_id, data, ext)
@@ -464,10 +473,9 @@ class TeamGifs(commands.Cog):
     ) -> tuple[bytes, str]:
         """The proposed GIF, verified and made postable (convert.to_postable).
         Downloads or reads it only once it has the conversion slot: proposals
-        waiting their turn hold no bytes. Raises NotMedia, or httpx/Discord
-        errors when it can't be fetched."""
-        if file is not None and file.size > rehost.MAX_INPUT_BYTES:
-            raise rehost.NotMedia("the file is larger than 25 MB")
+        waiting their turn hold no bytes (set_gif refuses an upload over 25 MB
+        first). Raises NotMedia, or httpx/Discord errors when it can't be
+        fetched."""
         async with self.converting:
             if file is not None:
                 data = await file.read()
@@ -507,7 +515,6 @@ class TeamGifs(commands.Cog):
     @group.command(name="reset", description="Reset a team GIF to the default")
     @app_commands.describe(event="Which game event")
     @app_commands.choices(event=EVENT_CHOICES)
-    @per_member(TEAMGIF_COOLDOWN)
     async def reset(
         self, interaction: discord.Interaction, event: app_commands.Choice[str]
     ) -> None:
@@ -522,26 +529,31 @@ class TeamGifs(commands.Cog):
         label = rules.event_label(event.value)
         if event.value not in await store.team_gifs(db, team.abbrev):
             return await reply(interaction, f"{team.name} already uses the default {label} GIF.")
+        channel = approvals_channel(interaction.guild)
+        if not server_mod and channel is None:  # a team moderator's reset is a proposal
+            return await reply(interaction, "GIF approvals aren't set up yet.")
+        if wait := self.cooldown_wait(user):
+            return await reply(interaction, wait)
         if not server_mod:
-            return await self.propose_reset(interaction, team, event.value)
+            return await self.propose_reset(interaction, team, event.value, channel)
         previous = await store.delete_team_gif(db, team.abbrev, event.value)
         if previous is None:  # a concurrent reset won
             return await reply(interaction, f"{team.name} already uses the default {label} GIF.")
         await drop_unused(db, previous)
         await reply(interaction, f"{team.name} {label} GIF reset to the default.")
 
-    async def propose_reset(self, interaction: discord.Interaction, team: Team, event: str) -> None:
-        """Post a reset request to #mod-approvals for a server moderator's ✅."""
+    async def propose_reset(
+        self, interaction: discord.Interaction, team: Team, event: str, channel: Any
+    ) -> None:
+        """Post a reset request to #mod-approvals (`channel`) for a server
+        moderator's ✅."""
         db = self.bot.db
-        channel = approvals_channel(interaction.guild)
-        if channel is None:
-            return await reply(interaction, "GIF approvals aren't set up yet.")
         proposal_id = await store.create_proposal(
             db, team.abbrev, event, "", interaction.user.id, kind=rules.RESET
         )
         proposal = await store.get_proposal(db, proposal_id)
         assert proposal is not None  # just created
-        current = await latest_gif(db, team.abbrev, event, self.bot.config.games.placeholder_gif)
+        current = await latest_gif(db, team.abbrev, event)
         try:
             message = await channel.send(
                 embed=reset_embed(team, proposal, current), allowed_mentions=NO_PINGS

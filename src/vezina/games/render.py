@@ -10,7 +10,6 @@ import io
 import logging
 from collections.abc import Mapping
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 import discord
@@ -21,15 +20,15 @@ from vezina.games.brief import render as render_brief
 from vezina.games.standings import format_pct
 from vezina.nhl.models import StandingRow
 from vezina.nhl.teams import BY_ABBREV
+from vezina.services.emojis import DEFAULT_LOGO_DIR as LOGO_DIR
 from vezina.services.text import clip
 
 log = logging.getLogger(__name__)
-# data/logos at the repository root (scripts/fetch_logos.py)
-LOGO_DIR = Path(__file__).resolve().parents[3] / "data" / "logos"
 CONTEXT_LABELS = {"last_5_games": "last 5 games", "regular_season": "season"}
 
 
-def _team_name(abbrev: str) -> str:
+def team_name(abbrev: str) -> str:
+    """The team's full name ("Toronto Maple Leafs"); the abbreviation when unknown."""
     team = BY_ABBREV.get(abbrev)
     return team.name if team else abbrev
 
@@ -252,7 +251,7 @@ def _pregame_header(away: str, home: str, start_utc: datetime) -> discord.Embed:
     the home team's colour."""
     home_team = BY_ABBREV.get(home)
     return discord.Embed(
-        title=f"{_team_name(away)} @ {_team_name(home)}",
+        title=f"{team_name(away)} @ {team_name(home)}",
         description=f"Puck drop <t:{int(start_utc.timestamp())}:t>",
         colour=discord.Colour(home_team.color) if home_team else discord.Colour.default(),
     )
@@ -288,7 +287,7 @@ def _team_brief(abbrev: str, row: StandingRow | None, goalies: Mapping[str, Any]
     team = BY_ABBREV.get(abbrev)
     return TeamBrief(
         abbrev=abbrev,
-        name=_team_name(abbrev),
+        name=team_name(abbrev),
         color=team.rgb if team else (0x55, 0x55, 0x55),
         record=_record(row) if row else "No standings yet",
         form=_form(row) if row else "",

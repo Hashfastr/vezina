@@ -10,25 +10,25 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from vezina.moderation.wordlists import normalize
+from vezina.odds.cache import cache_path as odds_cache_path
+
 log = logging.getLogger(__name__)
 
 # {section: {removed key}}: ignored (with a warning) instead of rejected
 DEPRECATED: dict[str, frozenset[str]] = {
-    "teammods": frozenset({"poll_hours"}),  # polls now close at midnight (poll_timezone)
+    "games": frozenset({"placeholder_gif"}),  # every GIF event has a built-in default
 }
 
 EVENT_CAP = 100  # Discord's limit of scheduled + active events per guild
-
-PLACEHOLDER_GIF = (
-    "https://external-content.duckduckgo.com/iu/?u=https%3A%2F%2Fmedia.tenor.com"
-    "%2FRJbxIevMtuIAAAAC%2Fhockey-hockey-slide.gif"
-)
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,7 @@ class BotConfig:
     guild_id: int = 0
     db_path: str = "vezina.sqlite3"
     log_level: str = "INFO"
+    debug: bool = False  # registers the /debug commands (cogs.debug); off in production
 
     def __post_init__(self) -> None:
         # an unknown name would fail in logging.basicConfig at every start
@@ -59,6 +60,7 @@ class RolesConfig:
     unspecified: str = "Unspecified"
     women_in_hockey: str = "Women in Hockey"
     news: str = "News Feed"
+    swear_jar: str = "Swear Jar"  # self-service: sees #swear-jar (/swearjar join)
     team_moderator: str = "Team Moderator"  # cosmetic, no permissions: team mods hold it
     exiled: str = "Exiled"  # sees only #exile (see cogs.exile)
 
@@ -83,7 +85,6 @@ class GamesConfig:
     archive_after_minutes: int = 30
     live_poll_seconds: float = 5.0
     schedule_poll_seconds: float = 60.0
-    placeholder_gif: str = PLACEHOLDER_GIF
     # Discord scheduled events for upcoming games (cogs.game_events)
     events_enabled: bool = True
     events_days: int = 14  # games starting within this many days get an event
@@ -287,6 +288,155 @@ class VirusTotalConfig:
         object.__setattr__(self, "skip_domains", tuple(d.strip().lower() for d in domains))
 
 
+ODDS_PROVIDERS = ("nhl", "the-odds-api")  # vezina.odds.providers NHL_FEED, THE_ODDS_API
+MAX_ODDS_BOOKMAKERS = 10  # The Odds API bills up to 10 bookmakers as one region
+
+
+@dataclass(frozen=True)
+class OddsConfig:
+    # the odds cache's SQLite file (vezina.odds); "" = odds.sqlite3 next to the database
+    cache_path: str = ""
+    # where odds come from: "nhl" (the NHL's own partner feed, free, no key) or
+    # "the-odds-api" (metered, needs api_key)
+    provider: str = "nhl"
+    # "the-odds-api" = asked when the provider fails or has no prices for the
+    # upcoming games (only with an api_key); "" = none
+    fallback: str = ""
+    nhl_country: str = "US"  # the NHL feed's partner: US = DraftKings, CA = FanDuel
+    # The Odds API's key; env ODDS_API_KEY, when set, wins over this. Kept out of repr().
+    api_key: str = field(default="", repr=False)
+    # The Odds API bookmakers, by priority: a market's prices come from the first
+    # that has it; () = every US bookmaker, the first listed with the market
+    bookmakers: tuple[str, ...] = ("draftkings", "fanduel")
+    requests_per_month: int = 500  # The Odds API credits a month (500 = the free plan)
+    reserve: int = 100  # credits scheduled refreshes leave for on-demand ones
+    # scheduled refreshes on game days, in minutes before the day's first puck
+    # drop and before each later wave of puck drops
+    refresh_minutes_before_first: tuple[int, ...] = (600, 120, 30)
+    refresh_minutes_before_wave: tuple[int, ...] = (30,)
+    # the least time between two calls to a source; the free NHL feed is
+    # refreshed this often on game days (until the last puck drop)
+    min_refresh_minutes: int = 15
+
+    def __post_init__(self) -> None:
+        if self.provider not in ODDS_PROVIDERS:
+            raise ValueError(
+                f"[odds] provider: one of {', '.join(ODDS_PROVIDERS)}, got {self.provider!r}"
+            )
+        if self.fallback not in ("", "the-odds-api") or self.fallback == self.provider:
+            raise ValueError(
+                f'[odds] fallback: "" or "the-odds-api" (not the provider itself), '
+                f"got {self.fallback!r}"
+            )
+        country = self.nhl_country
+        if not (isinstance(country, str) and len(country) == 2 and country.isalpha()):
+            raise ValueError(f'[odds] nhl_country: a country code like "US", got {country!r}')
+        object.__setattr__(self, "nhl_country", country.upper())
+        books = tuple(self.bookmakers)
+        if len(books) > MAX_ODDS_BOOKMAKERS or not all(
+            isinstance(b, str) and b.strip() for b in books
+        ):
+            raise ValueError(
+                f"[odds] bookmakers: up to {MAX_ODDS_BOOKMAKERS} bookmaker keys "
+                f'(e.g. "draftkings"), got {self.bookmakers!r}'
+            )
+        object.__setattr__(self, "bookmakers", tuple(b.strip().lower() for b in books))
+        if self.reserve >= self.requests_per_month:
+            raise ValueError(
+                f"[odds] reserve: must be less than requests_per_month "
+                f"({self.requests_per_month}), got {self.reserve}"
+            )
+        for key in "refresh_minutes_before_first", "refresh_minutes_before_wave":
+            object.__setattr__(self, key, _refresh_minutes(key, getattr(self, key)))
+
+
+def _refresh_minutes(key: str, value: Any) -> tuple[int, ...]:
+    """An [odds] refresh_minutes_* list, checked: whole minutes within a day,
+    largest first, without duplicates."""
+    minutes = tuple(value)
+    for m in minutes:
+        if isinstance(m, bool) or not isinstance(m, int) or not 0 < m <= 24 * 60:
+            raise ValueError(f"[odds] {key}: whole minutes from 1 to 1440, got {value!r}")
+    return tuple(sorted(set(minutes), reverse=True))
+
+
+# the most legs a slip can have: /parlay place has this many leg options
+# (a command's options are fixed in code), so [parlays] max_legs can't exceed it
+MAX_LEGS = 10
+
+
+@dataclass(frozen=True)
+class ParlaysConfig:
+    max_legs: int = MAX_LEGS  # legs per slip (1 is a straight bet)
+    max_open: int = 10  # open bets per member
+    max_stake: int = 0  # points per bet; 0 = no limit but the member's cash
+    max_payout: int = 0  # a win pays at most this (never less than the stake); 0 = no cap
+    bet_max_age_minutes: int = 60  # older odds are refreshed first, else the leg is refused
+    void_after_hours: int = 48  # a game not final this long after its start is voided
+    dm_results: bool = True  # DM the owner of a private bet when it settles
+
+
+MAX_PRAISE_CONTEXT = 10  # earlier messages one #mod-log praise entry can quote
+# letters or digits a name of the bot needs, read like the word lists (`normalize`: Latin
+# letters and digits only): "ty" would be thanks
+PRAISE_NAME_LEAST = 3
+# a server emoji as Discord writes it
+_SERVER_EMOJI = re.compile(r"<a?:\w{2,32}:\d{15,21}>")
+_KEYCAP = re.compile("[0-9#*]\ufe0f?\u20e3")  # 1️⃣, #️⃣
+
+
+def _unicode_emoji(value: str) -> bool:
+    """Whether `value` can be a Unicode emoji to Discord: a few symbols (❤️,
+    🇨🇦, 👍🏽), a character asked to show as one (‼️: U+FE0F) or a keycap
+    (1️⃣); no letters, digits or spaces (":heart:", "123" and the arrow "\u2192"
+    are no emoji)."""
+    if _KEYCAP.fullmatch(value):
+        return True
+    return (
+        0 < len(value) <= 16
+        and (any(unicodedata.category(c) == "So" for c in value) or "\ufe0f" in value[1:])
+        and not any(c.isspace() or (c.isascii() and c.isalnum()) for c in value)
+    )
+
+
+def _reaction(key: str, value: str) -> None:
+    """A [praise] emoji: a Unicode emoji (`_unicode_emoji`) or a server emoji
+    as "<:name:id>"."""
+    if not (_unicode_emoji(value) or _SERVER_EMOJI.fullmatch(value)):
+        raise ValueError(
+            f'[praise] {key}: an emoji like "❤️" or a server emoji like '
+            f'"<:name:123456789012345678>", got {value!r}'
+        )
+
+
+@dataclass(frozen=True)
+class PraiseConfig:
+    # Vezina reacts to thanks and insults aimed at it (datasets/praise.txt and
+    # insults.txt, see cogs.praise) and logs the messages before them to #mod-log
+    enabled: bool = True
+    # what else members call it; "Vezina" and its server nickname always count
+    aliases: tuple[str, ...] = ()
+    praise_emoji: str = "❤️"
+    insult_emoji: str = "😢"
+    log_cooldown_minutes: int = 10  # one #mod-log entry per member this often; 0 = every time
+    context_messages: int = 5  # earlier messages the entry quotes (0 to MAX_PRAISE_CONTEXT)
+
+    def __post_init__(self) -> None:
+        aliases = tuple(self.aliases)
+        for alias in aliases:
+            if (
+                not isinstance(alias, str)
+                or len("".join(normalize(alias).split())) < PRAISE_NAME_LEAST
+            ):
+                raise ValueError(
+                    f"[praise] aliases: names of {PRAISE_NAME_LEAST} or more Latin letters or "
+                    f'digits (e.g. "vez"), got {alias!r}'
+                )
+        object.__setattr__(self, "aliases", tuple(a.strip() for a in aliases))
+        _reaction("praise_emoji", self.praise_emoji)
+        _reaction("insult_emoji", self.insult_emoji)
+
+
 @dataclass(frozen=True)
 class Config:
     token: str = field(default="", repr=False)  # secret: kept out of repr()
@@ -305,6 +455,9 @@ class Config:
     boarding: BoardingConfig = field(default_factory=BoardingConfig)
     exile: ExileConfig = field(default_factory=ExileConfig)
     virustotal: VirusTotalConfig = field(default_factory=VirusTotalConfig)
+    odds: OddsConfig = field(default_factory=OddsConfig)
+    parlays: ParlaysConfig = field(default_factory=ParlaysConfig)
+    praise: PraiseConfig = field(default_factory=PraiseConfig)
 
 
 # intervals a loop sleeps between runs: 0 would poll Discord/the NHL non-stop
@@ -330,6 +483,13 @@ POSITIVE = frozenset(
         "virustotal.requests_per_month",
         "virustotal.member_lookups_per_hour",
         "virustotal.member_requests_per_day",
+        # 0 would refuse every slip / leave no odds fresh / void games at puck drop
+        "parlays.max_open",
+        "parlays.bet_max_age_minutes",
+        "parlays.void_after_hours",
+        # 0 would leave no budget / call the odds source non-stop
+        "odds.requests_per_month",
+        "odds.min_refresh_minutes",
     }
 )
 
@@ -347,6 +507,9 @@ BOUNDS: dict[str, tuple[int, int | None]] = {
     # 0 looks every clean link up again (the quota); over a month trusts a site
     # that turned malicious since
     "virustotal.clean_cache_days": (1, 30),
+    # a slip has 1 leg (a straight bet) up to the leg options /parlay place has
+    "parlays.max_legs": (1, MAX_LEGS),
+    "praise.context_messages": (0, MAX_PRAISE_CONTEXT),
 }
 
 
@@ -431,7 +594,8 @@ def load_config(
     """Load config.toml (optional, but not a directory) and DISCORD_TOKEN /
     VEZINA_GUILD_ID / VEZINA_DB_PATH (the last two override [bot] guild_id / db_path; the
     container sets VEZINA_DB_PATH so the database lands on its volume whatever
-    config.toml says) / VIRUSTOTAL_API_KEY (overrides [virustotal] api_key).
+    config.toml says) / VIRUSTOTAL_API_KEY (overrides [virustotal] api_key) /
+    ODDS_API_KEY (overrides [odds] api_key).
 
     Secrets come from the process environment, falling back to `env_file`
     (real environment variables win). Passing `env` skips both, for tests.
@@ -466,4 +630,8 @@ def load_config(
         built["virustotal"] = VirusTotalConfig(
             **{**built["virustotal"].__dict__, "api_key": vt_key}
         )
-    return Config(token=env.get("DISCORD_TOKEN", ""), **built)
+    if odds_key := env.get("ODDS_API_KEY", "").strip():
+        built["odds"] = OddsConfig(**{**built["odds"].__dict__, "api_key": odds_key})
+    config = Config(token=env.get("DISCORD_TOKEN", ""), **built)
+    odds_cache_path(config)  # raises when the odds cache would be the main database
+    return config

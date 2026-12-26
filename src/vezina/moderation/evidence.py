@@ -144,16 +144,6 @@ def _archive(entries: Sequence[_Entry]) -> bytes:
     return bytes(out + central + end)
 
 
-def encrypted_zip(
-    files: Iterable[tuple[str, bytes]],
-    password: bytes = PASSWORD,
-    random: Callable[[int], bytes] = os.urandom,
-) -> bytes:
-    """A ZIP of (name, bytes) pairs, every entry encrypted with `password`."""
-    entries = [_entry(name, data, password, random) for name, data in files]
-    return _archive([e for e in entries if e is not None])  # no budget: never None
-
-
 @dataclass(frozen=True)
 class Download:
     """One attachment as fetched for evidence."""

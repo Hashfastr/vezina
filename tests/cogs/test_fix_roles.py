@@ -62,6 +62,7 @@ def make_guild():
     guild.members = [member(1, jets, news), member(2, fantasy)]
     guild.get_member = lambda uid: next((m for m in guild.members if m.id == uid), None)
     guild.get_role = lambda rid: next((r for r in roles if r.id == rid), None)
+    guild.fetch_member = AsyncMock(side_effect=guild.get_member)
     return guild, SimpleNamespace(wpg=wpg, jets=jets, news=news, fantasy=fantasy)
 
 

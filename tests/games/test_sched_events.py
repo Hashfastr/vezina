@@ -217,7 +217,7 @@ def test_plan_skips_games_that_cannot_get_an_event():
 def test_plan_nothing_to_do_when_events_match():
     games = [game(1, 2), game(2, 30)]
     p = run(games, [track(g) for g in games])
-    assert p.empty and p == Plan()
+    assert p == Plan()
 
 
 def test_plan_max_creates_per_sync():
@@ -345,11 +345,11 @@ def test_plan_deletes_unlisted_game_only_when_missing_twice():
     gone = game(2, 30)
     tracked = [track(gone)]
     first = run([], tracked)
-    assert first.empty and first.missing == [2]  # maybe a bad schedule reply: kept
+    assert first == Plan(missing=[2])  # maybe a bad schedule reply: kept
     second = run([], tracked, missing=first.missing)
     assert deleted(second) == {2: "no longer scheduled"} and not second.missing
     listed = run([gone], tracked, missing=[2])
-    assert listed.empty and not listed.missing
+    assert listed == Plan()
 
 
 def test_plan_unlisted_game_keeps_its_slot():
@@ -371,7 +371,7 @@ def test_plan_updates_event_when_it_changes():
     p = run([g], [track(game(1, 30))])
     assert p.updates == [Update(1001, event_spec(g), move=True)]
     same = run([g], [track(g)])
-    assert same.empty
+    assert same == Plan()
 
 
 # ---- plan: started games -----------------------------------------------------------
@@ -386,18 +386,18 @@ def test_plan_started_event_updated_without_moving():
 
 def test_plan_started_scheduled_event_kept():
     g = game(1, -0.5, state="LIVE")
-    assert run([g], [track(g)]).empty  # still SCHEDULED: due_starts starts it
+    assert run([g], [track(g)]) == Plan()  # still SCHEDULED: due_starts starts it
 
 
 def test_plan_active_event_kept_though_start_is_later():
     g = game(1, 1)  # started early by hand
-    assert run([g], [track(g)], events={1001: ACTIVE}).empty
+    assert run([g], [track(g)], events={1001: ACTIVE}) == Plan()
 
 
 def test_plan_started_event_without_schedule_kept_until_stale():
     g = game(1, -3, state="LIVE")
     tracked = [track(g)]
-    assert run([], tracked, events={1001: ACTIVE}).empty  # off today's schedule
+    assert run([], tracked, events={1001: ACTIVE}) == Plan()  # off today's schedule
     stale = run([], tracked, events={1001: ACTIVE}, now=g.start_utc + STALE_AFTER)
     assert stale.deletes == [Delete(1, 1001, "game over")]
 
@@ -430,7 +430,7 @@ def test_plan_dismissed_game_never_recreated_then_forgotten():
     g = game(1, 30)
     row = Tracked(1, None, g.start_utc, dismissed=True)
     p = run([g], [row])
-    assert p.empty and not p.creates
+    assert p == Plan()
     later = g.start_utc + FORGET_AFTER
     assert run([], [row], now=later).forget == [1]
 

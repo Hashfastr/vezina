@@ -1,5 +1,4 @@
-"""/cutover map choices (cutover_map). The legacy_channels table is from when /cutover
-hid old channels in Legacy (before 2026-12-14); nothing writes it any more."""
+"""/cutover map choices (cutover_map)."""
 
 from __future__ import annotations
 

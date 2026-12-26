@@ -9,7 +9,6 @@ yet) is never self-assigned: team roles get access only through overwrites.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING, Any
@@ -22,6 +21,7 @@ from vezina.cutover.role_guard import dangerous_flags
 from vezina.exile import store as exile_store
 from vezina.modlog import record
 from vezina.nhl.teams import Team
+from vezina.onboarding.flow import is_onboarded
 from vezina.onboarding.store import get_profile
 from vezina.roles.selector import (
     SelectionChange,
@@ -35,6 +35,7 @@ from vezina.roles.selector import (
 )
 from vezina.services.emojis import team_emoji, team_from_emoji
 from vezina.services.guild import live_text_channel
+from vezina.services.locks import KeyedLocks
 from vezina.services.refs import format_ref, parse_ref
 
 if TYPE_CHECKING:
@@ -149,8 +150,7 @@ async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
 
 
 async def onboarded(db: Any, user_id: int) -> bool:
-    profile = await get_profile(db, user_id)
-    return profile is not None and profile.onboarded_at is not None
+    return is_onboarded(await get_profile(db, user_id))
 
 
 PICK_LIMIT, PICK_WINDOW = 5, 60.0  # team picks per member per minute
@@ -163,9 +163,8 @@ class Roles(commands.Cog):
         self.bot = bot
         # one reaction at a time per member: two quick picks both read "no team"
         # before either wrote, and the member kept two team roles
-        # (entries live only while a reaction is being handled, see handle_reaction)
-        self.locks: dict[int, asyncio.Lock] = {}
-        self.lock_users: dict[int, int] = {}  # member -> handlers holding/awaiting the lock
+        # (a member's lock lives only while a reaction of theirs is being handled)
+        self.locks = KeyedLocks[int]()
         self.picks: dict[int, list[float]] = {}  # member -> recent team picks (monotonic)
         self.picks_swept = 0.0  # when stale `picks` entries were last dropped
 
@@ -178,18 +177,8 @@ class Roles(commands.Cog):
         await self.handle_reaction(payload, added=False)
 
     async def handle_reaction(self, payload: Any, added: bool) -> None:
-        uid = payload.user_id
-        lock = self.locks.setdefault(uid, asyncio.Lock())
-        self.lock_users[uid] = self.lock_users.get(uid, 0) + 1
-        try:
-            async with lock:
-                await self._handle_reaction(payload, added)
-        finally:
-            # drop the lock once nobody holds or awaits it, so one entry per
-            # member who ever reacted anywhere doesn't pile up
-            self.lock_users[uid] -= 1
-            if not self.lock_users[uid]:
-                del self.lock_users[uid], self.locks[uid]
+        async with self.locks(payload.user_id):
+            await self._handle_reaction(payload, added)
 
     async def _handle_reaction(self, payload: Any, added: bool) -> None:
         if payload.guild_id is None:
@@ -213,8 +202,8 @@ class Roles(commands.Cog):
             or await exile_store.is_exiled(self.bot.db, member.id)
         ):
             # a team role grants view access past Unverified's deny (and the
-            # Exiled role's): no team before the age question is answered, and
-            # none for an exiled member
+            # Exiled role's): no team before onboarding is finished, and none
+            # for an exiled member
             await self.remove_reaction(
                 guild, payload.channel_id, payload.message_id, payload.emoji, member
             )

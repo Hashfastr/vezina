@@ -104,9 +104,6 @@ class ServerSpec:
     categories: tuple[CategorySpec, ...]
     role_names: RolesConfig  # needed to resolve Moderator/Unverified in overwrites()
 
-    def category(self, name: str) -> CategorySpec:
-        return next(c for c in self.categories if c.name == name)
-
 
 class _Perms:
     """Accumulates allow/deny flags per role name."""
@@ -209,6 +206,7 @@ def _roles(r: RolesConfig) -> tuple[RoleSpec, ...]:
         RoleSpec(r.unspecified),
         RoleSpec(r.women_in_hockey),
         RoleSpec(r.news),
+        RoleSpec(r.swear_jar),
         RoleSpec(r.team_moderator, color=0x95A5A6),  # cosmetic badge for team mods
         RoleSpec(r.exiled),  # hidden: not hoisted, not mentionable
     )
@@ -323,6 +321,11 @@ def build_spec(config: Config) -> ServerSpec:
                     (names.GAMING, "Video games and gaming talk."),
                     (names.HOBBIES, "Hobbies and interests beyond hockey."),
                 ),
+                ChannelSpec(  # opt-in: /swearjar join | leave (cogs.swearjar)
+                    names.SWEAR_JAR,
+                    topic="Who swore, where and when; never the word. /swearjar leave hides it.",
+                    access=Access(view=(r.swear_jar,), read_only=True),
+                ),
             ),
         ),
         CategorySpec(
@@ -331,6 +334,7 @@ def build_spec(config: Config) -> ServerSpec:
                 (names.FOOTBALL, "American and Canadian football: NFL, CFL and college."),
                 (names.SOCCER, "Soccer: the Premier League, MLS, the World Cup and more."),
                 (names.F1, "Formula 1: races, drivers and teams."),
+                (names.PLANES, "Planes and aviation: airliners, airshows and spotting."),
                 (names.OTHER_SPORTS, "Every other sport that isn't hockey."),
             ),
         ),
@@ -348,7 +352,11 @@ def build_spec(config: Config) -> ServerSpec:
             names.STOCKS,
             (
                 ChannelSpec(
-                    names.STOCKS_CHAT, topic="Trade fake points on team stocks and talk markets."
+                    names.STOCKS_CHAT,
+                    topic=(
+                        "Trade fake points on team stocks, bet them on games (/parlay, "
+                        "/balance) and talk markets."
+                    ),
                 ),
                 ChannelSpec(
                     names.TICKERS,

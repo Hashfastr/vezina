@@ -9,9 +9,9 @@ import discord
 
 from vezina.feeds.fetch import FeedEntry, truncate
 from vezina.nhl.teams import Team
+from vezina.services.text import EMBED_DESCRIPTION_MAX
 
 TITLE_MAX = 256
-DESCRIPTION_MAX = 4096
 NEUTRAL_COLOUR = 0x5865F2
 
 
@@ -72,7 +72,7 @@ def entry_embed(entry: FeedEntry, team: Team | None, feed_url: str = "") -> disc
     embed = discord.Embed(
         title=title,
         url=link,
-        description=truncate(summary, DESCRIPTION_MAX) or None,
+        description=truncate(summary, EMBED_DESCRIPTION_MAX) or None,
         colour=team.color if team else NEUTRAL_COLOUR,
         timestamp=entry.published,
     )

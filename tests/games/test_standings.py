@@ -1,7 +1,6 @@
 from datetime import UTC, datetime
 
 from vezina.games.standings import (
-    DESCRIPTION_LIMIT,
     format_pct,
     group_by_division,
     render_division,
@@ -9,6 +8,7 @@ from vezina.games.standings import (
 )
 from vezina.nhl.models import StandingRow, parse_standings
 from vezina.nhl.teams import DIVISIONS
+from vezina.services.text import EMBED_DESCRIPTION_MAX
 
 
 def rows(nhl_fixture):
@@ -62,7 +62,7 @@ def test_render_standings_four_embeds_within_limits(nhl_fixture):
     long_emoji = "<:nhl_xxx:123456789012345678>"
     embeds = render_standings(rows(nhl_fixture), lambda a: long_emoji, updated=when)
     assert [e.title for e in embeds] == [f"{d} Division" for d in DIVISIONS]
-    assert all(len(e.description or "") <= DESCRIPTION_LIMIT for e in embeds)
+    assert all(len(e.description or "") <= EMBED_DESCRIPTION_MAX for e in embeds)
     assert sum(len(e) for e in embeds) <= 6000
     assert embeds[0].timestamp == when
 

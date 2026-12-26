@@ -266,16 +266,15 @@ async def test_latest_gif(db):
         assert Path(path).is_file() and Path(path).read_bytes()[:6] == b"GIF89a"
         assert Path(path).stat().st_size < 8 * 1024 * 1024  # uploads on every post
     default, win = events.DEFAULT_GIFS["goal"], events.DEFAULT_GIFS["win"]
-    assert await latest_gif(db, "CAR", "goal", "ph") == default
-    assert await latest_gif(db, None, "goal", "ph") == default
-    assert await latest_gif(db, None, "win", "ph") == win
-    assert await latest_gif(db, None, "powerplay", "ph") == events.DEFAULT_GIFS["powerplay"]
-    assert await latest_gif(db, None, "period_end", "ph") == "ph"  # no built-in
+    assert await latest_gif(db, "CAR", "goal") == default
+    assert await latest_gif(db, None, "goal") == default
+    assert await latest_gif(db, None, "win") == win
+    assert await latest_gif(db, None, "powerplay") == events.DEFAULT_GIFS["powerplay"]
     await db.execute(
         "INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'goal', 'https://gif/car')"
     )
-    assert await latest_gif(db, "CAR", "goal", "ph") == "https://gif/car"
-    assert await latest_gif(db, "CAR", "win", "ph") == win
+    assert await latest_gif(db, "CAR", "goal") == "https://gif/car"
+    assert await latest_gif(db, "CAR", "win") == win
 
 
 def test_tracked_fingerprints_and_signatures(pbp):
@@ -397,7 +396,7 @@ def test_rekey_keeps_posts_for_ordinary_republishes(pbp):
     for fixed in (  # corrected scorer, corrected time, new sort order
         replace(a, details={**a.details, "scoringPlayerId": y}),
         replace(a, time_in_period="05:03"),
-        replace(a, sort_order=99, event_id=7),
+        replace(a, sort_order=99),
     ):
         feed = _feed(pbp, fixed)
         assert events.rekey(feed, events.tracked(feed), posts) == events.Rekey()

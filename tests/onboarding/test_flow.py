@@ -2,44 +2,19 @@ import pytest
 
 from vezina.config import RolesConfig
 from vezina.onboarding.flow import (
+    DEFAULT_GENDER,
     Profile,
     RoleChange,
-    Step,
-    accepts,
-    age_roles,
     completion_roles,
+    gated_roles,
     gender_locked,
     gender_roles,
     is_onboarded,
     may_join_women_in_hockey,
     may_set_gender,
-    next_step,
 )
 
 R = RolesConfig()
-
-
-@pytest.mark.parametrize(
-    ("profile", "step"),
-    [
-        (None, Step.AGE),
-        (Profile(1), Step.AGE),
-        (Profile(1, is_minor=False), Step.GENDER),
-        (Profile(1, is_minor=True, gender="female"), Step.COMPLETE),
-        (Profile(1, gender="male"), Step.AGE),
-        (Profile(1, is_minor=False, gender="male", onboarded_at="t"), Step.DONE),
-        (Profile(1, is_minor=False, onboarded_at="t"), Step.DONE),
-    ],
-)
-def test_next_step(profile, step):
-    assert next_step(profile) is step
-
-
-def test_accepts_only_current_step():
-    p = Profile(1, is_minor=False)
-    assert accepts(p, Step.GENDER)
-    assert not accepts(p, Step.AGE)
-    assert not accepts(Profile(1, is_minor=False, gender="male"), Step.GENDER)
 
 
 def test_gender_lock_and_force():
@@ -53,9 +28,11 @@ def test_gender_lock_and_force():
         may_set_gender(None, "other")
 
 
-def test_age_roles():
-    assert age_roles(True, R) == RoleChange(add=(R.minor,))
-    assert age_roles(False, R) == RoleChange(remove=(R.minor,))
+def test_the_assumed_unspecified_gender_changes_only_with_force():
+    assumed = Profile(1, is_minor=False, gender=DEFAULT_GENDER, onboarded_at="t")
+    assert DEFAULT_GENDER == "unspecified"
+    assert not may_set_gender(assumed, "female")
+    assert may_set_gender(assumed, "female", force=True)
 
 
 def test_gender_roles():
@@ -109,3 +86,9 @@ def test_completion_restores_the_team_role_after_a_rejoin():
 )
 def test_is_onboarded(profile, onboarded):
     assert is_onboarded(profile) is onboarded
+
+
+def test_gated_roles_take_every_access_role():
+    """Each grants channel access that would override Unverified's deny."""
+    removed = set(gated_roles(R).remove)
+    assert {R.women_in_hockey, R.news, R.swear_jar, "Toronto Maple Leafs"} <= removed

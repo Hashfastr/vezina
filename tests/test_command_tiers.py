@@ -27,6 +27,7 @@ TIERS = {
     "feed": permissions.MODERATOR,
     "refresh": permissions.MODERATOR,
     "fix-roles": permissions.MODERATOR,
+    "debug": permissions.MODERATOR,
     "change-log": permissions.MODERATOR,
     "standings": permissions.MODERATOR,
     "game": permissions.MODERATOR,
@@ -42,9 +43,14 @@ TIERS = {
     "contract": EVERYONE,
     "period": EVERYONE,
     "stocks": EVERYONE,
+    # its void and status subcommands are moderator_only (Discord has no
+    # per-subcommand visibility): members see them but are refused
+    "parlay": EVERYONE,
+    "balance": EVERYONE,
     "ticker": EVERYONE,
     "gender-request": EVERYONE,
     "newsfeed": EVERYONE,
+    "swearjar": EVERYONE,
     "women-in-hockey": EVERYONE,
     "feedback": EVERYONE,
 }
@@ -81,7 +87,7 @@ def test_visibility_matches_the_tier():
 BODY_AUTHORIZED = {"team", "teamgif"}
 # Moderator-level subcommands of a group only admins see (Discord has no
 # per-subcommand visibility): moderators run them once shown the group.
-MODERATOR_LEVEL_IN_ADMIN_GROUPS = {"cutover plan", "cutover unmap-role"}
+MODERATOR_LEVEL_IN_ADMIN_GROUPS = {"cutover plan", "cutover unmap-role", "cutover swears"}
 
 
 def gated_commands() -> list[tuple[str, app_commands.Command, discord.Permissions]]:

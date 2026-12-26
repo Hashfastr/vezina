@@ -10,6 +10,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from vezina.services.text import MESSAGE_MAX
+
 # --- Embed proxies -----------------------------------------------------------
 # host (without www./m./mobile.) -> (proxy host, path regex that must match)
 EMBED_PROXIES: dict[str, tuple[str, re.Pattern[str]]] = {
@@ -340,7 +342,7 @@ def twitter_overrides(proxy: str) -> dict[str, str]:
     return {"x.com": proxy, "twitter.com": proxy}
 
 
-def reply_text(links: list[FoundLink], limit: int = 2000) -> str:
+def reply_text(links: list[FoundLink], limit: int = MESSAGE_MAX) -> str:
     """The fixed links one per line (spoilered ones stay spoilered), as many as fit."""
     lines: list[str] = []
     for link in links:

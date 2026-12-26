@@ -9,14 +9,11 @@ in.
 from __future__ import annotations
 
 import asyncio
-from weakref import WeakValueDictionary
 
-_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+from vezina.services.locks import KeyedLocks
+
+_locks = KeyedLocks[str]()
 
 
 def standings_lock() -> asyncio.Lock:
-    lock = _locks.get("standings")
-    if lock is None:
-        lock = asyncio.Lock()
-        _locks["standings"] = lock
-    return lock
+    return _locks("standings")

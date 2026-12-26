@@ -1,12 +1,22 @@
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from vezina.modlog.format import (
+    PRAISE_ENTRY_MAX,
+    QUOTE_SHOWN,
+    UNREAD,
     AuditInfo,
+    Quote,
     audit_line,
     delete_line,
+    excerpt,
+    files_note,
     join_line,
     leave_line,
     pack,
+    praise_entry,
+    quote_line,
     span,
     stamp,
     without_private_roles,
@@ -29,8 +39,9 @@ def test_span():
     assert span(timedelta(seconds=-5)) == "0s"
 
 
-def test_stamp_is_a_discord_short_time():
+def test_stamp_is_a_discord_short_time_or_with_the_date():
     assert stamp(NOW) == f"<t:{int(NOW.timestamp())}:t>"
+    assert stamp(NOW, dated=True) == f"<t:{int(NOW.timestamp())}:f>"
 
 
 def test_join_flags_new_accounts():
@@ -155,3 +166,122 @@ def test_without_private_roles():
         {"key": "$remove", "new_value": [{"name": "VIP"}]},
         {"key": "nick", "new_value": "x"},
     ]
+
+
+# --- Passive praise -------------------------------------------------------------
+
+JUMP = "https://discord.com/channels/1/10/300"
+BIG_ID = 123456789012345678  # a snowflake's length
+BIG_JUMP = f"https://discord.com/channels/{BIG_ID}/{BIG_ID}/{BIG_ID}"
+
+
+def test_files_note():
+    assert (files_note(0), files_note(1), files_note(3)) == ("", "+1 file", "+3 files")
+
+
+def test_excerpt_is_one_line_defanged_and_fits_its_limit():
+    assert excerpt("hello\n  there", 50) == "hello there"
+    assert excerpt("x" * 200, 10) == "x" * 9 + "…"
+    assert excerpt("see evil.gg/x", 50) == "see `evil[.]gg/x`"
+    assert excerpt("", 10) == ""
+    # defanging lengthens a text ("." -> "[.]", escapes): it is cut shorter first
+    for text in ("a.bc " * 100, "`|<[]\\" * 100, "https://x.co/" + "a.b" * 300):
+        shown = excerpt(text, 150)
+        assert 0 < len(shown) <= 150
+        assert "x.co" not in shown
+
+
+def test_quote_line_shows_the_author_time_text_and_files():
+    head = f"> {stamp(NOW)} <@7>: "
+    line = quote_line(Quote(7, NOW, "what a\nsnipe", files=2), 150)
+    assert line == f"{head}what a snipe +2 files"
+    assert quote_line(Quote(7, NOW, "", files=1), 150) == f"{head}+1 file"
+    assert quote_line(Quote(7, NOW, "  "), 150) == f"{head}(no text)"
+    assert quote_line(Quote(7, NOW, "y" * 400), 150) == head + "y" * 149 + "…"
+    assert (
+        quote_line(Quote(7, NOW, "hi"), 150, dated=True) == f"> {stamp(NOW, dated=True)} <@7>: hi"
+    )
+
+
+def test_a_webhook_post_is_quoted_by_the_name_it_shows():
+    """A mention of a webhook's id (a game post, a fixed link) shows nothing."""
+    line = quote_line(Quote(4242, NOW, "🚨 GOAL!", name="Bob (fixed link)"), 150)
+    assert line == f"> {stamp(NOW)} Bob (fixed link): 🚨 GOAL!"
+    # escaped and defanged like the text, and short
+    line = quote_line(Quote(4242, NOW, "hi", name="`evil.gg` <@8> @everyone " + "x" * 80), 150)
+    assert "evil.gg" not in line and "\\<@8>" in line and "@\u200beveryone" in line
+    assert len(line) < len(f"> {stamp(NOW)} : hi") + 45
+    assert quote_line(Quote(4242, NOW, "hi", name=""), 150) == f"> {stamp(NOW)} a webhook: hi"
+
+
+def test_praise_entry_quotes_the_earlier_messages_oldest_first_then_the_message():
+    minute = timedelta(minutes=1)
+    earlier = [
+        Quote(99, NOW - 3 * minute, "🚨 GOAL! Jets 2-1"),
+        Quote(7, NOW - 2 * minute, "what a snipe", files=1),
+        Quote(8, NOW - minute, "agreed"),
+    ]
+    said = Quote(5, NOW, "thanks vezina!")
+    lines = praise_entry(5, 10, JUMP, earlier, said).splitlines()
+    assert lines == [
+        f"💖 <@5> thanked Vezina in <#10> · {JUMP}",
+        *(quote_line(q, QUOTE_SHOWN) for q in [*earlier, said]),
+    ]
+    assert lines[-1] == f"> {stamp(NOW)} <@5>: thanks vezina!"
+
+
+def test_earlier_messages_from_another_day_show_their_date():
+    """A quiet channel's context may be days old: a time of day alone misleads."""
+    old, recent = NOW - timedelta(days=3), NOW - timedelta(hours=2)
+    earlier = [Quote(7, old, "last week's chat"), Quote(8, recent, "lunch time")]
+    lines = praise_entry(5, 10, JUMP, earlier, Quote(5, NOW, "thanks vezina")).splitlines()
+    assert lines[1:] == [
+        f"> {stamp(old, dated=True)} <@7>: last week's chat",
+        f"> {stamp(recent)} <@8>: lunch time",
+        f"> {stamp(NOW)} <@5>: thanks vezina",
+    ]
+
+
+def test_insult_entry_and_earlier_messages_that_could_not_be_read():
+    said = Quote(5, NOW, "fuck off vezina")
+    assert praise_entry(5, 10, JUMP, None, said, insult=True).splitlines() == [
+        f"💔 <@5> insulted Vezina in <#10> · {JUMP}",
+        UNREAD,
+        f"> {stamp(NOW)} <@5>: fuck off vezina",
+    ]
+    # none to quote (the first message, or [praise] context_messages = 0): no note
+    assert praise_entry(5, 10, JUMP, [], said).count("\n") == 1
+
+
+def test_praise_entry_has_no_live_link_and_its_quotes_mention_no_one():
+    text = "free nitro https://evil.gg/x [claim](https://evil.gg) @everyone <@8> <@&9>"
+    entry = praise_entry(5, 10, JUMP, [Quote(7, NOW, text)], Quote(5, NOW, "thanks vezina"))
+    assert "evil.gg" not in entry and "`https://evil[.]gg/x`" in entry
+    assert "@everyone" not in entry and "@\u200beveryone" in entry
+    assert "\\<@8>" in entry and "\\<@&9>" in entry  # escaped: shown, not mentions
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "x" * 4000,
+        "a.bc " * 800,  # every dot of a domain becomes "[.]"
+        "`|<[]\\" * 600,  # every character escaped
+        "[l](https://e.co/" + "." * 1900 + ")",
+    ],
+)
+def test_praise_entry_fits_one_message_whatever_it_quotes(text):
+    quotes = [Quote(BIG_ID, NOW, text, files=99) for _ in range(10)]
+    entry = praise_entry(BIG_ID, BIG_ID, BIG_JUMP, quotes, Quote(BIG_ID, NOW, text, files=99))
+    assert len(entry) <= PRAISE_ENTRY_MAX
+    assert len(f"{stamp(NOW)} {entry}") < 2000  # with the time stamp #mod-log adds
+    assert entry.count("\n") == 11  # all ten earlier messages and the message itself
+
+
+def test_praise_entry_leaves_out_the_oldest_when_too_many_to_fit():
+    earlier = [Quote(i, NOW, f"message {i} " + "x" * 200) for i in range(100)]
+    lines = praise_entry(5, 10, JUMP, earlier, Quote(5, NOW, "thanks vezina")).splitlines()
+    assert len("\n".join(lines)) <= PRAISE_ENTRY_MAX
+    assert lines[-1] == f"> {stamp(NOW)} <@5>: thanks vezina"
+    assert lines[-2].startswith(f"> {stamp(NOW)} <@99>: message 99")
+    assert 10 < len(lines) < 100

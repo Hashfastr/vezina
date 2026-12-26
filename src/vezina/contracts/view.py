@@ -17,11 +17,11 @@ from vezina.contracts.capwages import (
 )
 from vezina.contracts.players import Player
 from vezina.nhl.teams import BY_ABBREV
+from vezina.services.text import EMBED_FIELD_MAX
 
 COLOUR = 0x4B5260
 FOOTER = "Source: CapWages · amounts in USD"
 CURRENT = "▸"
-FIELD_MAX = 1024  # Discord's limit per embed field value
 MAX_CANDIDATES = 10
 
 
@@ -70,8 +70,8 @@ def year_table(contract: Contract, season: str) -> str:
             f"{short_money(y.signing_bonus):>8} {y.clause}".rstrip()
         )
     table = "```\n" + "\n".join(rows) + "\n```"
-    if len(table) > FIELD_MAX:  # never with real contracts (8 years at most)
-        table = "```\n" + "\n".join(rows[: (FIELD_MAX // 50)]) + "\n```"
+    if len(table) > EMBED_FIELD_MAX:  # never with real contracts (8 years at most)
+        table = "```\n" + "\n".join(rows[: (EMBED_FIELD_MAX // 50)]) + "\n```"
     return table
 
 

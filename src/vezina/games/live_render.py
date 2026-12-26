@@ -16,6 +16,7 @@ from vezina.games.events import (
 )
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay
 from vezina.nhl.teams import BY_ABBREV
+from vezina.services.text import EMBED_FIELD_MAX
 
 STRENGTH_LABELS = {"PP": "Power-play goal", "SH": "Short-handed goal", "EV": "Even strength"}
 
@@ -87,7 +88,9 @@ def add_shootout(embed: discord.Embed, attempts: tuple[Attempt, ...], teams: lis
         mine = [a for a in attempts if a.team == team]
         goals = sum(a.scored for a in mine)
         lines = "\n".join(_attempt(a) for a in mine) or "No attempts"
-        embed.add_field(name=f"{team} shootout · {goals}/{len(mine)}", value=lines[:1024])
+        embed.add_field(
+            name=f"{team} shootout · {goals}/{len(mine)}", value=lines[:EMBED_FIELD_MAX]
+        )
 
 
 def _game_end(e: GameEnd, siren: str) -> discord.Embed:

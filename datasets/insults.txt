@@ -1,0 +1,126 @@
+# Passive praise: insults aimed at Vezina (vezina.praise). The message gets
+# [praise] insult_emoji (default 😢) and #mod-log the messages before it. An
+# insult wins over praise.txt when both match.
+#
+# Format and matching: as praise.txt (see its header and datasets/README.md):
+# a phrase with "vezina" matches anywhere in a clause; a bare phrase right
+# before or after the bot's name, at the start of a clause ending with its
+# name, or as a whole sentence in a reply to one of its messages. Slurs,
+# threats and fighting talk are moderation's (slurs.txt, report.txt), not
+# listed here. Changes apply on restart.
+
+# go away
+fuck you
+fuck u
+fk you
+fk u
+fck you
+fuk you
+fuck off
+fuck of
+fuckoff
+fk off
+fck off
+fuk off
+f off
+f u
+fuck yourself
+go fuck yourself
+fuck right off
+piss off
+bugger off
+sod off
+screw you
+screw u
+screw off
+get lost
+go away
+go to hell
+get fucked
+eat shit
+bite me
+
+# shut up
+shut up
+shut the fuck up
+stfu
+shut it
+pipe down
+nobody asked
+no one asked
+who asked
+
+# hate
+i hate you
+i hate u
+i hate ya
+we hate you
+i fucking hate you
+
+# you suck
+you suck
+u suck
+you stink
+you re useless
+you are useless
+youre useless
+ur useless
+you re stupid
+you are stupid
+you re dumb
+you are dumb
+you re trash
+you are trash
+you re garbage
+you are garbage
+you re the worst
+you are the worst
+you re annoying
+you are annoying
+you re a bad bot
+you are a bad bot
+
+# bad bot
+bad bot
+dumb bot
+stupid bot
+useless bot
+worst bot
+worst bot ever
+trash bot
+garbage bot
+shit bot
+shitty bot
+crap bot
+crappy bot
+annoying bot
+this bot sucks
+this bot is useless
+this bot is trash
+this bot is garbage
+
+# thanks for nothing (beats praise.txt's "thanks"): "thanks Vezina, for nothing"
+thanks for nothing
+thank you for nothing
+for nothing
+no thanks to vezina
+
+# naming the bot
+vezina sucks
+vezina is useless
+vezina is stupid
+vezina is dumb
+vezina is trash
+vezina is garbage
+vezina is the worst
+vezina is annoying
+vezina is a bad bot
+vezina is shit
+vezina blows
+vezina stinks
+screw vezina
+# "fuck vezina", not "holy fuck vezina is fast" or "thank fuck vezina is back"
+re:(?<!\b(?:thank|holy|the|oh|aw|ah) )\bf+u+c+k+ vezina\b
+# "god i hate vezina", "everyone hates vezina"; not "i don't hate vezina", "i'd
+# hate Vezina to go down" ("n't" reads "n t", "I'd" "i d")
+re:(?<!\b(?:not|never|d|would|\w+n t|\w+nt) )\bh+a+t+e+s? vezina\b

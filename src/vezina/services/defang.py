@@ -24,7 +24,7 @@ import re
 # the one dot leader as "." in hosts (also vezina.moderation.unmask).
 DOTS = ".\u3002\uff0e\uff61\ufe52\u2024"
 _DOT_TO_DEFANGED = str.maketrans(dict.fromkeys(DOTS, "[.]"))
-_DOT_TO_PLAIN = str.maketrans(dict.fromkeys(DOTS[1:], "."))
+DOT_TO_PLAIN = str.maketrans(dict.fromkeys(DOTS[1:], "."))
 _ESCAPE_PLAIN = str.maketrans({c: "\\" + c for c in "\\`[]<|"})
 _MASS_MENTION = re.compile(r"@(?=everyone|here)")
 # Inside a code span: a backtick would end it, a pipe could end a surrounding spoiler.
@@ -55,7 +55,7 @@ def _is_host_char(c: str) -> bool:
 
 def _is_domain(run: str) -> bool:
     """`run` (letters, digits, "-" and dots) is a domain name like evil.com."""
-    labels = run.translate(_DOT_TO_PLAIN).strip(".").split(".")
+    labels = run.translate(DOT_TO_PLAIN).strip(".").split(".")
     if len(labels) < 2 or not all(labels):
         return False
     tld = labels[-1]

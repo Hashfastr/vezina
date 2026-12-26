@@ -1,0 +1,189 @@
+"""How a bet looks in Discord: the slip embed (posted for a public bet,
+edited as its legs are graded, sent by DM when a private bet settles), the
+confirmation before placing, and the members' bet lists and record."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import timedelta
+
+import discord
+
+from vezina.parlays.rules import (
+    LOST,
+    MONEYLINE,
+    OPEN,
+    OVER,
+    PUCKLINE,
+    PUSH,
+    VOID,
+    WON,
+    Selection,
+    Slip,
+    american_text,
+    combined_odds,
+    decimal_text,
+    payout,
+    slip_kind,
+)
+from vezina.parlays.store import Parlay, PlacedLeg, Record
+from vezina.services.text import EMBED_FIELD_MAX
+
+EMBED_BUDGET = 5500  # an embed's fields stop here (Discord's embed limit is 6000)
+PUSH_MARK = "\N{HEAVY MINUS SIGN}"  # the heavy-minus emoji: a push or void leg
+# a leg's grade -> its mark (None: not graded yet)
+MARKS = {WON: "✅", LOST: "❌", PUSH: PUSH_MARK, VOID: PUSH_MARK, None: "⏳"}
+COLOURS = {
+    OPEN: discord.Colour.blurple(),
+    WON: discord.Colour.green(),
+    LOST: discord.Colour.red(),
+    VOID: discord.Colour.light_grey(),
+}
+
+
+def pick_text(selection: Selection) -> str:
+    """ "TOR moneyline", "TOR -1.5 puck line", "Over 6.5"."""
+    point = selection.point
+    if selection.market == MONEYLINE or point is None:
+        return f"{selection.side} moneyline"
+    if selection.market == PUCKLINE:
+        return f"{selection.side} {point:+g} puck line"
+    return f"{'Over' if selection.side == OVER else 'Under'} {point:g}"
+
+
+def odds_text(odds_milli: int) -> str:
+    """American then decimal odds: "-150 (1.666)"."""
+    return f"{american_text(odds_milli)} ({decimal_text(odds_milli)})"
+
+
+def leg_line(placed: PlacedLeg) -> str:
+    leg = placed.leg
+    line = (
+        f"{MARKS.get(placed.grade, '⏳')} {leg.away} @ {leg.home}: "
+        f"**{pick_text(leg.selection)}** {odds_text(leg.odds_milli)}"
+    )
+    if placed.grade in (PUSH, VOID):
+        line += f" ({placed.grade})"
+    return line
+
+
+def result_text(parlay: Parlay) -> str:
+    if parlay.status == WON:
+        paid = parlay.payout or 0
+        return f"Won: paid {paid} points (+{paid - parlay.stake})"
+    if parlay.status == LOST:
+        return f"Lost: {parlay.stake} points"
+    if parlay.status == VOID:
+        why = f" ({parlay.void_reason})" if parlay.void_reason else ""
+        return f"Void: {parlay.stake} points refunded{why}"
+    return f"Open: pays {parlay.potential_payout} points if it wins"
+
+
+def slip_embed(parlay: Parlay) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"{parlay.kind} #{parlay.id}",
+        description="\n".join(leg_line(p) for p in parlay.legs),
+        colour=COLOURS.get(parlay.status, discord.Colour.blurple()),
+    )
+    embed.add_field(name="Bettor", value=f"<@{parlay.user_id}>")
+    embed.add_field(name="Stake", value=f"{parlay.stake} points")
+    embed.add_field(name="Odds", value=odds_text(parlay.odds_milli))
+    embed.add_field(name="Result", value=result_text(parlay), inline=False)
+    return embed
+
+
+def settled_text(parlay: Parlay) -> str:
+    """The DM's line when a bet settles."""
+    return f"Your {parlay.kind.lower()} #{parlay.id} has settled. {result_text(parlay)}."
+
+
+def voided_text(parlay: Parlay, leg_no: int | None, reason: str) -> str:
+    """The owner's DM when a moderator voids their bet or one of its legs."""
+    what = f"leg {leg_no} of your" if leg_no is not None else "your"
+    return (
+        f"A moderator voided {what} {parlay.kind.lower()} #{parlay.id} ({reason}). "
+        f"{result_text(parlay)}."
+    )
+
+
+def age_text(age: timedelta | None) -> str:
+    """How old the prices are: "just now", "12 min", "2 h 5 min"."""
+    if age is None:
+        return "unknown"
+    minutes = max(0, int(age.total_seconds() // 60))
+    if minutes < 1:
+        return "just now"
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60} h {minutes % 60} min"
+
+
+def preview_embed(
+    slip: Slip, *, max_payout: int, age: timedelta | None, note: str | None = None
+) -> discord.Embed:
+    """The confirmation before placing: the legs and their odds as they would
+    be locked, the combined odds, the stake and what a win would pay."""
+    odds = [leg.odds_milli for leg in slip.legs]
+    lines = [
+        f"{leg.away} @ {leg.home}: **{pick_text(leg.selection)}** "
+        f"{odds_text(leg.odds_milli)} · {leg.bookmaker}"
+        for leg in slip.legs
+    ]
+    if note:
+        lines.insert(0, f"**{note}**\n")
+    embed = discord.Embed(
+        title=f"Confirm your {slip_kind(len(slip.legs)).lower()}",
+        description="\n".join(lines),
+        colour=discord.Colour.gold(),
+    )
+    embed.add_field(name="Stake", value=f"{slip.stake} points")
+    embed.add_field(name="Odds", value=odds_text(combined_odds(odds)))
+    embed.add_field(name="Pays if it wins", value=f"{payout(slip.stake, odds, max_payout)} points")
+    embed.set_footer(text=f"Odds age: {age_text(age)}. Once confirmed, a bet can't be cancelled.")
+    return embed
+
+
+def parlay_field(parlay: Parlay) -> tuple[str, str]:
+    """(name, value) of a bet in a list: its kind, stake and odds, then its
+    legs and how it stands."""
+    name = f"{parlay.kind} #{parlay.id} · {parlay.stake} points at {odds_text(parlay.odds_milli)}"
+    value = "\n".join([*(leg_line(p) for p in parlay.legs), result_text(parlay)])
+    return name[:256], value[:EMBED_FIELD_MAX]
+
+
+def record_text(record: Record) -> str:
+    """ "Record 3-2-1 · staked 60 · returned 75 · profit +15 · best hit: ..."."""
+    text = (
+        f"Record (W-L-P) **{record.won}-{record.lost}-{record.pushed}** · "
+        f"staked {record.staked} · returned {record.returned} · profit {record.profit:+d}"
+    )
+    best = record.best
+    if best is not None:
+        paid = best.payout or 0
+        text += (
+            f"\nBest hit: {best.kind.lower()} #{best.id}, "
+            f"{paid} points on {best.stake} (+{paid - best.stake})"
+        )
+    return text
+
+
+def bets_embed(
+    title: str, parlays: Sequence[Parlay], *, description: str = "", footer: str = ""
+) -> discord.Embed:
+    """A list of bets, a field each, while Discord's limits allow (25 fields,
+    6000 characters in all: EMBED_BUDGET, footer included); the rest are
+    counted in the footer."""
+    embed = discord.Embed(title=title, description=description, colour=discord.Colour.blurple())
+    shown = 0
+    for parlay in parlays[:25]:
+        name, value = parlay_field(parlay)
+        if len(embed) + len(name) + len(value) + len(footer) > EMBED_BUDGET:
+            break
+        embed.add_field(name=name, value=value, inline=False)
+        shown += 1
+    more = len(parlays) - shown
+    if more:
+        footer = f"{more} more not shown. {footer}".strip()
+    if footer:
+        embed.set_footer(text=footer)
+    return embed

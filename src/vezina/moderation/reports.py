@@ -17,10 +17,9 @@ from vezina.db import Database, utcnow
 from vezina.moderation.actions import Response
 from vezina.moderation.detectors import Severity, Verdict
 from vezina.services.defang import defang_links
-from vezina.services.text import clip
+from vezina.services.text import EMBED_FIELD_MAX, clip
 
 EXCERPT_CHARS = 200
-FIELD_CHARS = 1024
 HANDLED_FIELD = "Handled"
 # Detectors whose reason quotes the offending word.
 WORD_DETECTORS = frozenset({"severe_word", "report_word", "pg13_word", "excess_cussing"})
@@ -104,7 +103,7 @@ def report_embed(
         timestamp=discord.utils.utcnow(),
     )
     reasons = "\n".join(_reason_line(v) for v in verdicts) or "-"
-    embed.add_field(name="Detected", value=clip(reasons, FIELD_CHARS), inline=False)
+    embed.add_field(name="Detected", value=clip(reasons, EMBED_FIELD_MAX), inline=False)
     embed.add_field(name="Action", value=_action_text(response), inline=False)
     embed.add_field(name="Message", value=excerpt(content_excerpt), inline=False)
     if report_id is not None:

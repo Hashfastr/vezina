@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from vezina.config import EVENT_CAP
-from vezina.games.render import broadcast_lines
+from vezina.games.render import broadcast_lines, team_name
 from vezina.nhl.models import FINAL_STATES, PRE_GAME_STATES, ScheduledGame
 from vezina.nhl.teams import BY_ABBREV
 from vezina.services.text import clip
@@ -106,11 +106,6 @@ def _common(abbrev: str) -> str:
     return team.common_name if team else abbrev
 
 
-def _full(abbrev: str) -> str:
-    team = BY_ABBREV.get(abbrev)
-    return team.name if team else abbrev
-
-
 def event_name(away: str, home: str) -> str:
     """'Oilers at Hurricanes' (away at home)."""
     return clip(f"{_common(away)} at {_common(home)}", NAME_MAX)
@@ -121,7 +116,7 @@ def event_location(game: ScheduledGame) -> str:
     neutral site, the home team's city. Never empty (Discord requires one)."""
     city = None if game.neutral_site else HOME_CITY.get(game.home)
     parts = [p for p in (game.venue.strip(), city) if p]
-    return clip(", ".join(parts) or f"{_full(game.home)} home game", LOCATION_MAX)
+    return clip(", ".join(parts) or f"{team_name(game.home)} home game", LOCATION_MAX)
 
 
 def event_url(guild_id: int, event_id: int) -> str:
@@ -247,10 +242,6 @@ class Plan:
     # upcoming tracked games this schedule doesn't list: their events are kept
     # (pass these as the next plan's `missing`: deleted if still unlisted then)
     missing: list[int] = field(default_factory=list)
-
-    @property
-    def empty(self) -> bool:
-        return not (self.deletes or self.dismisses or self.updates or self.creates or self.forget)
 
 
 def plan(

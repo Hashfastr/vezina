@@ -14,15 +14,14 @@ from discord.ext import commands
 
 from vezina import changelog
 from vezina.permissions import MODERATOR, moderator_only
+from vezina.services.choices import CHOICE_NAME_MAX, MAX_CHOICES
 from vezina.services.text import clip
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 COLOUR = 0x0B1F3A
-CHOICE_NAME_MAX = 100  # Discord's limit on an autocomplete choice's name
 SHOWN_VERSION_MAX = 40  # of an unknown version echoed back (a reply holds 2000)
-MAX_CHOICES = 25
 
 
 def embed(page: changelog.Page) -> discord.Embed:

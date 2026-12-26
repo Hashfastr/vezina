@@ -13,8 +13,8 @@ import discord
 
 from vezina.nhl.models import StandingRow
 from vezina.nhl.teams import DIVISIONS
+from vezina.services.text import EMBED_DESCRIPTION_MAX
 
-DESCRIPTION_LIMIT = 4096
 CONFERENCE_COLOURS = {"Eastern": 0x0B3D91, "Western": 0xA6192E}
 DEFAULT_COLOUR = 0x5865F2
 
@@ -58,7 +58,7 @@ def render_division(
     description = "\n".join(format_row(r, emoji_for(r.abbrev)) for r in rows)
     embed = discord.Embed(
         title=f"{division} Division",
-        description=description[:DESCRIPTION_LIMIT],
+        description=description[:EMBED_DESCRIPTION_MAX],
         colour=CONFERENCE_COLOURS.get(conference, DEFAULT_COLOUR),
         timestamp=updated,
     )

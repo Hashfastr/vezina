@@ -1,0 +1,130 @@
+# Passive praise: thanks and compliments aimed at Vezina (vezina.praise). The
+# message gets [praise] praise_emoji (default ❤️) and #mod-log the messages
+# before it. insults.txt wins when both match ("thanks for nothing").
+#
+# Same format as the moderation word lists: one phrase per line, normalized
+# (leetspeak, accents, spacing, repeated letters) and matched on word
+# boundaries with an optional plural suffix; lines starting with "re:" are
+# Python regexes over the normalized text. Each sentence, and each clause of
+# it (a comma, colon or dash ends one), is read on its own, with the bot's
+# names (Vezina, [praise] aliases, its server nickname, its @mention) written
+# "vezina" and the Vezina Trophy ("the Vezina", "Vezina voting") left out;
+# code and quotes are not read. See datasets/README.md ("praise.txt and
+# insults.txt").
+#
+# - A phrase with "vezina" matches anywhere in a clause.
+# - A bare phrase counts right before or after the bot's name ("thanks vezina",
+#   "vezina, thanks"; not "thanks, vezina is down"), at the start of a clause
+#   ending with its name when nothing or a complement follows it ("thanks for
+#   the stats vezina"; not "thank you Helly, Vezina"), or as a whole sentence
+#   in a reply to one of the bot's messages ("thanks!"). Keep bare phrases
+#   about the one spoken to: "nice" or "lol" in a reply is about what the bot
+#   posted, not the bot.
+# - A "re:" line is matched as written over clauses naming the bot: put
+#   "vezina" in it.
+# Changes apply on restart.
+
+# thanks
+thanks
+thank you
+thankyou
+thank u
+thanku
+thank ya
+thanx
+thnx
+thnks
+thx
+ty
+tysm
+tyvm
+thank you so much
+thank you very much
+thank you so very much
+thanks so much
+thanks very much
+ty so much
+ty very much
+thanks a lot
+thanks a bunch
+thanks a ton
+thanks a million
+many thanks
+big thanks
+much appreciated
+appreciate it
+appreciate you
+appreciate ya
+i appreciate you
+i appreciate it
+cheers
+merci
+merci beaucoup
+bless you
+god bless
+
+# affection
+love you
+love ya
+love u
+luv you
+luv ya
+luv u
+i love you
+i love u
+we love you
+ily
+
+# good bot
+good bot
+great bot
+best bot
+best bot ever
+the best bot
+nice bot
+cool bot
+awesome bot
+amazing bot
+good job
+great job
+nice job
+good work
+great work
+nice work
+well done
+you rock
+you rule
+you re the best
+you are the best
+youre the best
+ur the best
+you re awesome
+you are awesome
+youre awesome
+ur awesome
+you re amazing
+you are amazing
+you re great
+you are great
+you re a legend
+you are a legend
+you re a good bot
+you are a good bot
+such a good bot
+
+# naming the bot
+thanks to vezina
+thank god for vezina
+vezina is the best
+vezina is the goat
+vezina is great
+vezina is awesome
+vezina is amazing
+vezina is a good bot
+vezina rocks
+vezina rules
+all hail vezina
+praise vezina
+# "i love vezina", "everyone loves vezina"; not "i don't love vezina", "i'd love
+# Vezina for Sorokin" ("n't" reads "n t", "I'd" "i d"), "love Vezina for Thompson"
+re:(?<!\b(?:not|never|d|would|\w+n t|\w+nt) )\bl+o+v+e+s? vezina\b(?! for\b)

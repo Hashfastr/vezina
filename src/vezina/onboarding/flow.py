@@ -1,27 +1,21 @@
-"""Onboarding state machine and role decisions. Pure: no Discord, no DB.
+"""Onboarding role decisions. Pure: no Discord, no DB.
 
-The flow is derived entirely from the stored profile, so any button click can
-recompute "where is this user?" without remembering in-memory state:
-
-    AGE -> GENDER (skipped when a gender is already locked in) -> COMPLETE -> DONE
+Members aren't asked their age or gender: finishing onboarding ("Get started")
+assumes an adult whose gender is "unspecified" (store.assume_defaults), keeping
+any answer already stored. Moderators opt members in later: the minor role by
+hand (completion_roles never takes it away), the gender through an approved
+/gender-request (store.set_gender with force).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 
 from vezina.config import RolesConfig
 from vezina.nhl import teams
 
 GENDERS = ("male", "female", "unspecified")
-
-
-class Step(StrEnum):
-    AGE = "age"
-    GENDER = "gender"
-    COMPLETE = "complete"  # all answers in; onboarding not yet finalised
-    DONE = "done"  # onboarding finished earlier
+DEFAULT_GENDER = "unspecified"  # assumed for new members, see store.assume_defaults
 
 
 @dataclass(frozen=True)
@@ -44,26 +38,10 @@ class RoleChange:
         return RoleChange(self.add + other.add, self.remove + other.remove)
 
 
-def next_step(profile: Profile | None) -> Step:
-    if profile is None or profile.is_minor is None:
-        return Step.AGE
-    if profile.onboarded_at is not None:
-        return Step.DONE
-    if profile.gender is None:
-        return Step.GENDER
-    return Step.COMPLETE
-
-
 def is_onboarded(profile: Profile | None) -> bool:
     """Whether the member finished onboarding: their completion roles are restored
     (on rejoin too) instead of sending them through the flow again."""
     return profile is not None and profile.onboarded_at is not None
-
-
-def accepts(profile: Profile | None, step: Step) -> bool:
-    """Whether an answer for `step` is valid now. Stale or repeated clicks are not,
-    so age and gender cannot be changed by re-clicking old buttons."""
-    return next_step(profile) is step
 
 
 def gender_locked(profile: Profile | None) -> bool:
@@ -79,11 +57,6 @@ def may_set_gender(profile: Profile | None, gender: str, *, force: bool = False)
 
 def gender_role(gender: str, roles: RolesConfig) -> str:
     return {"male": roles.male, "female": roles.female, "unspecified": roles.unspecified}[gender]
-
-
-def age_roles(is_minor: bool, roles: RolesConfig) -> RoleChange:
-    """Roles for an explicit age answer: the only place the minor role is removed."""
-    return RoleChange(add=(roles.minor,)) if is_minor else RoleChange(remove=(roles.minor,))
 
 
 def gender_roles(gender: str, roles: RolesConfig) -> RoleChange:
@@ -116,5 +89,12 @@ def may_join_women_in_hockey(profile: Profile | None) -> bool:
 
 def gated_roles(roles: RolesConfig) -> RoleChange:
     """Roles a member still in onboarding must not hold: each grants channel
-    access that would override Unverified's deny (and skip the age gate)."""
-    return RoleChange(remove=(*(t.name for t in teams.TEAMS), roles.women_in_hockey, roles.news))
+    access that would override Unverified's deny."""
+    return RoleChange(
+        remove=(
+            *(t.name for t in teams.TEAMS),
+            roles.women_in_hockey,
+            roles.news,
+            roles.swear_jar,
+        )
+    )

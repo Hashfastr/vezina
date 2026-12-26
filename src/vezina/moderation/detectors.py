@@ -154,13 +154,13 @@ class ExcessCussingDetector:
     name = "excess_cussing"
 
     def __init__(self, terms: frozenset[str], threshold: int):
-        self._matcher = WordMatcher(terms)
+        self.matcher = WordMatcher(terms)  # the swear jar counts with it too
         self.threshold = threshold
 
     def check(self, msg: MessageInfo, history: UserHistory) -> Verdict | None:
         if self.threshold < 1:
             return None
-        count = self._matcher.count(msg.content)
+        count = self.matcher.count(msg.content)
         if count < self.threshold:
             return None
         return _verdict(self, Severity.WARN, f"{count} swear words", [msg.message_id])
@@ -365,7 +365,7 @@ def build_detectors(config: ModerationConfig, wordlists: Wordlists) -> list[Dete
         SevereWordDetector(wordlists.severe - removed),
         ReportWordDetector(wordlists.report - removed),
         PG13WordDetector(wordlists.pg13),
-        ExcessCussingDetector(wordlists.profanity - removed, config.excess_cussing),
+        ExcessCussingDetector(wordlists.counted_profanity, config.excess_cussing),
         CrossChannelBurstDetector(config.burst_channels, config.burst_window_seconds),
         ExecutableAttachmentDetector(),
         PhishingDomainDetector(wordlists.phishing_domains),

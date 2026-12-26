@@ -40,14 +40,13 @@ from vezina.moderation.filetypes import (
     dangerous_kind,
     last_extension,
 )
-from vezina.moderation.unmask import MAX_URLS, extract_urls, too_many_urls
+from vezina.moderation.unmask import MAX_DECODES, MAX_URLS, extract_urls, too_many_urls
 from vezina.moderation.virustotal import nests_too_many
 from vezina.services.defang import defang_url
 
 LINK_IGNORED = frozenset({".js", ".com", ".app", ".url"})
 _EMBEDDED_URL = re.compile(r"https?://", re.IGNORECASE)
 _QUERY_OR_FRAGMENT = re.compile(r"[?#]")
-MAX_DECODES = 3
 
 
 def link_file_name(url: str) -> str:
