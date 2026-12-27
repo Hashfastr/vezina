@@ -127,17 +127,16 @@ skip_domains = []         # never looked up (subdomains too) on top of the built
 
 [odds]                    # betting odds for parlays, cached in their own SQLite file (disposable, not backed up)
 cache_path = ""           # "" = odds.sqlite3 next to db_path (in memory when db_path is ":memory:"); not db_path itself
-provider = "nhl"          # "nhl" = the NHL's own betting-partner feed (free, no key) or "the-odds-api" (needs api_key)
-fallback = ""             # "the-odds-api" = asked when the provider fails or has no prices (only with api_key); "" = none
+provider = "nhl"          # "nhl" = the NHL's own betting-partner feed (free, no key) or "the-odds-api" (needs ODDS_API_KEY in .env)
+fallback = ""             # "the-odds-api" = asked when the provider fails or has no prices (only with ODDS_API_KEY); "" = none
 nhl_country = "US"        # the NHL feed's partner: "US" = DraftKings, "CA" = FanDuel
-api_key = ""              # The Odds API key (the-odds-api.com); or env ODDS_API_KEY (wins)
 bookmakers = ["draftkings", "fanduel"]  # The Odds API books by priority (up to 10): a market's prices come from the first that has it; [] = any US book
 requests_per_month = 500  # The Odds API credits a month (500 = the free plan; a call costs 3); > 0
 reserve = 100             # credits scheduled refreshes leave for on-demand ones (a bet on stale odds, only within 24 h of a game); less than requests_per_month
 refresh_minutes_before_first = [600, 120, 30]  # scheduled refreshes on game days: minutes before the day's first puck drop
 refresh_minutes_before_wave = [30]             # ... and before each later wave of puck drops (an hour or more after the first)
 min_refresh_minutes = 15  # the least time between two calls to a source; the free NHL feed refreshes this often on game days; > 0
-# player props (/parlay props): The Odds API only (needs api_key), fetched one game at a time when a member asks;
+# player props (/parlay props): The Odds API only (needs ODDS_API_KEY), fetched one game at a time when a member asks;
 # a call costs up to 1 credit per market (see README "Player props" for the credits a night and the plan to pick)
 prop_markets = ["player_goal_scorer_anytime", "player_points", "player_assists", "player_shots_on_goal", "player_total_saves"]
                           # also: player_goal_scorer_first/_last, player_goals, player_blocked_shots, player_power_play_points,
@@ -148,13 +147,15 @@ props_credits_per_day = 100  # props spend at most this in 24 h, never more than
 [parlays]                 # parlays and straight bets with the stocks game's points
 enabled = false           # true turns betting on: /parlay and /balance, odds calls and their cache, settlement. Off: none of it
                           # (open bets wait untouched and settle, or void after void_after_hours, once it is back on)
-max_legs = 10             # legs per slip (one leg is a straight bet); 1 to 10 (/parlay place has 10 leg options)
+max_legs = 10             # legs per slip (one leg is a straight bet); 1 to 10
 max_open = 10             # open bets per member; > 0
 max_stake = 0             # points per bet; 0 = up to the member's cash
 max_payout = 0            # a win pays at most this (never less than the stake); 0 = no cap
 bet_max_age_minutes = 60  # odds older than this are refreshed before a bet, else the leg is refused; > 0
 void_after_hours = 48     # a game not final this long after its scheduled start voids its legs (they drop out of the slip); > 0
 dm_results = true         # DM the owner of a private bet when it settles or a moderator voids it (a public slip is edited instead)
+same_game_factor = 0.85   # a same game parlay's odds: its legs' odds multiplied, x this for each leg after the first (a game's bets move
+                          # together and no odds source prices them together); above 0, at most 1, in thousandths. A bet keeps the factor it was placed with
 
 [praise]                  # Vezina reacts to thanks and insults aimed at it (datasets/praise.txt, insults.txt) and logs them to #mod-log
 enabled = true

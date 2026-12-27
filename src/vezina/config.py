@@ -15,6 +15,7 @@ import tomllib
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields, replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -27,6 +28,12 @@ log = logging.getLogger(__name__)
 # {section: {removed key}}: ignored (with a warning) instead of rejected
 DEPRECATED: dict[str, frozenset[str]] = {
     "games": frozenset({"placeholder_gif"}),  # every GIF event has a built-in default
+}
+
+# {section: {key: environment variable}}: secrets that only come from the
+# environment (.env); a config.toml that sets one is rejected, naming the variable
+ENV_ONLY: dict[str, dict[str, str]] = {
+    "odds": {"api_key": "ODDS_API_KEY"},
 }
 
 EVENT_CAP = 100  # Discord's limit of scheduled + active events per guild
@@ -328,13 +335,13 @@ class OddsConfig:
     # the odds cache's SQLite file (vezina.odds); "" = odds.sqlite3 next to the database
     cache_path: str = ""
     # where odds come from: "nhl" (the NHL's own partner feed, free, no key) or
-    # "the-odds-api" (metered, needs api_key)
+    # "the-odds-api" (metered, needs ODDS_API_KEY)
     provider: str = "nhl"
     # "the-odds-api" = asked when the provider fails or has no prices for the
-    # upcoming games (only with an api_key); "" = none
+    # upcoming games (only with ODDS_API_KEY); "" = none
     fallback: str = ""
     nhl_country: str = "US"  # the NHL feed's partner: US = DraftKings, CA = FanDuel
-    # The Odds API's key; env ODDS_API_KEY, when set, wins over this. Kept out of repr().
+    # The Odds API's key: only from env ODDS_API_KEY (.env; ENV_ONLY). Kept out of repr().
     api_key: str = field(default="", repr=False)
     # The Odds API bookmakers, by priority: a market's prices come from the first
     # that has it; () = every US bookmaker, the first listed with the market
@@ -417,8 +424,8 @@ def _refresh_minutes(key: str, value: Any) -> tuple[int, ...]:
     return tuple(sorted(set(minutes), reverse=True))
 
 
-# the most legs a slip can have: /parlay place has this many leg options
-# (a command's options are fixed in code), so [parlays] max_legs can't exceed it
+# the most legs a slip can have: [parlays] max_legs can't exceed it, and
+# /parlay void's `leg` option goes up to it
 MAX_LEGS = 10
 
 
@@ -434,6 +441,23 @@ class ParlaysConfig:
     bet_max_age_minutes: int = 60  # older odds are refreshed first, else the leg is refused
     void_after_hours: int = 48  # a game not final this long after its start is voided
     dm_results: bool = True  # DM the owner of a private bet when it settles
+    # a same game parlay's odds (vezina-nna): its legs' odds multiplied, times this
+    # for each leg after the first, since a game's bets move together and no odds
+    # source prices them together; above 0, at most 1, in thousandths (0.85)
+    same_game_factor: float = 0.85
+
+    def __post_init__(self) -> None:
+        factor = self.same_game_factor
+        if (
+            isinstance(factor, bool)
+            or not isinstance(factor, int | float)
+            or not 0 < factor <= 1
+            or (Decimal(str(factor)) * 1000) % 1 != 0
+        ):
+            raise ValueError(
+                "[parlays] same_game_factor: above 0 and at most 1, in thousandths "
+                f"(like 0.85), got {factor!r}"
+            )
 
 
 MAX_PRAISE_CONTEXT = 10  # earlier messages one #mod-log praise entry can quote
@@ -547,6 +571,7 @@ POSITIVE = frozenset(
         "parlays.max_open",
         "parlays.bet_max_age_minutes",
         "parlays.void_after_hours",
+        "parlays.same_game_factor",  # 0 would make a same game parlay pay nothing
         # 0 would leave no budget / call the odds source non-stop
         "odds.requests_per_month",
         "odds.min_refresh_minutes",
@@ -568,7 +593,7 @@ BOUNDS: dict[str, tuple[int, int | None]] = {
     # 0 looks every clean link up again (the quota); over a month trusts a site
     # that turned malicious since
     "virustotal.clean_cache_days": (1, 30),
-    # a slip has 1 leg (a straight bet) up to the leg options /parlay place has
+    # a slip has 1 leg (a straight bet) up to MAX_LEGS
     "parlays.max_legs": (1, MAX_LEGS),
     # props are posted the day of the game: farther ahead only spends credits
     "odds.props_hours_before": (1, 48),
@@ -615,6 +640,9 @@ def _check_range(where: str, key: str, value: float) -> None:
 def _build(cls: type, data: Any, where: str) -> Any:
     if not isinstance(data, dict):
         raise ValueError(f"[{where}] must be a table, got {type(data).__name__}")
+    for key, variable in ENV_ONLY.get(where, {}).items():
+        if key in data:
+            raise ValueError(f"[{where}] {key}: put it in .env as {variable}, not in config.toml")
     known = {f.name: f for f in fields(cls)}
     old = set(data) & (DEPRECATED.get(where, frozenset()) - set(known))
     if old:
@@ -658,7 +686,7 @@ def load_config(
     VEZINA_GUILD_ID / VEZINA_DB_PATH (the last two override [bot] guild_id / db_path; the
     container sets VEZINA_DB_PATH so the database lands on its volume whatever
     config.toml says) / VIRUSTOTAL_API_KEY (overrides [virustotal] api_key) /
-    ODDS_API_KEY (overrides [odds] api_key).
+    ODDS_API_KEY ([odds] api_key: environment only).
 
     Secrets come from the process environment, falling back to `env_file`
     (real environment variables win). Passing `env` skips both, for tests.

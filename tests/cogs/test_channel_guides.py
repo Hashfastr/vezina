@@ -149,7 +149,7 @@ async def test_stocks_guide_points_at_betting_only_while_parlays_are_enabled(env
     assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
     assert guide_message(env.stocks) is message  # the same pinned message, edited
     assert message.embeds[0].title == STOCKS_CHAT.title
-    assert "`/parlay place`" in message.embeds[0].description
+    assert "`/parlay bet`" in message.embeds[0].description
 
 
 async def test_stocks_guide_points_at_player_props_only_while_they_are_offered(env):
@@ -159,7 +159,7 @@ async def test_stocks_guide_points_at_player_props_only_while_they_are_offered(e
     await cog_mod.guides_step(env.bot, env.guild)
     message = guide_message(env.stocks)
     off = message.embeds[0].description
-    assert "/parlay props" not in off and "`/parlay place`" in off
+    assert "/parlay props" not in off and "`/parlay bet`" in off
     keyed = OddsConfig(api_key="k")
     env.bot.config = Config(parlays=ParlaysConfig(enabled=True), odds=keyed)
     assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"

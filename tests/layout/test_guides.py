@@ -93,6 +93,26 @@ def test_stocks_guide_without_props_names_every_other_betting_command():
     assert "player" not in guide.body and "balance" in guide.body
 
 
+def test_stocks_guides_point_at_the_bet_slip_panel():
+    """vezina-90e: /parlay bet, with or without player props; with them, the
+    props line says they can be picked there too."""
+    line = "`/parlay bet`: fill a bet slip from menus (games, bets, odds), then place it"
+    for guide in (STOCKS_CHAT, STOCKS_CHAT_NO_PROPS):
+        assert line in guide.body.splitlines()
+    assert "player props (pick them in `/parlay bet`" in STOCKS_CHAT.body
+
+
+def test_only_the_props_guide_describes_same_game_parlays():
+    """vezina-nna: a same game parlay takes player bets, so only the guide
+    pinned while they are offered says how one combines a game's bets."""
+    assert (
+        "if any leg does. A same game parlay (in `/parlay bet`) combines one game's bets "
+        "instead: one game bet plus player bets, one per player, its odds trimmed for each leg "
+        "after the first."
+    ) in " ".join(STOCKS_CHAT.body.split())
+    assert "same game" not in STOCKS_CHAT_NO_PROPS.body
+
+
 def test_stocks_topic_names_betting_only_while_parlays_are_enabled():
     def topic(config: Config) -> str:
         for category in build_spec(config).categories:

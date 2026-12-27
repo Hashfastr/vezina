@@ -427,7 +427,7 @@ class TheOddsAPI(HttpProvider):
     _unmatched_logged: set[str] = field(default_factory=set, init=False, repr=False)
 
     def available(self) -> str | None:
-        return None if self.api_key else "no ODDS_API_KEY (or [odds] api_key) is set"
+        return None if self.api_key else "no ODDS_API_KEY is set (in .env)"
 
     def params(self) -> dict[str, str]:
         params = {

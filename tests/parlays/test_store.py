@@ -473,3 +473,112 @@ async def test_the_props_migration_keeps_every_bet(tmp_path, monkeypatch):
         assert await db.fetchall("PRAGMA foreign_key_check") == []
     finally:
         await db.close()
+
+
+# ---- same game parlays (vezina-nna) -------------------------------------------
+
+MATTHEWS = Selection(rules.POINTS, OVER, 1.5, 8479318, "Auston Matthews")
+NYLANDER = Selection(rules.ANYTIME_GOAL, rules.YES, None, 8477939, "William Nylander")
+
+
+async def place_same_game(db, stake: int, *legs: Leg, factor: int = 850, max_payout: int = 0):
+    await stocks.account(db, 1)
+    slip = Slip(legs, stake, factor)
+    return await parlays.place(db, 1, slip, max_open=10, max_payout=max_payout, at=NOW)
+
+
+async def test_a_same_game_parlay_keeps_its_factor_and_max_payout(db):
+    bet = await place_same_game(db, 50, leg(1, 1666), leg(1, 2050, MATTHEWS), max_payout=5000)
+    assert (bet.kind, bet.same_game_factor_milli, bet.max_payout) == ("Same game parlay", 850, 5000)
+    assert bet.odds_milli == rules.combined_odds([1666, 2050], 850) == 2903
+    assert bet.potential_payout == rules.payout(50, [1666, 2050], 5000, 850) == 145
+    assert bet.payout_cap == 5000  # a void may re-price it above its potential payout
+    assert await parlays.get(db, bet.id) == bet
+    other = await place(db, 1, 10, leg(2, 1909), leg(3, 2500), max_payout=5000)
+    assert (other.same_game_factor_milli, other.max_payout) == (None, None)
+    assert (other.kind, other.payout_cap) == ("2-leg parlay", other.potential_payout)
+
+
+async def test_a_void_re_prices_a_same_game_parlay_with_the_factor_it_was_placed_with(db):
+    bet = await place_same_game(
+        db, 100, leg(1, 1666), leg(1, 2050, MATTHEWS), leg(1, 2200, NYLANDER), factor=900
+    )
+    await grade_all(db, bet.id, WON, None, WON)
+    after = await parlays.void(db, bet.id, "palpable", leg_no=2, at=NOW)
+    paid = rules.payout(100, [1666, 2200], 0, 900)  # its own factor, not the setting's
+    assert (after.status, after.payout, paid) == (WON, paid, 329)
+    assert await cash(db) == market.STARTING - 100 + 329
+
+
+async def test_a_same_game_parlay_left_with_one_leg_pays_it_as_a_straight_bet(db):
+    capped = await place_same_game(db, 40, leg(1, 1100), leg(1, 5000, MATTHEWS), max_payout=190)
+    free = await place_same_game(db, 40, leg(2, 1100), leg(2, 5000, MATTHEWS))
+    assert free.potential_payout == 187  # 40 x 1.10 x 5.00 x 0.85
+    for bet in capped, free:
+        await grade_all(db, bet.id, VOID, WON)
+        await parlays.settle(db, bet.id, at=NOW)
+    settled = [await parlays.get(db, bet.id) for bet in (capped, free)]
+    assert [(b.status, b.payout) for b in settled if b] == [(WON, 190), (WON, 200)]
+    refund = await place_same_game(db, 100, leg(3, 1666), leg(3, 2050, MATTHEWS))
+    await grade_all(db, refund.id, VOID, PUSH)
+    voided = await parlays.settle(db, refund.id, at=NOW)
+    assert voided is not None and (voided.status, voided.payout) == (VOID, 100)
+
+
+async def test_an_open_bets_payout_if_won_is_what_settling_pays_after_a_void(db):
+    """payout_if_won: the potential payout until a leg pushes or is voided,
+    then the legs left re-priced under the bet's cap, as `settle` pays them."""
+    shorter = await place_same_game(db, 20, leg(1, 1100), leg(1, 5000, MATTHEWS))
+    longer = await place_same_game(
+        db, 20, leg(2, 3000), leg(2, 1500, MATTHEWS), leg(2, 2000, NYLANDER)
+    )
+    capped = await place_same_game(db, 20, leg(3, 1100), leg(3, 5000, MATTHEWS), max_payout=96)
+    normal = await place(db, 1, 20, leg(4, 3000), leg(5, 1500))
+    bets = (shorter, longer, capped, normal)
+    assert [b.potential_payout for b in bets] == [93, 130, 93, 90]
+    assert [b.payout_if_won for b in bets] == [b.potential_payout for b in bets]
+    for bet in bets:
+        await parlays.grade_leg(db, bet.id, 1, VOID, at=NOW)
+    open_ = [await parlays.get(db, bet.id) for bet in bets]
+    # 5.00 alone; 1.5 x 2.0 x 0.85; 5.00 alone capped at 96; 1.5 alone
+    assert [b.payout_if_won for b in open_ if b] == [100, 51, 96, 30]
+    for bet in bets:
+        await grade_all(db, bet.id, None, WON, WON if len(bet.legs) == 3 else None)
+        await parlays.settle(db, bet.id, at=NOW)
+    settled = [await parlays.get(db, bet.id) for bet in bets]
+    assert [b.payout for b in settled if b] == [100, 51, 96, 30]
+
+
+async def test_bets_placed_before_same_game_parlays_stay_as_they_were(tmp_path, monkeypatch):
+    """063 adds the factor and max_payout columns, NULL for earlier bets (one
+    leg per game, capped at their potential payout); the table refuses a
+    factor outside 1..1000 and a negative max_payout."""
+    import sqlite3
+
+    import vezina.db as dbmod
+    from vezina.db import Database
+
+    real = dbmod._migrations()
+    monkeypatch.setattr(dbmod, "_migrations", lambda files=None: [m for m in real if m[0] < 63])
+    db = await Database.open(str(tmp_path / "v.sqlite3"))
+    try:
+        await db.execute(
+            "INSERT INTO parlays (id, user_id, stake, odds_milli, potential_payout, status, "
+            "placed_at) VALUES (1, 7, 10, 3818, 38, 'open', ?)",
+            (NOW.isoformat(),),
+        )
+        monkeypatch.undo()
+        assert await db.migrate() == real[-1][0]
+        got = await parlays.get(db, 1)
+        assert got is not None
+        assert (got.same_game_factor_milli, got.max_payout, got.payout_cap) == (None, None, 38)
+        for column, value in (
+            ("same_game_factor_milli", 0),
+            ("same_game_factor_milli", 1001),
+            ("max_payout", -1),
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                await db.execute(f"UPDATE parlays SET {column} = ? WHERE id = 1", (value,))
+        await db.execute("UPDATE parlays SET same_game_factor_milli = 1, max_payout = 0")
+    finally:
+        await db.close()

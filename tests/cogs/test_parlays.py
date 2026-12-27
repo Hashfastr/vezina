@@ -1,9 +1,11 @@
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import discord
 import httpx
 import pytest
@@ -13,15 +15,17 @@ from tests.fakes import (
     FakeMessage,
     fake_interaction,
     fake_member,
+    frozen_datetime,
     invoke_checked,
     not_found,
 )
 from vezina.cogs import parlays as cog_mod
-from vezina.config import MAX_LEGS, Config, ParlaysConfig
+from vezina.config import Config, ParlaysConfig
+from vezina.contracts.players import Player
 from vezina.nhl.models import ScheduledGame
 from vezina.odds.cache import Event, Price, PropPrice, PropQuote, Quote
 from vezina.odds.providers import NHLGame
-from vezina.odds.service import OddsBoard, OddsStatus, PropBoard
+from vezina.odds.service import PROPS_UNAVAILABLE, OddsBoard, OddsStatus, PropBoard
 from vezina.onboarding import store as profiles
 from vezina.parlays import store as parlays
 from vezina.parlays.rules import (
@@ -37,7 +41,10 @@ from vezina.parlays.rules import (
     Selection,
     Slip,
 )
+from vezina.parlays.slip import PARLAY, PROPS, SAME_GAME
+from vezina.parlays.view import SAME_GAME_ONE_LEG
 from vezina.permissions import NOT_MODERATOR
+from vezina.services.cooldowns import Cooldown
 from vezina.stocks import market
 from vezina.stocks import store as stocks
 
@@ -380,6 +387,7 @@ def cmd(db):
         nhl_games=AsyncMock(
             return_value=[NHLGame(A, "BOS", "TOR", start), NHLGame(B, "COL", "MIN", start)]
         ),
+        game_players=AsyncMock(return_value=None),  # the rosters, for the panel's props
     )
     schedule = [
         ScheduledGame(A, "BOS", "TOR", start, "FUT"),
@@ -398,6 +406,7 @@ def cmd(db):
         fetch_user=AsyncMock(),
     )
     cog = cog_mod.Parlays(cast(Any, bot), odds=cast(Any, odds))
+    cog.placing = Cooldown(timedelta(0))  # the placing cooldown has its own tests
     return SimpleNamespace(
         cog=cog,
         bot=bot,
@@ -418,7 +427,12 @@ def user(user_id: int = 1, **kw):
 
 
 def asker(cmd, user_id: int = 1, **kw):
-    return fake_interaction(user=user(user_id, **kw), channel=cmd.channel, client=cmd.bot)
+    return fake_interaction(
+        user=user(user_id, **kw),
+        channel=cmd.channel,
+        client=cmd.bot,
+        created_at=datetime.now(UTC),
+    )
 
 
 async def onboard(db, user_id: int = 1):
@@ -430,206 +444,8 @@ TOR_ML = f"{A}:ml:TOR:"
 COL_ML = f"{B}:ml:COL:"
 
 
-async def preview(cmd, *legs: str, stake: int = 10, public: bool = False, user_id: int = 1):
-    """/parlay place; returns (its interaction, the confirmation's view or None)."""
-    inter = asker(cmd, user_id)
-    options = {f"leg{n}": key for n, key in enumerate(legs, 1)}
-    await cmd.cog.place.callback(cmd.cog, inter, stake, public=public, **options)
-    call = inter.followup.send.await_args
-    assert call.kwargs["ephemeral"] is True  # the confirmation is always private
-    return inter, call.kwargs.get("view")
-
-
-async def click(view, button: str = "confirm_button", user_id: int = 1):
-    inter = fake_interaction(user=user(user_id))
-    if await view.interaction_check(inter):
-        await getattr(view, button).callback(inter)
-    return inter
-
-
 def edited(inter) -> dict:
     return inter.edit_original_response.await_args.kwargs
-
-
-def test_place_has_a_leg_option_per_max_legs():
-    params = [p.name for p in cog_mod.Parlays.place.parameters]
-    assert [p for p in params if p.startswith("leg")] == [f"leg{n}" for n in range(1, MAX_LEGS + 1)]
-    assert len(params) <= 25  # Discord's limit on a command's options
-
-
-async def test_autocomplete_lists_cached_bets_within_discords_limits(cmd):
-    found = await cmd.cog.leg_autocomplete(None, "wild")
-    assert [c.value for c in found] == [COL_ML, f"{B}:ml:MIN:"]
-    assert found[0].name.startswith("COL @ MIN") and "COL moneyline -125 (1.80)" in found[0].name
-    many = [q for _ in range(10) for q in cmd.board().quotes]  # duplicates: one per pick
-    cmd.odds.quotes.return_value = many
-    everything = await cmd.cog.leg_autocomplete(None, "")
-    assert len(everything) == 6 and len(everything) <= 25
-    assert all(len(c.name) <= 100 and len(c.value) <= 100 for c in everything)
-    cmd.odds.fresh_quotes.assert_not_awaited()  # never a call to the odds source
-
-
-async def test_autocomplete_refreshes_stale_odds_in_the_background(cmd):
-    cmd.odds.is_fresh.return_value = False
-    cmd.odds.quotes.return_value = []  # stale prices aren't offered
-    assert await cmd.cog.leg_autocomplete(None, "tor") == []
-    await cmd.cog.leg_autocomplete(None, "toro")  # one refresh at a time
-    task = cmd.cog.background_refresh
-    assert task is not None
-    await task
-    cmd.odds.fresh_quotes.assert_awaited_once_with()
-
-
-async def test_autocomplete_lists_only_games_not_started(cmd):
-    cmd.odds.quotes.return_value = []  # the cache serves only games ahead (cache.upcoming_quotes)
-    assert await cmd.cog.leg_autocomplete(None, "") == []
-    [asked_at] = cmd.odds.quotes.await_args.args  # the cache's games starting after then
-    assert abs((asked_at - datetime.now(UTC)).total_seconds()) < 5
-
-
-async def test_placing_needs_onboarding(cmd):
-    inter, view = await preview(cmd, TOR_ML)
-    assert view is None and "Finish onboarding" in inter.followup.send.await_args.args[0]
-
-
-async def test_a_single_is_confirmed_then_debited(cmd):
-    await onboard(cmd.db)
-    inter, view = await preview(cmd, TOR_ML, stake=40)
-    embed = inter.followup.send.await_args.kwargs["embed"]
-    assert embed.title == "Confirm your single"
-    fields = {f.name: f.value for f in embed.fields}
-    assert fields == {"Stake": "40 points", "Odds": "-150 (1.666)", "Pays if it wins": "66 points"}
-    assert "Odds age: 5 min" in embed.footer.text
-    assert await cash(cmd.db) == market.STARTING  # nothing debited before Confirm
-    done = await click(view)
-    assert view.finished and view.is_finished()
-    [placed] = await parlays.open_for(cmd.db, 1)
-    assert (placed.kind, placed.stake, placed.legs[0].leg.odds_milli) == ("Single", 40, 1666)
-    assert placed.legs[0].leg.start == cmd.start  # the NHL's start
-    assert await cash(cmd.db) == market.STARTING - 40
-    receipt = edited(done)
-    assert receipt["view"] is None and receipt["embed"].title == f"Single #{placed.id}"
-    assert placed.message is None and cmd.channel.sent == []  # private: no post
-    assert journaled(cmd, "parlay_placed")[0]["parlay_id"] == placed.id
-    await click(view)  # a second click places nothing more
-    assert len(await parlays.open_for(cmd.db, 1)) == 1
-
-
-async def test_a_parlay_of_several_legs(cmd):
-    await onboard(cmd.db)
-    inter, view = await preview(cmd, TOR_ML, COL_ML, stake=10)
-    assert inter.followup.send.await_args.kwargs["embed"].title == "Confirm your 2-leg parlay"
-    await click(view)
-    [placed] = await parlays.open_for(cmd.db, 1)
-    assert placed.kind == "2-leg parlay" and placed.potential_payout == 29  # 10 x 1.666 x 1.8
-    assert await cash(cmd.db) == market.STARTING - 10
-
-
-async def test_a_price_change_asks_again_before_placing(cmd):
-    await onboard(cmd.db)
-    _, view = await preview(cmd, TOR_ML, COL_ML)
-    cmd.odds.fresh_quotes.return_value = cmd.board(tor_odds=1600)
-    first = await click(view)
-    shown = edited(first)
-    assert shown["view"] is view and "odds changed" in shown["embed"].description
-    assert await parlays.open_for(cmd.db, 1) == [] and not view.finished
-    await click(view)  # confirmed at the new price
-    [placed] = await parlays.open_for(cmd.db, 1)
-    assert placed.legs[0].leg.odds_milli == 1600
-
-
-async def test_a_moved_line_or_a_started_game_is_refused(cmd):
-    await onboard(cmd.db)
-    inter, view = await preview(cmd, f"{A}:tot:over:5.5")  # not the line on offer
-    assert view is None and "isn't on offer" in inter.followup.send.await_args.args[0]
-    cmd.schedule[0] = ScheduledGame(A, "BOS", "TOR", cmd.start, "LIVE")  # dropped early
-    inter, view = await preview(cmd, TOR_ML)
-    assert view is None and "already started" in inter.followup.send.await_args.args[0]
-    inter, view = await preview(cmd, "TOR moneyline")  # typed, not picked
-    assert view is None and "pick a bet from the list" in inter.followup.send.await_args.args[0]
-    for forged in ("²:ml:TOR:", f"{A}:pl:TOR:²", f"{A}:tot:over:inf"):
-        inter, view = await preview(cmd, forged)  # not a key: refused, no exception
-        assert view is None and "pick a bet" in inter.followup.send.await_args.args[0], forged
-
-
-async def test_a_game_starting_between_preview_and_confirm_is_refused(cmd):
-    await onboard(cmd.db)
-    _, view = await preview(cmd, TOR_ML, COL_ML)
-    cmd.schedule[1] = ScheduledGame(B, "COL", "MIN", cmd.start, "LIVE")
-    done = await click(view)
-    assert "already started" in edited(done)["content"] and view.finished
-    assert await parlays.open_for(cmd.db, 1) == [] and await cash(cmd.db) == market.STARTING
-
-
-async def test_cancel_and_timeout_place_nothing(cmd):
-    await onboard(cmd.db)
-    _, view = await preview(cmd, TOR_ML)
-    cancelled = await click(view, "cancel_button")
-    shown = edited(cancelled)
-    assert (shown["content"], shown["view"]) == ("Cancelled: nothing was placed.", None)
-    await click(view)  # too late
-    inter, view = await preview(cmd, TOR_ML)
-    await view.on_timeout()
-    expired = edited(inter)
-    assert expired["content"] == "Expired: nothing was placed."
-    assert all(item.disabled for item in view.children)
-    await click(view)
-    assert await parlays.open_for(cmd.db, 1) == [] and await cash(cmd.db) == market.STARTING
-
-
-async def test_a_double_confirm_places_once(cmd):
-    await onboard(cmd.db)
-    _, view = await preview(cmd, TOR_ML, stake=40)
-    await asyncio.gather(click(view), click(view))  # two Confirms at once
-    assert len(await parlays.open_for(cmd.db, 1)) == 1
-    assert await cash(cmd.db) == market.STARTING - 40  # debited once
-    assert len(journaled(cmd, "parlay_placed")) == 1
-
-
-async def test_cancel_during_a_slow_confirm_answers_at_once(cmd):
-    await onboard(cmd.db)
-    _, view = await preview(cmd, TOR_ML)
-    release = asyncio.Event()
-    board = cmd.board()
-
-    async def slow_refresh(_now):
-        await release.wait()
-        return board
-
-    cmd.odds.fresh_quotes.side_effect = slow_refresh
-    confirming = asyncio.create_task(click(view))
-    await asyncio.sleep(0)  # Confirm now holds the lock, waiting on the odds
-    assert view.lock.locked()
-    cancel = fake_interaction(user=user())
-    cancelling = asyncio.create_task(view.cancel_button.callback(cancel))
-    await asyncio.sleep(0)
-    cancel.response.defer.assert_awaited_once()  # answered within Discord's 3 seconds
-    assert not cancelling.done()  # while still waiting on the lock
-    release.set()
-    await asyncio.gather(confirming, cancelling)
-    cancel.edit_original_response.assert_not_awaited()  # Confirm placed it first
-    assert len(await parlays.open_for(cmd.db, 1)) == 1
-
-
-async def test_only_the_author_can_confirm(cmd):
-    await onboard(cmd.db)
-    _, view = await preview(cmd, TOR_ML)
-    other = await click(view, user_id=2)
-    assert other.sent == [
-        ("Only the member who made this slip can confirm it.", {"ephemeral": True})
-    ]
-    assert await parlays.open_for(cmd.db, 1) == []
-
-
-async def test_a_public_bet_posts_its_slip_without_pings(cmd):
-    await onboard(cmd.db)
-    _, view = await preview(cmd, TOR_ML, public=True)
-    done = await click(view)
-    [placed] = await parlays.open_for(cmd.db, 1)
-    [message] = cmd.channel.messages.values()  # FakeChannel(no_pings=True) checked the send
-    assert message.embed.title == f"Single #{placed.id}"
-    assert placed.message == f"77:{message.id}"  # edited as it settles
-    assert "posted in this channel" in edited(done)["content"]
 
 
 async def test_odds_command_private_and_public(cmd):
@@ -726,6 +542,21 @@ async def test_balance_is_the_one_wallet(cmd):
     assert fields["Shares"] == "70 points at current prices"
     assert fields["Open bets"] == "1 open, 10 staked, paying up to 16"
     assert fields["Net worth"] == f"**{cash_left + 70 + 10}** points"
+
+
+async def test_balance_counts_an_open_bet_after_a_void_at_what_its_other_legs_pay(cmd):
+    await onboard(cmd.db)
+    placed = await bet(
+        cmd.db, leg(A, Selection(MONEYLINE, "TOR"), 1666), leg(B, Selection(MONEYLINE, "COL"))
+    )
+    assert placed.potential_payout == 33
+    await parlays.grade_leg(cmd.db, placed.id, 2, VOID)
+    cmd.bot.get_cog = lambda name: None
+    await stocks.record_prices(cmd.db, {"TOR": 35}, datetime.now(UTC))
+    inter = asker(cmd)
+    await cmd.cog.balance.callback(cmd.cog, inter)
+    fields = {f.name: f.value for f in inter.followup.send.await_args.kwargs["embed"].fields}
+    assert fields["Open bets"] == "1 open, 10 staked, paying up to 16"  # 1.666 alone
 
 
 async def test_balance_prices_shares_through_the_stocks_cog(cmd):
@@ -928,7 +759,6 @@ async def test_open_bets_wait_while_disabled_then_settle_once_enabled(env, db):
 
 MATTHEWS = 8479318
 MATTHEWS_OVER = f"{A}:pts:{MATTHEWS}:over:1.5"
-MATTHEWS_UNDER = f"{A}:pts:{MATTHEWS}:under:1.5"
 
 
 def with_props(cmd, over: int = 1950, priced: datetime | None = None, problem=None):
@@ -995,73 +825,6 @@ async def test_game_and_player_autocomplete(cmd):
     assert [c.value for c in players] == ["Auston Matthews"]
     nothing = SimpleNamespace(namespace=SimpleNamespace(game=None))
     assert await cmd.cog.player_autocomplete(cast(Any, nothing), "") == []
-
-
-async def test_leg_autocomplete_lists_props_named_not_a_teams_many(cmd):
-    with_props(cmd)
-    named = await cmd.cog.leg_autocomplete(None, "matthews")
-    assert [c.value for c in named] == [MATTHEWS_OVER, MATTHEWS_UNDER]
-    assert "Auston Matthews Over 1.5 points -105 (1.95)" in named[0].name
-    assert [c.value for c in await cmd.cog.leg_autocomplete(None, "matth over")] == [MATTHEWS_OVER]
-    team = await cmd.cog.leg_autocomplete(None, "tor")
-    assert all(":pts:" not in c.value for c in team) and team  # the game's markets only
-    assert [c.value for c in await cmd.cog.leg_autocomplete(None, "leafs points")] == [
-        MATTHEWS_OVER,
-        MATTHEWS_UNDER,
-    ]
-    cmd.odds.fresh_props.assert_not_awaited()  # typing never fetches props
-
-
-async def test_a_prop_single_is_priced_again_then_placed(cmd):
-    await onboard(cmd.db)
-    with_props(cmd)
-    inter, view = await preview(cmd, MATTHEWS_OVER, stake=20)
-    embed = inter.followup.send.await_args.kwargs["embed"]
-    assert embed.title == "Confirm your single"
-    assert "BOS @ TOR: **Auston Matthews Over 1.5 points** -105 (1.95) · dk" in embed.description
-    cmd.odds.fresh_quotes.assert_not_awaited()  # no game market picked: no lines refresh
-    cmd.odds.fresh_props.assert_awaited_once()
-    await click(view)
-    [placed] = await parlays.open_for(cmd.db, 1)
-    selection = placed.legs[0].leg.selection
-    assert selection == Selection("points", "over", 1.5, MATTHEWS)
-    assert selection.player == "Auston Matthews" and placed.potential_payout == 39
-    row = await cmd.db.fetchone("SELECT market, side, point, player_id, player FROM parlay_legs")
-    assert dict(row) == {
-        "market": "points",
-        "side": "over",
-        "point": 1.5,
-        "player_id": MATTHEWS,
-        "player": "Auston Matthews",
-    }
-
-
-async def test_a_prop_and_another_leg_on_its_game_are_refused(cmd):
-    await onboard(cmd.db)
-    with_props(cmd)
-    inter, view = await preview(cmd, TOR_ML, MATTHEWS_OVER)
-    assert view is None
-    assert "One leg per game: BOS @ TOR is picked twice" in inter.followup.send.await_args.args[0]
-
-
-async def test_a_prop_no_longer_offered_says_why(cmd):
-    await onboard(cmd.db)
-    with_props(cmd)
-    stale = "Today's player props budget is spent; try again tomorrow."
-    cmd.odds.fresh_props.return_value = PropBoard(A, (), None, stale)
-    inter, view = await preview(cmd, MATTHEWS_OVER)
-    text = inter.followup.send.await_args.args[0]
-    assert view is None and "Leg 1 isn't on offer any more" in text and stale in text
-
-
-async def test_a_moved_prop_price_asks_again(cmd):
-    await onboard(cmd.db)
-    with_props(cmd)
-    _, view = await preview(cmd, MATTHEWS_OVER)
-    with_props(cmd, over=2100)
-    done = await click(view)
-    assert "odds changed" in edited(done)["embed"].description
-    assert await parlays.open_for(cmd.db, 1) == []
 
 
 # a prop leg on a recorded game: 2026020595 TOR 3 @ DET 6 (Matthews: 1 goal, 1 assist)
@@ -1172,3 +935,596 @@ async def test_a_player_who_did_not_play_voids_his_leg(env, db, nhl_fixture):
     assert refunded and (refunded.status, refunded.payout) == (VOID, 10)
     won = await parlays.get(db, parlay.id)
     assert won and (won.status, won.payout) == (WON, 39)  # 10 x 1.95 x 2.0
+
+
+# ---- /parlay bet: the bet slip panel (vezina-90e) ------------------------------
+
+
+async def open_panel(cmd, user_id: int = 1):
+    """/parlay bet; returns (its interaction, the panel or None)."""
+    inter = asker(cmd, user_id)
+    await cmd.cog.bet_command.callback(cmd.cog, inter)
+    call = inter.followup.send.await_args
+    assert call.kwargs["ephemeral"] is True  # only the member sees it
+    return inter, call.kwargs.get("view")
+
+
+def menu(panel) -> discord.ui.Select:
+    [found] = [item for item in panel.children if isinstance(item, discord.ui.Select)]
+    return found
+
+
+def buttons(panel) -> dict[str | None, bool]:
+    """{label: enabled} of the panel's buttons."""
+    return {b.label: not b.disabled for b in panel.children if isinstance(b, discord.ui.Button)}
+
+
+async def press(panel, label: str, user_id: int = 1):
+    """Click the panel's `label` button as Discord dispatches it (the check first)."""
+    [button] = [b for b in panel.children if isinstance(b, discord.ui.Button) and b.label == label]
+    inter = fake_interaction(user=user(user_id))
+    if await panel.interaction_check(inter):
+        await button.callback(inter)
+    return inter
+
+
+async def pick(panel, value: str, user_id: int = 1):
+    """Pick `value` in the panel's menu."""
+    found = menu(panel)
+    assert value in [o.value for o in found.options], value
+    found._values = [value]
+    inter = fake_interaction(user=user(user_id))
+    if await panel.interaction_check(inter):
+        await found.callback(inter)
+    return inter
+
+
+async def place_from(panel, stake: str = "40", public: bool = False):
+    """Place, then send its form; returns (the form, the sending's interaction)."""
+    clicked = await press(panel, "Place")
+    form = clicked.response.send_modal.await_args.args[0]
+    form.stake._value = stake
+    form.audience._values = [cog_mod.PUBLIC_BET if public else cog_mod.PRIVATE_BET]
+    sent = fake_interaction(user=user())
+    await form.on_submit(sent)
+    return form, sent
+
+
+MARKET_OF = {"ml": MONEYLINE, "pl": PUCKLINE, "tot": TOTAL}
+
+
+async def with_legs(cmd, *keys: str):
+    """An onboarded member's panel with `keys` (offer keys) on the slip."""
+    await onboard(cmd.db)
+    inter, panel = await open_panel(cmd)
+    for n, key in enumerate(keys):
+        if n:
+            await press(panel, "Add leg")
+        game_id, code = key.split(":")[:2]
+        await pick(panel, game_id)
+        await pick(panel, MARKET_OF[code])
+        await pick(panel, key)
+    return inter, panel
+
+
+def description(inter) -> str:
+    return edited(inter)["embed"].description
+
+
+def test_bet_is_paced():
+    assert len(cog_mod.Parlays.bet_command.checks) == 1  # @per_member(): opening fetches odds
+
+
+async def test_bet_needs_onboarding_and_something_to_bet_on(cmd):
+    inter, panel = await open_panel(cmd)
+    assert panel is None and "Finish onboarding" in inter.followup.send.await_args.args[0]
+    await onboard(cmd.db)
+    unavailable = "Odds are unavailable right now."
+    cmd.odds.fresh_quotes.return_value = OddsBoard((), None, False, unavailable)
+    inter, panel = await open_panel(cmd)
+    assert panel is None
+    assert inter.followup.send.await_args.args[0] == f"{cog_mod.NOTHING_TO_BET} {unavailable}"
+
+
+async def test_bet_opens_the_members_own_slip_on_the_game_menu_for_14_minutes(cmd):
+    await onboard(cmd.db)
+    inter, panel = await open_panel(cmd)
+    assert isinstance(panel, cog_mod.BetPanel)
+    assert inter.response.deferred == [{"ephemeral": True, "thinking": True}]
+    cmd.odds.fresh_quotes.assert_awaited_once()  # stale odds are refreshed first, if allowed
+    embed = inter.followup.send.await_args.kwargs["embed"]
+    assert embed.title == "Your bet slip" and "No legs yet." in embed.description
+    assert menu(panel).placeholder == "Pick a game"
+    assert [o.label[:9] for o in menu(panel).options] == ["BOS @ TOR", "COL @ MIN"]
+    assert buttons(panel) == {"Back to slip": True}
+    assert 13 * 60 < (panel.timeout or 0) <= 14 * 60  # from the command, however busy
+    other = await press(panel, "Back to slip", user_id=2)
+    assert other.sent == [(cog_mod.PANEL_NOT_YOURS, {"ephemeral": True})]
+    other.edit_original_response.assert_not_awaited()
+    await panel.on_timeout()
+    closed = edited(inter)  # through the command's own token
+    assert closed["content"] == cog_mod.PANEL_EXPIRED and closed["view"] is panel
+    assert all(getattr(item, "disabled", False) for item in panel.children)
+    late = await press(panel, "Back to slip")
+    late.edit_original_response.assert_not_awaited()  # closed: nothing changes
+
+
+async def test_a_form_sent_once_the_slip_closed_places_nothing(cmd):
+    _, panel = await with_legs(cmd, TOR_ML)
+    clicked = await press(panel, "Place")
+    form = clicked.response.send_modal.await_args.args[0]
+    assert (form.timeout or 0) > (panel.timeout or 0) + 50  # it outlives the panel, to say so
+    await panel.on_timeout()
+    form.stake._value = "10"
+    form.audience._values = [cog_mod.PRIVATE_BET]
+    sent = fake_interaction(user=user())
+    await form.on_submit(sent)
+    assert sent.sent == [(cog_mod.PANEL_CLOSED, {"ephemeral": True})]
+    assert await parlays.open_for(cmd.db, 1) == []
+
+
+async def test_a_leg_is_a_game_a_bet_type_and_a_side_then_its_game_leaves_the_menu(cmd):
+    await onboard(cmd.db)
+    _, panel = await open_panel(cmd)
+    clicked = await pick(panel, str(A))
+    assert clicked.response.deferred == [{}] and edited(clicked)["view"] is panel
+    assert [o.label for o in menu(panel).options] == ["Winner", "Total goals"]  # no props here
+    assert buttons(panel) == {"Back": True, "Back to slip": True}
+    await pick(panel, MONEYLINE)
+    assert [o.label for o in menu(panel).options] == [
+        "BOS moneyline +130 (2.30)",
+        "TOR moneyline -150 (1.666)",
+    ]
+    added = await pick(panel, TOR_ML)
+    embed = edited(added)["embed"]
+    assert embed.title == "Your bet slip: single"
+    assert "1. BOS @ TOR" in embed.description
+    assert "**TOR moneyline** -150 (1.666)" in embed.description
+    assert {f.name: f.value for f in embed.fields} == {"Odds": "-150 (1.666)"}
+    assert buttons(panel) == {"Add leg": True, "Remove leg": True, "Clear": True, "Place": True}
+    await press(panel, "Add leg")
+    assert [o.value for o in menu(panel).options] == [str(B)]  # one leg per game
+    await press(panel, "Back to slip")
+    assert "Add leg" in buttons(panel)
+
+
+async def test_placing_from_the_panel_debits_and_records_the_bet(cmd):
+    _, panel = await with_legs(cmd, TOR_ML)
+    form, sent = await place_from(panel, "40")
+    assert form.title == "Place your single"
+    assert form.children[0].description == "You have 100 points. A win pays 1.666 times the stake."
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert (placed.kind, placed.stake, placed.legs[0].leg.odds_milli) == ("Single", 40, 1666)
+    assert placed.legs[0].leg.start == cmd.start  # the NHL's start
+    assert await cash(cmd.db) == market.STARTING - 40
+    receipt = edited(sent)
+    assert receipt["content"] == f"Placed: single #{placed.id}."
+    assert receipt["embed"].title == f"Single #{placed.id}" and receipt["view"] is None
+    assert placed.message is None and cmd.channel.sent == []  # private: no post
+    [entry] = journaled(cmd, "parlay_placed")
+    assert (entry["parlay_id"], entry["public"]) == (placed.id, False)
+    assert panel.finished and panel.is_finished()
+
+
+async def test_a_public_bet_from_the_panel_posts_its_slip_without_pings(cmd):
+    _, panel = await with_legs(cmd, TOR_ML, COL_ML)
+    _, sent = await place_from(panel, "10", public=True)
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert placed.kind == "2-leg parlay" and placed.potential_payout == 29
+    [message] = cmd.channel.messages.values()  # FakeChannel(no_pings=True) checked the send
+    assert message.embed.title == f"2-leg parlay #{placed.id}"
+    assert placed.message == f"77:{message.id}"  # edited as it settles
+    assert "posted in this channel" in edited(sent)["content"]
+    assert journaled(cmd, "parlay_placed")[0]["public"] is True
+
+
+async def test_moved_odds_place_nothing_and_show_the_slip_repriced(cmd):
+    cmd.cog.placing = Cooldown(timedelta(seconds=15))  # given back: placing again works at once
+    _, panel = await with_legs(cmd, TOR_ML)
+    cmd.odds.fresh_quotes.return_value = cmd.board(tor_odds=1600)
+    _, sent = await place_from(panel, "40", public=True)
+    assert await parlays.open_for(cmd.db, 1) == [] and not panel.finished
+    embed = edited(sent)["embed"]
+    assert embed.description.startswith(f"**{cog_mod.ODDS_MOVED}**")
+    assert "**TOR moneyline** -167 (1.60)" in embed.description
+    fields = {f.name: f.value for f in embed.fields}
+    assert (fields["Stake"], fields["Pays if it wins"]) == ("40 points", "64 points")
+    form, sent = await place_from(panel, "40", public=True)
+    assert form.stake.default == "40"  # the stake and audience entered before
+    assert [o.default for o in form.audience.options] == [False, True]
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert placed.legs[0].leg.odds_milli == 1600
+
+
+async def test_a_game_that_starts_meanwhile_comes_off_the_slip(cmd):
+    _, panel = await with_legs(cmd, TOR_ML, COL_ML)
+    cmd.schedule[1] = ScheduledGame(B, "COL", "MIN", cmd.start, "LIVE")  # dropped early
+    _, sent = await place_from(panel, "10")
+    assert await parlays.open_for(cmd.db, 1) == []
+    assert description(sent).splitlines()[:2] == [
+        f"**{cog_mod.NOTHING_PLACED}**",
+        "**COL @ MIN: COL moneyline is off your slip: its game has started (bets close at "
+        "puck drop).**",
+    ]
+    await place_from(panel, "10")  # the rest, as it stands now
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert placed.kind == "Single" and placed.legs[0].leg.game_id == A
+
+
+async def test_a_leg_comes_off_at_puck_drop_with_the_next_click(cmd, monkeypatch):
+    _, panel = await with_legs(cmd, TOR_ML)
+    monkeypatch.setattr(cog_mod, "datetime", frozen_datetime(cmd.start + timedelta(minutes=1)))
+    clicked = await press(panel, "Add leg")
+    text = description(clicked)
+    assert "**BOS @ TOR: TOR moneyline is off your slip: its game has started.**" in text
+    assert "No legs yet." in text and "No other game has odds right now." in text
+    assert buttons(panel)["Add leg"] and not buttons(panel)["Place"]
+
+
+async def test_a_moved_line_takes_its_leg_off(cmd):
+    _, panel = await with_legs(cmd, f"{A}:tot:over:6.5")
+    board = cmd.board()
+    moved = tuple(
+        replace(q, price=replace(q.price, point=5.5)) if q.price.market == TOTAL else q
+        for q in board.quotes
+    )
+    cmd.odds.fresh_quotes.return_value = replace(board, quotes=moved)
+    _, sent = await place_from(panel, "10")
+    assert await parlays.open_for(cmd.db, 1) == []
+    text = description(sent)
+    assert "BOS @ TOR: Over 6.5 is off your slip: it isn't on offer any more" in text
+    assert "No legs yet." in text
+
+
+async def test_player_bets_are_a_team_then_a_player_then_a_bet(cmd):
+    await onboard(cmd.db)
+    with_props(cmd)
+    cmd.odds.game_players.return_value = [Player(MATTHEWS, "Auston", "Matthews", "TOR", "C", 34)]
+    _, panel = await open_panel(cmd)
+    await pick(panel, PARLAY)  # player bets offered: the parlay type first
+    await pick(panel, str(A))
+    assert [o.label for o in menu(panel).options] == ["Winner", "Total goals", "Player bets"]
+    cmd.odds.fresh_props.assert_not_awaited()  # fetched once Player bets are picked
+    await pick(panel, PROPS)
+    [game, _] = cmd.odds.fresh_props.await_args.args
+    assert game == NHLGame(A, "BOS", "TOR", cmd.start)  # as /parlay props fetches them
+    assert [o.label for o in menu(panel).options] == ["TOR: Toronto Maple Leafs"]
+    await pick(panel, "TOR:0")
+    assert [o.label for o in menu(panel).options] == ["Auston Matthews"]
+    await pick(panel, str(MATTHEWS))
+    assert [o.label for o in menu(panel).options] == [
+        "Over 1.5 points -105 (1.95)",
+        "Under 1.5 points -115 (1.87)",
+    ]
+    await pick(panel, MATTHEWS_OVER)
+    await place_from(panel, "20")
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert placed.legs[0].leg.selection == Selection("points", "over", 1.5, MATTHEWS)
+    assert placed.potential_payout == 39
+
+
+async def with_prop_leg(cmd):
+    """An onboarded member's panel with Auston Matthews over 1.5 points on the slip."""
+    await onboard(cmd.db)
+    with_props(cmd)
+    cmd.odds.game_players.return_value = [Player(MATTHEWS, "Auston", "Matthews", "TOR", "C", 34)]
+    _, panel = await open_panel(cmd)
+    for value in (PARLAY, str(A), PROPS, "TOR:0", str(MATTHEWS), MATTHEWS_OVER):
+        await pick(panel, value)
+    return panel
+
+
+async def test_a_prop_leg_is_priced_again_from_its_games_props_alone(cmd):
+    panel = await with_prop_leg(cmd)
+    lines, props = cmd.odds.fresh_quotes.await_count, cmd.odds.fresh_props.await_count
+    await place_from(panel, "20")
+    assert cmd.odds.fresh_quotes.await_count == lines  # no game market picked: no lines refresh
+    assert cmd.odds.fresh_props.await_count == props + 1
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert placed.legs[0].leg.selection.player == "Auston Matthews"
+    row = await cmd.db.fetchone("SELECT market, side, point, player_id, player FROM parlay_legs")
+    assert dict(row) == {
+        "market": "points",
+        "side": "over",
+        "point": 1.5,
+        "player_id": MATTHEWS,
+        "player": "Auston Matthews",
+    }
+
+
+async def test_a_prop_no_longer_offered_says_why(cmd):
+    panel = await with_prop_leg(cmd)
+    stale = "Today's player props budget is spent; try again tomorrow."
+    cmd.odds.fresh_props.return_value = PropBoard(A, (), None, stale)
+    _, sent = await place_from(panel, "10")
+    text = description(sent)
+    assert text.startswith("**Not placed: Leg 1 isn't on offer any more") and stale in text
+    assert await parlays.open_for(cmd.db, 1) == [] and len(panel.state.legs) == 1
+
+
+async def test_a_moved_prop_price_shows_the_slip_repriced(cmd):
+    panel = await with_prop_leg(cmd)
+    with_props(cmd, over=2100)
+    _, sent = await place_from(panel, "10")
+    assert description(sent).startswith(f"**{cog_mod.ODDS_MOVED}**")
+    assert await parlays.open_for(cmd.db, 1) == []
+
+
+async def test_player_bets_say_why_there_are_none(cmd, caplog):
+    await onboard(cmd.db)
+    with_props(cmd)
+    not_yet = "Player props open 8 hours before puck drop."
+    cmd.odds.fresh_props.return_value = PropBoard(A, (), None, not_yet)
+    _, panel = await open_panel(cmd)
+    await pick(panel, PARLAY)
+    await pick(panel, str(A))
+    refused = await pick(panel, PROPS)
+    assert description(refused).startswith(f"**{not_yet}**")
+    assert menu(panel).placeholder == "Pick a bet type"  # back on the bet types
+    cmd.odds.fresh_props.side_effect = RuntimeError("bug")
+    with caplog.at_level("ERROR"):
+        failed = await pick(panel, PROPS)
+    assert description(failed).startswith(f"**{PROPS_UNAVAILABLE}**")
+    assert "player props of game" in caplog.text
+
+
+async def test_legs_come_off_with_remove_leg_or_clear(cmd):
+    _, panel = await with_legs(cmd, TOR_ML, COL_ML)
+    await press(panel, "Remove leg")
+    assert [o.label for o in menu(panel).options] == [
+        "1. BOS @ TOR: TOR moneyline",
+        "2. COL @ MIN: COL moneyline",
+    ]
+    removed = await pick(panel, "0")
+    assert "**Taken off: BOS @ TOR: TOR moneyline.**" in description(removed)
+    assert panel.state.picks() == [(B, Selection(MONEYLINE, "COL"))]
+    await press(panel, "Clear")
+    assert panel.state.legs == []
+    assert buttons(panel) == {"Add leg": True, "Remove leg": False, "Clear": False, "Place": False}
+
+
+async def test_a_stake_the_rules_refuse_places_nothing_and_the_slip_stays(cmd):
+    cmd.bot.config = Config(parlays=ParlaysConfig(max_stake=50))
+    _, panel = await with_legs(cmd, TOR_ML)
+    for stake, why in (
+        ("lots", cog_mod.BAD_STAKE),
+        ("60", "Not placed: The most you can stake is 50 points."),
+    ):
+        _, sent = await place_from(panel, stake)
+        assert description(sent).startswith(f"**{why}**"), stake
+    cmd.bot.config = Config()
+    _, sent = await place_from(panel, str(market.STARTING + 1))
+    assert f"You have {market.STARTING} points in cash" in description(sent)
+    assert await parlays.open_for(cmd.db, 1) == [] and not panel.finished
+
+
+async def test_one_placing_cooldown_per_member_across_their_slips(cmd):
+    cmd.cog.placing = Cooldown(timedelta(seconds=15))
+    _, panel = await with_legs(cmd, TOR_ML)
+    _, other = await open_panel(cmd)  # a second slip, say on another device
+    for value in (str(B), MONEYLINE, COL_ML):
+        await pick(other, value)
+    await place_from(panel, "10")  # placed: the cooldown is charged
+    _, sent = await place_from(other, "10")
+    assert description(sent).startswith("**Slow down: you can use that again in")
+    assert len(await parlays.open_for(cmd.db, 1)) == 1 and not other.finished
+
+
+async def test_placing_checks_onboarding_again(cmd):
+    """A member sent back to onboarding with a slip open places nothing."""
+    _, panel = await with_legs(cmd, TOR_ML)
+    await cmd.db.execute("UPDATE user_profile SET onboarded_at = NULL WHERE user_id = 1")
+    _, sent = await place_from(panel, "10")
+    assert description(sent).startswith("**Finish onboarding")
+    assert await parlays.open_for(cmd.db, 1) == [] and not panel.finished
+
+
+async def test_two_forms_sent_at_once_place_once(cmd):
+    _, panel = await with_legs(cmd, TOR_ML)
+    forms = [(await press(panel, "Place")).response.send_modal.await_args.args[0] for _ in "ab"]
+    sent = [fake_interaction(user=user()) for _ in forms]
+    for form in forms:
+        form.stake._value = "40"
+        form.audience._values = [cog_mod.PRIVATE_BET]
+    await asyncio.gather(*(f.on_submit(s) for f, s in zip(forms, sent, strict=True)))
+    assert len(await parlays.open_for(cmd.db, 1)) == 1
+    assert await cash(cmd.db) == market.STARTING - 40  # debited once
+    assert len(journaled(cmd, "parlay_placed")) == 1
+    assert sent[1].sent == [(cog_mod.PANEL_CLOSED, {"ephemeral": True})]
+
+
+async def test_a_failing_click_is_logged_and_the_member_told(cmd, caplog):
+    _, panel = await with_legs(cmd, TOR_ML)
+    cmd.odds.fresh_quotes.side_effect = RuntimeError("bug")
+    [add] = [b for b in panel.children if isinstance(b, discord.ui.Button) and b.label == "Add leg"]
+    inter = fake_interaction(user=user())
+    with pytest.raises(RuntimeError):
+        await add.callback(inter)
+    assert not panel.lock.locked()
+    with caplog.at_level("ERROR"):
+        await panel.on_error(inter, RuntimeError("bug"), add)  # discord.py hands it over
+    assert "the bet slip panel of 1 failed" in caplog.text
+    assert inter.sent == [(cog_mod.PANEL_FAILED, {"ephemeral": True})]
+
+
+async def test_a_failure_once_the_bet_is_stored_never_places_it_twice(cmd):
+    _, panel = await with_legs(cmd, TOR_ML)
+    second = (await press(panel, "Place")).response.send_modal.await_args.args[0]
+    cmd.bot.journal.write.side_effect = RuntimeError("disk full")  # after store.place
+    with pytest.raises(RuntimeError):
+        await place_from(panel, "10")
+    assert len(await parlays.open_for(cmd.db, 1)) == 1
+    second.stake._value = "10"
+    second.audience._values = [cog_mod.PRIVATE_BET]
+    sent = fake_interaction(user=user())
+    await second.on_submit(sent)  # a form opened before, or the same one again
+    assert sent.sent == [(cog_mod.PANEL_CLOSED, {"ephemeral": True})]
+    again = await press(panel, "Place")
+    assert again.sent == [(cog_mod.PANEL_CLOSED, {"ephemeral": True})]
+    assert len(await parlays.open_for(cmd.db, 1)) == 1
+
+
+async def test_a_slip_that_fails_to_post_still_says_the_bet_is_placed(cmd, caplog, monkeypatch):
+    _, panel = await with_legs(cmd, TOR_ML)
+    cmd.channel.send = AsyncMock(side_effect=aiohttp.ClientOSError("connection reset"))
+    with caplog.at_level("ERROR"):
+        _, sent = await place_from(panel, "10", public=True)
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert edited(sent)["content"] == (
+        f"Placed: single #{placed.id}. It couldn't be posted here, so only you see it."
+    )
+    assert f"posting the slip of bet {placed.id} failed" in caplog.text
+    assert placed.message is None and panel.finished
+    _, panel = await with_legs(cmd, COL_ML)
+    del cmd.channel.send  # the channel's own send again
+    monkeypatch.setattr(parlays, "set_message", AsyncMock(side_effect=RuntimeError("locked")))
+    with caplog.at_level("ERROR"):
+        _, sent = await place_from(panel, "10", public=True)
+    [_, posted] = await parlays.open_for(cmd.db, 1)
+    assert edited(sent)["content"] == (
+        f"Placed: single #{posted.id}. Its slip is posted in this channel, but it won't show "
+        "the result."
+    )
+    assert f"recording the posted slip of bet {posted.id} failed" in caplog.text
+
+
+async def test_a_form_opened_on_older_odds_places_nothing(cmd):
+    cmd.cog.placing = Cooldown(timedelta(seconds=15))
+    _, panel = await with_legs(cmd, TOR_ML)
+    first = (await press(panel, "Place")).response.send_modal.await_args.args[0]
+    second = (await press(panel, "Place")).response.send_modal.await_args.args[0]
+    cmd.odds.fresh_quotes.return_value = cmd.board(tor_odds=1600)
+    for form in (first, second):  # the first re-prices the slip behind the second
+        form.stake._value = "40"
+        form.audience._values = [cog_mod.PRIVATE_BET]
+        sent = fake_interaction(user=user())
+        await form.on_submit(sent)
+        assert description(sent).startswith(f"**{cog_mod.ODDS_MOVED}**")
+    assert await parlays.open_for(cmd.db, 1) == [] and not panel.finished
+    await place_from(panel, "40")  # agreed to the new price: no cooldown charged meanwhile
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert placed.legs[0].leg.odds_milli == 1600
+
+
+async def test_a_form_opened_on_other_legs_places_nothing(cmd):
+    _, panel = await with_legs(cmd, TOR_ML, COL_ML)
+    form = (await press(panel, "Place")).response.send_modal.await_args.args[0]
+    await press(panel, "Remove leg")  # another device
+    await pick(panel, "0")
+    form.stake._value = "10"
+    form.audience._values = [cog_mod.PRIVATE_BET]
+    sent = fake_interaction(user=user())
+    await form.on_submit(sent)
+    assert description(sent).startswith(f"**{cog_mod.SLIP_CHANGED}**")
+    assert await parlays.open_for(cmd.db, 1) == []
+
+
+async def test_a_stake_the_rules_refuse_gives_the_placing_cooldown_back(cmd):
+    cmd.cog.placing = Cooldown(timedelta(seconds=15))
+    cmd.bot.config = Config(parlays=ParlaysConfig(max_stake=50))
+    _, panel = await with_legs(cmd, TOR_ML)
+    _, sent = await place_from(panel, "60")
+    assert description(sent).startswith("**Not placed: The most you can stake is 50 points.**")
+    await place_from(panel, "50")  # corrected at once
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert placed.stake == 50
+
+
+async def test_a_bet_store_place_refuses_gives_the_placing_cooldown_back(cmd, monkeypatch):
+    cmd.cog.placing = Cooldown(timedelta(seconds=15))
+    _, panel = await with_legs(cmd, TOR_ML)
+    real_place = parlays.place
+    monkeypatch.setattr(parlays, "place", AsyncMock(side_effect=parlays.BetError("Too many.")))
+    _, sent = await place_from(panel, "10")
+    assert description(sent).startswith("**Not placed: Too many.**") and not panel.finished
+    monkeypatch.setattr(parlays, "place", real_place)
+    await place_from(panel, "10")
+    assert len(await parlays.open_for(cmd.db, 1)) == 1
+
+
+async def test_odds_that_cant_be_refreshed_keep_the_slips_legs(cmd):
+    _, panel = await with_legs(cmd, TOR_ML, COL_ML)
+    unavailable = "Odds are unavailable right now."
+    cmd.odds.fresh_quotes.return_value = OddsBoard((), None, False, unavailable)
+    _, sent = await place_from(panel, "10")
+    assert await parlays.open_for(cmd.db, 1) == []
+    assert description(sent).startswith("**Not placed: Leg 1 isn't on offer any more")
+    assert unavailable in description(sent)
+    assert panel.state.picks() == [
+        (A, Selection(MONEYLINE, "TOR")),
+        (B, Selection(MONEYLINE, "COL")),
+    ]
+
+
+# ---- same game parlays (vezina-nna) -------------------------------------------
+
+
+async def test_a_same_game_parlay_from_the_panel_stays_on_its_game_and_is_priced_trimmed(cmd):
+    await onboard(cmd.db)
+    with_props(cmd)  # Auston Matthews over 1.5 points at 1.95
+    cmd.odds.game_players.return_value = [Player(MATTHEWS, "Auston", "Matthews", "TOR", "C", 34)]
+    _, panel = await open_panel(cmd)
+    assert menu(panel).placeholder == "Parlay or same game parlay?"
+    assert [o.value for o in menu(panel).options] == [PARLAY, SAME_GAME]
+    assert buttons(panel) == {"Back to slip": True}  # its first menu
+    await pick(panel, SAME_GAME)
+    assert buttons(panel) == {"Back": True, "Back to slip": True}
+    await pick(panel, str(A))
+    await pick(panel, MONEYLINE)
+    one = await pick(panel, TOR_ML)
+    assert edited(one)["embed"].title == "Your bet slip: single"  # one leg alone
+    assert SAME_GAME_ONE_LEG in description(one)
+    await press(panel, "Add leg")
+    assert [o.label for o in menu(panel).options] == ["Player bets"]  # its game: no game menu
+    assert buttons(panel) == {"Back to slip": True}
+    for value in (PROPS, "TOR:0", str(MATTHEWS)):
+        await pick(panel, value)
+    two = await pick(panel, MATTHEWS_OVER)
+    embed = edited(two)["embed"]
+    assert embed.title == "Your bet slip: same game parlay"
+    assert (
+        "the legs' odds multiplied, 3.248, \N{MULTIPLICATION SIGN} 0.85 for each leg after the "
+        "first = 2.761"
+    ) in embed.description
+    assert {f.name: f.value for f in embed.fields} == {"Odds": "+176 (2.761)"}
+    form, sent = await place_from(panel, "50")
+    assert form.title == "Place your same game parlay"
+    assert form.children[0].description == "You have 100 points. A win pays 2.761 times the stake."
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert (placed.kind, placed.same_game_factor_milli, placed.max_payout) == (
+        "Same game parlay",
+        850,
+        0,
+    )
+    assert placed.potential_payout == 138  # 50 x 1.666 x 1.95 x 0.85
+    receipt = edited(sent)
+    assert receipt["content"] == f"Placed: same game parlay #{placed.id}."
+    assert receipt["embed"].title == f"Same game parlay #{placed.id}"
+    assert receipt["embed"].footer.text.endswith("re-priced the same way, as DraftKings does.")
+    [entry] = journaled(cmd, "parlay_placed")
+    assert entry["same_game_factor_milli"] == 850
+
+
+async def test_a_void_re_prices_a_same_game_parlay_with_the_factor_it_was_placed_with(cmd):
+    owner = SimpleNamespace(send=AsyncMock())
+    cmd.bot.get_user = lambda uid: owner
+    nylander = Selection("anytime_goal", "yes", None, 8477939, "William Nylander")
+    legs = (
+        leg(A, Selection(MONEYLINE, "TOR"), 1666),
+        leg(A, Selection("points", OVER, 1.5, MATTHEWS, "Auston Matthews"), 1950),
+        leg(A, nylander, 2200),
+    )
+    await stocks.account(cmd.db, 1)
+    placed = await parlays.place(cmd.db, 1, Slip(legs, 50, 900), max_open=10, at=START)
+    await parlays.grade_leg(cmd.db, placed.id, 1, WON)
+    await parlays.grade_leg(cmd.db, placed.id, 3, WON)
+    mod = fake_interaction(user=fake_member(9), client=cmd.bot)
+    await cmd.cog.void.callback(cmd.cog, mod, placed.id, "bad line", 2)  # the setting is 0.85
+    after = await parlays.get(cmd.db, placed.id)
+    assert after and (after.status, after.payout) == (WON, 164)  # 50 x 1.666 x 2.20 x 0.9
+    text = owner.send.await_args.args[0]
+    assert text == (
+        f"A moderator voided leg 2 of your same game parlay #{placed.id} (bad line). "
+        "Won: paid 164 points (+114)."
+    )
+    assert "as DraftKings does" in owner.send.await_args.kwargs["embed"].footer.text

@@ -23,19 +23,19 @@ AT = datetime(2026, 12, 25, 18, 0, tzinfo=UTC)
 
 
 def test_feed_line_names_member_channel_time_and_total_never_the_word():
-    line = feed_line("puck_fan", 42, AT, 1, 142)
-    assert line == f"puck\\_fan swore in <#42> · <t:{int(AT.timestamp())}:t> · total **142**"
-    assert "<@" not in line and "🤬" not in line
+    line = feed_line(7, 42, AT, 1, 142)
+    assert line == f"<@7> swore in <#42> · <t:{int(AT.timestamp())}:t> · total **142**"
+    assert "🤬" not in line
 
 
 def test_feed_line_without_a_channel_says_a_private_one():
-    line = feed_line("user7", None, AT, 2, 9)
+    line = feed_line(7, None, AT, 2, 9)
     stamp = f"<t:{int(AT.timestamp())}:t>"
-    assert line == f"user7 swore in a private channel · {stamp} · total **9** · +2"
+    assert line == f"<@7> swore in a private channel · {stamp} · total **9** · +2"
 
 
 def test_feed_line_shows_several_in_one_message():
-    assert feed_line("user7", 42, AT, 3, 145).endswith(" · total **145** · +3")
+    assert feed_line(7, 42, AT, 3, 145).endswith(" · total **145** · +3")
 
 
 @pytest.mark.parametrize(

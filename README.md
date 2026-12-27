@@ -32,7 +32,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Posts | `content/announcement.md` → `#announcements`, `content/rules.md` → `#rules`, `content/exile.md` → `#exile` (also posted by `/setup`). Edit the file, deploy, rerun: posted messages are edited in place. A line of `---` starts a new message; `{#channel}` becomes a link; `<!-- -->` comments aren't posted. | `/post announcement\|rules\|exile` (server mods) |
 | Channel guides | `/setup` gives every layout text channel a one-line topic (`layout/spec.py`) and pins a short guide of the commands that fit its scope (`layout/guides.py`): each team's general channel (team moderators, team commands), `#hockey-general` (league-wide commands), `#stocks-chat`, `#news-feed`, `#women-in-hockey` and the staff `#moderators` reference. Changed guides are edited in place; deleted ones reposted. | — |
 | Boarding | `#boarding` (Community, read-only, reactions allowed) is the starboard. A post's score is its unique reactors: each member once however many emojis; the author, bots and new accounts (reactors whose Discord account is under `[boarding] min_account_days` (7) old, or who joined the server under `min_member_days` (3) ago) not counted. Posts by bots and webhooks are never boarded (link-fixer reposts are, as their member's). When it beats the server average by more than one standard deviation (average over every reacted post from the last 30 days not yet boarded, itself left out; at least `[boarding] min_reactors` (3), and only after `min_history` (20) reacted posts), the bot re-counts from Discord, then its webhook posts a Vezina line (how many reacted, with which emojis, who, where, when, a jump link) followed by a copy of the post as its author, named "Name (boarded)" (no pings). The original is never touched; if it is deleted, its #boarding posts go too. Only posts every member, minors included, can see are boarded (no team, staff, restricted, NSFW or private-thread channels), and only within `max_age_days` (7), after which who reacted is forgotten. | — |
-| Swear jar | Counts each member's swearing per word, with the same matcher as auto-moderation's excess-cussing check (`datasets/profanity.txt` less `/wordlist remove`, so leetspeak, spacing and repeated letters count; mild words like "damn" and "wtf" too; slurs and NSFW words are removals, never counted). Only messages moderation leaves up count (not removed ones, not edits), in every channel except the Staff, Archive and Exile categories, `#exile` and `#swear-jar`; bots, webhooks and app replies don't count. Every member is counted, whether or not they joined the channel. The opt-in, read-only `#swear-jar` (Community; only the `[roles] swear_jar` role, "Swear Jar", sees it: members pick it with 🤬 in `#role-select`) gets one line per swearing message: who, in which channel ("a private channel" for one not every member, minors included, can see, like those `#boarding` never reposts from), when, and their total, never the word, a quote or a link (no pings; batched every 5 s; dropped while the channel is missing). `/swearers [word]` answers publicly (no pings) with the top 10, overall or for one word, which covers its listed spellings and longer forms ("fuck" also counts fucks, fucking, fucker...; "prick" and "pr1ck" are one word). A counted message that is deleted later (by its author, a moderator, auto-moderation or a purge) has its counts taken back, without a line. `/cutover swears` (moderators) counts earlier messages: the history of every counted channel and thread the bot can read (archived public threads and forum posts too), same rules, current members only, in the background; each message counts once, so rerunning it or overlapping live counting never counts twice, and nothing is posted to `#swear-jar`. The reply (and a `#mod-log` line) gives the messages read, the swearing messages newly counted and the channels skipped for lack of access. No cooldown on `/swearers`. Counts are all-time; a member who leaves has theirs deleted with their profile after `[privacy] retain_departed_days` (90) and is left off the boards meanwhile. | `/swearers [word]` |
+| Swear jar | Counts each member's swearing per word, with the same matcher as auto-moderation's excess-cussing check (`datasets/profanity.txt` less `/wordlist remove`, so leetspeak, spacing and repeated letters count; mild words like "damn" and "wtf" too; slurs and NSFW words are removals, never counted). Only messages moderation leaves up count (not removed ones, not edits), in every channel except the Staff, Archive and Exile categories, `#exile` and `#swear-jar`; bots, webhooks and app replies don't count. Every member is counted, whether or not they joined the channel. The opt-in, read-only `#swear-jar` (Community; only the `[roles] swear_jar` role, "Swear Jar", sees it: members pick it with 🤬 in `#role-select`) gets one line per swearing message: who (an @mention that never pings), in which channel ("a private channel" for one not every member, minors included, can see, like those `#boarding` never reposts from), when, and their total, never the word, a quote or a link (no pings; batched every 5 s; dropped while the channel is missing). `/swearers [word]` answers publicly (no pings) with the top 10, overall or for one word, which covers its listed spellings and longer forms ("fuck" also counts fucks, fucking, fucker...; "prick" and "pr1ck" are one word). A counted message that is deleted later (by its author, a moderator, auto-moderation or a purge) has its counts taken back, without a line. `/cutover swears` (moderators) counts earlier messages: the history of every counted channel and thread the bot can read (archived public threads and forum posts too), same rules, current members only, in the background; each message counts once, so rerunning it or overlapping live counting never counts twice, and nothing is posted to `#swear-jar`. The reply (and a `#mod-log` line) gives the messages read, the swearing messages newly counted and the channels skipped for lack of access. No cooldown on `/swearers`. Counts are all-time; a member who leaves has theirs deleted with their profile after `[privacy] retain_departed_days` (90) and is left off the boards meanwhile. | `/swearers [word]` |
 | Passive praise | Thanks or an insult aimed at the bot gets a reaction, `[praise] praise_emoji` (❤️) or `insult_emoji` (😢), and `#mod-log` an entry. Aimed at it: naming it ("thanks Vezina", "Vezina, you rock", "thanks for the stats, Vezina", "god I hate Vezina"; `[praise] aliases`, its server nickname and its or its role's @mention count as its name), or a bare "thanks", "ty", "good bot" or "fuck off" in a reply to one of its own messages (not its webhooks' posts, nor in `#feedback`, `#mod-reports` or `#mod-log`, where its posts carry members' words) or in a message opening with its @mention ("@Vezina can you post the lineup? ty"). The phrases are `datasets/praise.txt` and `insults.txt` ([datasets/README.md](datasets/README.md#praisetxt-and-insultstxt)), read sentence by sentence and clause by clause like the word lists (leetspeak, repeated letters, spacing); an insult beats praise ("thanks for nothing, Vezina"). Left out: the Vezina Trophy ("the Vezina", "Hellebuyck's Vezina", "won the Vezina", "Vezina voting", "Vezina-calibre", a message about awards), the name in another clause ("thanks, Vezina is down", "Hellebuyck for Vezina, thank you"), an echo question ("Vezina? Thanks"), thanks or insults aimed at anyone else, quoted lines, quotes and code; a missed heart is preferred to a heart on trophy talk. Only messages moderation leaves up count; bots, webhooks and DMs never. The entry: who, where and a jump link, the `[praise] context_messages` (5, at most 10) messages before it, oldest first (the bot's own too: often what is thanked; a webhook's post by the name it shows), and the message itself, one quoted line each (clipped, links defanged, "+N files", no pings, the date when over 12 hours older), journaled as `vezina_praise` / `vezina_insult`; at most one entry per member every `log_cooldown_minutes` (10, kept in memory; the reaction is still added). Needs Add Reactions and Read Message History: a reaction or history read Discord refuses is logged, never an error, and the entry then says the earlier messages couldn't be read. `[praise] enabled = false` turns it off. | — |
 | Refresh | Runs the periodic updates now instead of waiting: redraws standings and stock tickers, checks the game schedule (opens/archives channels as due), polls feeds (or backfills them, `backfill_days`). Reports each part. | `/refresh [all/standings/tickers/games/feeds]` |
 | Role order | Orders the roles: `[roles] admin` (Bettmens), the moderator roles, Vezina, Server Booster, the team roles (A→Z), other coloured roles, uncoloured ones. Strips every permission from team roles (their access comes from categories and channels). Only moves roles below the bot's own (roles above it get a note: drag them yourself), and never changes which roles a role with Administrator, Manage Roles, Kick/Ban/Timeout Members, Manage Nicknames or Manage Server outranks, nor what the top role of a member holding one outranks: those stay in place (nothing moves when @everyone holds one, or when a team role can't be stripped). Run as `/setup`'s last step; what it did, and what it left for you, is in `/setup`'s report. | `/setup` |
@@ -68,21 +68,42 @@ Betting needs a finished onboarding, like trading.
   rounded down to a whole point, stake included. A parlay loses as soon as any
   leg loses. One leg per game holds for props too: a game's bets move together
   (a player's goal, his points, his team's win), so multiplying their odds
-  would overpay; sportsbooks price such same-game parlays separately.
+  would overpay.
+- A same game parlay combines bets on one game instead (with player props
+  offered): 2 legs or more (up to `max_legs`), at most one game bet (winner,
+  puck line or total: never the winner and the total together) plus player
+  bets, one per player, and never two players both backed to score the first
+  goal (or the last). No odds source prices such legs together, so their odds
+  multiplied are trimmed × `[parlays] same_game_factor` (0.85) for each leg
+  after the first: legs at 1.666 and 2.05 make 3.415 × 0.85 = 2.903. One whose
+  trimmed odds would be 1.00 or less is refused. It loses as soon as any leg
+  loses, and keeps the factor it was placed with: like DraftKings, a push or
+  void leg drops out and the rest are re-priced the same way (one leg left pays
+  as a single, even when that is more than the whole bet would have paid; a
+  win never pays less than the stake), capped by the `max_payout` in effect
+  when it was placed.
 - A leg that lands exactly on a whole-number line pushes; a game postponed or
   cancelled, or not final `[parlays] void_after_hours` (48) after its start,
   voids its legs. Push and void legs drop out at 1.00 (a parlay left with one
   leg pays as a single); a bet whose every leg pushed or was voided is refunded.
-- Bets close at puck drop: a slip with any game started is refused. Odds are
-  locked when the bet is placed; `/parlay place` shows the legs, the combined
-  odds and what a win pays, and only Confirm places it (a price that moved in
-  between is shown again to confirm). A placed bet can't be cancelled.
+- Bets close at puck drop: a slip with any game started is refused. A bet is
+  placed with `/parlay bet` only. Odds are locked when the bet is placed: its
+  slip shows the legs, the combined odds and what a win pays as it is built,
+  and sending its Place form places the bet, unless a price moved since the
+  slip showed it (the slip then shows the new prices: Place again) or a leg's
+  game started or its line moved (that leg comes off the slip). A member gets
+  one try every 15 seconds, whichever of their slips they use (a try the slip
+  stopped for a moved price or a leg it took off doesn't count). A placed bet
+  can't be cancelled.
 - Limits (`[parlays]`): `max_legs` (10, at most 10), `max_open` bets per member
-  (10), `max_stake` and `max_payout` (0 = none). The stake comes out of cash.
-  A member with open bets isn't topped back up to 100 until they settle.
+  (10), `max_stake` and `max_payout` (0 = none); `same_game_factor` (0.85,
+  above 0 and at most 1, in thousandths) trims a same game parlay's odds. The
+  stake comes out of cash. A member with open bets isn't topped back up to 100
+  until they settle.
 - Moderators can void a bet or one of its legs (a palpable odds error, a bug)
   with `/parlay void id reason [leg]`: the stake is refunded, or the leg drops
-  out at 1.00; a line goes to `#mod-log` and the owner is told.
+  out at 1.00 (a same game parlay's other legs are re-priced); a line goes to
+  `#mod-log` and the owner is told.
 
 **Commands** (answers only the caller; `public: True` posts it in the channel,
 mentioning no one):
@@ -91,7 +112,7 @@ mentioning no one):
 |---|---|
 | `/parlay odds [team]` | the moneyline, puck line and total of the games in the next 36 hours, in American and decimal odds, with the bookmaker and the prices' age |
 | `/parlay props game [player]` | a game's player props (fetched when asked, see [Player props](#player-props)), the most likely first, or one player's |
-| `/parlay place stake leg1 [leg2 … leg10]` | each leg picked from a list of the bets on games not started (type a team; stale odds are refreshed as you type; a player's name or a prop word like `points` lists the props `/parlay props` fetched); then Confirm or Cancel (3 minutes) |
+| `/parlay bet` | a bet slip only you see, built from menus: an empty slip first picks a parlay (one leg per game) or a same game parlay (when player props are offered; emptied, it picks again); Add leg lists the games not started that have odds (the 25 soonest; a parlay's game already on the slip isn't listed; a same game parlay's next legs stay on its game, with no menu), then Winner, Puck line, Total goals or Player bets (a same game parlay's: only those its legs leave), then a side or line with its odds (Player bets: a team, a player, then his bet; the game's props are fetched then, as `/parlay props` fetches them). Remove leg, Clear; Place asks for the stake (and shows your cash) and whether everyone sees the bet, then places it. The slip shows the combined odds (a same game parlay's trimmed, and how; one leg alone places as a single), and what a win pays once a stake was entered; it closes after 14 minutes |
 | `/parlay open`, `/parlay history [page]` | your open bets, each leg ✅ won / ❌ lost / ⏳ pending / ➖ push or void; your settled bets, newest first, and your record (W-L-P, staked, returned, profit, best hit) |
 | `/parlay leaderboard` | the top bettors by profit from settled bets (always public) |
 | `/balance` | your one wallet |
@@ -126,12 +147,12 @@ scoring at all, the first goal or the last goal. They come from The Odds API
 only (the NHL's partner feed has none, and no free source was found), so they
 need `ODDS_API_KEY`; `[odds] prop_markets = []` turns them off.
 
-- **Fetched only when asked**: `/parlay props game` (or placing a prop leg on
-  props over `bet_max_age_minutes` old) fetches that one game's props, only
+- **Fetched only when asked**: `/parlay props game`, Player bets on a game in
+  `/parlay bet` (or placing a prop leg on props over `bet_max_age_minutes`
+  old) fetches that one game's props, only
   within `[odds] props_hours_before` (8) of puck drop, at most once per
   `bet_max_age_minutes` (60) a game (an answer with no props yet, which costs
-  nothing, again after `min_refresh_minutes`). Typing in a leg never fetches
-  props: it lists the ones already fetched.
+  nothing, again after `min_refresh_minutes`).
 - **Credits**: a call costs one credit per market that has prices (5 with the
   default `prop_markets`; up to 10 bookmakers count as one region), read from
   the API's `x-requests-last` header (else counted at its worst). Props never

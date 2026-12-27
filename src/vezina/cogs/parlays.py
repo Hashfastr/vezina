@@ -6,23 +6,33 @@ Loaded only with [parlays] enabled (vezina-cdq): off, there are no /parlay or
 bets wait in the database and the first sweep once it is back on settles them
 (or voids them, past void_after_hours).
 
-- Commands (vezina-dp1.7): /parlay odds | place | open | history |
+- Commands (vezina-dp1.7): /parlay odds | bet | props | open | history |
   leaderboard, /balance, and the moderators' /parlay void | status. Member
   commands answer only the caller unless `public` (posted in the channel,
   mentioning no one; a refusal stays private); /parlay leaderboard is always
   public. Placing and the wallet need a finished onboarding
-  (cogs.stocks.onboarding_error). /parlay place takes MAX_LEGS leg options,
-  autocompleted from the cached odds of games not started
-  (vezina.parlays.offers: the value is a key, decoded and priced again from
-  the odds of the moment), then an ephemeral confirmation (SlipConfirm, the
-  author's only, CONFIRM_SECONDS): Confirm checks everything again; a moved
-  price shows the new slip to confirm instead of placing, a moved line is
-  refused (the member starts over).
+  (cogs.stocks.onboarding_error).
+- /parlay bet (vezina-90e), the one way to place a bet (vezina-qfr), opens
+  BetPanel, an ephemeral bet slip filled from menus (vezina.parlays.slip);
+  its Place opens StakeModal (the stake, and who sees the bet) and the
+  submit places at once, or shows the re-priced slip when a price moved, or
+  takes off a leg whose game started or whose line moved (nothing placed;
+  Place again).
+- Same game parlays (vezina-nna): the panel's first menu (with player bets
+  offered) picks a parlay or a same game parlay, whose legs are all on one
+  game. Placing prices one with [parlays] same_game_factor
+  (`same_game_factor`), and the bet keeps that factor.
+- The placing path: `attempt` (the per-member `placing` cooldown;
+  onboarding), `prepare` (prices from the odds of the moment, refreshed
+  when stale and allowed; every rule: vezina.parlays.rules slip_error) and
+  `commit` (store.place, the journal, a public bet's slip in the channel).
+  Exile needs no check here: Vezina.guard_interactions refuses an exiled
+  member's every interaction, buttons, menus and forms included.
 - Player props (vezina-bra): /parlay props shows one game's (fetched on
   request from The Odds API, within its budget: OddsService.fresh_props);
-  the leg autocomplete offers the cached ones once they are fetched, and
-  placing a prop leg prices it again from them (refreshed when stale). A
-  prop is graded from the NHL's boxscore once the game is official
+  the panel's Player bets fetch a game's the same way, and placing a prop
+  leg prices it again from them (refreshed when stale). A prop is graded
+  from the NHL's boxscore once the game is official
   (vezina.parlays.settlement.props_ready), fetched only then.
 
 - `odds_loop` (every ODDS_MINUTES): a scheduled odds refresh when one is due
@@ -46,8 +56,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -62,17 +72,27 @@ from vezina.modlog import record
 from vezina.nhl.models import FINAL_STATES, ScheduledGame
 from vezina.nhl.teams import find_team
 from vezina.odds.providers import NHLGame
-from vezina.odds.service import OddsService, status_lines
+from vezina.odds.service import PROPS_UNAVAILABLE, OddsService, status_lines
 from vezina.parlays import offers, settlement, store
 from vezina.parlays.offers import Offer
-from vezina.parlays.rules import VOID, GameStats, Limits, Selection, Slip, slip_error
+from vezina.parlays.rules import (
+    VOID,
+    GameStats,
+    Limits,
+    Selection,
+    Slip,
+    factor_milli,
+    has_started,
+    slip_error,
+)
 from vezina.parlays.settlement import GameResult
+from vezina.parlays.slip import ADDING, SLIP, BetSlip, locked, parse_stake
 from vezina.parlays.store import BetError, Parlay
 from vezina.parlays.view import (
     add_fields,
     age_text,
+    bet_slip_embed,
     bets_embed,
-    preview_embed,
     record_text,
     result_text,
     settled_text,
@@ -82,10 +102,10 @@ from vezina.parlays.view import (
 from vezina.permissions import moderator_only
 from vezina.services.choices import CHOICE_NAME_MAX, MAX_CHOICES, team_autocomplete
 from vezina.services.cogs import loaded_cog
-from vezina.services.cooldowns import per_member
+from vezina.services.cooldowns import COOLDOWN_SECONDS, Cooldown, per_member, wait_text
 from vezina.services.loops import survive
 from vezina.services.refs import parse_ref
-from vezina.services.replies import answer, refuse
+from vezina.services.replies import answer, refuse, reply
 from vezina.services.text import EMBED_FIELD_MAX, NO_PINGS
 from vezina.stocks import market
 from vezina.stocks import store as stocks
@@ -98,13 +118,41 @@ log = logging.getLogger(__name__)
 ODDS_MINUTES = 5
 SWEEP_MINUTES = 5
 ODDS_WINDOW = timedelta(hours=36)  # /parlay odds shows the games starting this soon
-CONFIRM_SECONDS = 180  # a slip's Confirm / Cancel buttons work this long
 COLOUR = discord.Colour.blurple()
 NHL_DOWN = "Couldn't reach the NHL right now; try again in a minute."
 PUBLIC = "Post it in the channel for everyone (default: only you)"
-LEG = "A bet: type a team (or a player, once /parlay props showed the game's), then pick one"
 PROPS_WINDOW = timedelta(hours=36)  # /parlay props lists the games starting this soon
 PICK_GAME = "Pick a game from the list (type a team)."
+NOT_PLACED = "Not placed:"
+# why placing found a leg gone for good (Prepared.gone): the panel takes it off
+GONE_OFF_OFFER = (
+    "it isn't on offer any more (its game started, its line moved or its odds are "
+    "too old); pick it again."
+)
+GONE_STARTED = "its game has started (bets close at puck drop)."
+# the /parlay bet panel (BetPanel): an ephemeral message is edited through an
+# interaction token, which lasts 15 minutes
+PANEL_LIFE = timedelta(minutes=14)
+# the Place form outlives its panel this long: a late sending is still answered
+FORM_GRACE = timedelta(minutes=1)
+PANEL_EXPIRED = (
+    f"This bet slip closed after {int(PANEL_LIFE.total_seconds() // 60)} minutes: nothing "
+    "was placed. `/parlay bet` opens a new one."
+)
+PANEL_CLOSED = "This bet slip is closed: `/parlay bet` opens a new one."
+PANEL_NOT_YOURS = "This bet slip isn't yours: `/parlay bet` opens your own."
+PANEL_FAILED = (
+    "Something went wrong with your bet slip; it has been logged. `/parlay open` lists your bets."
+)
+PANEL_EMPTY = "Add a leg first."
+NOTHING_TO_BET = "Nothing to bet on: no game ahead has odds right now."
+ODDS_MOVED = "Not placed: the odds changed since you looked. Check them and place again."
+SLIP_CHANGED = "Not placed: your slip changed since you opened the form. Check it and place again."
+NOTHING_PLACED = "Nothing was placed."
+BAD_STAKE = "Type your stake as a whole number of points, like 25."
+STAKE_TEXT_MAX = 20  # the stake field's length: "1,000,000,000,000" fits
+PUBLIC_BET = "public"  # the stake form's audience menu values
+PRIVATE_BET = "private"
 
 
 class ResultUnavailable(Exception):
@@ -113,85 +161,337 @@ class ResultUnavailable(Exception):
 
 @dataclass(frozen=True)
 class Prepared:
-    """A slip priced from the odds of the moment, or why it can't be placed."""
+    """A slip priced from the odds of the moment, or why it can't be placed
+    (member-facing, as shown) and, among its legs, those gone for good: {leg
+    index: why} (off the offer, or their game started)."""
 
     slip: Slip | None
     error: str | None
     age: timedelta | None  # how old the prices are
+    gone: dict[int, str] = field(default_factory=dict)
+    broke_rule: bool = False  # refused by a rule (slip_error): fixable on the slip at once
 
 
-def locked(slip: Slip) -> tuple[tuple[int, object, int], ...]:
-    """What the member confirms: each leg's game, pick (line included) and price."""
-    return tuple((leg.game_id, leg.selection, leg.odds_milli) for leg in slip.legs)
+class PanelSelect(discord.ui.Select["BetPanel"]):
+    """The bet slip panel's menu of the moment (BetSlip.options)."""
+
+    def __init__(self, panel: BetPanel) -> None:
+        state = panel.state
+        choices = [
+            discord.SelectOption(label=o.label, value=o.value, description=o.description)
+            for o in state.options()
+        ]
+        super().__init__(placeholder=state.placeholder(), options=choices)
+        self.panel = panel
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self.panel.choose(interaction, self.values[0])
 
 
-class SlipConfirm(discord.ui.View):
-    """The Confirm / Cancel buttons under a slip's ephemeral confirmation:
-    the author's only, CONFIRM_SECONDS long (then disabled)."""
+class PanelButton(discord.ui.Button["BetPanel"]):
+    """A bet slip panel button: a click runs `action`."""
 
     def __init__(
         self,
-        cog: Parlays,
-        command: discord.Interaction,
-        stake: int,
-        keys: Sequence[str],
-        slip: Slip,
-        public: bool,
+        label: str,
+        action: Callable[[discord.Interaction], Awaitable[None]],
+        *,
+        style: discord.ButtonStyle = discord.ButtonStyle.secondary,
+        disabled: bool = False,
     ) -> None:
-        super().__init__(timeout=CONFIRM_SECONDS)
+        super().__init__(label=label, style=style, disabled=disabled)
+        self.action = action
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await self.action(interaction)
+
+
+class StakeModal(discord.ui.Modal):
+    """The bet slip panel's Place form: the stake (the last one entered,
+    prefilled) and who sees the bet, a menu. Sending it places the bet
+    (BetPanel.submit) if the slip is still the one it was opened on (`shown`);
+    it lasts as long as the panel, and FORM_GRACE more to say the slip
+    closed."""
+
+    def __init__(self, panel: BetPanel, cash: int) -> None:
+        state = panel.state
+        title = f"Place your {state.kind().lower()}"
+        lasts = panel.closes + FORM_GRACE - datetime.now(UTC)
+        super().__init__(title=title, timeout=max(lasts.total_seconds(), 1.0))
+        self.panel = panel
+        self.shown = locked(state.legs)  # the slip the member agrees to place
+        self.stake: discord.ui.TextInput[StakeModal] = discord.ui.TextInput(
+            placeholder="Points, like 25",
+            default=None if state.stake is None else str(state.stake),
+            max_length=STAKE_TEXT_MAX,
+        )
+        everyone = discord.SelectOption(
+            label="Everyone in this channel",
+            value=PUBLIC_BET,
+            description="Your slip is posted here, mentioning no one",
+            default=state.public,
+        )
+        only_me = discord.SelectOption(label="Only me", value=PRIVATE_BET, default=not state.public)
+        self.audience: discord.ui.Select[StakeModal] = discord.ui.Select(
+            options=[only_me, everyone]
+        )
+        hint = state.stake_hint(cash, panel.cog.bot.config.parlays.max_stake)
+        stake = discord.ui.Label(text="Stake (points)", description=hint, component=self.stake)
+        self.add_item(stake)
+        self.add_item(discord.ui.Label(text="Who sees the bet", component=self.audience))
+
+    async def on_submit(self, interaction: discord.Interaction, /) -> None:
+        public = PUBLIC_BET in self.audience.values
+        await self.panel.submit(interaction, self.stake.value, public, self.shown)
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, /) -> None:
+        await self.panel.failed(interaction, error)
+
+
+class BetPanel(discord.ui.View):
+    """/parlay bet's bet slip panel, an ephemeral message: the slip
+    (vezina.parlays.slip BetSlip, drawn by vezina.parlays.view
+    bet_slip_embed) and its buttons, Add leg / Remove leg / Clear / Place, or
+    the menu of the moment with a way back. Place opens StakeModal, whose
+    sending places the bet through the cog's shared placing path.
+
+    The invoking member's only, for PANEL_LIFE from the command however busy
+    (`timeout` counts down to `closes`), then disabled through the command's
+    own interaction token, which lasts 15 minutes: that edit always works.
+    Transient on purpose, unlike the persistent DynamicItem buttons: an
+    ephemeral message can't be edited without a live token, and a restart
+    forgets the slip (nothing was placed). A click is answered at once (a
+    defer: it may call the odds source), then handled under `lock`, one at a
+    time."""
+
+    def __init__(self, cog: Parlays, command: discord.Interaction, state: BetSlip) -> None:
+        self.closes = command.created_at + PANEL_LIFE  # before View reads `timeout`
+        super().__init__()
         self.cog = cog
-        self.command = command  # the /parlay place interaction (its message)
-        self.author_id = command.user.id
-        self.stake = stake
-        self.keys = tuple(keys)
-        self.slip = slip  # as last shown
-        self.public = public
-        self.lock = asyncio.Lock()  # one click at a time
-        self.finished = False  # placed, cancelled, refused or expired
+        self.command = command  # the /parlay bet interaction: its message is the panel
+        self.owner_id = command.user.id
+        self.state = state
+        self.lock = asyncio.Lock()
+        self.finished = False  # placed or closed
+        self.redraw()
+
+    @property
+    def timeout(self) -> float | None:
+        """The seconds left until `closes`: discord.py restarts its timer from
+        this at every click and redraw, so the panel closes at `closes`."""
+        return max((self.closes - datetime.now(UTC)).total_seconds(), 0.001)
+
+    @timeout.setter
+    def timeout(self, value: float | None) -> None:
+        """Ignored (View's own default included): the panel closes at `closes`."""
+
+    def embed(self, now: datetime) -> discord.Embed:
+        max_payout = self.cog.bot.config.parlays.max_payout
+        return bet_slip_embed(self.state, max_payout=max_payout, now=now, closes=self.closes)
+
+    def redraw(self) -> None:
+        """The components of the slip's state: its buttons, or a menu."""
+        self.clear_items()
+        state = self.state
+        if state.mode == SLIP:
+            empty, full = not state.legs, len(state.legs) >= state.max_legs
+            primary, success = discord.ButtonStyle.primary, discord.ButtonStyle.success
+            self.add_item(PanelButton("Add leg", self.show_games, style=primary, disabled=full))
+            self.add_item(PanelButton("Remove leg", self.show_legs, disabled=empty))
+            self.add_item(PanelButton("Clear", self.clear_slip, disabled=empty))
+            self.add_item(PanelButton("Place", self.open_stake_form, style=success, disabled=empty))
+            return
+        self.add_item(PanelSelect(self))
+        if state.mode == ADDING and not state.at_first_menu():
+            self.add_item(PanelButton("Back", self.go_back))
+        self.add_item(PanelButton("Back to slip", self.show_slip))
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
-        if interaction.user.id == self.author_id:
+        if interaction.user.id == self.owner_id:
             return True
-        await interaction.response.send_message(
-            "Only the member who made this slip can confirm it.", ephemeral=True
-        )
+        await interaction.response.send_message(PANEL_NOT_YOURS, ephemeral=True)
         return False
 
-    @discord.ui.button(label="Confirm", style=discord.ButtonStyle.success)
-    async def confirm_button(
-        self, interaction: discord.Interaction, _button: discord.ui.Button[SlipConfirm]
+    async def update(
+        self, interaction: discord.Interaction, change: Callable[[datetime], Any]
     ) -> None:
-        await self.cog.confirm(self, interaction)
-
-    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
-    async def cancel_button(
-        self, interaction: discord.Interaction, _button: discord.ui.Button[SlipConfirm]
-    ) -> None:
-        await interaction.response.defer()  # a slow Confirm may hold the lock
+        """Answer a click at once, then (under the lock) take the games that
+        started off the slip, apply `change` (it may be awaitable) and redraw."""
+        await interaction.response.defer()
         async with self.lock:
             if self.finished:
                 return
-            self.finish()
+            now = datetime.now(UTC)
+            self.state.notes.clear()
+            self.state.prune(now)
+            await discord.utils.maybe_coroutine(change, now)
+            await self.show(interaction, now)
+
+    async def show(self, interaction: discord.Interaction, now: datetime) -> None:
+        self.state.tidy()
+        self.redraw()
+        await interaction.edit_original_response(content=None, embed=self.embed(now), view=self)
+
+    async def choose(self, interaction: discord.Interaction, value: str) -> None:
+        await self.update(interaction, lambda now: self.pick(value, now))
+
+    async def pick(self, value: str, now: datetime) -> None:
+        """A menu pick; Player bets fetch the game's props first."""
+        if self.state.choose(value) and (game_id := self.state.needs_props()) is not None:
+            found, teams, problem = await self.cog.game_props(game_id, now)
+            self.state.load_props(game_id, found, teams, problem)
+
+    async def show_games(self, interaction: discord.Interaction) -> None:
+        await self.update(interaction, self.reload_games)
+
+    async def reload_games(self, now: datetime) -> None:
+        """Add leg: the menus' odds as of now, then the game menu."""
+        offered, problem = await self.cog.panel_offers(now)
+        self.state.offered = offered
+        self.state.prune(now)
+        if problem:
+            self.state.note(problem)
+        self.state.start_adding()
+
+    async def show_legs(self, interaction: discord.Interaction) -> None:
+        await self.update(interaction, lambda _now: self.state.start_removing())
+
+    async def clear_slip(self, interaction: discord.Interaction) -> None:
+        await self.update(interaction, lambda _now: self.state.clear())
+
+    async def go_back(self, interaction: discord.Interaction) -> None:
+        await self.update(interaction, lambda _now: self.state.back())
+
+    async def show_slip(self, interaction: discord.Interaction) -> None:
+        await self.update(interaction, lambda _now: self.state.to_slip())
+
+    async def open_stake_form(self, interaction: discord.Interaction) -> None:
+        """Place: the stake form, the click's answer (a modal can't follow a defer)."""
+        if self.finished or not self.state.legs:
+            text = PANEL_CLOSED if self.finished else PANEL_EMPTY
+            await interaction.response.send_message(text, ephemeral=True)
+            return
+        account = await stocks.account(self.cog.bot.db, self.owner_id)
+        await interaction.response.send_modal(StakeModal(self, account.cash))
+
+    async def submit(
+        self,
+        interaction: discord.Interaction,
+        stake_text: str,
+        public: bool,
+        shown: tuple[tuple[int, Selection, int], ...],
+    ) -> None:
+        """The stake form sent (opened on the slip `shown`, slip.locked):
+        place the slip through the cog's placing path (`attempt`, then
+        `commit`), the panel becoming its receipt. Else nothing is placed and the panel says why and
+        stays: a slip changed since the form opened (another sending re-priced
+        it) is shown, a moved price shows the slip re-priced, a leg whose game
+        started or that left the offer comes off; those, and a stake or slip
+        the rules refuse, give the placing cooldown back, since placing again
+        at once is the member's fix or confirmation."""
+        await interaction.response.defer()
+        async with self.lock:
+            if self.finished:
+                await interaction.followup.send(PANEL_CLOSED, ephemeral=True)
+                return
+            now = datetime.now(UTC)
+            state = self.state
+            state.notes.clear()
+            state.public = public
+            placed = await self.place_slip(stake_text, public, shown, now)
+            if placed is None:
+                await self.show(interaction, now)
+                return
+            parlay, content = placed
+            self.stop()
             await interaction.edit_original_response(
-                content="Cancelled: nothing was placed.", embed=None, view=None
+                content=content, embed=slip_embed(parlay), view=None
             )
 
-    def finish(self) -> None:
+    async def place_slip(
+        self,
+        stake_text: str,
+        public: bool,
+        shown: tuple[tuple[int, Selection, int], ...],
+        now: datetime,
+    ) -> tuple[Parlay, str] | None:
+        """`submit`'s placing: (the bet, its receipt line), the panel then
+        `finished`, or None with the panel's notes saying why nothing was
+        placed."""
+        state = self.state
+        stake = parse_stake(stake_text)
+        if stake is None:
+            state.note(BAD_STAKE)
+            return None
+        state.stake = stake
+        legs = len(state.legs)
+        state.prune(now)
+        if len(state.legs) < legs:  # a game started meanwhile: check the slip
+            state.notes.insert(0, NOTHING_PLACED)
+            return None
+        if not state.legs:
+            state.note(PANEL_EMPTY)
+            return None
+        if locked(state.legs) != shown:  # changed behind the form: not what was agreed
+            same_picks = [(game_id, selection) for game_id, selection, _ in shown]
+            state.note(ODDS_MOVED if same_picks == state.picks() else SLIP_CHANGED)
+            return None
+        same_game = state.same_game_id() is not None
+        prepared = await self.cog.attempt(
+            self.owner_id, stake, state.picks(), now, same_game=same_game
+        )
+        if prepared.gone:
+            self.cog.placing.forget(self.owner_id)
+            state.note(NOTHING_PLACED)
+            state.drop(prepared.gone)
+            return None
+        if prepared.slip is None:
+            if prepared.broke_rule:
+                self.cog.placing.forget(self.owner_id)
+            state.note(prepared.error or NOT_PLACED)
+            return None
+        if locked(prepared.slip.legs) != locked(state.legs):
+            self.cog.placing.forget(self.owner_id)
+            state.reprice(prepared.slip)
+            state.note(ODDS_MOVED)
+            return None
+        channel = self.command.channel
+        # finished before storing: whatever fails once the bet is stored, the
+        # panel can't place it a second time
         self.finished = True
-        self.stop()
+        placed, content = await self.cog.commit(self.owner_id, prepared.slip, public, channel, now)
+        if placed is None:  # store.place refused it (BetError), a rule: nothing stored
+            self.finished = False
+            self.cog.placing.forget(self.owner_id)
+            state.note(content)
+            return None
+        return placed, content
 
     async def on_timeout(self) -> None:
+        """Closed: disabled, through the command's own token (PANEL_LIFE)."""
         async with self.lock:
             if self.finished:
                 return
             self.finished = True
+            self.state.notes.clear()
             for item in self.children:
-                if isinstance(item, discord.ui.Button):
+                if isinstance(item, discord.ui.Button | discord.ui.Select):
                     item.disabled = True
             with contextlib.suppress(discord.HTTPException):
                 await self.command.edit_original_response(
-                    content="Expired: nothing was placed.", view=self
+                    content=PANEL_EXPIRED, embed=self.embed(datetime.now(UTC)), view=self
                 )
+
+    async def on_error(
+        self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item[Any], /
+    ) -> None:
+        await self.failed(interaction, error)
+
+    async def failed(self, interaction: discord.Interaction, error: Exception) -> None:
+        """A click or the stake form failed: logged and the member told, never raised."""
+        log.error("the bet slip panel of %s failed", self.owner_id, exc_info=error)
+        with contextlib.suppress(discord.HTTPException):
+            await reply(interaction, PANEL_FAILED)
 
 
 class Parlays(commands.Cog):
@@ -209,7 +509,8 @@ class Parlays(commands.Cog):
             odds = OddsService(bot.config, bot.db, bot.odds_db, rosters=bot.nhl.roster)
         self.odds = odds
         self.settle_lock = asyncio.Lock()  # one settlement pass at a time
-        self.background_refresh: asyncio.Task[None] | None = None  # for the autocomplete
+        # a placing attempt per member every 15 s, from any of their panels
+        self.placing = Cooldown(timedelta(seconds=COOLDOWN_SECONDS))
 
     async def cog_load(self) -> None:
         self.odds_loop.start()
@@ -218,8 +519,6 @@ class Parlays(commands.Cog):
     async def cog_unload(self) -> None:
         self.odds_loop.cancel()
         self.settle_loop.cancel()
-        if self.background_refresh is not None:
-            self.background_refresh.cancel()
         await self.odds.close()
 
     # ---- loops -------------------------------------------------------------
@@ -405,6 +704,11 @@ class Parlays(commands.Cog):
     def limits(self) -> Limits:
         return Limits.of(self.bot.config.parlays)
 
+    def same_game_factor(self) -> int:
+        """[parlays] same_game_factor in thousandths: what a same game parlay
+        placed now is priced with (and keeps)."""
+        return factor_milli(self.bot.config.parlays.same_game_factor)
+
     async def nhl_games(self, offered: Sequence[Offer]) -> dict[int, ScheduledGame]:
         """The NHL's schedule entries of the offers' games (their state and
         start): this week's schedule, plus the day of any game it misses."""
@@ -443,96 +747,97 @@ class Parlays(commands.Cog):
                 ages += [age] if (age := props.age(now)) is not None else []
         return offered, " ".join(dict.fromkeys(problems)) or None, max(ages, default=None)
 
+    async def attempt(
+        self,
+        user_id: int,
+        stake: int,
+        picks: Sequence[tuple[int, Selection]],
+        now: datetime,
+        *,
+        same_game: bool,
+    ) -> Prepared:
+        """Start placing the /parlay bet panel's slip: charge the member's
+        `placing` cooldown (a member on it is told how long to wait), check
+        onboarding, then `prepare` the slip."""
+        if (wait := self.placing.wait(user_id, now)) is not None:
+            return Prepared(None, wait_text(wait.total_seconds()), None)
+        if (error := await onboarding_error(self.bot.db, user_id, "betting")) is not None:
+            return Prepared(None, error, None)
+        return await self.prepare(user_id, stake, picks, now, same_game=same_game)
+
     async def prepare(
-        self, user_id: int, stake: int, keys: Sequence[str], now: datetime
+        self,
+        user_id: int,
+        stake: int,
+        picks: Sequence[tuple[int, Selection]],
+        now: datetime,
+        *,
+        same_game: bool,
     ) -> Prepared:
         """Price the picked legs from the odds of the moment (refreshed first
-        when stale and allowed) and check the slip against every rule."""
-        picks = []
-        for n, key in enumerate(keys, 1):
-            parsed = offers.parse_key(key)
-            if parsed is None:
-                return Prepared(None, f"Leg {n}: pick a bet from the list (type a team).", None)
-            picks.append(parsed)
+        when stale and allowed) and check the slip against every rule.
+        `same_game`: the legs make a same game parlay, priced with today's
+        factor (one leg alone is a single)."""
         offered, problem, age = await self.offered_now(picks, now)
-        chosen: list[Offer] = []
-        for n, (game_id, selection) in enumerate(picks, 1):
-            offer = offers.find(offered, game_id, selection)
-            if offer is None:
-                why = f" {problem}" if problem else ""
-                return Prepared(
-                    None,
-                    f"Leg {n} isn't on offer any more (its game started, its line "
-                    f"moved or its odds are too old); pick it again.{why}",
-                    age,
-                )
-            chosen.append(offer)
+        why = f" {problem}" if problem else ""
+        found = [offers.find(offered, game_id, selection) for game_id, selection in picks]
+        chosen = [offer for offer in found if offer is not None]
+        if len(chosen) < len(found):
+            missing = [n for n, offer in enumerate(found) if offer is None]
+            # with a problem (odds too old and not refreshed) the legs may be
+            # missing only for now: none is gone for good
+            gone = {} if problem else dict.fromkeys(missing, GONE_OFF_OFFER)
+            text = (
+                f"{NOT_PLACED} Leg {missing[0] + 1} isn't on offer any more (its game started, "
+                f"its line moved or its odds are too old); pick it again.{why}"
+            )
+            return Prepared(None, text, age, gone)
         try:
             games = await self.nhl_games(chosen)
         except httpx.HTTPError:
-            return Prepared(None, NHL_DOWN, age)
+            return Prepared(None, f"{NOT_PLACED} {NHL_DOWN}", age)
         legs = tuple(
             o.leg(games[o.game_id].start_utc if o.game_id in games else o.start) for o in chosen
         )
-        slip = Slip(legs, stake)
+        factor = self.same_game_factor() if same_game and len(legs) > 1 else None
+        slip = Slip(legs, stake, factor)
         db = self.bot.db
         account = await stocks.account(db, user_id)  # opens it: placing needs it
+        game_states = {game_id: g.state for game_id, g in games.items()}
         error = slip_error(
             slip,
             now=now,
             cash=account.cash,
             open_count=len(await store.open_for(db, user_id)),
-            game_states={game_id: g.state for game_id, g in games.items()},
+            game_states=game_states,
             limits=self.limits(),
         )
-        if error is not None and problem:
-            error = f"{error} {problem}"
-        return Prepared(slip if error is None else None, error, age)
+        if error is None:
+            return Prepared(slip, None, age)
+        started = {
+            n: GONE_STARTED for n, leg in enumerate(legs) if has_started(leg, now, game_states)
+        }
+        return Prepared(None, f"{NOT_PLACED} {error}{why}", age, started, broke_rule=True)
 
-    def preview(self, view: SlipConfirm, age: timedelta | None, note: str | None) -> discord.Embed:
-        return preview_embed(
-            view.slip, max_payout=self.bot.config.parlays.max_payout, age=age, note=note
-        )
-
-    async def confirm(self, view: SlipConfirm, interaction: discord.Interaction) -> None:
-        """Confirm: check the slip again and place it. A price that moved since
-        it was shown shows the slip again to confirm; a moved line is refused
-        (its leg isn't on offer any more: the member starts over)."""
-        await interaction.response.defer()  # the checks may refresh the odds
-        async with view.lock:
-            if view.finished:
-                return
-            now = datetime.now(UTC)
-            prepared = await self.prepare(view.author_id, view.stake, view.keys, now)
-            if prepared.slip is None:
-                view.finish()
-                await interaction.edit_original_response(
-                    content=f"Not placed: {prepared.error}", embed=None, view=None
-                )
-                return
-            if locked(prepared.slip) != locked(view.slip):
-                view.slip = prepared.slip
-                note = "The odds changed since you looked: check them and confirm again."
-                await interaction.edit_original_response(
-                    content=None, embed=self.preview(view, prepared.age, note), view=view
-                )
-                return
-            view.finish()
-            parlays = self.bot.config.parlays
-            try:
-                placed = await store.place(
-                    self.bot.db,
-                    view.author_id,
-                    prepared.slip,
-                    max_open=parlays.max_open,
-                    max_payout=parlays.max_payout,
-                    at=now,
-                )
-            except BetError as exc:
-                await interaction.edit_original_response(
-                    content=f"Not placed: {exc}", embed=None, view=None
-                )
-                return
+    async def commit(
+        self, user_id: int, slip: Slip, public: bool, channel: Any, now: datetime
+    ) -> tuple[Parlay | None, str]:
+        """Place a slip `prepare` priced: debit and record it (store.place
+        checks again what another task could change: the cash, the open-bet
+        limit), journal it and post a public bet's slip in `channel`. (The
+        bet, its receipt line), or (None, why it wasn't placed)."""
+        parlays = self.bot.config.parlays
+        try:
+            placed = await store.place(
+                self.bot.db,
+                user_id,
+                slip,
+                max_open=parlays.max_open,
+                max_payout=parlays.max_payout,
+                at=now,
+            )
+        except BetError as exc:
+            return None, f"{NOT_PLACED} {exc}"
         record(
             self.bot,
             "parlay_placed",
@@ -541,40 +846,34 @@ class Parlays(commands.Cog):
             stake=placed.stake,
             odds_milli=placed.odds_milli,
             legs=len(placed.legs),
-            public=view.public,
+            same_game_factor_milli=placed.same_game_factor_milli,
+            public=public,
         )
         content = f"Placed: {placed.kind.lower()} #{placed.id}."
-        if view.public:
-            content += " " + await self.post_slip(placed, view.command.channel)
-        await interaction.edit_original_response(
-            content=content, embed=slip_embed(placed), view=None
-        )
+        if public:
+            content += " " + await self.post_slip(placed, channel)
+        return placed, content
 
     async def post_slip(self, parlay: Parlay, channel: Any) -> str:
-        """Post a public bet's slip in the channel (edited as it settles)."""
+        """Post a public bet's slip in the channel (edited as it settles). The
+        bet is placed already: a failure is logged and said, never raised."""
         unposted = "It couldn't be posted here, so only you see it."
         if channel is None:
             return unposted
         try:
             message = await channel.send(embed=slip_embed(parlay), allowed_mentions=NO_PINGS)
-        except discord.HTTPException as exc:
+        except discord.HTTPException as exc:  # no access to the channel, say
             log.info("couldn't post the slip of bet %s: %r", parlay.id, exc)
             return unposted
-        await store.set_message(self.bot.db, parlay.id, channel.id, message.id)
-        return "Its slip is posted in this channel."
-
-    def refresh_in_background(self) -> None:
-        """An on-demand odds refresh (OddsService.fresh_quotes: its budget and
-        pacing rules apply), one at a time, not awaited."""
-        if self.background_refresh is not None and not self.background_refresh.done():
-            return
-        self.background_refresh = asyncio.create_task(self._refresh_odds())
-
-    async def _refresh_odds(self) -> None:
-        try:
-            await self.odds.fresh_quotes()
         except Exception:
-            log.exception("background odds refresh failed")
+            log.exception("posting the slip of bet %s failed", parlay.id)
+            return unposted
+        try:
+            await store.set_message(self.bot.db, parlay.id, channel.id, message.id)
+        except Exception:
+            log.exception("recording the posted slip of bet %s failed", parlay.id)
+            return "Its slip is posted in this channel, but it won't show the result."
+        return "Its slip is posted in this channel."
 
     # ---- member commands -------------------------------------------------
 
@@ -619,7 +918,7 @@ class Parlays(commands.Cog):
         if board.problem:
             notes.append(board.problem)
         notes.append(
-            f"Prices {age_text(board.age(now))} old. Bet with `/parlay place`: "
+            f"Prices {age_text(board.age(now))} old. Bet with `/parlay bet`: "
             "one leg is a single, more make a parlay."
         )
         if self.odds.props_offered():
@@ -714,86 +1013,71 @@ class Parlays(commands.Cog):
             notes.append(f"No player props for {player or 'anyone'} in this game.")
         if fields:
             notes.append(
-                f"Prices {age_text(board.age(now))} old. Bet with `/parlay place`: type the "
-                "player's name in a leg. A game takes one leg: same-game bets move together."
+                f"Prices {age_text(board.age(now))} old. Bet in `/parlay bet`. A parlay takes "
+                "one leg per game; a same game parlay combines one game's bets."
             )
         embed.description = "\n".join(notes)
         await answer(interaction, public, embed=embed)
 
-    @group.command(name="place", description="Bet points: one leg is a single, more make a parlay")
-    @per_member()
-    @app_commands.describe(
-        stake="Points to bet (from your stocks cash)",
-        leg1=LEG,
-        leg2=LEG,
-        leg3=LEG,
-        leg4=LEG,
-        leg5=LEG,
-        leg6=LEG,
-        leg7=LEG,
-        leg8=LEG,
-        leg9=LEG,
-        leg10=LEG,
-        public="Post the slip in the channel for everyone (default: only you)",
+    async def panel_offers(self, now: datetime) -> tuple[list[Offer], str | None]:
+        """What the /parlay bet menus list: the games' odds (refreshed first
+        when stale and allowed, as for /parlay odds) and the player props
+        already fetched; and why the odds couldn't be refreshed, if so."""
+        board = await self.odds.fresh_quotes(now)
+        offered = offers.offers(board.quotes)
+        if self.odds.props_offered():
+            offered += offers.prop_offers(await self.odds.prop_quotes(now))
+        return offered, board.problem
+
+    async def game_props(
+        self, game_id: int, now: datetime
+    ) -> tuple[list[Offer], dict[int, str], str | None]:
+        """A game's player props for the panel's Player bets, fetched as
+        /parlay props fetches them (OddsService.fresh_props: its window, budget
+        and pacing, and its member-facing reasons), with their players' teams
+        from the NHL rosters: (props, {player id: team}, why there are none).
+        A failure is logged, and the member told props are unavailable."""
+        try:
+            game = next((g for g in await self.odds.nhl_games(now) if g.game_id == game_id), None)
+            if game is None:  # not an NHL game any more: nothing on offer
+                return [], {}, None
+            board = await self.odds.fresh_props(game, now)
+            found = offers.prop_offers(board.quotes)
+            if not found:
+                return [], {}, board.problem
+            players = await self.odds.game_players(game, now) or []
+        except Exception:
+            log.exception("player props of game %s for a bet slip failed", game_id)
+            return [], {}, PROPS_UNAVAILABLE
+        return found, {p.nhl_id: p.team for p in players}, None
+
+    @group.command(
+        name="bet", description="A bet slip to fill from menus: games, bets and odds, then place it"
     )
-    async def place(
-        self,
-        interaction: discord.Interaction,
-        stake: app_commands.Range[int, 1, 10**12],
-        leg1: str,
-        leg2: str | None = None,
-        leg3: str | None = None,
-        leg4: str | None = None,
-        leg5: str | None = None,
-        leg6: str | None = None,
-        leg7: str | None = None,
-        leg8: str | None = None,
-        leg9: str | None = None,
-        leg10: str | None = None,
-        public: bool = False,
-    ) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)  # the confirmation
-        options = (leg1, leg2, leg3, leg4, leg5, leg6, leg7, leg8, leg9, leg10)
-        keys = [key for key in options if key]
+    @per_member()
+    async def bet_command(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)  # the panel
         user = interaction.user.id
         if (error := await onboarding_error(self.bot.db, user, "betting")) is not None:
             await interaction.followup.send(error, ephemeral=True)
             return
-        prepared = await self.prepare(user, stake, keys, datetime.now(UTC))
-        if prepared.slip is None:
-            await interaction.followup.send(f"Not placed: {prepared.error}", ephemeral=True)
-            return
-        view = SlipConfirm(self, interaction, stake, keys, prepared.slip, public)
-        await interaction.followup.send(
-            embed=self.preview(view, prepared.age, None), view=view, ephemeral=True
-        )
-
-    @place.autocomplete("leg1")
-    @place.autocomplete("leg2")
-    @place.autocomplete("leg3")
-    @place.autocomplete("leg4")
-    @place.autocomplete("leg5")
-    @place.autocomplete("leg6")
-    @place.autocomplete("leg7")
-    @place.autocomplete("leg8")
-    @place.autocomplete("leg9")
-    @place.autocomplete("leg10")
-    async def leg_autocomplete(
-        self, _interaction: discord.Interaction, current: str
-    ) -> list[app_commands.Choice[str]]:
-        """Bets on the games not started, from the cached odds: an autocomplete
-        must answer within 3 seconds, so stale odds (not offered) are refreshed
-        in the background, for the next keystroke. Player props are those
-        already fetched (/parlay props): typing never spends props credits."""
         now = datetime.now(UTC)
-        if not await self.odds.is_fresh(now):
-            self.refresh_in_background()
-        offered = [
-            *offers.offers(await self.odds.quotes(now)),
-            *offers.prop_offers(await self.odds.prop_quotes(now)),
-        ]
-        found = offers.choices(offered, current[:CHOICE_NAME_MAX], MAX_CHOICES)
-        return [app_commands.Choice(name=name, value=key) for name, key in found]
+        offered, problem = await self.panel_offers(now)
+        parlays = self.bot.config.parlays
+        state = BetSlip(
+            parlays.max_legs,
+            self.odds.props_offered(),
+            offered,
+            same_game_factor_milli=self.same_game_factor(),
+        )
+        state.start_adding()  # an empty slip opens on its parlay type (or game) menu
+        state.tidy()
+        if state.mode != ADDING:
+            text = " ".join(filter(None, (NOTHING_TO_BET, problem)))
+            await interaction.followup.send(text, ephemeral=True)
+            return
+        panel = BetPanel(self, interaction, state)
+        await interaction.followup.send(embed=panel.embed(now), view=panel, ephemeral=True)
 
     @group.command(name="open", description="Your bets still open")
     @app_commands.describe(public=PUBLIC)
@@ -804,7 +1088,7 @@ class Parlays(commands.Cog):
         embed = bets_embed(
             f"{whose} open bets",
             bets,
-            description="" if bets else "No open bets: `/parlay odds`, then `/parlay place`.",
+            description="" if bets else "No open bets: `/parlay odds`, then `/parlay bet`.",
         )
         await answer(interaction, public, embed=embed)
 
@@ -875,7 +1159,7 @@ class Parlays(commands.Cog):
             name="Open bets",
             value=(
                 f"{len(bets)} open, {account.open_stakes} staked, "
-                f"paying up to {sum(b.potential_payout for b in bets)}"
+                f"paying up to {sum(b.payout_if_won for b in bets)}"
             ),
         )
         embed.add_field(name="Net worth", value=f"**{account.worth(price)}** points", inline=False)

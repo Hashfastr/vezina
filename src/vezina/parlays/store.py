@@ -10,7 +10,9 @@ open stakes (`open_stakes`, `open_stakes_by_user`).
 
 Settlement (vezina-dp1.6): `pending_games` (games started with legs still to
 grade) -> `pending_legs` of a game -> `grade_leg` each -> `settle` each bet
-touched; `ready_to_settle` catches bets left fully graded by a restart.
+touched; `ready_to_settle` catches bets left fully graded by a restart. A
+same game parlay (vezina-nna) keeps the factor and the max_payout it was
+placed with: `settle` re-prices the legs a void leaves with them.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from datetime import UTC, datetime
 
 from vezina.db import Database, Row, utcnow
 from vezina.parlays import rules
-from vezina.parlays.rules import LOST, OPEN, VOID, WON, Leg, Selection, Slip
+from vezina.parlays.rules import LOST, OPEN, PUSH, VOID, WON, Leg, Selection, Slip
 from vezina.services.refs import format_ref
 
 HISTORY_PAGE = 10
@@ -56,10 +58,32 @@ class Parlay:
     message: str | None  # "channel_id:message_id" of a public slip
     void_reason: str | None
     legs: tuple[PlacedLeg, ...]
+    # a same game parlay's factor (thousandths) and the [parlays] max_payout (0 =
+    # none) at placement; None for every other bet
+    same_game_factor_milli: int | None = None
+    max_payout: int | None = None
 
     @property
     def kind(self) -> str:
-        return rules.slip_kind(len(self.legs))
+        return rules.slip_kind(len(self.legs), self.same_game_factor_milli is not None)
+
+    @property
+    def payout_cap(self) -> int:
+        """The most settling may pay (0 = no cap): a bet's potential payout, which
+        a push or void leg only lowers; a same game parlay's max_payout at
+        placement, since a void re-prices its other legs (rules.slip_result),
+        which may then pay more than all of them did."""
+        if self.same_game_factor_milli is None or self.max_payout is None:
+            return self.potential_payout
+        return self.max_payout
+
+    @property
+    def payout_if_won(self) -> int:
+        """What the bet pays if its legs still in play win, as settling would:
+        the potential payout until a leg pushes or is voided, then the other
+        legs re-priced (a same game parlay's trim included) under payout_cap."""
+        odds = [p.leg.odds_milli for p in self.legs if p.grade not in (PUSH, VOID)]
+        return rules.payout(self.stake, odds, self.payout_cap, self.same_game_factor_milli)
 
 
 @dataclass(frozen=True)
@@ -132,6 +156,8 @@ async def _parlays(db: Database, where: str, params: Sequence[object]) -> list[P
             message=r["message"],
             void_reason=r["void_reason"],
             legs=tuple(legs.get(r["id"], ())),
+            same_game_factor_milli=r["same_game_factor_milli"],
+            max_payout=r["max_payout"],
         )
         for r in rows
     ]
@@ -167,12 +193,14 @@ async def place(
     Validate the slip first (rules.slip_error); this re-checks what another
     task could change meanwhile: the cash (UPDATE ... WHERE cash >= stake)
     and the open-bet limit; and the payout ceiling (rules.PAYOUT_CEILING),
-    which keeps the integers SQLite-safe. Raises BetError when refused."""
+    which keeps the integers SQLite-safe. A same game parlay keeps its factor
+    and `max_payout`, for settling it. Raises BetError when refused."""
     if not slip.legs:
         raise ValueError("a slip needs at least one leg")
     if (error := rules.payout_error(slip, max_payout)) is not None:
         raise BetError(error)
     odds = [leg.odds_milli for leg in slip.legs]
+    factor = slip.same_game_factor_milli
     async with db.transaction():
         row = await db.fetchone(
             "SELECT COUNT(*) AS n FROM parlays WHERE user_id = ? AND status = ?",
@@ -192,14 +220,16 @@ async def place(
             )
         parlay_id = await db.execute(
             "INSERT INTO parlays (user_id, stake, odds_milli, potential_payout, status, "
-            "placed_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "placed_at, same_game_factor_milli, max_payout) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 slip.stake,
-                rules.combined_odds(odds),
-                rules.payout(slip.stake, odds, max_payout),
+                rules.combined_odds(odds, factor),
+                rules.payout(slip.stake, odds, max_payout, factor),
                 OPEN,
                 _iso(at),
+                factor,
+                None if factor is None else max_payout,
             ),
         )
         await db.executemany(
@@ -294,7 +324,8 @@ async def settle(db: Database, parlay_id: int, *, at: datetime | None = None) ->
     """Work out an open bet from its legs' grades (rules.slip_result) and pay
     it, in one transaction. Returns the settled bet, or None when it is still
     open or was already settled: calling it again never pays twice. The payout
-    never exceeds the potential payout locked at placement (its max_payout)."""
+    never exceeds what placement locked (`Parlay.payout_cap`); a same game
+    parlay is re-priced with its own factor."""
     async with db.transaction():
         parlay = await get(db, parlay_id)
         if parlay is None or parlay.status != OPEN:
@@ -302,7 +333,8 @@ async def settle(db: Database, parlay_id: int, *, at: datetime | None = None) ->
         status, paid = rules.slip_result(
             parlay.stake,
             [(placed.leg.odds_milli, placed.grade) for placed in parlay.legs],
-            max_payout=parlay.potential_payout,
+            max_payout=parlay.payout_cap,
+            same_game_factor_milli=parlay.same_game_factor_milli,
         )
         if status == OPEN:
             return None

@@ -98,16 +98,23 @@ def _betting(props: bool) -> str:
         else "Overtime and shootouts count."
     )
     props_line = (
-        "`/parlay props`: a game's player props (then type the player in a leg)\n" if props else ""
+        "`/parlay props`: a game's player props (pick them in `/parlay bet`)\n" if props else ""
+    )
+    # a same game parlay (vezina-nna) takes player bets: none without props
+    same_game = (
+        " A same game parlay (in `/parlay bet`) combines one game's bets instead: one game "
+        "bet plus player bets, one per player, its odds trimmed for each leg after the first."
+        if props
+        else ""
     )
     return f"""
 
 **Betting** (the same points)
 Bet on NHL games before puck drop: {picks}. One leg is a single; two or more \
 (one per game) make a parlay, which pays all its legs' odds multiplied and loses \
-if any leg does. {counted}
+if any leg does.{same_game} {counted}
 `/parlay odds`: the next games' odds
-{props_line}`/parlay place`: stake points and pick your legs, then confirm
+{props_line}`/parlay bet`: fill a bet slip from menus (games, bets, odds), then place it
 `/parlay open` · `/parlay history`: your bets and your record
 `/parlay leaderboard`: the top bettors by profit
 `/balance`: your cash, shares and open bets in one place

@@ -102,8 +102,8 @@ async def test_swearing_is_counted_and_announced_without_the_word(env):
     (text,) = posted(env)
     stamp = f"<t:{int(AT.timestamp())}:t>"
     assert text.splitlines() == [
-        f"user7 swore in <#8> · {stamp} · total **3** · +3",
-        f"user7 swore in <#8> · {stamp} · total **4**",
+        f"<@7> swore in <#8> · {stamp} · total **3** · +3",
+        f"<@7> swore in <#8> · {stamp} · total **4**",
     ]
     for word in ("shit", "fuck", "damn"):
         assert word not in text
@@ -127,7 +127,7 @@ async def test_members_who_never_joined_are_counted_and_announced(env):
     """The role only decides who sees #swear-jar: the author doesn't hold it."""
     await env.cog.on_clean_message(message(env, "damn", author=12))
     assert await store.total(env.bot.db, 12) == 1
-    assert env.cog.pending[0].startswith("user12 swore in")
+    assert env.cog.pending[0].startswith("<@12> swore in")
 
 
 def staff_thread():
@@ -176,7 +176,7 @@ async def test_a_channel_not_everyone_sees_is_counted_but_not_named(env, channel
     await env.cog.on_clean_message(message(env, "shit damn", channel=channel))
     assert await store.total(env.bot.db, 7) == 2
     (line,) = env.cog.pending
-    assert line.startswith("user7 swore in a private channel · ")
+    assert line.startswith("<@7> swore in a private channel · ")
     assert "<#" not in line
 
 

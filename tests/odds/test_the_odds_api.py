@@ -173,7 +173,7 @@ async def test_without_bookmakers_it_asks_the_us_region():
 
 
 def test_no_key_no_calls():
-    assert TheOddsAPI().available() == "no ODDS_API_KEY (or [odds] api_key) is set"
+    assert TheOddsAPI().available() == "no ODDS_API_KEY is set (in .env)"
 
 
 @pytest.mark.parametrize("code", [401, 429])

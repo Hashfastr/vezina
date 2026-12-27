@@ -31,12 +31,21 @@ goal for the shooter, a shootout save no save), as sportsbooks grade them:
 
 A slip takes one leg per game, props included: a game's legs move together
 (a player's goals, his points, his team's win), so multiplying their odds
-would overpay; sportsbooks price such same-game parlays separately.
+would overpay. A same game parlay (vezina-nna) is the exception: 2 legs or
+more on one game, at most one of them a game market (never the winner and
+the total together) and one per player, never two players backed to score
+the game's first goal (or its last): `same_game_error`. No odds source
+prices such legs together, so the product of their odds is trimmed by
+[parlays] same_game_factor once per leg beyond the first (the slip's
+`same_game_factor_milli`, kept with the bet), and refused when that leaves
+it at 1.00 or less.
 
 A slip is lost as soon as any leg loses. Once every leg is graded it wins at
 the product of its won legs' odds (push and void legs drop out at 1.00, so a
-parlay reduced to one leg pays as a straight bet); when every leg pushed or
-was voided the stake is refunded (status VOID).
+parlay reduced to one leg pays as a straight bet); a same game parlay's are
+trimmed again for the legs left, re-priced as DraftKings re-prices one, and
+its win never pays less than the stake. When every leg pushed or was voided
+the stake is refunded (status VOID).
 """
 
 from __future__ import annotations
@@ -81,6 +90,9 @@ SCORER_MARKETS = (ANYTIME_GOAL, FIRST_GOAL, LAST_GOAL)
 PROP_MARKETS = STAT_MARKETS + SCORER_MARKETS
 YES = "yes"
 NO = "no"
+# the picks only one player can win, (market, side) -> the goal: a same game
+# parlay never backs two players to score it
+ONE_SCORER = {(FIRST_GOAL, YES): "first", (LAST_GOAL, YES): "last"}
 MAX_PROP_POINT = 100  # a prop's line is a whole or half number in (0, 100]
 
 # leg grades (None while pending)
@@ -93,6 +105,8 @@ GRADES = (WON, LOST, PUSH, VOID)
 # slip (parlays.status) states: OPEN, WON, LOST, or VOID (stake refunded)
 OPEN = "open"
 STATUSES = (OPEN, WON, LOST, VOID)
+
+SAME_GAME_PARLAY = "Same game parlay"  # its kind (`slip_kind`), as every embed names it
 
 
 # ---- models -----------------------------------------------------------------
@@ -137,6 +151,9 @@ class Leg:
 class Slip:
     legs: tuple[Leg, ...]
     stake: int
+    # a same game parlay's [parlays] same_game_factor in thousandths (850 = 0.85),
+    # its odds trimmed by it once per leg beyond the first; None: one leg per game
+    same_game_factor_milli: int | None = None
 
 
 @dataclass(frozen=True)
@@ -245,18 +262,42 @@ def american_text(odds_milli: int) -> str:
     return f"-{(100 * MILLI + profit // 2) // profit}"
 
 
-def combined_odds(odds: Iterable[int]) -> int:
-    """The legs' odds multiplied, in odds_milli rounded down (display and the
-    record; payouts use the exact product, see `payout`)."""
+def factor_milli(factor: float) -> int:
+    """[parlays] same_game_factor in thousandths: 0.85 -> 850 (config checks it
+    is a whole number of them, above 0 and at most 1)."""
+    return int((Decimal(str(factor)) * MILLI).to_integral_value(rounding=ROUND_FLOOR))
+
+
+def _trim(legs: int, same_game_factor_milli: int | None) -> tuple[int, int]:
+    """(trim, scale): a slip's odds product is multiplied by trim / scale, a
+    same game parlay's factor once per leg beyond the first, else 1."""
+    if same_game_factor_milli is None or legs < 2:
+        return 1, 1
+    return same_game_factor_milli ** (legs - 1), MILLI ** (legs - 1)
+
+
+def combined_odds(odds: Iterable[int], same_game_factor_milli: int | None = None) -> int:
+    """The legs' odds multiplied (a same game parlay's trimmed, see `payout`),
+    in odds_milli rounded down (display and the record; payouts use the exact
+    product)."""
     odds = list(odds)
-    return prod(odds) // MILLI ** (len(odds) - 1) if odds else MILLI
+    if not odds:
+        return MILLI
+    trim, scale = _trim(len(odds), same_game_factor_milli)
+    return prod(odds) * trim // (MILLI ** (len(odds) - 1) * scale)
 
 
-def payout(stake: int, odds: Sequence[int], max_payout: int = 0) -> int:
-    """floor(stake x prod(odds) / 1000^n): what a win pays, stake included.
-    No odds (every leg pushed or void) is the stake back. `max_payout` (0 =
-    none) caps it, never below the stake itself."""
-    paid = stake * prod(odds) // MILLI ** len(odds)
+def payout(
+    stake: int, odds: Sequence[int], max_payout: int = 0, same_game_factor_milli: int | None = None
+) -> int:
+    """floor(stake x prod(odds) / 1000^n): what a win pays, stake included; a
+    same game parlay's times its factor (thousandths) once per leg beyond the
+    first, the exact product rounded down once. Never less than the stake
+    (a same game parlay's trim could take it below): no odds (every leg
+    pushed or void) is the stake back. `max_payout` (0 = none) caps it, never
+    below the stake itself."""
+    trim, scale = _trim(len(odds), same_game_factor_milli)
+    paid = max(stake * prod(odds) * trim // (MILLI ** len(odds) * scale), stake)
     if max_payout:
         paid = min(paid, max(max_payout, stake))
     return paid
@@ -265,9 +306,11 @@ def payout(stake: int, odds: Sequence[int], max_payout: int = 0) -> int:
 # ---- validation -------------------------------------------------------------
 
 
-def slip_kind(legs: int) -> str:
-    """ "Single" for a straight bet, else "N-leg parlay"."""
-    return "Single" if legs == 1 else f"{legs}-leg parlay"
+def slip_kind(legs: int, same_game: bool = False) -> str:
+    """ "Single" for a straight bet, "Same game parlay", else "N-leg parlay"."""
+    if legs == 1:
+        return "Single"
+    return SAME_GAME_PARLAY if same_game else f"{legs}-leg parlay"
 
 
 def prop_point_ok(point: float | None) -> bool:
@@ -316,7 +359,9 @@ def selection_error(leg: Leg) -> str | None:
 
 
 def payout_error(slip: Slip, max_payout: int = 0) -> str | None:
-    """Refusal when the slip could pay more than PAYOUT_CEILING, else None."""
+    """Refusal when the slip could pay more than PAYOUT_CEILING, else None. A
+    same game parlay's odds count untrimmed: a void re-prices the legs left,
+    which may then pay more than all of them did, never more than that."""
     if payout(slip.stake, [leg.odds_milli for leg in slip.legs], max_payout) > PAYOUT_CEILING:
         return (
             f"This slip could pay more than {PAYOUT_CEILING:,} points, the most a bet "
@@ -342,6 +387,98 @@ def open_limit_error(open_count: int, max_open: int) -> str | None:
     return None
 
 
+def same_game_clash(taken: Iterable[Selection], selection: Selection) -> str | None:
+    """Why `selection` can't join a same game parlay whose other picks are
+    `taken` (the member-facing text), or None: it takes one game bet (winner,
+    puck line or total), one bet per player, and one player backed to score
+    the game's first goal (or its last), which only one can."""
+    who = selection.player or f"player {selection.player_id}"
+    for other in taken:
+        if not (selection.is_prop or other.is_prop):
+            return (
+                "A same game parlay takes one game bet (winner, puck line or total); "
+                "its other legs are player bets."
+            )
+        if selection.is_prop and other.is_prop and selection.player_id == other.player_id:
+            return f"A same game parlay takes one bet per player: {who} is picked twice."
+        goal = ONE_SCORER.get((selection.market, selection.side))
+        if goal is not None and (other.market, other.side) == (selection.market, selection.side):
+            first = other.player or f"player {other.player_id}"
+            return (
+                f"Only one player can score the game's {goal} goal: {first} and {who} are "
+                "both picked to."
+            )
+    return None
+
+
+def same_game_error(legs: Sequence[Leg]) -> str | None:
+    """Why the legs can't make a same game parlay, or None: 2 legs or more,
+    all on one game, none clashing with another (`same_game_clash`)."""
+    if len(legs) < 2:
+        return "A same game parlay needs 2 legs or more on its game; one leg is a single."
+    first = legs[0]
+    for n, leg in enumerate(legs):
+        if leg.game_id != first.game_id:
+            return (
+                f"A same game parlay's legs are all on one game: {first.away} @ {first.home} "
+                f"and {leg.away} @ {leg.home} are two."
+            )
+        clash = same_game_clash((other.selection for other in legs[:n]), leg.selection)
+        if clash is not None:
+            return clash
+    return None
+
+
+def same_game_odds_error(slip: Slip) -> str | None:
+    """Refusal when a same game parlay's odds, trimmed, are 1.00 or less (a
+    win would pay back no more than the stake), else None."""
+    factor = slip.same_game_factor_milli
+    if factor is None:
+        return None
+    odds = combined_odds((leg.odds_milli for leg in slip.legs), factor)
+    if odds > MILLI:
+        return None
+    return (
+        f"Trimmed for a same game parlay, these legs' odds come to {decimal_text(odds)}: "
+        "a win would pay back no more than the stake. Take the shortest leg off or add "
+        "a longer shot."
+    )
+
+
+def has_started(leg: Leg, now: datetime, game_states: Mapping[int, str]) -> bool:
+    """Whether the leg's game has started: past its start, or no longer pre-game
+    (FUT/PRE) in `game_states` (the NHL's gameState by game id; a game
+    missing from it counts as started)."""
+    return now >= leg.start or game_states.get(leg.game_id) not in PRE_GAME_STATES
+
+
+def repeat_error(leg: Leg, first: Selection) -> str:
+    """The refusal of a second leg on a game (`first` its first pick) in a
+    slip that isn't a same game parlay."""
+    hint = (
+        "to combine them, make it a same game parlay in `/parlay bet`"
+        if first.is_prop or leg.selection.is_prop
+        else "a game's bets move together, so they can't be combined"
+    )
+    return f"One leg per game: {leg.away} @ {leg.home} is picked twice ({hint})."
+
+
+def leg_error(
+    leg: Leg, *, now: datetime, game_states: Mapping[int, str], max_odds_age: timedelta
+) -> str | None:
+    """Why the leg can't be placed now (its pick, its game started, its odds
+    too old), or None."""
+    game = f"{leg.away} @ {leg.home}"
+    if (error := selection_error(leg)) is not None:
+        return error
+    if has_started(leg, now, game_states):
+        return f"{game} has already started: bets close at puck drop."
+    if now - leg.priced_at > max_odds_age:
+        minutes = int((now - leg.priced_at).total_seconds() // 60)
+        return f"The odds for {game} are {minutes} minutes old; get fresh odds and try again."
+    return None
+
+
 def slip_error(
     slip: Slip,
     *,
@@ -353,31 +490,29 @@ def slip_error(
 ) -> str | None:
     """Why the slip can't be placed now (the member-facing text), or None.
 
-    `game_states` is each leg's NHL gameState ({game_id: state}); a game
-    missing from it, past its start or no longer pre-game (FUT/PRE) has started:
-    the whole slip is refused. Odds older than `limits.max_odds_age` too.
+    `game_states` is each leg's NHL gameState ({game_id: state}); a leg whose
+    game `has_started` refuses the whole slip. Odds older than
+    `limits.max_odds_age` too. A same game parlay (`same_game_factor_milli`)
+    takes its legs on one game (`same_game_error`), the others one per game.
     """
     legs = slip.legs
     if not legs:
         return "Pick at least one leg."
     if len(legs) > limits.max_legs:
         return f"A slip can have at most {limits.max_legs} legs; this one has {len(legs)}."
-    seen: set[int] = set()
+    same_game = slip.same_game_factor_milli is not None
+    if same_game and (error := same_game_error(legs)) is not None:
+        return error
+    firsts: dict[int, Selection] = {}  # each game's first pick
     for leg in legs:
-        game = f"{leg.away} @ {leg.home}"
-        if leg.game_id in seen:
-            return (
-                f"One leg per game: {game} is picked twice (a game's bets move together, "
-                "so they can't be combined)."
-            )
-        seen.add(leg.game_id)
-        if (error := selection_error(leg)) is not None:
+        if leg.game_id in firsts and not same_game:
+            return repeat_error(leg, firsts[leg.game_id])
+        firsts.setdefault(leg.game_id, leg.selection)
+        error = leg_error(leg, now=now, game_states=game_states, max_odds_age=limits.max_odds_age)
+        if error is not None:
             return error
-        if now >= leg.start or game_states.get(leg.game_id) not in PRE_GAME_STATES:
-            return f"{game} has already started: bets close at puck drop."
-        if now - leg.priced_at > limits.max_odds_age:
-            minutes = int((now - leg.priced_at).total_seconds() // 60)
-            return f"The odds for {game} are {minutes} minutes old; get fresh odds and try again."
+    if (error := same_game_odds_error(slip)) is not None:
+        return error
     if slip.stake < 1:
         return "Stake at least 1 point."
     if limits.max_stake and slip.stake > limits.max_stake:
@@ -446,12 +581,17 @@ def grade_prop(selection: Selection, stats: GameStats) -> tuple[str, str | None]
 
 
 def slip_result(
-    stake: int, legs: Sequence[tuple[int, str | None]], max_payout: int = 0
+    stake: int,
+    legs: Sequence[tuple[int, str | None]],
+    max_payout: int = 0,
+    same_game_factor_milli: int | None = None,
 ) -> tuple[str, int]:
     """(status, payout) from each leg's (odds_milli, grade or None if pending):
     (LOST, 0) once any leg lost, even with legs pending; (OPEN, 0) while any
     is pending; else (WON, payout of the won legs) or, with no leg won, (VOID,
-    stake): the refund."""
+    stake): the refund. A same game parlay's won legs are trimmed by its
+    factor once per won leg beyond the first: its push and void legs drop
+    out and the rest are re-priced (one left pays as a straight bet)."""
     grades = [grade for _, grade in legs]
     if LOST in grades:
         return LOST, 0
@@ -460,4 +600,4 @@ def slip_result(
     won = [odds for odds, grade in legs if grade == WON]
     if not won:
         return VOID, stake
-    return WON, payout(stake, won, max_payout)
+    return WON, payout(stake, won, max_payout, same_game_factor_milli)

@@ -17,12 +17,14 @@ Plain language for members and moderators, not programmers.
 
 ### New for everyone
 - Bet your stocks game points on NHL games: moneyline, puck line or total. One pick is a single; two or more (one per game) make a parlay that pays all its odds multiplied. Overtime and shootouts count (the shootout winner gets the extra goal, as at a real sportsbook).
-- `/parlay odds` shows the next games' odds; `/parlay place` takes a stake and your picks, chosen from a list, and you confirm before anything is bet. If the odds move, you're asked again.
+- `/parlay odds` shows the next games' odds. Bets are placed with `/parlay bet`.
+- `/parlay bet` builds a bet without typing: pick a game from a list, then the kind of bet (winner, puck line, total goals, or player bets: a team, then a player), then your pick, each shown with its odds. Add more games the same way (one pick per game), take one off or start over; the slip shows the combined odds. Press Place, type your stake, choose whether everyone sees the bet, and it's placed. If the odds moved or a game started in the meantime, nothing is placed and the slip shows what changed. Only you see the slip, and it closes after 14 minutes.
 - `/parlay open`, `/parlay history` (your record: wins, losses, pushes, profit, best hit) and `/parlay leaderboard`.
 - `/balance`: your cash, shares, open bets and net worth in one place. Open bets count at their stake on the stocks leaderboard.
 - Add `public: True` to share an answer or your bet slip in the channel (no pings). `/stocks portfolio` has it too.
 - Bets settle by themselves when games end. A public slip updates in the channel with ✅/❌/➖ for each pick; a private bet's result comes by DM.
-- Player props: bet on a player's goals, assists, points, shots, blocked shots, power-play points or saves (over or under), or on him scoring at all, first or last. `/parlay props` shows a game's props (from 8 hours before puck drop); then type the player's name in a `/parlay place` leg. A player who doesn't play is refunded, overtime counts and the shootout doesn't, and props are settled once the NHL makes the game's stats official. A game still takes one pick per bet, props included.
+- Player props: bet on a player's goals, assists, points, shots, blocked shots, power-play points or saves (over or under), or on him scoring at all, first or last. `/parlay props` shows a game's props (from 8 hours before puck drop); then pick Player bets in `/parlay bet`. A player who doesn't play is refunded, overtime counts and the shootout doesn't, and props are settled once the NHL makes the game's stats official. A parlay still takes one pick per game, props included; a same game parlay (below) combines a game's picks.
+- Same game parlays: in `/parlay bet`, choose Same game parlay to put several bets on one game together, like DraftKings' same game parlays: one game bet (winner, puck line or total) plus player bets, one per player. Bets on one game tend to win or lose together, and no odds source prices them as a combination, so a same game parlay pays a little less than its picks' odds multiplied: 0.85 times as much for each pick after the first (two picks at 2.00 pay 3.40 times the stake instead of 4.00). If a pick is cancelled (say, the player doesn't play) or pushes, it drops out and the rest are re-priced the same way, as DraftKings does (one pick left pays as a single). A winner bet and a total on the same game still can't be combined.
 - Swear jar: the bot now counts everyone's swearing, word by word, in messages that stay up. Mild words like "damn" and "wtf" count too.
 - New opt-in channel #swear-jar: one line each time someone swears, with who, where, when and their running total. It never shows the word, and a private or age-restricted channel shows as "a private channel". Pick the Swear Jar role with 🤬 in #role-select to see it, and remove your 🤬 to hide it; you're counted either way.
 - New #role-select channel: react to pick opt-in roles (as many as you like), remove your reaction to drop one. 🤬 is the Swear Jar; it replaces the old swear jar join and leave commands, which are gone. If you already joined the swear jar, you keep it without reacting. If 🤬 doesn't match what you see, tap it twice.
@@ -48,6 +50,7 @@ Plain language for members and moderators, not programmers.
 - `/cutover swears` (with `[bot] setup = true`, see below) counts the swear jar from earlier messages too: every channel and thread the bot can read, with the same rules, in the background. Nothing is posted to #swear-jar, a message is never counted twice (so it's safe to run again), and when it's done you get the totals and any channels it couldn't read, with a line in #mod-log.
 - `/parlay void id reason [leg]` refunds a bet or drops one pick, with a #mod-log line; the owner is told.
 - `/parlay status` shows where odds come from, their last and next update, and this month's credits.
+- `[parlays] same_game_factor` (0.85) sets how much a same game parlay's odds are trimmed for each pick after the first (above 0, at most 1). A bet keeps the trim it was placed with, so changing it never changes bets already placed.
 - Betting is off until you turn it on with `[parlays] enabled = true` in config.toml. While it's off there are no `/parlay` or `/balance` commands, no odds are fetched, and #stocks-chat's topic and guide don't mention betting (`/setup` updates them). Bets placed while it was on wait untouched, and settle (or are refunded, if their game never finished in time) once it's back on; until then their stakes stay held (no `/parlay void`, no top-up to 100), so turn it off for good only once no bet is open.
 - Player props need The Odds API (`ODDS_API_KEY`) and cost credits: they're fetched one game at a time, only when someone asks, and never more than `[odds] props_credits_per_day` or the month's credits left (spread over its days) allow, keeping the reserve. `/parlay status` shows what they spent. The free plan covers about two games a day; for every night, the $30 plan (see the README). Without them, #stocks-chat's guide doesn't mention props.
 - New members are no longer asked whether they're under 18 or a woman. They count as adults with gender "Not specified" until a moderator says otherwise: give the minor role (Junior) by hand to someone under 18 (the bot remembers it, also if they leave and rejoin), and a gender role by hand to change someone's gender (see below). Answers members already gave are kept.
@@ -79,6 +82,7 @@ Plain language for members and moderators, not programmers.
 - Odds come from the NHL's own free betting-partner feed (DraftKings), with The Odds API as an option or backup (`ODDS_API_KEY`), kept within a monthly budget: fetched only on game days, a few times before puck drop. They're cached in a separate `var/odds.sqlite3` that doesn't need backing up.
 - Player props are cached beside the odds, the players matched to the NHL's rosters by name (a name two players share isn't offered), and graded from the NHL's boxscore. Bets placed before this keep every pick as it was.
 - A departed member's bets are deleted with the rest of their stocks game data.
+- A same game parlay is stored with the trim and the payout cap it was placed with; bets placed before stay as they were.
 - Gender requests are no longer stored: the old ones are deleted when the bot starts.
 - When a command fails, only you see the "something went wrong" message, also for commands that answer in the channel.
 - A game's summary is posted even when the NHL's data for one of its goalies is incomplete.
@@ -86,9 +90,10 @@ Plain language for members and moderators, not programmers.
 
 ### Announcement
 **Vezina 1.2 is here!**
-- 🎲 Betting is here: put your stocks points on tonight's games with `/parlay odds` and `/parlay place`. Make one pick for a single or chain several into a parlay; bets settle on their own at the final horn, shootouts included.
+- 🎲 Betting is here: put your stocks points on tonight's games. `/parlay bet` lets you pick games and bets from menus (`/parlay odds` shows the odds). Make one pick for a single or chain several into a parlay; bets settle on their own at the final horn, shootouts included.
 - 💰 Check your whole wallet with `/balance`, and see who's up most with `/parlay leaderboard`.
 - 🏒 Player props: will your favourite score tonight? `/parlay props` shows a game's player bets (goals, points, shots, saves...).
+- 🎯 Same game parlays: combine a pick on the winner with player bets (one per player) on the same game, in `/parlay bet`.
 - 🤬 New: the Swear Jar! Every swear now counts. React with 🤬 in #role-select to watch #swear-jar fill up (it never shows the word), and `/swearers` to see who has the potty mouth, overall or for any word.
 - 🎞️ Team moderators: a refused `/teamgif` command no longer makes you wait a minute before trying again.
 - ✈️ New #planes channel in Other Sports for all things aviation.

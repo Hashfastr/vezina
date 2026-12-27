@@ -343,6 +343,7 @@ MIGRATION_SHA256 = {
         "060_swear_messages_channel.sql": "cc2f61ee97392c52",
         "061_parlay_props.sql": "9b910a3ee44debd4",
         "062_drop_gender_requests.sql": "7fdf8eb6b55800e7",
+        "063_same_game_parlays.sql": "f1ba1845e2f9bf6a",
     },
     "vezina.odds.migrations": {
         "001_odds_cache.sql": "4c21e0f9f6e85d21",

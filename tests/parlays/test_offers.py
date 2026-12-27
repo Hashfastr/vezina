@@ -3,8 +3,6 @@ from datetime import UTC, datetime, timedelta
 
 from vezina.odds.cache import Event, Price, Quote
 from vezina.parlays.offers import (
-    choice_name,
-    choices,
     find,
     game_lines,
     offer_key,
@@ -96,27 +94,8 @@ def test_find_needs_the_same_line():
     assert find(offered, B, Selection(TOTAL, OVER, 6.5)) is None
 
 
-def test_choices_filter_by_what_is_typed_within_discords_limits():
-    offered = offers(board())
-    names = [name for name, _ in choices(offered, "", 25)]
-    assert names[0] == "BOS @ TOR Sat 7:00 PM ET · BOS moneyline +130 (2.30)"
-    assert len(names) == 8
-    assert [k for _, k in choices(offered, "wild", 25)] == [f"{B}:ml:COL:", f"{B}:ml:MIN:"]
-    assert [k for _, k in choices(offered, "tor puck", 25)] == [
-        f"{A}:pl:BOS:1.5",
-        f"{A}:pl:TOR:-1.5",
-    ]
-    assert len(choices(offered, "over", 25)) == 1
-    assert len(choices(offered, "", 3)) == 3
-    many = offers([quote(A + n, MONEYLINE, "BOS", None, 2300) for n in range(40)])
-    found = choices(many, "bos", 25)
-    assert len(found) == 25
-    assert all(len(name) <= CHOICE_NAME_MAX and len(key) <= CHOICE_NAME_MAX for name, key in found)
-
-
 def test_start_text_is_eastern_time():
     assert start_text(START) == "Sat 7:00 PM ET"
-    assert choice_name(offers(board())[0]).startswith("BOS @ TOR Sat 7:00 PM ET")
 
 
 def test_game_lines():
@@ -194,32 +173,6 @@ def test_prop_keys_round_trip_and_refuse_anything_else():
         f"{A}:pts:TOR:",  # a prop code in a game market's key
     ):
         assert parse_key(bad) is None, bad
-
-
-def test_props_are_listed_when_named_not_for_a_team():
-    from vezina.parlays.offers import prop_offers
-
-    offered = offers(board()) + prop_offers(prop_board())
-    keys = [key for _, key in choices(offered, "tor", 25)]
-    assert keys and all(":pts:" not in k and ":sv:" not in k for k in keys)
-    named = choices(offered, "matthews", 25)
-    assert [key for _, key in named] == [
-        f"{A}:ags:{MATTHEWS}:yes:",
-        f"{A}:pts:{MATTHEWS}:over:0.5",
-        f"{A}:pts:{MATTHEWS}:over:1.5",
-        f"{A}:pts:{MATTHEWS}:under:1.5",
-    ]
-    assert named[2][0] == ("BOS @ TOR Sat 7:00 PM ET · Auston Matthews Over 1.5 points +105 (2.05)")
-    assert [key for _, key in choices(offered, "maple leafs saves", 25)] == [
-        f"{A}:sv:{STOLARZ}:over:26.5",
-        f"{A}:sv:{STOLARZ}:under:26.5",
-    ]
-    assert [key for _, key in choices(offered, "matthews 1.5 under", 25)] == [
-        f"{A}:pts:{MATTHEWS}:under:1.5"
-    ]
-    assert choices(offered, "matthews wild", 25) == []  # not COL @ MIN's
-    assert len(choices(offered, "", 25)) == len(offers(board()))  # props need a word
-    assert all(len(n) <= CHOICE_NAME_MAX and len(k) <= CHOICE_NAME_MAX for n, k in named)
 
 
 def test_prop_fields_most_likely_first_within_discords_limits():

@@ -415,3 +415,142 @@ def test_props_and_game_markets_grade_apart():
     ):
         with pytest.raises(ValueError):
             rules.grade_prop(selection, STATS_OF_GAME)
+
+
+# ---- same game parlays (vezina-nna) -------------------------------------------
+
+NYLANDER, PASTRNAK = 8477939, 8477956
+SGP = 850  # [parlays] same_game_factor 0.85, in thousandths
+
+
+def player(market: str, side: str, point: float | None, player_id: int, name: str):
+    return Selection(market, side, point, player_id, name)
+
+
+MCDAVID_POINTS = pick(rules.POINTS, OVER, 1.5)
+NYLANDER_GOAL = player(rules.ANYTIME_GOAL, rules.YES, None, NYLANDER, "William Nylander")
+
+
+def sgp_check(*legs: Leg, stake: int = 10, factor: int = SGP, **limits):
+    return rules.slip_error(
+        Slip(tuple(legs), stake, factor),
+        now=NOW,
+        cash=100,
+        open_count=0,
+        game_states=STATES,
+        limits=limits_of(**limits),
+    )
+
+
+def test_factor_milli_reads_the_setting_in_thousandths():
+    assert [rules.factor_milli(f) for f in (0.85, 0.9, 1, 0.001, 0.875)] == [850, 900, 1000, 1, 875]
+
+
+def test_a_same_game_parlay_is_trimmed_once_per_leg_after_the_first():
+    assert rules.combined_odds([1666, 2050]) == 3415  # as before: 3.4153
+    assert rules.combined_odds([1666, 2050], SGP) == 2903  # 3.4153 x 0.85 = 2.903005
+    assert rules.combined_odds([1666, 2050, 2200], SGP) == 5428  # 7.51366 x 0.85 x 0.85
+    assert rules.combined_odds([1666], SGP) == 1666  # one leg: nothing to trim
+    assert rules.combined_odds([1666, 2050], 1000) == 3415  # 1.0 trims nothing
+    # on the exact product, rounded down once, not on the rounded odds
+    assert rules.payout(100, [1666, 2050], 0, SGP) == 290
+    assert rules.payout(1_000_000, [1666, 2050], 0, SGP) == 2_903_005  # not 2,903,000
+    assert rules.payout(100, [1666], 0, SGP) == 166
+    assert rules.payout(100, [3000, 3000], 500, SGP) == 500  # max_payout caps it (765)
+    assert rules.payout(100, [1080, 1080], 0, SGP) == 100  # 99.14: never under the stake
+
+
+def test_a_same_game_parlay_is_named_so():
+    assert rules.slip_kind(3, same_game=True) == rules.SAME_GAME_PARLAY == "Same game parlay"
+    assert rules.slip_kind(1, same_game=True) == "Single"
+    assert rules.slip_kind(3) == "3-leg parlay"
+
+
+def test_a_same_game_parlay_takes_one_game_bet_and_one_bet_per_player():
+    ml, total = leg(1, TOR_WIN, 1666), leg(1, Selection(TOTAL, OVER, 6.5))
+    points, goal = leg(1, MCDAVID_POINTS, 2050), leg(1, NYLANDER_GOAL, 2200)
+    assert rules.same_game_error([ml, points, goal]) is None
+    assert rules.same_game_error([points, goal]) is None  # player bets only
+    refusals = [
+        ([ml], "needs 2 legs or more on its game; one leg is a single"),
+        ([ml, leg(2, MCDAVID_POINTS, away="COL", home="MIN")], "BOS @ TOR and COL @ MIN are two"),
+        ([ml, total], "takes one game bet (winner, puck line or total)"),
+        ([points, ml, leg(1, Selection(PUCKLINE, "TOR", -1.5))], "takes one game bet"),
+        ([points, leg(1, pick(rules.ANYTIME_GOAL, rules.YES))], "Connor McDavid is picked twice"),
+    ]
+    for legs, message in refusals:
+        error = rules.same_game_error(legs)
+        assert error is not None and message in error, message
+
+
+def test_a_same_game_parlay_never_backs_two_players_to_score_the_same_goal():
+    def scorer(market: str, side: str, player_id: int, name: str) -> Leg:
+        return leg(1, player(market, side, None, player_id, name), 9000)
+
+    first = scorer(rules.FIRST_GOAL, rules.YES, MCDAVID, "Connor McDavid")
+    error = rules.same_game_error([first, scorer(rules.FIRST_GOAL, rules.YES, NYLANDER, "W. N")])
+    assert error == (
+        "Only one player can score the game's first goal: Connor McDavid and W. N are both "
+        "picked to."
+    )
+    last = scorer(rules.LAST_GOAL, rules.YES, NYLANDER, "William Nylander")
+    assert "the game's last goal" in (
+        rules.same_game_error([last, scorer(rules.LAST_GOAL, rules.YES, PASTRNAK, "D. P")]) or ""
+    )
+    # backing one not to, or one the first goal and another the last, can both win
+    assert rules.same_game_error([first, scorer(rules.FIRST_GOAL, rules.NO, PASTRNAK, "D")]) is None
+    assert rules.same_game_error([first, last]) is None
+    assert rules.same_game_clash([first.selection], TOR_WIN) is None
+
+
+def test_slip_error_checks_a_same_game_parlay_with_the_other_rules():
+    ml, points = leg(1, TOR_WIN, 1666), leg(1, MCDAVID_POINTS, 2050)
+    assert sgp_check(ml, points) is None
+    assert "takes one game bet" in (sgp_check(ml, leg(1, Selection(TOTAL, UNDER, 5.5))) or "")
+    assert "at most 1 legs; this one has 2" in (sgp_check(ml, points, max_legs=1) or "")
+    late = leg(1, NYLANDER_GOAL, 2200, start=NOW)
+    assert "has already started" in (sgp_check(ml, points, late) or "")
+    assert "You have 100 points in cash" in (sgp_check(ml, points, stake=101) or "")
+    # a parlay still takes one leg per game: a same game parlay combines a game's bets
+    assert check(ml, points) == (
+        "One leg per game: BOS @ TOR is picked twice (to combine them, make it a same game "
+        "parlay in `/parlay bet`)."
+    )
+    assert "so they can't be combined" in (check(ml, leg(1, Selection(TOTAL, OVER, 6.5))) or "")
+
+
+def test_a_same_game_parlay_its_trim_leaves_at_one_or_less_is_refused():
+    short = (leg(1, MCDAVID_POINTS, 1080), leg(1, NYLANDER_GOAL, 1080))  # 1.1664 x 0.85
+    assert sgp_check(*short) == (
+        "Trimmed for a same game parlay, these legs' odds come to 0.991: a win would pay back "
+        "no more than the stake. Take the shortest leg off or add a longer shot."
+    )
+    assert sgp_check(*short, factor=900) is None  # 1.04976
+    assert check(leg(1, MCDAVID_POINTS, 1080), leg(2, NYLANDER_GOAL, 1080)) is None  # a parlay
+
+
+def test_a_same_game_parlays_payout_ceiling_counts_its_odds_untrimmed():
+    """A void re-prices the legs left, which may then pay more than all of
+    them trimmed: never more than their odds untrimmed."""
+    legs = (leg(1, MCDAVID_POINTS, 200_000_000), leg(1, NYLANDER_GOAL, 200_000_000))
+    assert rules.payout(10**5, [200_000_000] * 2, 0, 1) < rules.PAYOUT_CEILING
+    assert rules.payout_error(Slip(legs, 10**5, 1)) is not None
+    assert rules.payout_error(Slip(legs, 10**5, 1), max_payout=5000) is None
+
+
+def test_a_same_game_parlay_is_re_priced_on_its_legs_left():
+    def result(*legs: tuple[int, str | None], max_payout: int = 0):
+        return rules.slip_result(100, legs, max_payout, SGP)
+
+    assert result((1666, WON), (2050, WON), (2200, WON)) == (WON, 542)  # 5.4286
+    assert result((1666, WON), (2050, VOID), (2200, WON)) == (WON, 311)  # 1.666 x 2.2 x 0.85
+    assert result((1666, WON), (2050, PUSH), (2200, WON)) == (WON, 311)  # a push the same
+    assert result((1666, VOID), (2050, PUSH), (2200, WON)) == (WON, 220)  # one left: straight
+    assert result((1666, VOID), (2050, VOID)) == (VOID, 100)  # every leg void: refunded
+    assert result((1666, VOID), (2050, LOST), (2200, None)) == (LOST, 0)
+    assert result((1666, WON), (2050, None)) == (OPEN, 0)
+    # the trim is per leg left: dropping a short leg can pay more than all of them
+    assert rules.payout(100, [1100, 5000], 0, SGP) == 467
+    assert result((1100, VOID), (5000, WON)) == (WON, 500)
+    assert result((1100, VOID), (5000, WON), max_payout=480) == (WON, 480)
+    assert result((1080, WON), (1080, WON), (3000, VOID)) == (WON, 100)  # never under the stake

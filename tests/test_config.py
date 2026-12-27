@@ -97,10 +97,13 @@ def test_example_config_lists_every_setting_with_its_default():
     from dataclasses import asdict
     from pathlib import Path
 
-    from vezina.config import Config
+    from vezina.config import ENV_ONLY, Config
 
     example = tomllib.loads((Path(__file__).parents[1] / "config.example.toml").read_text())
     defaults = {k: v for k, v in asdict(Config()).items() if k != "token"}
+    for section, secrets in ENV_ONLY.items():  # .env only: config.toml may not set them
+        for key in secrets:
+            del defaults[section][key]
     assert example == json.loads(json.dumps(defaults))  # tuples are TOML arrays
 
 
@@ -270,13 +273,39 @@ def test_odds_and_parlays_sections(tmp_path):
         p.write_text(f"[parlays]\n{key} = 0\n")
         with pytest.raises(ValueError, match=f"{key}: must be greater than 0"):
             load_config(p, env={})
-    for legs in (0, MAX_LEGS + 1):  # /parlay place has MAX_LEGS leg options
+    for legs in (0, MAX_LEGS + 1):
         p.write_text(f"[parlays]\nmax_legs = {legs}\n")
         with pytest.raises(ValueError, match=f"max_legs: must be from 1 to {MAX_LEGS}"):
             load_config(p, env={})
     p.write_text("[parlays]\nmax_payout = -1\n")
     with pytest.raises(ValueError, match="max_payout: must be 0 or more"):
         load_config(p, env={})
+
+
+def test_same_game_factor_is_above_0_at_most_1_in_thousandths(tmp_path):
+    assert load_config(tmp_path / "none.toml", env={}).parlays.same_game_factor == 0.85
+    p = tmp_path / "c.toml"
+    for value, factor in (("1", 1), ("0.5", 0.5), ("0.875", 0.875), ("0.001", 0.001)):
+        p.write_text(f"[parlays]\nsame_game_factor = {value}\n")
+        assert load_config(p, env={}).parlays.same_game_factor == factor
+    for value, message in (
+        ("0", "same_game_factor: must be greater than 0"),
+        ("-0.5", "same_game_factor: must be greater than 0"),
+        ("1.5", "same_game_factor: above 0 and at most 1, in thousandths"),
+        ("0.8555", "same_game_factor: above 0 and at most 1, in thousandths"),
+        ("true", "same_game_factor: expected float, got bool"),
+        ('"0.85"', "same_game_factor: expected float, got str"),
+    ):
+        p.write_text(f"[parlays]\nsame_game_factor = {value}\n")
+        with pytest.raises(ValueError, match=message):
+            load_config(p, env={})
+
+
+def test_the_odds_api_key_only_comes_from_the_environment(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[odds]\napi_key = "in-the-file"\n')
+    with pytest.raises(ValueError, match=r"\[odds\] api_key: put it in .env as ODDS_API_KEY"):
+        load_config(p, env={"ODDS_API_KEY": "k"})
 
 
 def test_odds_source_settings(tmp_path):
@@ -288,14 +317,18 @@ def test_odds_source_settings(tmp_path):
     assert odds.refresh_minutes_before_wave == (30,)
     p = tmp_path / "c.toml"
     p.write_text(
-        '[odds]\nprovider = "the-odds-api"\napi_key = "file"\nbookmakers = [" FanDuel "]\n'
+        '[odds]\nprovider = "the-odds-api"\nbookmakers = [" FanDuel "]\n'
         'nhl_country = "ca"\nrefresh_minutes_before_first = [30, 600, 30]\n'
     )
-    odds = load_config(p, env={}).odds
-    assert (odds.provider, odds.api_key, odds.bookmakers) == ("the-odds-api", "file", ("fanduel",))
+    odds = load_config(p, env={"ODDS_API_KEY": " env-key "}).odds
+    assert (odds.provider, odds.api_key, odds.bookmakers) == (
+        "the-odds-api",
+        "env-key",
+        ("fanduel",),
+    )
     assert odds.nhl_country == "CA" and odds.refresh_minutes_before_first == (600, 30)
-    assert "file" not in repr(odds)  # the key stays out of logs
-    assert load_config(p, env={"ODDS_API_KEY": " env "}).odds.api_key == "env"
+    assert "env-key" not in repr(odds)  # the key stays out of logs
+    assert load_config(p, env={}).odds.api_key == ""
     for bad, message in [
         ('provider = "pinnacle"', "provider: one of nhl, the-odds-api"),
         ('fallback = "nhl"', "fallback"),

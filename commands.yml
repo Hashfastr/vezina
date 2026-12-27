@@ -67,7 +67,7 @@ public:
   parlay:  # only registered when [parlays] enabled = true
     odds: "Odds of the upcoming games"
     props: "A game's player props: goals, points, shots, saves"
-    place: "Bet points: one leg is a single, more make a parlay"
+    bet: "A bet slip to fill from menus: games, bets and odds, then place it"
     open: "Your bets still open"
     history: "Your settled bets, newest first, and your record"
     leaderboard: "Top bettors by profit"

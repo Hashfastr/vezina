@@ -19,8 +19,9 @@ history of every counted channel and thread the bot can read, with the same
 rules, in the background. Each message is counted once, so a rerun, or a
 message live counting already counted, adds nothing; #swear-jar gets no line.
 
-#swear-jar gets one line per swearing message: who (username, no mention),
-where, when and their total, never the word (vezina.swearjar.rules.feed_line). "Where" is "a private
+#swear-jar gets one line per swearing message: who (a mention that never
+pings), where, when and their total, never the word
+(vezina.swearjar.rules.feed_line). "Where" is "a private
 channel" for a channel #boarding wouldn't repost from (cogs.boarding.boardable:
 not every member, minors included, sees it; a private thread), so #swear-jar
 shows no one which hidden channel a member swore in. Lines are batched every
@@ -148,7 +149,7 @@ class SwearJar(commands.Cog, name=COG_NAME):
         # a channel #boarding keeps private stays unnamed (a thread: its parent decides)
         public = boardable(message.channel, message.guild, self.bot.config.roles.minor)
         where = message.channel.id if public else None
-        self.queue(feed_line(message.author.name, where, swears.at, added, total))
+        self.queue(feed_line(message.author.id, where, swears.at, added, total))
 
     @commands.Cog.listener()
     async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:

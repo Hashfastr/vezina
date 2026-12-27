@@ -691,7 +691,7 @@ async def test_the_configured_service_offers_props_only_with_a_key_and_markets(d
     keyless = OddsService(Config(), db, odds_db)
     assert keyless.props_source is not None and not keyless.props_offered()
     status = status_lines(await keyless.status(m(-60)), m(-60))
-    assert status[-1] == "Player props: unavailable: no ODDS_API_KEY (or [odds] api_key) is set"
+    assert status[-1] == "Player props: unavailable: no ODDS_API_KEY is set (in .env)"
     off = OddsService(Config(odds=OddsConfig(api_key="k", prop_markets=())), db, odds_db)
     assert off.props_source is None and not off.props_offered()
     for service_ in (keyed, keyless, off):

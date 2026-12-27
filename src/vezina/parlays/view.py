@@ -1,12 +1,15 @@
 """How a bet looks in Discord: the slip embed (posted for a public bet,
 edited as its legs are graded, sent by DM when a private bet settles), the
-confirmation before placing, and the members' bet lists and record."""
+/parlay bet panel, and the members' bet lists and record. A same game
+parlay (vezina-nna) is named so in each (rules.slip_kind), and shows how its
+odds are trimmed."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from itertools import islice
+from typing import TYPE_CHECKING
 
 import discord
 
@@ -18,6 +21,7 @@ from vezina.parlays.rules import (
     GOALS,
     LAST_GOAL,
     LOST,
+    MILLI,
     MONEYLINE,
     OPEN,
     OVER,
@@ -31,15 +35,25 @@ from vezina.parlays.rules import (
     WON,
     YES,
     Selection,
-    Slip,
     american_text,
     combined_odds,
     decimal_text,
-    payout,
-    slip_kind,
 )
 from vezina.parlays.store import Parlay, PlacedLeg, Record
-from vezina.services.text import EMBED_FIELD_MAX
+from vezina.services.text import EMBED_DESCRIPTION_MAX, EMBED_FIELD_MAX, clip
+
+if TYPE_CHECKING:  # vezina.parlays.slip imports this module
+    from vezina.parlays.slip import BetSlip
+
+TIMES = "\N{MULTIPLICATION SIGN}"
+PARLAY_RULE = "One leg is a single; more legs, one per game, make a parlay."
+# a same game parlay (vezina-nna): its first leg alone on the slip, a void's
+# re-pricing, and trimmed odds that wouldn't pay (rules.same_game_odds_error)
+SAME_GAME_ONE_LEG = (
+    "**Same game parlay**: add another leg on this game (alone, this leg is placed as a single)."
+)
+VOID_REPRICES = "A void leg drops out and the rest are re-priced the same way, as DraftKings does."
+TOO_SHORT = "1.00 or less once trimmed: a win wouldn't pay back more than the stake"
 
 EMBED_BUDGET = 5500  # an embed's fields stop here (Discord's embed limit is 6000)
 FIELDS_MAX = 25  # Discord's limit on an embed's fields
@@ -72,15 +86,20 @@ SCORER_PICKS = {
 }
 
 
+def prop_pick_text(selection: Selection) -> str:
+    """A player prop's pick without its player: "Over 1.5 points", "to score"."""
+    if selection.market in SCORER_PICKS:
+        yes, no = SCORER_PICKS[selection.market]
+        return yes if selection.side == YES else no
+    side = "Over" if selection.side == OVER else "Under"
+    point = f" {selection.point:g}" if selection.point is not None else ""
+    return f"{side}{point} {STAT_NAMES.get(selection.market, selection.market)}"
+
+
 def prop_text(selection: Selection) -> str:
     """ "Auston Matthews Over 1.5 points", "Auston Matthews to score"."""
     who = selection.player or f"player {selection.player_id}"
-    if selection.market in SCORER_PICKS:
-        yes, no = SCORER_PICKS[selection.market]
-        return f"{who} {yes if selection.side == YES else no}"
-    side = "Over" if selection.side == OVER else "Under"
-    point = f" {selection.point:g}" if selection.point is not None else ""
-    return f"{who} {side}{point} {STAT_NAMES.get(selection.market, selection.market)}"
+    return f"{who} {prop_pick_text(selection)}"
 
 
 def pick_text(selection: Selection) -> str:
@@ -121,7 +140,27 @@ def result_text(parlay: Parlay) -> str:
     if parlay.status == VOID:
         why = f" ({parlay.void_reason})" if parlay.void_reason else ""
         return f"Void: {parlay.stake} points refunded{why}"
-    return f"Open: pays {parlay.potential_payout} points if it wins"
+    return f"Open: pays {parlay.payout_if_won} points if it wins"
+
+
+def same_game_rule(factor_milli: int) -> str:
+    """What a same game parlay takes and how its odds are trimmed."""
+    return (
+        "A same game parlay takes 2 legs or more on one game: one game bet (winner, puck line "
+        "or total) and player bets, one per player. Its legs' odds multiplied are trimmed "
+        f"{TIMES} {decimal_text(factor_milli)} for each leg after the first."
+    )
+
+
+def same_game_text(odds: Sequence[int], factor_milli: int) -> str:
+    """How a same game parlay's odds come about: "**Same game parlay**: the
+    legs' odds multiplied, 7.513, x 0.85 for each leg after the first = 5.428"
+    (a multiplication sign, not an x)."""
+    return (
+        f"**Same game parlay**: the legs' odds multiplied, {decimal_text(combined_odds(odds))}, "
+        f"{TIMES} {decimal_text(factor_milli)} for each leg after the first = "
+        f"{decimal_text(combined_odds(odds, factor_milli))}"
+    )
 
 
 def slip_embed(parlay: Parlay) -> discord.Embed:
@@ -134,6 +173,11 @@ def slip_embed(parlay: Parlay) -> discord.Embed:
     embed.add_field(name="Stake", value=f"{parlay.stake} points")
     embed.add_field(name="Odds", value=odds_text(parlay.odds_milli))
     embed.add_field(name="Result", value=result_text(parlay), inline=False)
+    factor = parlay.same_game_factor_milli
+    if factor is not None:
+        trim = f"{TIMES} {decimal_text(factor)} for each leg after the first"
+        footer = f"Same game parlay: its legs' odds multiplied, {trim}. {VOID_REPRICES}"
+        embed.set_footer(text=footer)
     return embed
 
 
@@ -163,28 +207,46 @@ def age_text(age: timedelta | None) -> str:
     return f"{minutes // 60} h {minutes % 60} min"
 
 
-def preview_embed(
-    slip: Slip, *, max_payout: int, age: timedelta | None, note: str | None = None
+def bet_slip_embed(
+    slip: BetSlip, *, max_payout: int, now: datetime, closes: datetime
 ) -> discord.Embed:
-    """The confirmation before placing: the legs and their odds as they would
-    be locked, the combined odds, the stake and what a win would pay."""
-    odds = [leg.odds_milli for leg in slip.legs]
-    lines = [
-        f"{leg.away} @ {leg.home}: **{pick_text(leg.selection)}** "
-        f"{odds_text(leg.odds_milli)} · {leg.bookmaker}"
-        for leg in slip.legs
-    ]
-    if note:
-        lines.insert(0, f"**{note}**\n")
+    """The /parlay bet panel: its notes, the legs as last priced (a same game
+    parlay's odds trimmed, and how), where adding a leg stands and when the
+    panel closes; then the combined odds and, once a stake was entered, the
+    stake and what a win pays. An empty slip says how legs make a bet."""
+    lines = [f"**{note}**" for note in slip.notes]
+    if lines:
+        lines.append("")
+    lines += slip.leg_lines() or ["No legs yet."]
+    legs = slip.legs
+    factor = slip.same_game_factor()
+    if factor is not None:
+        lines += ["", same_game_text([leg.odds_milli for leg in legs], factor)]
+    elif legs and slip.same_game_id() is not None:
+        lines += ["", SAME_GAME_ONE_LEG]
+    adding = slip.adding_text()
+    if adding is not None:
+        lines += ["", f"**Adding a leg**: {adding}" if adding else "**Adding a leg**"]
+    lines += ["", f"This slip closes <t:{int(closes.timestamp())}:R>."]
     embed = discord.Embed(
-        title=f"Confirm your {slip_kind(len(slip.legs)).lower()}",
-        description="\n".join(lines),
+        title=f"Your bet slip: {slip.kind().lower()}" if legs else "Your bet slip",
+        description=clip("\n".join(lines), EMBED_DESCRIPTION_MAX),
         colour=discord.Colour.gold(),
     )
-    embed.add_field(name="Stake", value=f"{slip.stake} points")
-    embed.add_field(name="Odds", value=odds_text(combined_odds(odds)))
-    embed.add_field(name="Pays if it wins", value=f"{payout(slip.stake, odds, max_payout)} points")
-    embed.set_footer(text=f"Odds age: {age_text(age)}. Once confirmed, a bet can't be cancelled.")
+    if not legs:
+        embed.set_footer(text=slip.rules_text())
+        return embed
+    odds = slip.odds()
+    embed.add_field(name="Odds", value=odds_text(odds) if odds > MILLI else TOO_SHORT)
+    paid = slip.payout(max_payout)
+    if paid is not None and odds > MILLI:
+        embed.add_field(name="Stake", value=f"{slip.stake} points")
+        embed.add_field(name="Pays if it wins", value=f"{paid} points")
+    age = now - min(leg.priced_at for leg in legs)
+    embed.set_footer(
+        text=f"Odds age: {age_text(age)}. Place asks for your stake; "
+        "a placed bet can't be cancelled."
+    )
     return embed
 
 
