@@ -21,14 +21,13 @@ from typing import Any
 import discord
 
 from vezina import names
+from vezina.moderation.messages import USER_MESSAGE_TYPES
 from vezina.moderation.wordlists import REGEX_PREFIX, WordMatcher, normalize
 from vezina.services.text import join_lines
 
 # mods-only categories (the parked ones too) and exile: not where members chat
 UNCOUNTED_CATEGORIES = frozenset({names.STAFF, names.EXILE_CATEGORY})
 UNCOUNTED_CHANNELS = frozenset({names.EXILE, names.SWEAR_JAR})
-# what a member writes (cogs.moderation.USER_MESSAGE_TYPES); not pins, joins, boosts
-MEMBER_MESSAGE_TYPES = frozenset({discord.MessageType.default, discord.MessageType.reply})
 
 
 @dataclass(frozen=True)
@@ -66,7 +65,7 @@ def counted_message(message: Any) -> bool:
         and not message.webhook_id
         and not message.author.bot
         and getattr(message, "interaction_metadata", None) is None
-        and getattr(message, "type", discord.MessageType.default) in MEMBER_MESSAGE_TYPES
+        and getattr(message, "type", discord.MessageType.default) in USER_MESSAGE_TYPES
     )
 
 

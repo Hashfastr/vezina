@@ -77,8 +77,3 @@ def test_remove_stored_only_touches_files_in_the_gif_dir(gif_dir, tmp_path):
     assert rehost.remove_stored("https://example.com/a.gif") is False
     assert rehost.remove_stored(str(stored)) is True
     assert not stored.exists() and outside.exists() and pending.exists()
-
-
-def test_save_stored(gif_dir):
-    path = rehost.save_stored("TOR-goal", b"GIF89a", ".gif")
-    assert path == gif_dir / "TOR-goal.gif" and path.read_bytes() == b"GIF89a"

@@ -1,7 +1,9 @@
-"""Persistence for the `games` table (one row per NHL game the bot tracks)."""
+"""Persistence for the `games` table (one row per NHL game the bot tracks), and
+each game's last text channel topic (kv, see cogs/live.py)."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -12,9 +14,7 @@ from vezina.games.lifecycle import State
 from vezina.nhl.models import PRE_GAME_STATES, ScheduledGame
 
 # Columns `update` may change. last_sort_order belongs to the live-events feature.
-UPDATABLE = frozenset(
-    {"state", "text_channel_id", "voice_channel_id", "webhook_url", "final_at", "start_utc"}
-)
+UPDATABLE = frozenset({"state", "text_channel_id", "voice_channel_id", "webhook_url", "final_at"})
 FINISHED = (State.FINAL.value, State.ARCHIVED.value)  # games that are over (replayable)
 
 
@@ -133,6 +133,23 @@ def _state_in(states: Iterable[str]) -> tuple[str, list[str]]:
 def topic_key(game_id: int) -> str:
     """kv key of the last topic edit of a game's text channel (see cogs/live.py)."""
     return f"topic:{game_id}"
+
+
+async def load_topic(db: Database, game_id: int) -> tuple[str | None, datetime | None]:
+    """The last topic set for a game and when, persisted so Discord's channel-edit
+    limit (2 per 10 minutes) holds across restarts too."""
+    raw = await db.kv_get(topic_key(game_id))
+    if not raw:
+        return None, None
+    try:
+        data = json.loads(raw)
+        return data["text"], datetime.fromisoformat(data["at"])
+    except (ValueError, KeyError, TypeError):  # a corrupt value: as if never set
+        return None, None
+
+
+async def save_topic(db: Database, game_id: int, text: str, at: datetime) -> None:
+    await db.kv_set(topic_key(game_id), json.dumps({"text": text, "at": at.isoformat()}))
 
 
 def _sql_value(value: Any) -> Any:

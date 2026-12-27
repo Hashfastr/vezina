@@ -3,10 +3,10 @@
 ban it again until `/links add`; `/links list allowed:True` lists them.
 
 The bot's one `LinkBans` is `Vezina.link_bans`, opened and loaded before any
-cog (so no cog depends on this one loading first); other cogs reach it
-through `link_bans(bot)`. At cog_load the links `link_scans` holds as
-malicious are banned too (`ban_flagged_scans`). Replies are ephemeral, links are
-defanged in code spans, and every change goes to #mod-log.
+cog (so no cog depends on this one loading first). At cog_load the links
+`link_scans` holds as malicious are banned too (`ban_flagged_scans`). Replies
+are ephemeral, links are defanged in code spans, and every change goes to
+#mod-log.
 """
 
 from __future__ import annotations

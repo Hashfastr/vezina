@@ -26,7 +26,7 @@ from functools import lru_cache
 from typing import Protocol
 
 from vezina.config import ModerationConfig
-from vezina.moderation.clickable import clickable_hostnames, clickable_text
+from vezina.moderation.clickable import clickable_hostnames, clickable_text, not_clickable
 from vezina.moderation.filetypes import EXECUTABLE_EXTENSIONS, extensions
 from vezina.moderation.unmask import extract_hostnames
 from vezina.moderation.wordlists import Wordlists, WordMatcher, normalize
@@ -275,11 +275,8 @@ class PhishingDomainDetector:
         if clickable := self._matches(clickable_hostnames(msg.content)):
             reason = f"phishing domain: {clickable[0]}"
             return _verdict(self, Severity.SECURITY, reason, [msg.message_id])
-        if self._matches(extract_hostnames(clickable_text(msg.content))):
-            how = "named, not a clickable link"
-        else:
-            how = "quoted: in code or defanged"
-        reason = f"phishing domain ({how}): {matches[0]}"
+        named = bool(self._matches(extract_hostnames(clickable_text(msg.content))))
+        reason = f"phishing domain ({not_clickable(named)}): {matches[0]}"
         return _verdict(self, Severity.HIGH, reason, [msg.message_id])
 
 

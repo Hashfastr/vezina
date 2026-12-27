@@ -1,6 +1,8 @@
 from dataclasses import replace
 from datetime import UTC, datetime
 
+import discord
+
 from vezina.parlays.rules import (
     LOST,
     MONEYLINE,
@@ -17,7 +19,9 @@ from vezina.parlays.rules import (
 )
 from vezina.parlays.store import Parlay, PlacedLeg
 from vezina.parlays.view import (
+    FIELDS_MAX,
     PUSH_MARK,
+    add_fields,
     bets_embed,
     leg_line,
     parlay_field,
@@ -114,6 +118,15 @@ def test_bets_embed_shows_every_bet_that_fits():
     embed = bets_embed("Your open bets", many)
     assert len(embed.fields) == 25
     assert embed.footer.text == "5 more not shown."
+
+
+def test_add_fields_stops_at_discords_limits():
+    embed = discord.Embed(title="Odds")
+    embed.add_field(name="first", value="already there")
+    assert add_fields(embed, [("n", "v")] * 30) == FIELDS_MAX - 1  # 25 fields in all
+    field = ("n", "v" * 1000)
+    assert add_fields(discord.Embed(), [field] * 10) == 5  # EMBED_BUDGET characters
+    assert add_fields(discord.Embed(), [field] * 10, reserve=600) == 4  # room kept
 
 
 def test_prop_picks_name_the_player():

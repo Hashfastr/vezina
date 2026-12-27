@@ -19,6 +19,7 @@ from vezina import names
 from vezina.cogs import cutover as cog_mod
 from vezina.config import Config
 from vezina.cutover import store
+from vezina.services import guild as guild_service
 from vezina.services.setup_lock import SETUP_RUNNING, setup_lock
 
 
@@ -132,7 +133,7 @@ async def test_failed_rename_is_reported_and_keeps_the_category(env):
 
 async def test_stale_cache_skips_setup(env, monkeypatch):
     env.general.edit.side_effect = None  # Discord accepted it; the cache never shows it
-    monkeypatch.setattr(cog_mod.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(guild_service.asyncio, "sleep", AsyncMock())
     p = await cog_mod.current_plan(env.bot, env.guild)
     lines = await cog_mod.execute(env.bot, env.guild, p)
     assert "run /setup in a minute" in lines[-1]

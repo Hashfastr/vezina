@@ -16,12 +16,11 @@ import discord
 from discord.ext import commands
 
 from vezina import names
-from vezina.cutover.role_guard import dangerous_flags
 from vezina.exile import store as exile_store
 from vezina.modlog import record
 from vezina.nhl.teams import Team
-from vezina.onboarding.flow import is_onboarded
-from vezina.onboarding.store import get_profile
+from vezina.onboarding.store import has_onboarded
+from vezina.permissions import granted_summary, grants_permissions
 from vezina.roles.selector import (
     SelectionChange,
     SelectorMessage,
@@ -36,7 +35,7 @@ from vezina.services.emojis import team_emoji, team_from_emoji
 from vezina.services.guild import live_text_channel
 from vezina.services.locks import KeyedLocks
 from vezina.services.pick_limit import PickLimit
-from vezina.services.refs import format_ref, parse_ref
+from vezina.services.refs import fetch_ref, format_ref, parse_ref, same_embed
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -70,16 +69,6 @@ def build_embed(msg: SelectorMessage, guild: Any) -> discord.Embed:
     return discord.Embed(title=msg.title, description=text, colour=EMBED_COLOR)
 
 
-async def fetch_selector(channel: Any, ref: tuple[int, int] | None) -> Any | None:
-    """The stored message if it still exists in `channel`, else None."""
-    if ref is None or ref[0] != channel.id:
-        return None
-    try:
-        return await channel.fetch_message(ref[1])
-    except discord.NotFound:
-        return None
-
-
 async def add_missing_reactions(message: Any, msg: SelectorMessage, guild: Any) -> None:
     """Add each team's guild emoji as a reaction, matched by ID (see selector_team).
     A same-named reaction of another emoji (a foreign one, or a logo re-uploaded
@@ -106,21 +95,15 @@ async def ensure_selector_messages(bot: Any, guild: Any) -> str | None:
     posted = 0
     for msg in selector_messages():
         embed = build_embed(msg, guild)
-        message = await fetch_selector(channel, parse_ref(await bot.db.kv_get(msg.kv_key)))
+        message = await fetch_ref(channel, parse_ref(await bot.db.kv_get(msg.kv_key)))
         if message is None:
             message = await channel.send(embed=embed)
             await bot.db.kv_set(msg.kv_key, format_ref(channel.id, message.id))
             posted += 1
-        elif not message.embeds or message.embeds[0].description != embed.description:
+        elif not same_embed(message, embed):
             await message.edit(embed=embed)
         await add_missing_reactions(message, msg, guild)
     return f"Team selector messages posted: {posted}" if posted else None
-
-
-def grants_permissions(role: Any) -> bool:
-    """Whether `role` grants any permission: a team role that does is never
-    self-assigned (here or by cogs.onboarding)."""
-    return role.permissions.value != 0
 
 
 def privileged_team_role(guild: Any, team: Team) -> Any | None:
@@ -147,10 +130,6 @@ async def apply_roles(guild: Any, member: Any, change: SelectionChange) -> None:
             log.warning("team role %r missing; run /setup", change.add.name)
         else:
             await member.add_roles(new, reason=REASON)
-
-
-async def onboarded(db: Any, user_id: int) -> bool:
-    return is_onboarded(await get_profile(db, user_id))
 
 
 PICK_LIMIT, PICK_WINDOW = 5, 60.0  # team picks per member per minute
@@ -197,7 +176,7 @@ class Roles(commands.Cog):
                 )
             return
         if added and (
-            not await onboarded(self.bot.db, member.id)
+            not await has_onboarded(self.bot.db, member.id)
             or await exile_store.is_exiled(self.bot.db, member.id)
         ):
             # a team role grants view access past Unverified's deny (and the
@@ -231,8 +210,7 @@ class Roles(commands.Cog):
 
     def refuse_privileged(self, member: Any, role: Any) -> None:
         """Warn (log and #mod-log) that `role` was not given to `member`."""
-        flags = dangerous_flags(role.permissions)
-        what = f"dangerous permissions ({', '.join(flags)})" if flags else "permissions"
+        flags, what = granted_summary(role.permissions)
         log.warning("not giving team role %r to %s: it grants %s", role.name, member.id, what)
         record(
             self.bot,

@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from vezina.db import Database, utcnow
-from vezina.teamgifs.rules import PENDING, REVIEW, SET
+from vezina.games.events import DEFAULT_GIFS, GIF_EVENT_KEYS, GameEvent
+from vezina.teamgifs.rules import PENDING, SET
 
 
 @dataclass(frozen=True)
@@ -57,13 +58,11 @@ async def set_approval_message(db: Database, proposal_id: int, message_id: int) 
 
 async def pending_before(db: Database, team: str, event: str, before_id: int) -> list[Proposal]:
     """Pending proposals for (team, event) older than `before_id`, oldest first.
-    Only older ones: two proposals made at once must not supersede each other.
-    Re-reviews are left out: a team's proposal (which may be denied) must not
-    cancel the review of the GIF in use."""
+    Only older ones: two proposals made at once must not supersede each other."""
     rows = await db.fetchall(
         "SELECT * FROM gif_proposals WHERE team = ? AND event = ? AND status = ? AND id < ? "
-        "AND kind != ? ORDER BY id",
-        (team, event, PENDING, before_id, REVIEW),
+        "ORDER BY id",
+        (team, event, PENDING, before_id),
     )
     return [_proposal(r) for r in rows]
 
@@ -72,15 +71,6 @@ async def pending_ids(db: Database) -> set[int]:
     """Ids of all proposals still awaiting a decision."""
     rows = await db.fetchall("SELECT id FROM gif_proposals WHERE status = ?", (PENDING,))
     return {r["id"] for r in rows}
-
-
-async def pending_reviews(db: Database) -> list[Proposal]:
-    """Re-reviews still awaiting a decision, oldest first."""
-    rows = await db.fetchall(
-        "SELECT * FROM gif_proposals WHERE kind = ? AND status = ? ORDER BY id",
-        (REVIEW, PENDING),
-    )
-    return [_proposal(r) for r in rows]
 
 
 async def resolve(db: Database, proposal_id: int, status: str) -> bool:
@@ -93,49 +83,39 @@ async def resolve(db: Database, proposal_id: int, status: str) -> bool:
     return changed == 1
 
 
-async def set_team_gif(
-    db: Database, team: str, event: str, url: str, reviewed: bool = True
-) -> str | None:
-    """Store the team's GIF for `event` (`reviewed`: moderators approved these
-    exact bytes); returns the one it replaced, if any."""
+async def set_team_gif(db: Database, team: str, event: str, url: str) -> str | None:
+    """Store the team's GIF for `event` (moderators approved these exact bytes:
+    reviewed); returns the one it replaced, if any."""
     async with db.transaction():
         previous = await db.fetchone(
             "SELECT url FROM team_gifs WHERE team = ? AND event = ?", (team, event)
         )
         await db.execute(
-            "INSERT INTO team_gifs (team, event, url, reviewed) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT (team, event) DO UPDATE SET url = excluded.url, "
-            "reviewed = excluded.reviewed",
-            (team, event, url, int(reviewed)),
+            "INSERT INTO team_gifs (team, event, url, reviewed) VALUES (?, ?, ?, 1) "
+            "ON CONFLICT (team, event) DO UPDATE SET url = excluded.url, reviewed = 1",
+            (team, event, url),
         )
     return previous["url"] if previous else None
 
 
-async def replace_team_gif(
-    db: Database, team: str, event: str, expected: str, url: str, reviewed: bool | None = None
-) -> bool:
-    """Swap the team's GIF for `event` to `url` only if it is still `expected`.
-    `reviewed` None keeps the flag (a copy or conversion of the same GIF)."""
-    changed = await db.execute_count(
-        "UPDATE team_gifs SET url = ?, reviewed = COALESCE(?, reviewed) "
-        "WHERE team = ? AND event = ? AND url = ?",
-        (url, None if reviewed is None else int(reviewed), team, event, expected),
+async def current_gif(db: Database, team: str | None, event_key: str) -> str:
+    """The team's approved GIF for `event_key` (one of GIF_EVENT_KEYS), else the
+    built-in default. Returns a URL or a local file path (see services.gifs)."""
+    default = DEFAULT_GIFS[event_key]
+    if team is None:
+        return default
+    row = await db.fetchone(
+        "SELECT url FROM team_gifs WHERE team = ? AND event = ?", (team, event_key)
     )
-    return changed == 1
+    return row["url"] if row else default
 
 
-async def all_team_gifs(db: Database) -> list[tuple[str, str, str]]:
-    """(team, event, url) of every stored team GIF."""
-    rows = await db.fetchall("SELECT team, event, url FROM team_gifs")
-    return [(r["team"], r["event"], r["url"]) for r in rows]
-
-
-async def unreviewed_gifs(db: Database) -> list[tuple[str, str, str]]:
-    """(team, event, url) of every GIF whose stored bytes moderators never approved."""
-    rows = await db.fetchall(
-        "SELECT team, event, url FROM team_gifs WHERE reviewed = 0 ORDER BY team, event"
-    )
-    return [(r["team"], r["event"], r["url"]) for r in rows]
+async def event_gif(db: Database, event: GameEvent) -> str | None:
+    """The GIF a live event is posted with (current_gif); None for an event
+    posted without one (period starts and ends), whatever team_gifs holds."""
+    if event.key not in GIF_EVENT_KEYS:
+        return None
+    return await current_gif(db, event.team, event.key)
 
 
 async def gif_in_use(db: Database, url: str) -> bool:
@@ -157,11 +137,3 @@ async def delete_team_gif(db: Database, team: str, event: str) -> str | None:
         )
         await db.execute("DELETE FROM team_gifs WHERE team = ? AND event = ?", (team, event))
     return previous["url"] if previous else None
-
-
-async def delete_team_gif_if(db: Database, team: str, event: str, expected: str) -> bool:
-    """Remove the team's GIF for `event` only if it is still `expected`."""
-    changed = await db.execute_count(
-        "DELETE FROM team_gifs WHERE team = ? AND event = ? AND url = ?", (team, event, expected)
-    )
-    return changed == 1

@@ -2,18 +2,14 @@
 so a new command can't ship visible to members who can't use it, and every
 command of a gated tier checks that tier when run, subcommands included."""
 
-import importlib
-import inspect
-import pkgutil
-from types import SimpleNamespace
-
 import discord
 from discord import app_commands
-from discord.ext import commands
 
-from tests.fakes import fake_interaction
-from vezina import cogs, permissions
-from vezina.config import Config
+from tests.scripts import load_script
+from vezina import permissions
+
+# the command walk and permission checks commands.yml is written with
+commands_yml = load_script("commands_yml")
 
 EVERYONE = None
 TIERS = {
@@ -48,31 +44,20 @@ TIERS = {
 }
 
 
-def top_level_commands() -> dict[str, app_commands.Command | app_commands.Group]:
-    found = {}
-    for info in pkgutil.iter_modules(cogs.__path__):
-        module = importlib.import_module(f"{cogs.__name__}.{info.name}")
-        for _, cls in inspect.getmembers(module, inspect.isclass):
-            if issubclass(cls, commands.Cog) and cls.__module__ == module.__name__:
-                for command in cls.__cog_app_commands__:
-                    found[command.name] = command
-    return found
-
-
 def test_every_command_has_a_tier():
-    assert set(top_level_commands()) == set(TIERS)
+    assert set(commands_yml.top_level_commands()) == set(TIERS)
 
 
 def test_stocks_offers_no_prices():
     """vezina-hvd: /stocks prices and /ticker are gone (#tickers, /stocks chart)."""
-    stocks = top_level_commands()["stocks"]
+    stocks = commands_yml.top_level_commands()["stocks"]
     assert isinstance(stocks, app_commands.Group)
     assert "prices" not in [c.name for c in stocks.commands]
 
 
 def test_exile_offers_add_and_list_only():
     """vezina-hvd: moderators let a member out by taking the Exiled role off."""
-    exile = top_level_commands()["exile"]
+    exile = commands_yml.top_level_commands()["exile"]
     assert isinstance(exile, app_commands.Group)
     assert [c.name for c in exile.commands] == ["add", "list"]
 
@@ -80,7 +65,7 @@ def test_exile_offers_add_and_list_only():
 def test_visibility_matches_the_tier():
     wrong = {
         name: command.default_permissions
-        for name, command in top_level_commands().items()
+        for name, command in commands_yml.top_level_commands().items()
         if command.default_permissions != TIERS[name]
     }
     assert wrong == {}
@@ -109,32 +94,9 @@ def gated_commands() -> list[tuple[str, app_commands.Command, discord.Permission
         elif tier is not None:
             found.append((top, command, tier))
 
-    for name, command in top_level_commands().items():
+    for name, command in commands_yml.top_level_commands().items():
         walk(name, command, None)
     return found
-
-
-async def refused(command: app_commands.Command, user: SimpleNamespace) -> bool:
-    """Whether `command`'s checks stop `user` (as Discord runs them, in order)."""
-    interaction = fake_interaction(
-        user=user,
-        client=SimpleNamespace(config=Config()),
-        permissions=user.guild_permissions,
-    )
-    for check in command.checks:
-        try:
-            if not await discord.utils.maybe_coroutine(check, interaction):
-                return True
-        except app_commands.CheckFailure:
-            return True
-    return False
-
-
-def user_with(permissions: discord.Permissions) -> SimpleNamespace:
-    """A member with these server permissions and no roles; not the owner."""
-    return SimpleNamespace(
-        id=5, roles=[], guild_permissions=permissions, guild=SimpleNamespace(owner_id=1)
-    )
 
 
 def test_the_exceptions_are_what_they_say():
@@ -147,28 +109,32 @@ async def test_every_gated_command_refuses_members_below_its_tier():
     """Visibility is only a convenience (an admin can re-scope it in
     Integrations): every subcommand of a moderator or admin command must check
     the tier itself (moderator_only / admin_only), or a new one ships open."""
-    member = user_with(discord.Permissions.none())
-    moderator = user_with(permissions.MODERATOR)  # Manage Server, not an admin
+    member = commands_yml.user_with(discord.Permissions.none())
+    moderator = commands_yml.user_with(permissions.MODERATOR)  # Manage Server, not an admin
     open_to = []
     for top, command, tier in gated_commands():
         if top in BODY_AUTHORIZED:
             continue
-        if not await refused(command, member):
+        if not await commands_yml.refused(command, member):
             open_to.append(f"/{command.qualified_name}: members")
         admin_level = command.qualified_name not in MODERATOR_LEVEL_IN_ADMIN_GROUPS
-        if tier == permissions.ADMIN and admin_level and not await refused(command, moderator):
+        if (
+            tier == permissions.ADMIN
+            and admin_level
+            and not await commands_yml.refused(command, moderator)
+        ):
             open_to.append(f"/{command.qualified_name}: moderators")
     assert open_to == []
 
 
 async def test_gated_commands_let_their_tier_through():
     """The other way round: the checks don't lock out the tier they are for."""
-    admin = user_with(permissions.ADMIN)
-    moderator = user_with(permissions.MODERATOR)
+    admin = commands_yml.user_with(permissions.ADMIN)
+    moderator = commands_yml.user_with(permissions.MODERATOR)
     locked = [
         f"/{command.qualified_name}"
         for top, command, tier in gated_commands()
         if top not in BODY_AUTHORIZED
-        and await refused(command, admin if tier == permissions.ADMIN else moderator)
+        and await commands_yml.refused(command, admin if tier == permissions.ADMIN else moderator)
     ]
     assert locked == []

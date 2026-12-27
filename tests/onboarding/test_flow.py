@@ -2,36 +2,30 @@ import pytest
 
 from vezina.config import RolesConfig
 from vezina.onboarding.flow import (
-    DEFAULT_GENDER,
     Profile,
     RoleChange,
     completion_roles,
     gated_roles,
-    gender_locked,
+    gender_role_names,
     gender_roles,
+    hand_given_gender,
     is_onboarded,
-    may_set_gender,
 )
 
 R = RolesConfig()
 
 
-def test_gender_lock_and_force():
-    assert not gender_locked(None)
-    assert may_set_gender(None, "female")
-    locked = Profile(1, gender="male")
-    assert gender_locked(locked)
-    assert not may_set_gender(locked, "female")
-    assert may_set_gender(locked, "female", force=True)
-    with pytest.raises(ValueError):
-        may_set_gender(None, "other")
+def test_gender_role_names():
+    assert gender_role_names(R) == {R.male, R.female, R.unspecified}
 
 
-def test_the_assumed_unspecified_gender_changes_only_with_force():
-    assumed = Profile(1, is_minor=False, gender=DEFAULT_GENDER, onboarded_at="t")
-    assert DEFAULT_GENDER == "unspecified"
-    assert not may_set_gender(assumed, "female")
-    assert may_set_gender(assumed, "female", force=True)
+def test_hand_given_gender_is_the_one_role_besides_the_stored_genders():
+    assert hand_given_gender(R, [R.unspecified, R.female], "unspecified") == "female"
+    assert hand_given_gender(R, [R.male], "female") == "male"
+    assert hand_given_gender(R, [R.female], "female") is None
+    assert hand_given_gender(R, [R.female], None) == "female"
+    assert hand_given_gender(R, [R.male, R.female], "unspecified") is None  # which one?
+    assert hand_given_gender(R, [R.news], "unspecified") is None
 
 
 def test_gender_roles():

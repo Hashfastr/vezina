@@ -1,14 +1,11 @@
 """vezina.layout.guides: each guide names only real commands of its channel's scope."""
 
-import importlib
-import inspect
-import pkgutil
 import re
 
 from discord import app_commands
-from discord.ext import commands
 
-from vezina import cogs, names
+from tests.scripts import load_script
+from vezina import names
 from vezina.config import Config, ParlaysConfig
 from vezina.layout.guides import (
     HOCKEY_GENERAL,
@@ -20,23 +17,19 @@ from vezina.layout.guides import (
 )
 from vezina.layout.spec import build_spec
 from vezina.nhl.teams import TEAMS, team
+from vezina.services.text import EMBED_DESCRIPTION_MAX
 
 # a command as guides write it: `/name` or `/group sub`
 COMMAND = re.compile(r"`/([a-z-]+)(?: ([a-z-]+))?")
 TEAM_ONLY = {"team", "teamgif", "gifs", "nominate"}
-EMBED_DESCRIPTION_MAX = 4096
 
 
 def app_commands_by_name() -> dict[str, set[str]]:
     """{top-level command: its subcommand names} across every cog module."""
     found: dict[str, set[str]] = {}
-    for info in pkgutil.iter_modules(cogs.__path__):
-        module = importlib.import_module(f"{cogs.__name__}.{info.name}")
-        for _, cls in inspect.getmembers(module, inspect.isclass):
-            if issubclass(cls, commands.Cog) and cls.__module__ == module.__name__:
-                for command in cls.__cog_app_commands__:
-                    subs = command.commands if isinstance(command, app_commands.Group) else []
-                    found[command.name] = {sub.name for sub in subs}
+    for name, command in load_script("commands_yml").top_level_commands().items():
+        subs = command.commands if isinstance(command, app_commands.Group) else []
+        found[name] = {sub.name for sub in subs}
     return found
 
 

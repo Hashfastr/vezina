@@ -1,7 +1,11 @@
 import dataclasses
+from datetime import UTC, datetime, timedelta
 
+from vezina.games.store import GameRow
 from vezina.nhl.models import GameClock, PlayByPlay, parse_standings
 from vezina.stocks import market
+
+START = datetime(2026, 11, 24, 1, tzinfo=UTC)
 
 
 def test_price_is_points_over_average_shifted_to_one(nhl_fixture):
@@ -40,7 +44,6 @@ def pbp(nhl_fixture, state="LIVE", **clock):
 
 def test_trading_pauses_from_puck_drop_intermissions_included(nhl_fixture):
     closed = market.closed_reason
-    assert closed(None) is None  # no game
     assert closed(market.GameNow(False, False, None)) is None  # no feed yet
     pre = dataclasses.replace(pbp(nhl_fixture), state="PRE")
     assert closed(market.GameNow(False, False, pre)) is None  # before puck drop
@@ -60,3 +63,23 @@ def test_after_the_final_trading_waits_for_the_standings(nhl_fixture):
     just_ended = pbp(nhl_fixture, state="OFF")  # the feed says final before the bot does
     assert market.closed_reason(market.GameNow(False, False, just_ended)) is not None
     assert market.closed_reason(market.GameNow(False, True, just_ended)) is None
+
+
+def test_note_pregame_takes_the_lower_count_from_standings_seen_before_puck_drop():
+    row = GameRow(9, "CHI", "MIN", START, "live", None, None, None, -1, None)
+    seen = START - timedelta(hours=1)
+    old_season, new_season = {"CHI": 82, "MIN": 82}, {"CHI": 0, "MIN": 0}
+    # a new season: last season's counts are higher, the game is still in progress
+    assert market.note_pregame({}, [row], old_season, new_season, seen) == {"9": new_season}
+    # counted already (restart): the snapshot's lower counts
+    counted = {"CHI": 21, "MIN": 25}
+    snapshot = {"CHI": 20, "MIN": 24}
+    assert market.note_pregame({}, [row], snapshot, counted, seen) == {"9": snapshot}
+    # no time (a value from an older version) or too old: the fresh counts, as before
+    assert market.note_pregame({}, [row], snapshot, counted) == {"9": counted}
+    too_old = START - market.SNAPSHOT_TRUSTED - timedelta(seconds=1)
+    assert market.note_pregame({}, [row], snapshot, counted, too_old) == {"9": counted}
+    # a team missing from the snapshot keeps its fresh count
+    assert market.note_pregame({}, [row], {"CHI": 20}, counted, seen) == {
+        "9": {"CHI": 20, "MIN": 25}
+    }

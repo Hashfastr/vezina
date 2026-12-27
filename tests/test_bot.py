@@ -3,14 +3,27 @@ import contextlib
 import logging
 import os
 import signal
+import sys
+from types import ModuleType, SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import discord
 import pytest
+from discord import app_commands
 from discord.ext import commands
 
-from vezina.bot import STOP_SIGNALS, Vezina, cog_modules, make_intents, serve
-from vezina.config import Config
+from tests.fakes import fake_guild, fake_interaction, fake_member, not_found
+from vezina.bot import (
+    CHECK_FAILED,
+    COMMAND_FAILED,
+    STOP_SIGNALS,
+    Vezina,
+    cog_modules,
+    make_intents,
+    serve,
+)
+from vezina.config import BotConfig, Config, ParlaysConfig
 
 
 def test_intents():
@@ -246,6 +259,90 @@ async def test_setup_hook_opens_the_odds_cache_only_with_parlays_enabled(monkeyp
             await bot.odds_db.close()
 
 
+# ---- every cog loaded as setup_hook loads them (vezina-e8e.1) -------------------
+
+
+@contextlib.contextmanager
+def fresh_cog_modules():
+    """No cog module imported, as in a fresh process; the test modules' copies
+    are put back after. load_extension puts a new copy of each cog module in
+    sys.modules, and an import between cog modules sets a vezina.cogs attribute."""
+    import vezina.cogs as package
+
+    modules = {k: m for k, m in sys.modules.items() if k.startswith("vezina.cogs.")}
+    attributes = {k: v for k, v in vars(package).items() if isinstance(v, ModuleType)}
+
+    def forget() -> None:
+        for key in [k for k in sys.modules if k.startswith("vezina.cogs.")]:
+            del sys.modules[key]
+        for key in [k for k, v in vars(package).items() if isinstance(v, ModuleType)]:
+            delattr(package, key)
+
+    forget()
+    try:
+        yield
+    finally:
+        forget()
+        sys.modules.update(modules)
+        for key, module in attributes.items():
+            setattr(package, key, module)
+
+
+@pytest.fixture
+async def loaded_bot(tmp_path):
+    """A Vezina whose setup_hook loaded every cog module, with /cutover, /debug
+    and parlays on."""
+    config = Config(
+        bot=BotConfig(db_path=str(tmp_path / "v.sqlite3"), setup=True, debug=True),
+        parlays=ParlaysConfig(enabled=True),
+    )
+    with fresh_cog_modules():
+        async with Vezina(config) as bot:
+            await bot.setup_hook()
+            yield bot
+
+
+# A cog module loaded before another cog's module holds a copy of that module
+# imported for it, whose classes are not the loaded cog's (cutover sorts before
+# swearjar, debug and parlays before moderation and stocks): services.cogs.
+
+
+async def test_cutover_swears_finds_the_loaded_swear_jar(loaded_bot):
+    jar: Any = loaded_bot.get_cog("SwearJar")
+    jar.start_backfill = AsyncMock()
+    cutover: Any = loaded_bot.get_cog("Cutover")
+    inter = fake_interaction(client=loaded_bot)
+    await cutover.swears.callback(cutover, inter)
+    jar.start_backfill.assert_awaited_once_with(inter)
+    assert inter.sent == []  # not "The swear jar isn't loaded."
+
+
+async def test_debug_wipe_user_finds_the_loaded_moderation_cog(loaded_bot):
+    moderation: Any = loaded_bot.get_cog("Moderation")
+    moderation.drop_link_checks = AsyncMock()
+    debug: Any = loaded_bot.get_cog("Debug")
+    inter = fake_interaction(user=fake_member(9), guild=fake_guild(), client=loaded_bot)
+    gone = SimpleNamespace(id=500, bot=False, mention="<@500>")
+    await debug.wipe_user.callback(debug, inter, gone)
+    moderation.drop_link_checks.assert_awaited_once_with(500)  # their queued link checks
+    assert inter.sent[-1][0].startswith("Wiped <@500>: not in the server.")
+
+
+async def test_balance_finds_the_loaded_stocks_cog(loaded_bot):
+    from vezina.onboarding import store as profiles
+
+    await profiles.assume_defaults(loaded_bot.db, 1)
+    await profiles.complete_onboarding(loaded_bot.db, 1)
+    stocks: Any = loaded_bot.get_cog("Stocks")
+    stocks.current_prices = AsyncMock(return_value={})  # the standings when none is stored
+    parlays: Any = loaded_bot.get_cog("Parlays")
+    user = SimpleNamespace(id=1, display_name="m", mention="<@1>")
+    inter = fake_interaction(user=user, client=loaded_bot)
+    await parlays.balance.callback(parlays, inter)
+    stocks.current_prices.assert_awaited_once_with()
+    assert inter.sent[-1][1]["embed"].title == "Your balance"
+
+
 def test_bot_paces_requests_by_retry_after():
     bot = Vezina(Config())
     trace = bot.http.http_trace
@@ -253,20 +350,12 @@ def test_bot_paces_requests_by_retry_after():
 
 
 def _interaction(done: bool) -> Any:
-    from types import SimpleNamespace
-
-    from tests.fakes import fake_interaction
-
     return fake_interaction(
         done=done, command=SimpleNamespace(name="x", _has_any_error_handlers=lambda: False)
     )
 
 
 async def test_failed_command_is_logged_and_answered(caplog):
-    from discord import app_commands
-
-    from vezina.bot import COMMAND_FAILED
-
     bot = _bot()
     error = app_commands.AppCommandError("boom")
     fresh = _interaction(done=False)
@@ -279,10 +368,6 @@ async def test_failed_command_is_logged_and_answered(caplog):
 
 
 async def test_failed_check_is_answered_once_and_not_logged(caplog):
-    from discord import app_commands
-
-    from vezina.bot import CHECK_FAILED
-
     bot = _bot()
     refused = _interaction(done=True)  # moderator_only already replied
     await bot.tree.on_error(refused, app_commands.CheckFailure())
@@ -294,22 +379,40 @@ async def test_failed_check_is_answered_once_and_not_logged(caplog):
 
 
 async def test_answering_a_failed_command_survives_an_expired_interaction():
-    from unittest.mock import AsyncMock, MagicMock
-
-    import discord
-    from discord import app_commands
-
     bot = _bot()
     gone = _interaction(done=True)
-    gone.followup.send = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), "gone"))
+    gone.followup.send = AsyncMock(side_effect=not_found())
     await bot.tree.on_error(gone, app_commands.AppCommandError("boom"))  # must not raise
 
 
+@pytest.mark.parametrize(
+    ("flags", "deleted"),
+    [
+        (discord.MessageFlags(loading=True), True),  # "thinking…", shown to everyone
+        (discord.MessageFlags(loading=True, ephemeral=True), False),  # a private defer
+        (discord.MessageFlags(), False),  # answered already: the answer stays
+        (None, False),  # the lookup failed: answer anyway
+        ("unknown channel", False),  # discord.py lacks the channel: answer anyway
+    ],
+)
+async def test_a_failed_command_deferred_publicly_answers_only_the_member(flags, deleted):
+    """The first followup would fill a public "thinking…" message, its ephemeral
+    flag ignored: that message is deleted first, so only the member sees it."""
+    bot = _bot()
+    failed = _interaction(done=False)
+    await failed.response.defer(thinking=True)
+    failures = {None: not_found(), "unknown channel": discord.ClientException("no channel")}
+    failed.original_response = AsyncMock(
+        return_value=SimpleNamespace(flags=flags),
+        side_effect=failures.get(flags) if not isinstance(flags, discord.MessageFlags) else None,
+    )
+    failed.delete_original_response = AsyncMock()
+    await bot.tree.on_error(failed, app_commands.AppCommandError("boom"))
+    assert failed.delete_original_response.await_count == int(deleted)
+    failed.followup.send.assert_awaited_once_with(COMMAND_FAILED, ephemeral=True)
+
+
 async def test_commands_with_their_own_error_handler_are_left_alone():
-    from types import SimpleNamespace
-
-    from discord import app_commands
-
     bot = _bot()
     handled = _interaction(done=False)
     handled.command = SimpleNamespace(name="x", _has_any_error_handlers=lambda: True)

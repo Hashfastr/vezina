@@ -17,6 +17,7 @@ from datetime import datetime
 
 from vezina.config import Config
 from vezina.db import Database, utcnow
+from vezina.onboarding.flow import gender_role_names
 from vezina.teamgifs.rules import PENDING
 from vezina.teammods.store import OPEN
 
@@ -198,4 +199,4 @@ async def sync_departures(db: Database, present: Iterable[int]) -> tuple[int, in
 def private_roles(config: Config) -> set[str]:
     """The age and gender roles: left out of role changes in #mod-log and the activity log."""
     r = config.roles
-    return {r.minor, r.male, r.female, r.unspecified, r.women_in_hockey}
+    return {r.minor, *gender_role_names(r), r.women_in_hockey}

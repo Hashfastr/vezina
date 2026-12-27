@@ -15,34 +15,26 @@ to now without 32 attachment edits back to back (Discord 429s) when they all
 expire together. /setup checks the messages still exist (one history read) and
 reposts missing ones; /refresh redraws them all.
 
-Trading needs a finished onboarding and is closed on a team from its puck drop
-until the standings count the result (stocks.market.closed_reason), and on
-every team while a game of a floor team (market.floor_teams) is: its result
-shifts every price. Only regular-season games count (nhl.models.REGULAR_SEASON):
-the standings never count preseason or playoff games, so those don't close.
-"Counted" means the team's standings games_played went past its count before
-the game: each repricing keeps the latest games_played and when they were seen
-(kv GAMES_PLAYED) and, for every game that has started, the count before it (kv
-PREGAME_GP), taken from the standings seen before the game ended. A game the
-bot first sees after a restart may already be counted while it still looks in
-progress: standings seen at most SNAPSHOT_TRUSTED before its puck drop are
-preferred then (see note_pregame). A finished game is followed for
-ENDED_WINDOW after its puck drop, archived or not, so a game that ended while
-the bot was offline stays closed too; while the standings can't be fetched, the
-window runs from the last standings seen instead of now, so a long outage keeps
-the game closed rather than reopening it at a price without its result. A game
-that ended before the bot ever saw the standings can't be told apart and
-doesn't close.
+Trading needs a finished onboarding and follows stocks.market's rules: closed
+on a team from its puck drop until the standings count the result, and on
+every team while a floor team's game is. Each repricing keeps the latest
+games_played and when they were seen (kv GAMES_PLAYED) and, for every game
+that has started, the count before it (kv PREGAME_GP, market.note_pregame). A
+finished game is followed for ENDED_WINDOW after its puck drop, archived or
+not, so a game that ended while the bot was offline stays closed too; while
+the standings can't be fetched, the window runs from the last standings seen
+instead of now, so a long outage keeps the game closed rather than reopening
+it at a price without its result. A game that ended before the bot ever saw
+the standings can't be told apart and doesn't close.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import io
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
@@ -53,20 +45,22 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
+from vezina.db import Database
 from vezina.games import store as games
 from vezina.games.lifecycle import State
 from vezina.games.render import LOGO_DIR
 from vezina.games.store import GameRow
-from vezina.nhl.models import FINAL_STATES, REGULAR_SEASON, StandingRow
+from vezina.nhl.models import FINAL_STATES, StandingRow
 from vezina.nhl.teams import TEAMS, Team, find_team
 from vezina.onboarding.store import get_profile
 from vezina.services import render_state
 from vezina.services.choices import team_autocomplete
+from vezina.services.cogs import loaded_cog
 from vezina.services.cooldowns import per_member
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.refs import format_ref, message_in
 from vezina.services.replies import answer, refuse
-from vezina.services.text import EMBED_FIELD_MAX, NO_PINGS
+from vezina.services.text import EMBED_FIELD_MAX
 from vezina.stocks import chart, market
 from vezina.stocks import store as stocks
 from vezina.stocks.store import TradeError
@@ -82,9 +76,6 @@ BACKFILL_DAYS = 14
 GAMES_PLAYED = "stocks:games_played"
 PREGAME_GP = "stocks:gp_before"  # JSON {game_id: {team: games_played before the game}}
 ENDED_WINDOW = timedelta(hours=12)  # finished games are followed this long after puck drop
-# Standings seen at most this long before a puck drop count the teams' games before
-# it: no team plays two games that close together (see note_pregame).
-SNAPSHOT_TRUSTED = timedelta(hours=6)
 REDRAW_AFTER = timedelta(hours=24)  # redraw unchanged tickers this often anyway
 STALE_REDRAWS = 3  # unchanged tickers past REDRAW_AFTER redrawn per repricing, at most
 COLOUR = 0x4B5260
@@ -109,20 +100,8 @@ async def existing_messages(channel: Any, ids: list[int]) -> set[int]:
     return {m.id async for m in channel.history(limit=None, after=after) if m.id in wanted}
 
 
-def ended(row: GameRow) -> bool:
-    """The bot saw the game end (an archived game without final_at may also
-    have been postponed or missed while offline: see Stocks.closed)."""
-    return row.final_at is not None or row.state == State.FINAL
-
-
-def counted_by_standings(row: GameRow) -> bool:
-    """A regular-season game (or one of unknown type: closing is the safe side);
-    the standings never count preseason or playoff games."""
-    return row.game_type is None or row.game_type == REGULAR_SEASON
-
-
 async def started_games(
-    db: Any, now: datetime, standings_at: datetime | None = None
+    db: Database, now: datetime, standings_at: datetime | None = None
 ) -> list[GameRow]:
     """Regular-season games whose puck-drop time has passed: every active one,
     plus the final or archived ones that started within ENDED_WINDOW of now, or
@@ -131,47 +110,9 @@ async def started_games(
     seen_until = now if standings_at is None else min(now, standings_at)
     active = [g for g in await games.list_active(db) if g.start_utc <= now]
     seen = {g.game_id for g in active}
-    finished = (State.FINAL, State.ARCHIVED)
-    recent = await games.in_states(db, finished, seen_until - ENDED_WINDOW, now)
+    recent = await games.in_states(db, games.FINISHED, seen_until - ENDED_WINDOW, now)
     started = active + [g for g in recent if g.game_id not in seen]
-    return [g for g in started if counted_by_standings(g)]
-
-
-def note_pregame(
-    notes: Mapping[str, dict[str, int]],
-    started: list[GameRow],
-    snapshot: Mapping[str, int] | None,
-    fresh: Mapping[str, int] | None = None,
-    snapshot_at: datetime | None = None,
-) -> dict[str, dict[str, int]]:
-    """{game_id: {team: games_played before it}} for the `started` games
-    (older entries are dropped). A game noted already keeps its counts; a new
-    one takes them from the `fresh` standings while it is in progress (the
-    standings don't count it yet), else from `snapshot`, the standings seen
-    before (None: unknown, the game isn't noted).
-
-    A game that ended and was counted while the bot was offline still looks in
-    progress until the live loop marks it final, and `fresh` counts it already:
-    noted from them, it would never look counted (closed for ENDED_WINDOW). So
-    when the snapshot was seen (`snapshot_at`) at most SNAPSHOT_TRUSTED before
-    its puck drop, each team's count is the lower of the two: the snapshot
-    can't miss an earlier game of the team (none is that close), and the lower
-    count also covers a new season (fresh counts restart from 0)."""
-    out: dict[str, dict[str, int]] = {}
-    for g in started:
-        key = str(g.game_id)
-        if key in notes:
-            out[key] = notes[key]
-            continue
-        over = ended(g) or g.state == State.ARCHIVED
-        source = snapshot
-        if fresh is not None and not over:
-            trusted = snapshot_at is not None and snapshot_at >= g.start_utc - SNAPSHOT_TRUSTED
-            before = (snapshot or {}) if trusted else {}
-            source = {team: min(count, before.get(team, count)) for team, count in fresh.items()}
-        if source is not None and g.away in source and g.home in source:
-            out[key] = {g.away: source[g.away], g.home: source[g.home]}
-    return out
+    return [g for g in started if market.counted_by_standings(g)]
 
 
 def _json(raw: str | None) -> Any:
@@ -195,14 +136,6 @@ def load_games_played(raw: str | None) -> tuple[dict[str, int] | None, datetime 
         return data["teams"], None
 
 
-def complete_prices(rows: list[StandingRow]) -> dict[str, int]:
-    """market.prices of standings listing every team, else {}: with a team left
-    out (a malformed row, see nhl.models.parse_standings) the lowest points, and
-    so every price, could jump for one refresh."""
-    price = market.prices(rows)
-    return price if len(price) >= len(TEAMS) else {}
-
-
 def holdings_lines(acct: stocks.Account, price: dict[str, int]) -> list[str]:
     return [
         f"`{team}` {shares} x {price.get(team, 1)} = **{shares * price.get(team, 1)}**"
@@ -210,13 +143,21 @@ def holdings_lines(acct: stocks.Account, price: dict[str, int]) -> list[str]:
     ]
 
 
-async def onboarding_error(db: Any, user_id: int, doing: str = "trading") -> str | None:
+async def onboarding_error(db: Database, user_id: int, doing: str = "trading") -> str | None:
     """Why the member can't play the stocks game (trade, or bet: cogs.parlays)
     yet, or None: it takes a finished onboarding."""
     profile = await get_profile(db, user_id)
     if profile is None or profile.onboarded_at is None:
-        return f"Finish onboarding in #welcome before {doing}."
+        return f"Finish onboarding in #{names.WELCOME} before {doing}."
     return None
+
+
+async def chart_png(team: Team, history: Sequence[tuple[datetime, int]], now: datetime) -> bytes:
+    """The team's price chart (stocks.chart.render, off the event loop)."""
+    logo = LOGO_DIR / f"{team.abbrev}.png"
+    return await asyncio.to_thread(
+        chart.render, team.abbrev, team.name, team.rgb, history, logo, now
+    )
 
 
 @dataclass(frozen=True)
@@ -239,7 +180,7 @@ async def tickers_step(bot: Any, guild: discord.Guild) -> str | None:
     missing ones. The standings step just before already dispatched a
     repricing (standings_updated), so the standings are fetched here only when
     no price exists yet (first run: prices, past prices and every ticker)."""
-    cog = bot.get_cog("Stocks")
+    cog: Stocks | None = loaded_cog(bot, "Stocks")
     if cog is None:
         return None
     if not await stocks.latest_prices(bot.db):
@@ -284,8 +225,8 @@ class Stocks(commands.Cog):
         """Follow the standings: load the past prices if that never happened
         (backfill_once), note the games_played (see closed), record changed
         prices, and update the tickers (see update_tickers for `force` and
-        `verify`). Standings missing a team change nothing (complete_prices)."""
-        price = complete_prices(rows)
+        `verify`). Standings missing a team change nothing (market.complete_prices)."""
+        price = market.complete_prices(rows)
         if not price:
             if rows:
                 teams = f"{len(rows)} of {len(TEAMS)} teams"
@@ -331,7 +272,7 @@ class Stocks(commands.Cog):
                         raise
                     log.warning("stocks backfill: skipping %s: %s", day, exc)
                     continue
-                if price := complete_prices(rows):
+                if price := market.complete_prices(rows):
                     days.append((datetime.combine(day, time(12), tzinfo=UTC), price))
             async with self.lock:
                 added = await stocks.backfill(self.bot.db, days)
@@ -341,7 +282,7 @@ class Stocks(commands.Cog):
     async def games_played(
         self, now: datetime, fresh: Mapping[str, int] | None = None
     ) -> tuple[list[GameRow], dict[str, dict[str, int]], dict[str, int]]:
-        """Note the games_played before each started game (note_pregame) and,
+        """Note the games_played before each started game (market.note_pregame) and,
         given `fresh` standings counts, store them as the latest, seen `now`.
         Returns (started games, {game_id: {team: count before}}, latest counts)."""
         db = self.bot.db
@@ -350,7 +291,7 @@ class Stocks(commands.Cog):
             standings_at = now if fresh is not None else snapshot_at
             started = await started_games(db, now, standings_at)
             old = _json(await db.kv_get(PREGAME_GP)) or {}
-            notes = note_pregame(old, started, snapshot, fresh, snapshot_at)
+            notes = market.note_pregame(old, started, snapshot, fresh, snapshot_at)
             if notes != old:
                 await db.kv_set(PREGAME_GP, json.dumps(notes, sort_keys=True))
             if fresh is not None:  # every time: `at` is when the standings were last seen
@@ -405,15 +346,7 @@ class Stocks(commands.Cog):
                 if stale_left <= 0:
                     continue
                 stale_left -= 1
-            png = await asyncio.to_thread(
-                chart.render,
-                team.abbrev,
-                team.name,
-                team.rgb,
-                history,
-                LOGO_DIR / f"{team.abbrev}.png",
-                now,
-            )
+            png = await chart_png(team, history, now)
             await self._show_ticker(channel, team, png, message_id)
             await render_state.mark_drawn(db, drawn_key(team.abbrev), fp, now)
             done += 1
@@ -451,7 +384,7 @@ class Stocks(commands.Cog):
                 continue
             before = notes.get(str(row.game_id), {})
             counted = all(s not in before or latest.get(s, 0) > before[s] for s in subjects)
-            over = ended(row)
+            over = market.ended(row)
             if row.state == State.ARCHIVED and not over and counted:
                 continue
             pbp = None
@@ -470,9 +403,6 @@ class Stocks(commands.Cog):
                 moves = "lowest-priced, so its result moves every price"
                 return f"{subjects[0]} ({moves}) is playing: {reason}"
         return None
-
-    async def member_error(self, interaction: discord.Interaction) -> str | None:
-        return await onboarding_error(self.bot.db, interaction.user.id)
 
     # ---- commands -----------------------------------------------------------
 
@@ -508,7 +438,7 @@ class Stocks(commands.Cog):
     async def _trade(
         self, interaction: discord.Interaction, text: str, shares: int | None, *, selling: bool
     ) -> str:
-        if (error := await self.member_error(interaction)) is not None:
+        if (error := await onboarding_error(self.bot.db, interaction.user.id)) is not None:
             return error
         team = find_team(text)
         if team is None:
@@ -540,7 +470,7 @@ class Stocks(commands.Cog):
     @app_commands.describe(public="Post it in the channel for everyone (default: only you)")
     async def portfolio(self, interaction: discord.Interaction, public: bool = False) -> None:
         await interaction.response.defer(ephemeral=not public, thinking=True)
-        if (error := await self.member_error(interaction)) is not None:
+        if (error := await onboarding_error(self.bot.db, interaction.user.id)) is not None:
             await refuse(interaction, public, error)
             return
         try:
@@ -569,11 +499,7 @@ class Stocks(commands.Cog):
         try:
             price = await self.current_prices()
         except httpx.HTTPError:
-            # the first followup would fill the public "thinking" message (its
-            # ephemeral flag ignored): drop that message so the error is private
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.delete_original_response()
-            await interaction.followup.send("Couldn't reach the NHL; try again.", ephemeral=True)
+            await refuse(interaction, True, "Couldn't reach the NHL; try again.")
             return
         board = await stocks.leaderboard(self.bot.db, price)
         lines = [f"{i}. <@{user}> · **{worth}**" for i, (user, worth) in enumerate(board, 1)]
@@ -582,37 +508,24 @@ class Stocks(commands.Cog):
             description="\n".join(lines) or "No traders yet.",
             colour=COLOUR,
         )
-        await interaction.followup.send(embed=embed, allowed_mentions=NO_PINGS)
+        await answer(interaction, True, embed=embed)
 
     @group.command(name="chart", description="A team's price chart")
     @per_member()
     @app_commands.autocomplete(team=team_autocomplete)
     @app_commands.describe(team="Team abbreviation or name")
     async def chart_command(self, interaction: discord.Interaction, team: str) -> None:
-        await self.show_ticker(interaction, team)
-
-    async def show_ticker(self, interaction: discord.Interaction, text: str) -> None:
-        """The team's chart, visible only to the caller."""
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        found = find_team(text)
+        await interaction.response.defer(ephemeral=True, thinking=True)  # only the caller's
+        found = find_team(team)
         if found is None:
-            message = f"Unknown team {text!r}; use an abbreviation like CHI."
+            message = f"Unknown team {team!r}; use an abbreviation like CHI."
             await interaction.followup.send(message, ephemeral=True)
             return
         history = await stocks.history(self.bot.db, found.abbrev)
         if not history:
             await interaction.followup.send("No prices yet.", ephemeral=True)
             return
-        png = await asyncio.to_thread(
-            chart.render,
-            found.abbrev,
-            found.name,
-            found.rgb,
-            history,
-            LOGO_DIR / f"{found.abbrev}.png",
-            datetime.now(UTC),
-        )
-        embed, file = _ticker(found, png)
+        embed, file = _ticker(found, await chart_png(found, history, datetime.now(UTC)))
         await interaction.followup.send(embed=embed, file=file, ephemeral=True)
 
 

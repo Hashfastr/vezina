@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from vezina.db import Database, Row, utcnow
 from vezina.parlays import rules
 from vezina.parlays.rules import LOST, OPEN, VOID, WON, Leg, Selection, Slip
+from vezina.services.refs import format_ref
 
 HISTORY_PAGE = 10
 
@@ -234,9 +235,8 @@ async def place(
 
 async def set_message(db: Database, parlay_id: int, channel_id: int, message_id: int) -> None:
     """Remember a public slip's message (edited when the bet settles)."""
-    await db.execute(
-        "UPDATE parlays SET message = ? WHERE id = ?", (f"{channel_id}:{message_id}", parlay_id)
-    )
+    ref = format_ref(channel_id, message_id)
+    await db.execute("UPDATE parlays SET message = ? WHERE id = ?", (ref, parlay_id))
 
 
 # ---- grading and settling ---------------------------------------------------

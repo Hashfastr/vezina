@@ -36,18 +36,18 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina.cogs.onboarding import OFFLINE_REMOVALS_SCAN, admit, role_remover
-from vezina.cogs.teammods import revoke_exiled
 from vezina.exile import store
 from vezina.exile.escapes import channel_list, describe, member_escapes, own_allows
 from vezina.exile.locks import exile_lock
 from vezina.modlog import record
+from vezina.onboarding.gate import admit
 from vezina.onboarding.locks import member_lock
 from vezina.permissions import MODERATOR, is_server_mod, moderator_only
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
-from vezina.services.members import fresh_roles
+from vezina.services.members import fresh_roles, offline_role_removers, role_remover
 from vezina.services.text import REASON_MAX, clip, join_lines
+from vezina.teammods.seats import revoke_exiled
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -303,37 +303,11 @@ def record_exiled_put_back(bot: Any, member: discord.Member) -> None:
     )
 
 
-async def exiled_role_removers(
-    bot: Any, guild: discord.Guild, role: discord.Role, user_ids: set[int]
-) -> dict[int, int]:
-    """{member: remover} for those of `user_ids` whose latest change of the
-    Exiled role (`role`), among the OFFLINE_REMOVALS_SCAN newest role updates
-    in the audit log, is someone other than the bot taking it off. Empty
-    without View Audit Log."""
-    me = getattr(getattr(bot, "user", None), "id", None)
-    latest: dict[int, int | None] = {}  # member -> remover, None: an add or the bot's own
-    try:
-        async for entry in guild.audit_logs(
-            limit=OFFLINE_REMOVALS_SCAN, action=discord.AuditLogAction.member_role_update
-        ):
-            target = getattr(entry.target, "id", None)
-            removed = getattr(entry.before, "roles", None) or ()
-            added = getattr(entry.after, "roles", None) or ()
-            touched = any(r.id == role.id for r in (*removed, *added))
-            if target not in user_ids or target in latest or not touched:
-                continue  # newest first: only their latest change of the role counts
-            taken = not any(r.id == role.id for r in added)
-            latest[target] = entry.user_id if taken and entry.user_id not in (None, me) else None
-    except discord.HTTPException:
-        log.debug("could not read the audit log for Exiled removals", exc_info=True)
-    return {uid: by for uid, by in latest.items() if by is not None}
-
-
 async def exiled_roles_taken_offline(bot: Any, guild: discord.Guild) -> int:
     """Let out every listed member present whose Exiled role a moderator took
     off while the bot was offline (or a reconnect missed the update), as
     exiled_role_taken does live; enforce would otherwise put it straight
-    back. Only on the audit log's word (exiled_role_removers): after a rejoin
+    back. Only on the audit log's word (offline_role_removers): after a rejoin
     while offline (Discord drops every role, with no entry), without View
     Audit Log, or when the entry is too old to find, they stay exiled (enforce
     logs putting Exiled back). Members listed in config.toml `[exile]
@@ -351,7 +325,8 @@ async def exiled_roles_taken_offline(bot: Any, guild: discord.Guild) -> int:
     if not missing:
         return 0
     released = 0
-    for user_id, by in (await exiled_role_removers(bot, guild, role, missing)).items():
+    me = getattr(getattr(bot, "user", None), "id", None)
+    for user_id, by in (await offline_role_removers(guild, {role.id}, missing, me)).items():
         async with exile_lock(user_id):
             # re-checked under the lock: they may have left, been let out, or
             # got Exiled back (/exile add) meanwhile

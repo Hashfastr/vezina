@@ -39,6 +39,7 @@ from vezina.layout.spec import build_spec
 from vezina.posts import link_channels
 from vezina.services.guild import live_text_channels
 from vezina.services.quiet_deletes import mark
+from vezina.services.refs import same_embed
 from vezina.services.text import NO_PINGS
 
 if TYPE_CHECKING:
@@ -96,13 +97,6 @@ def guide_embed(guide: Guide, channel_id: Callable[[str], int | None]) -> discor
     return discord.Embed(
         title=guide.title, description=link_channels(guide.body, channel_id), colour=COLOUR
     )
-
-
-def same_embed(message: Any, embed: discord.Embed) -> bool:
-    if not message.embeds:
-        return False
-    shown = message.embeds[0]
-    return (shown.title, shown.description) == (embed.title, embed.description)
 
 
 async def pin(bot: Any, channel: Any, message: Any) -> None:

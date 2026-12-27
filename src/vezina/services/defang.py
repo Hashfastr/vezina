@@ -45,6 +45,12 @@ def defang_url(url: str) -> str:
     return url.translate(_DOT_TO_DEFANGED)
 
 
+def defang_for_code(url: str, limit: int | None = 200) -> str:
+    """`url` defanged to sit in an inline code span (never a live link): no
+    backtick, which would end the span; at most `limit` characters (None: all)."""
+    return defang_url(url).replace("`", "")[:limit]
+
+
 def _escape_plain(text: str) -> str:
     return _MASS_MENTION.sub("@\u200b", text.translate(_ESCAPE_PLAIN))
 

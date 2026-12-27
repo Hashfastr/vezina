@@ -15,6 +15,7 @@ from tests.fakes import (
     fake_interaction,
     fake_member,
     fake_role,
+    forbidden,
     invoke,
 )
 from tests.swearjar.seed import AT, seed
@@ -348,10 +349,6 @@ def history_of(*messages) -> MagicMock:
     return MagicMock(side_effect=lambda **kw: walk())
 
 
-def forbidden() -> discord.Forbidden:
-    return discord.Forbidden(MagicMock(status=403), "Missing Access")
-
-
 def readable(ch, history: bool = True) -> Any:
     """`ch` the bot may view, and read the history of unless `history` is False."""
     ch.permissions_for = MagicMock(
@@ -470,7 +467,7 @@ async def test_a_backfill_rerun_counts_nothing_twice(env, server):
 
 async def test_backfill_skips_a_channel_that_refuses_its_history(env, server):
     def refuse(**kw):
-        raise forbidden()
+        raise forbidden("Missing Access")
 
     server.thread.history = MagicMock(side_effect=refuse)
     inter = await run_backfill(env)
@@ -576,13 +573,14 @@ async def test_backfill_needs_the_moderation_cog(env, server):
 
 async def test_cutover_swears_starts_the_swear_jar_backfill(env, server):
     cutover = Cutover(env.bot)
-    env.cog.start_backfill = AsyncMock()
+    # not a SwearJar: the loaded cog's class isn't the one cutover could import
+    jar = SimpleNamespace(start_backfill=AsyncMock())
     moderation = env.bot.get_cog(mod.COG_NAME)
-    cogs = {mod.COG_NAME: moderation, cog_mod.COG_NAME: env.cog}
+    cogs = {mod.COG_NAME: moderation, cog_mod.COG_NAME: jar}
     env.bot.get_cog = cogs.get
     inter = moderator(env)
     await invoke(cutover.swears, cutover, inter)
-    env.cog.start_backfill.assert_awaited_once_with(inter)
+    jar.start_backfill.assert_awaited_once_with(inter)
     del cogs[cog_mod.COG_NAME]
     inter = moderator(env)
     await invoke(cutover.swears, cutover, inter)

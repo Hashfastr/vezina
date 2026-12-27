@@ -4,13 +4,12 @@ member is quarantined with the friendly link DM, staff are only reported."""
 from types import SimpleNamespace
 
 import discord
+import pytest
 
-from tests.cogs.test_moderation import env as base_env  # noqa: F401 (fixture)
-from tests.cogs.test_moderation import fake_message
-from tests.cogs.test_moderation_virustotal import (
+from tests.cogs.moderation_helpers import (
     assert_reported_only,
     deleted,
-    env,  # noqa: F401 (fixture)
+    fake_message,
     post,
     settle,
 )
@@ -21,7 +20,12 @@ from vezina.moderation.actions import QUARANTINE_MINUTES
 FAKE = "https://discord.gg.xyz.cc/nitro"
 
 
-async def test_fake_discord_link_quarantines_with_the_link_notice(env):  # noqa: F811
+@pytest.fixture
+def env(vt_env):
+    return vt_env
+
+
+async def test_fake_discord_link_quarantines_with_the_link_notice(env):
     msg = post(env, env.author, f"free nitro {FAKE}")
     await env.cog.on_message(msg)
 
@@ -39,7 +43,7 @@ async def test_fake_discord_link_quarantines_with_the_link_notice(env):  # noqa:
     assert env.lookups == []  # removed: never looked up
 
 
-async def test_quoted_fake_discord_link_is_high_not_quarantine(env):  # noqa: F811
+async def test_quoted_fake_discord_link_is_high_not_quarantine(env):
     msg = post(env, env.author, "is `https://dlscord.com/gift` a scam?")
     await env.cog.on_message(msg)
     assert deleted(env) == [msg.id]
@@ -49,14 +53,14 @@ async def test_quoted_fake_discord_link_is_high_not_quarantine(env):  # noqa: F8
     assert "a fake Discord link (a common scam)" in dm and "without the link itself" in dm
 
 
-async def test_edited_in_fake_discord_link_is_caught(env):  # noqa: F811
+async def test_edited_in_fake_discord_link_is_caught(env):
     msg = fake_message(env.author, env.guild, env.general, f"edited: {FAKE}")
     await env.cog.on_raw_message_edit(SimpleNamespace(message=msg))
     assert deleted(env) == [msg.id]
     assert await quarantine.is_quarantined(env.bot.db, env.author.id)
 
 
-async def test_staff_fake_discord_link_is_reported_only(env):  # noqa: F811
+async def test_staff_fake_discord_link_is_reported_only(env):
     env.author.guild_permissions = discord.Permissions(administrator=True)
     msg = post(env, env.author, f"look {FAKE}")
     await env.cog.on_message(msg)
@@ -69,7 +73,7 @@ async def test_staff_fake_discord_link_is_reported_only(env):  # noqa: F811
     await settle(env)
 
 
-async def test_staff_real_discord_link_is_not_reported(env):  # noqa: F811
+async def test_staff_real_discord_link_is_not_reported(env):
     env.author.guild_permissions = discord.Permissions(administrator=True)
     msg = post(env, env.author, "https://discord.gg/abc")
     await env.cog.on_message(msg)

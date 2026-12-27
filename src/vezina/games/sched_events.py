@@ -34,7 +34,7 @@ from datetime import datetime, timedelta
 from vezina.config import EVENT_CAP
 from vezina.games.render import broadcast_lines, team_name
 from vezina.nhl.models import FINAL_STATES, PRE_GAME_STATES, ScheduledGame
-from vezina.nhl.teams import BY_ABBREV
+from vezina.nhl.teams import BY_ABBREV, HOME_CITY
 from vezina.services.text import clip
 
 NAME_MAX = 100
@@ -60,44 +60,6 @@ MAX_CREATES = 50  # per sync: the rest follow next time (Discord rate-limits cre
 SCHEDULED, ACTIVE, COMPLETED, CANCELLED = 1, 2, 3, 4
 LIVE_STATUSES = frozenset({SCHEDULED, ACTIVE})
 
-# Arena cities (the schedule names the arena, not its city). Neutral-site games
-# (the NHL's Global Series, outdoor games) get the arena only.
-HOME_CITY = {
-    "ANA": "Anaheim, CA",
-    "BOS": "Boston, MA",
-    "BUF": "Buffalo, NY",
-    "CAR": "Raleigh, NC",
-    "CBJ": "Columbus, OH",
-    "CGY": "Calgary, AB",
-    "CHI": "Chicago, IL",
-    "COL": "Denver, CO",
-    "DAL": "Dallas, TX",
-    "DET": "Detroit, MI",
-    "EDM": "Edmonton, AB",
-    "FLA": "Sunrise, FL",
-    "LAK": "Los Angeles, CA",
-    "MIN": "St. Paul, MN",
-    "MTL": "Montréal, QC",
-    "NJD": "Newark, NJ",
-    "NSH": "Nashville, TN",
-    "NYI": "Elmont, NY",
-    "NYR": "New York, NY",
-    "OTT": "Ottawa, ON",
-    "PHI": "Philadelphia, PA",
-    "PIT": "Pittsburgh, PA",
-    "SEA": "Seattle, WA",
-    "SJS": "San Jose, CA",
-    "STL": "St. Louis, MO",
-    "TBL": "Tampa, FL",
-    "TOR": "Toronto, ON",
-    "UTA": "Salt Lake City, UT",
-    "VAN": "Vancouver, BC",
-    "VGK": "Las Vegas, NV",
-    "WPG": "Winnipeg, MB",
-    "WSH": "Washington, DC",
-}
-
-
 # ---- rendering ---------------------------------------------------------------
 
 
@@ -113,7 +75,8 @@ def event_name(away: str, home: str) -> str:
 
 def event_location(game: ScheduledGame) -> str:
     """'Lenovo Center, Raleigh, NC': the arena and, unless the game is at a
-    neutral site, the home team's city. Never empty (Discord requires one)."""
+    neutral site (the NHL's Global Series, outdoor games), the home team's city.
+    Never empty (Discord requires one)."""
     city = None if game.neutral_site else HOME_CITY.get(game.home)
     parts = [p for p in (game.venue.strip(), city) if p]
     return clip(", ".join(parts) or f"{team_name(game.home)} home game", LOCATION_MAX)

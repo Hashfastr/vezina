@@ -1,5 +1,5 @@
-"""VirusTotal link checks: score maths, skipped sites, the request budget, the
-client (httpx.MockTransport), the cache and the background scanner."""
+"""VirusTotal link checks: score maths, the request budget, the client
+(httpx.MockTransport), the cache and the background scanner."""
 
 import asyncio
 import base64
@@ -28,7 +28,6 @@ from vezina.moderation.virustotal import (
     VirusTotalClient,
     cached_score,
     host_checked,
-    is_skipped,
     store_score,
     url_id,
 )
@@ -76,252 +75,6 @@ def test_url_id_is_unpadded_base64url():
     url = "https://a.example/?q=1"
     assert "=" not in url_id(url)
     assert base64.urlsafe_b64decode(url_id(url) + "==") == url.encode()
-
-
-# --- skipped sites -----------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://discord.com/channels/1/2",
-        "https://cdn.discordapp.com/attachments/1/x.png",
-        "https://media.discordapp.net/x.gif",
-        "https://www.youtube.com/watch?v=x",
-        "https://youtu.be/x",
-        "https://en.wikipedia.org/wiki/Hockey",
-        "https://www.nhl.com/oilers",
-        "https://old.reddit.com/r/hockey",
-        "https://fxtwitter.com/a/status/1",
-        "https://fixupx.com/a/status/1",
-        "https://kkinstagram.com/p/x",
-        "https://bskx.app/profile/a/post/b",
-        "https://vm.tnktok.com/x",
-        "https://tenor.com/view/x",
-        "https://bsky.app/profile/a",
-        "https://www.tsn.ca/nhl/x",
-        "https://records.nhl.com/x",
-        "https://i.imgur.com/x.png",
-        "https://www.thepwhl.com/en/stats",
-        "https://www.bbc.co.uk/sport/x",
-        "https://www.dailyfaceoff.com/teams/x",
-        "not a url",
-    ],
-)
-def test_common_sites_are_skipped(url):
-    assert is_skipped(url)
-
-
-@pytest.mark.parametrize(
-    "url", ["https://evil.example/", "https://notdiscord.com/x", "https://discord.com.evil.io/"]
-)
-def test_other_sites_are_checked(url):
-    assert not is_skipped(url)
-
-
-def test_configured_skip_domains():
-    assert is_skipped("https://www.hfboards.com/x", ["hfboards.com"])
-    assert not is_skipped("https://www.hfboards.com/x")
-
-
-@pytest.mark.parametrize(
-    ("url", "skipped"),
-    [
-        ("https://www.google.com/search?q=hockey", True),
-        ("https://google.com/", True),
-        ("https://maps.google.com/x", True),
-        ("https://news.google.com/x", True),
-        # anyone's pages and files: looked up
-        ("https://docs.google.com/forms/d/x/viewform", False),
-        ("https://sites.google.com/view/free-nitro", False),
-        ("https://drive.google.com/file/d/x/view", False),
-        ("https://forms.google.com/x", False),
-        ("https://evil.www.google.com.example/", False),
-    ],
-)
-def test_only_google_s_own_pages_are_skipped(url, skipped):
-    assert is_skipped(url) is skipped
-
-
-@pytest.mark.parametrize(
-    ("url", "skipped"),
-    [
-        ("https://www.tumblr.com/dashboard", True),
-        ("https://tumblr.com/", True),
-        # a blog is its owner's HTML and scripts: looked up
-        ("https://claim-nitro.tumblr.com/", False),
-        ("https://www.claim-nitro.tumblr.com/", False),
-    ],
-)
-def test_only_tumblr_s_own_pages_are_skipped(url, skipped):
-    assert is_skipped(url) is skipped
-
-
-@pytest.mark.parametrize(
-    ("url", "skipped"),
-    [
-        ("https://discord.com/channels/1/2", True),
-        ("https://discord.gg/nhl", True),
-        ("https://discordapp.com/invite/nhl", True),
-        ("https://www.discordapp.com/channels/1/2", True),
-        # images, videos, emojis and avatars on the CDN: skipped
-        ("https://cdn.discordapp.com/attachments/1/2/goal.mp4", True),
-        ("https://media.discordapp.net/attachments/1/2/a.webp?width=400", True),
-        ("https://cdn.discordapp.com/emojis/1.gif?size=48", True),
-        ("https://images-ext-1.discordapp.net/external/x/https/a.example/b.jpg", True),
-        ("https://cdn.discordapp.com/attachments/1/2/", True),
-        # anyone's programs, archives, documents and web pages: looked up
-        ("https://cdn.discordapp.com/attachments/1/2/setup.exe", False),
-        ("https://cdn.discordapp.com/attachments/1/2/Game.Patch.zip", False),
-        ("https://media.discordapp.net/attachments/1/2/free-nitro.html", False),
-        ("https://cdn.discordapp.com/attachments/1/2/invoice.pdf", False),
-        ("https://cdn.discordapp.com/attachments/1/2/report.docm", False),
-        ("https://cdn.discordapp.com/attachments/1/2/run.js", False),
-        ("https://cdn.discordapp.com/attachments/1/2/app.apk", False),
-        ("https://cdn.discordapp.com/attachments/1/2/payload", False),  # no extension
-        ("https://cdn.discordapp.com/attachments/1/2/setup%252Eexe", False),
-    ],
-)
-def test_discord_s_pages_are_skipped_but_not_risky_cdn_files(url, skipped):
-    assert is_skipped(url) is skipped
-
-
-@pytest.mark.parametrize(
-    ("url", "skipped"),
-    [
-        ("https://github.com/", True),
-        ("https://github.com/Rapptz/discord.py", True),
-        ("https://github.com/Rapptz/discord.py/issues/1", True),
-        ("https://github.com/Rapptz/discord.py/blob/master/README.rst", True),
-        ("https://www.github.com/Rapptz/discord.py/releases", True),
-        # files anyone uploads: looked up
-        ("https://github.com/a/b/releases/download/v1/setup.exe", False),
-        ("https://github.com/a/b/releases/latest/download/invoice.pdf", False),
-        ("https://github.com/a/b/releases/latest", True),  # the release's page
-        ("https://github.com/a/b/raw/main/x.ps1", False),
-        ("https://github.com/a/b/blob/main/x.ps1?raw=true", False),
-        ("https://github.com/a/b/archive/refs/heads/main.zip", False),
-        ("https://github.com/a/b/files/123/patch.zip", False),
-        ("https://github.com/user-attachments/files/123/patch.zip", False),
-        ("https://raw.githubusercontent.com/a/b/main/x.ps1", False),
-        ("https://objects.githubusercontent.com/github-production-release-asset/x", False),
-        ("https://gist.github.com/a/123", False),
-        ("https://codeload.github.com/a/b/zip/refs/heads/main", False),
-    ],
-)
-def test_only_github_s_pages_are_skipped_not_its_files(url, skipped):
-    assert is_skipped(url) is skipped
-
-
-def test_configured_skip_domains_win_over_the_file_rules():
-    url = "https://github.com/a/b/releases/download/v1/setup.exe"
-    assert is_skipped(url, ["github.com"])
-    assert is_skipped("https://cdn.discordapp.com/attachments/1/2/a.exe", ["discordapp.com"])
-
-
-@pytest.mark.parametrize(
-    ("url", "nested"),
-    [
-        ("https://www.google.com/url?q=https://evil.example/x&sa=D", ["https://evil.example/x"]),
-        ("https://www.google.com/url?q=https%3A%2F%2Fevil.example%2Fx", ["https://evil.example/x"]),
-        (
-            "https://l.facebook.com/l.php?u=https%253A%252F%252Fevil.example",
-            ["https://evil.example/"],
-        ),
-        (
-            "https://www.youtube.com/redirect?q=https%3A%2F%2Fevil.example%2Fdl&v=1",
-            ["https://evil.example/dl"],
-        ),
-        # in the path, with the query
-        (
-            "https://web.archive.org/web/2020/https://evil.example/a?b=1",
-            ["https://evil.example/a?b=1"],
-        ),
-        ("https://r.example/go/https%3A%2F%2Fevil.example%2Fp", ["https://evil.example/p"]),
-        # a redirect to a redirect
-        (
-            "https://r.example/?a=https://r2.example/?b=https%3A%2F%2Fevil.example%2F",
-            [
-                "https://r2.example/?b=https://evil.example/",
-                "https://evil.example/",
-            ],
-        ),
-        ("https://evil.example/plain?x=1&y=evil.example", []),
-        # a known redirect's destination without a scheme
-        ("https://www.google.com/url?q=evil.example/login", ["https://evil.example/login"]),
-        ("https://www.google.com/amp/s/evil.example/login", ["https://evil.example/login"]),
-        (
-            "https://www.google.com/amp/s/evil.example/a?b=1",
-            ["https://evil.example/a?b=1"],
-        ),
-        ("https://www.youtube.com/redirect?q=evil.example%2Fdl", ["https://evil.example/dl"]),
-        ("https://l.facebook.com/l.php?u=evil.example%252Fx", ["https://evil.example/x"]),
-        ("https://r.example/?url=www.evil.example", ["https://www.evil.example/"]),
-        # read as extract_urls reads text: a bare host isn't a link
-        ("https://r.example/?url=evil.example", []),
-        # q is a search anywhere but on a redirect page; other parameters aren't read
-        ("https://www.google.com/search?q=evil.example/login", []),
-        ("https://r.example/?to=evil.example/login", []),
-        ("https://r.example/?u=12345", []),
-        ("https://r.example/?u=evil.example%20www.other.example", []),
-        ("https://www.google.com/amp/evil.example/x", []),  # only /amp/s/ (https)
-        (
-            "https://evil.example/?self=https://evil.example/?self=x",
-            ["https://evil.example/?self=x"],
-        ),
-    ],
-)
-def test_nested_urls_finds_redirect_destinations(url, nested):
-    assert vt.nested_urls(url) == nested
-
-
-def test_nested_urls_are_capped():
-    many = "&".join(f"u{i}=https://e{i}.example/" for i in range(20))
-    assert len(vt.nested_urls(f"https://r.example/?{many}")) == vt.NESTED_MAX
-    deep = "https://evil.example/"
-    for _ in range(vt.NESTED_DEPTH + 2):
-        deep = f"https://r.example/?u={deep.replace('%', '%25').replace(':', '%3A')}"
-    assert len(vt.nested_urls(deep)) == vt.NESTED_DEPTH
-
-
-def _wrapped(url: str, times: int) -> str:
-    for _ in range(times):
-        url = f"https://www.google.com/url?q={quote(url, safe='')}"
-    return url
-
-
-def test_repeated_decoys_count_once_so_they_cant_hide_the_destination():
-    decoys = "&".join(["a=https://x.com/1"] * (vt.NESTED_MAX + 1))
-    url = f"https://www.google.com/url?{decoys}&q=https://evil.example/login"
-    assert "https://evil.example/login" in vt.nested_urls(url)
-    assert not vt.nests_too_many(url)
-
-
-def test_a_destination_nested_past_the_depth_is_too_many():
-    assert vt.nested_urls(_wrapped("https://evil.example/login", vt.NESTED_DEPTH))[-1] == (
-        "https://evil.example/login"
-    )
-    assert not vt.nests_too_many(_wrapped("https://evil.example/login", vt.NESTED_DEPTH))
-    deeper = _wrapped("https://evil.example/login", vt.NESTED_DEPTH + 1)
-    assert "https://evil.example/login" not in vt.nested_urls(deeper)
-    assert vt.nests_too_many(deeper)
-
-
-def test_nests_too_many_tells_when_nested_urls_stops_short():
-    """Decoys before a redirect's real destination: nested_urls reads only
-    NESTED_MAX, so the moderation detectors delete such a link (too_many_links)."""
-    decoys = "&".join(f"u{i}=https://x.com/{i}" for i in range(vt.NESTED_MAX))
-    assert not vt.nests_too_many(f"https://www.google.com/url?{decoys}")
-    hidden = f"https://www.google.com/url?{decoys}&q=https://evil.example/login"
-    assert "https://evil.example/login" not in vt.nested_urls(hidden)
-    assert vt.nests_too_many(hidden)
-    assert not vt.nests_too_many("https://www.google.com/url?q=https://evil.example/login")
-
-
-def test_with_nested_urls_keeps_order_and_dedupes():
-    redirect = "https://www.google.com/url?q=https://evil.example/x"
-    urls = [redirect, "https://evil.example/x", "https://ok.example/"]
-    assert vt.with_nested_urls(urls) == [redirect, "https://evil.example/x", "https://ok.example/"]
 
 
 # --- request budget ----------------------------------------------------------
@@ -1203,38 +956,6 @@ async def test_budget_says_when_a_spent_quota_resets_and_how_long_a_pause_lasts(
     assert spend.paused_for() == vt.MIN_BACKOFF_SECONDS - 20
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://www.facebook.com/x",
-        "https://www.threads.com/@nhl",
-        "https://www.nhl.com/mapleleafs/news",
-        "https://bostonbruins.com/tickets",
-        "https://chl.ca/ohl",
-        "https://www.thepwhl.com/en/stats",
-        "https://vxtwitter.com/a/status/1",
-        "https://furryfeetx.com/a/status/1",
-        "https://kkinstagram.com/p/abc",
-        "https://d.fxtwitter.com/a/status/1",
-    ],
-)
-def test_social_and_first_party_hockey_links_are_never_looked_up(url):
-    from urllib.parse import urlsplit
-
-    from vezina.moderation.detectors import domain_matches
-    from vezina.moderation.virustotal import SKIP_DOMAINS
-
-    assert domain_matches(urlsplit(url).hostname or "", SKIP_DOMAINS)
-
-
-def test_link_shorteners_are_still_looked_up():
-    from vezina.moderation.detectors import domain_matches
-    from vezina.moderation.virustotal import SKIP_DOMAINS
-
-    for host in ("t.co", "bit.ly", "tinyurl.com", "islanders.com", "kraken.com", "instagramez.com"):
-        assert domain_matches(host, SKIP_DOMAINS) is None
-
-
 # --- nested links, member requests, deferred rows ------------------------------
 
 
@@ -1341,6 +1062,30 @@ async def test_scanner_puts_off_a_member_s_due_checks_in_one_go(db, caplog):
     assert [m for m in caplog.messages if "put off" in m] == [line]
     rows = await db.fetchall("SELECT next_try_at, attempts FROM link_checks_pending")
     assert [(r["next_try_at"], r["attempts"]) for r in rows] == [(until.isoformat(), 0)] * 2
+
+
+async def test_scanner_put_off_names_the_member_s_daily_limit(db, caplog):
+    """A retry over the member's requests a day, not the hour's, is put off
+    naming the day's limit: #mod-log quotes it when the check is given up."""
+    caplog.set_level(logging.INFO, logger=vt.__name__)
+    now = Now()
+    fake = FakeClient({URL: None})  # no verdict: retried after RETRY_FIRST
+    scan, _, _ = scanner(
+        db, fake, member_lookups_per_hour=10, member_requests_per_day=1, now=now, clock=now.clock
+    )
+    scan.submit("m1", [URL], member=1)
+    await scan.wait_idle()
+    now.advance(vt.RETRY_FIRST)
+    caplog.clear()
+    scan.resume()
+    await scan.wait_idle()
+    assert fake.checked == [URL]  # the day's one request is spent
+    until = NOW + timedelta(days=1)
+    line = (
+        f"VirusTotal: 1 deferred check(s) of member 1 put off until "
+        f"{until.isoformat(timespec='seconds')}: member 1 over 1 requests a day"
+    )
+    assert [m for m in caplog.messages if "put off" in m] == [line]
 
 
 async def test_scanner_puts_off_every_due_check_while_the_quota_is_spent(db, caplog):
@@ -1916,23 +1661,6 @@ def redirect_to(target: str) -> str:
     `extract_urls` reads it from a message."""
     [url] = extract_urls(f"https://www.google.com/url?q={quote(target, safe='')}")
     return url
-
-
-def test_nested_signed_cdn_urls_keep_a_nested_attachment_s_signature():
-    archived = f"https://web.archive.org/web/2020/{LIVE}"
-    assert vt.nested_signed_cdn_urls(redirect_to(LIVE)) == {ATTACHMENT: LIVE}
-    assert vt.nested_signed_cdn_urls(archived) == {ATTACHMENT: LIVE}
-    assert vt.nested_urls(redirect_to(LIVE)) == [ATTACHMENT]  # checked unsigned
-    assert vt.nested_signed_cdn_urls(redirect_to(ATTACHMENT)) == {}
-    assert vt.nested_signed_cdn_urls(redirect_to("https://evil.example/x?hm=1")) == {}
-
-
-def test_nested_signed_cdn_urls_skip_a_signature_cut_short():
-    """Unencoded in a redirect's query, `&is=&hm=` are the redirect's own: the
-    destination carries `?ex=` only and gets Discord's error page."""
-    [cut] = extract_urls(f"https://www.google.com/url?q={LIVE}")
-    assert vt.nested_urls(cut) == [ATTACHMENT]
-    assert vt.nested_signed_cdn_urls(cut) == {}
 
 
 async def test_scanner_asks_virustotal_about_an_attachment_nested_in_a_redirect(db):

@@ -113,9 +113,7 @@ def test_message_index_bounded_lru():
     index = MessageIndex(max_size=3)
     for i in range(1, 5):
         index.add(i, i * 10)
-    assert len(index) == 3
-    assert index.channel_of(1) is None
-    assert index.channel_of(4) == 40
+    assert [index.channel_of(i) for i in range(1, 5)] == [None, 20, 30, 40]
     index.add(2, 20)  # refresh 2 so 3 is evicted next
     index.add(5, 50)
     assert index.channel_of(3) is None

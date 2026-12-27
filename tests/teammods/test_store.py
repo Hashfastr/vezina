@@ -153,7 +153,7 @@ async def test_one_open_nomination_per_nominee_enforced_by_db(db):
 async def test_button_votes(db):
     nid = await store.create_nomination(db, "TOR", 2, 1, NOW + timedelta(hours=48), now=NOW)
     nom = await store.get_nomination(db, nid)
-    assert nom is not None and nom.vote_buttons
+    assert nom is not None
     assert await store.cast_vote(db, nid, 10, True, now=NOW)
     assert await store.cast_vote(db, nid, 11, True, now=NOW)
     assert await store.cast_vote(db, nid, 11, False, now=NOW)  # changed their mind

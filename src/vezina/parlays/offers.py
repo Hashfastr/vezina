@@ -19,11 +19,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from vezina.contracts.players import normalize
+from vezina.games.lifecycle import EASTERN
 from vezina.nhl.teams import BY_ABBREV
-from vezina.odds.cache import PropQuote, Quote
+from vezina.odds.cache import Price, PropPrice, PropQuote, Quote
 from vezina.parlays.rules import (
     ANYTIME_GOAL,
     ASSISTS,
@@ -50,10 +50,9 @@ from vezina.parlays.rules import (
     prop_point_ok,
 )
 from vezina.parlays.view import STAT_NAMES, odds_text, pick_text
+from vezina.services.choices import CHOICE_NAME_MAX
 from vezina.services.text import EMBED_FIELD_MAX
 
-EASTERN = ZoneInfo("America/New_York")  # NHL fans read start times in Eastern time
-CHOICE_MAX = 100  # Discord's limit on a choice's name and value
 # market <-> its code in an offer key
 CODES = {
     MONEYLINE: "ml",
@@ -141,6 +140,24 @@ class Offer:
         )
 
 
+def _offer(
+    q: Quote | PropQuote, game_id: int, selection: Selection, priced: Price | PropPrice
+) -> Offer:
+    """The offer of a cached quote of NHL game `game_id`."""
+    return Offer(
+        game_id=game_id,
+        away=q.event.away,
+        home=q.event.home,
+        start=q.event.commence_time,
+        selection=selection,
+        odds_milli=priced.odds_milli,
+        bookmaker=priced.bookmaker,
+        priced_at=q.fetched_at,
+        provider=q.event.provider,
+        event_id=q.event.event_id,
+    )
+
+
 def prop_offers(quotes: Iterable[PropQuote]) -> list[Offer]:
     """One offer per game, market, player, side and point (the first quote of
     each, as the cache orders them)."""
@@ -152,18 +169,8 @@ def prop_offers(quotes: Iterable[PropQuote]) -> list[Offer]:
         key = (game_id, prop.market, prop.player_id, prop.outcome, prop.point)
         if key in found:
             continue
-        found[key] = Offer(
-            game_id=game_id,
-            away=q.event.away,
-            home=q.event.home,
-            start=q.event.commence_time,
-            selection=Selection(prop.market, prop.outcome, prop.point, prop.player_id, prop.player),
-            odds_milli=prop.odds_milli,
-            bookmaker=prop.bookmaker,
-            priced_at=q.fetched_at,
-            provider=q.event.provider,
-            event_id=q.event.event_id,
-        )
+        pick = Selection(prop.market, prop.outcome, prop.point, prop.player_id, prop.player)
+        found[key] = _offer(q, game_id, pick, prop)
     return list(found.values())
 
 
@@ -178,20 +185,8 @@ def offers(quotes: Iterable[Quote]) -> list[Offer]:
         key = (game_id, price.market, price.outcome)
         if key in found:
             continue
-        found[key] = Offer(
-            game_id=game_id,
-            away=q.event.away,
-            home=q.event.home,
-            start=q.event.commence_time,
-            selection=Selection(
-                price.market, price.outcome, None if price.market == MONEYLINE else price.point
-            ),
-            odds_milli=price.odds_milli,
-            bookmaker=price.bookmaker,
-            priced_at=q.fetched_at,
-            provider=q.event.provider,
-            event_id=q.event.event_id,
-        )
+        point = None if price.market == MONEYLINE else price.point
+        found[key] = _offer(q, game_id, Selection(price.market, price.outcome, point), price)
     return list(found.values())
 
 
@@ -234,7 +229,7 @@ def _parse_prop_key(parts: Sequence[str]) -> tuple[int, Selection] | None:
 def parse_key(text: str) -> tuple[int, Selection] | None:
     """(game id, pick) of an `offer_key`, or None when `text` isn't one."""
     parts = text.strip().split(":")
-    if len(text) > CHOICE_MAX:
+    if len(text) > CHOICE_NAME_MAX:
         return None
     if len(parts) == 5:
         return _parse_prop_key(parts)
@@ -275,24 +270,28 @@ def start_text(start: datetime) -> str:
 
 
 def choice_name(offer: Offer) -> str:
-    """'BOS @ TOR Sat 7:00 PM ET · TOR moneyline -154 (1.65)', at most CHOICE_MAX."""
+    """'BOS @ TOR Sat 7:00 PM ET · TOR moneyline -154 (1.65)', at most CHOICE_NAME_MAX."""
     name = (
         f"{offer.away} @ {offer.home} {start_text(offer.start)} · "
         f"{pick_text(offer.selection)} {odds_text(offer.odds_milli)}"
     )
-    return name[:CHOICE_MAX]
+    return name[:CHOICE_NAME_MAX]
+
+
+def team_names(away: str, home: str) -> str:
+    """The two teams' names ("Boston Bruins Toronto Maple Leafs"), to match what is typed."""
+    teams = [BY_ABBREV.get(away), BY_ABBREV.get(home)]
+    return " ".join(t.name for t in teams if t)
 
 
 def _haystack(offer: Offer) -> str:
-    teams = [BY_ABBREV.get(offer.away), BY_ABBREV.get(offer.home)]
-    names = " ".join(t.name for t in teams if t)
     sel = offer.selection
     return " ".join(
         (
             offer.away,
             offer.home,
             f"{offer.away}@{offer.home}",
-            names,
+            team_names(offer.away, offer.home),
             sel.side,
             pick_text(sel),
             MARKET_WORDS[sel.market],
@@ -312,8 +311,7 @@ def _prop_words(offer: Offer) -> tuple[list[str], list[str]]:
     sel = offer.selection
     point = f"{sel.point:g}" if sel.point is not None else ""
     own = normalize(f"{sel.player} {MARKET_WORDS[sel.market]} {point}").split()
-    teams = [BY_ABBREV.get(offer.away), BY_ABBREV.get(offer.home)]
-    names = " ".join(t.name for t in teams if t)
+    names = team_names(offer.away, offer.home)
     return own, normalize(f"{offer.away} {offer.home} {names} {sel.side}").split()
 
 

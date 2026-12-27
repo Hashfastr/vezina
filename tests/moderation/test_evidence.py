@@ -3,10 +3,10 @@ import os
 import shutil
 import subprocess
 import zipfile
-from types import SimpleNamespace
 
 import pytest
 
+from vezina.config import BotConfig, Config
 from vezina.moderation.evidence import (
     LIMIT_MARGIN,
     ZIP_MAX_BYTES,
@@ -132,13 +132,13 @@ def test_evidence_text_never_has_a_live_link():
 
 
 def test_evidence_dir_and_save(tmp_path):
-    config = SimpleNamespace(bot=SimpleNamespace(db_path=str(tmp_path / "vezina.sqlite3")))
+    config = Config(bot=BotConfig(db_path=str(tmp_path / "vezina.sqlite3")))
     directory = evidence_dir(config)
     assert directory is not None and directory == tmp_path / "evidence"
     path = save(directory, "x.zip", b"zip")
     assert path.read_bytes() == b"zip"
     assert path.stat().st_mode & 0o777 == 0o600 and directory.stat().st_mode & 0o777 == 0o700
-    assert evidence_dir(SimpleNamespace(bot=SimpleNamespace(db_path=":memory:"))) is None
+    assert evidence_dir(Config(bot=BotConfig(db_path=":memory:"))) is None
 
 
 def test_a_file_that_wont_fit_is_never_encrypted(monkeypatch):

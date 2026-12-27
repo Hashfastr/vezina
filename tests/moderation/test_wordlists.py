@@ -2,12 +2,13 @@ import time
 
 import pytest
 
+from tests.data import shipped_wordlists
 from vezina.moderation.wordlists import Wordlists, WordMatcher, load_wordlist, normalize
 
 
 @pytest.fixture(scope="module")
 def lists():
-    return Wordlists.load()
+    return shipped_wordlists()
 
 
 @pytest.mark.parametrize(

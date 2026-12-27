@@ -136,6 +136,15 @@ async def test_mark_archived_drops_last_topic(db):
     assert await db.kv_get("topic:2") is not None  # other games untouched
 
 
+async def test_last_topic_round_trip_and_corrupt_values(db):
+    assert await store.load_topic(db, 1) == (None, None)
+    await store.save_topic(db, 1, "EDM at CAR", START)
+    assert await store.load_topic(db, 1) == ("EDM at CAR", START)
+    for corrupt in ("{", '{"text": "P2", "at": null}', '{"at": "2026-11-22"}', "[]"):
+        await db.kv_set(store.topic_key(1), corrupt)
+        assert await store.load_topic(db, 1) == (None, None)
+
+
 async def test_reset_for_reopen_drops_last_topic(db):
     await store.upsert(db, game())
     await store.update(db, 1, state=State.ARCHIVED, text_channel_id=5)

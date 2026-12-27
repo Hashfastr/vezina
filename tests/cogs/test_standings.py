@@ -42,6 +42,7 @@ def make_bot(db, nhl_fixture):
             db=db,
             nhl=SimpleNamespace(standings=AsyncMock(return_value=rows)),
             guilds=[guild],
+            dispatch=MagicMock(),
         )
         return bot, guild
 
@@ -204,7 +205,6 @@ async def test_refresh_reposts_when_channel_changed(make_bot, db):
 
 async def test_refresh_without_channel_still_notifies(make_bot):
     bot, guild = make_bot([fake_channel(name="general")])
-    bot.dispatch = MagicMock()
     assert await cog_mod.refresh_standings(bot, guild) is None
     # the stock prices keep following the standings without a #standings channel
     bot.dispatch.assert_called_once_with("standings_updated", bot.nhl.standings.return_value)
@@ -217,7 +217,6 @@ async def test_refresh_without_channel_still_notifies(make_bot):
 async def test_given_rows_are_used_and_notify_can_be_skipped(make_bot, monkeypatch):
     drawn = fake_render(monkeypatch)
     bot, guild = make_bot([fake_channel()])
-    bot.dispatch = MagicMock()
     rows = bot.nhl.standings.return_value[:16]
     assert await cog_mod.refresh_standings(bot, guild, rows=rows, notify=False) == "drawn"
     bot.nhl.standings.assert_not_awaited()
@@ -279,11 +278,6 @@ async def test_loop_survives_httpx_error(make_bot):
         await cog.refresh_loop.coro(cog)  # logged, loop keeps running
         await cog.refresh_loop.coro(cog)
     assert failing.await_count == 2
-
-
-def test_no_standings_command():
-    """/refresh what:standings redraws them instead."""
-    assert cog_mod.Standings.__cog_app_commands__ == []
 
 
 async def test_setup_step_registered_and_handles_errors(make_bot):

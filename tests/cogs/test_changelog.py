@@ -118,11 +118,11 @@ async def test_version_autocomplete(cog):
 
 
 def test_the_shipped_change_log_loads():
+    """Its versions are pinned in tests/test_changelog.py."""
     bot: Any = SimpleNamespace(config=Config())
     c = cog_mod.ChangeLog(bot)
-    pending = c.pages(None, False)  # since the 1.1 tag: the 1.2 section in progress
-    assert isinstance(pending, list) and pending[0].title.startswith("Vezina 1.2")
-    pages = c.pages("1.1", False)
-    assert isinstance(pages, list) and pages[0].title.startswith("Vezina 1.1")
-    announcement = c.pages("1.1", True)
+    newest = c.changelog.versions()[0]
+    pages = c.pages(newest, False)
+    assert isinstance(pages, list) and pages[0].title.startswith(f"Vezina {newest}")
+    announcement = c.pages(newest, True)
     assert isinstance(announcement, list) and len(announcement) == 1

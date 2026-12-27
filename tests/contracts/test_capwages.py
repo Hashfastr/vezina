@@ -1,9 +1,8 @@
-import json
 from datetime import date
-from pathlib import Path
 
 import pytest
 
+from tests.data import capwages_json
 from vezina.contracts.capwages import (
     current_season,
     full_money,
@@ -14,12 +13,6 @@ from vezina.contracts.capwages import (
     slugify,
     suffixed,
 )
-
-FIXTURES = Path(__file__).parent.parent / "fixtures" / "capwages"
-
-
-def fixture(name):
-    return json.loads((FIXTURES / f"{name}.json").read_text())
 
 
 @pytest.mark.parametrize(
@@ -74,7 +67,7 @@ def test_money():
 
 
 def test_parse_player():
-    found = parse_player(fixture("quinn-hughes"))
+    found = parse_player(capwages_json("quinn-hughes"))
     assert found is not None
     assert (found.name, found.slug, found.nhl_id, found.team) == (
         "Quinn Hughes",
@@ -93,7 +86,7 @@ def test_parse_player():
 
 
 def test_current_upcoming_latest():
-    found = parse_player(fixture("connor-mcdavid"))
+    found = parse_player(capwages_json("connor-mcdavid"))
     assert found is not None
     old, extension, latest = found.current("2025-26"), found.current("2026-27"), found.latest()
     assert old is not None and extension is not None and latest is not None

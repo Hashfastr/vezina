@@ -1,6 +1,4 @@
-import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
@@ -8,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
+from tests.data import capwages_json
 from tests.fakes import fake_interaction
 from vezina.cogs import contracts as cog_mod
 from vezina.contracts import players as roster
@@ -15,13 +14,12 @@ from vezina.contracts.capwages import parse_player
 from vezina.contracts.players import MAX_QUERY_LENGTH, Player, PlayerIndex
 from vezina.nhl.teams import TEAMS
 
-FIXTURES = Path(__file__).parent.parent / "fixtures" / "capwages"
 QUINN = Player(8480800, "Quinn", "Hughes", "MIN", "D", 43)
 JACK = Player(8481559, "Jack", "Hughes", "NJD", "C", 86)
 
 
 def hughes_record():
-    return parse_player(json.loads((FIXTURES / "quinn-hughes.json").read_text()))
+    return parse_player(capwages_json("quinn-hughes"))
 
 
 @pytest.fixture

@@ -31,6 +31,15 @@ def test_shipped_documents_fit():
         assert all("<!--" not in p for p in parts)
 
 
+def test_announcement_promises_no_onboarding_questions():
+    """Onboarding asks nothing since 1.2."""
+    from pathlib import Path
+
+    text = (Path(__file__).parents[1] / "content" / "announcement.md").read_text()
+    assert "**{#welcome}**: press **Get started** to unlock the server." in text
+    assert "question" not in text.lower()
+
+
 def test_channel_links():
     from vezina.posts import link_channels
 

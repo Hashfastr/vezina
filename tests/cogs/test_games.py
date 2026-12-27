@@ -8,6 +8,7 @@ import discord
 import httpx
 import pytest
 
+from tests.fakes import http_error, not_found
 from vezina.bot import Vezina
 from vezina.cogs import games as cog_mod
 from vezina.config import Config
@@ -62,7 +63,7 @@ def env(db, monkeypatch):
         landing=AsyncMock(return_value={}),
         play_by_play=AsyncMock(),
     )
-    live = SimpleNamespace(forget=MagicMock())
+    live = SimpleNamespace(forget=MagicMock(), handle=AsyncMock())
     bot = SimpleNamespace(
         config=Config(),
         db=db,
@@ -117,8 +118,7 @@ async def test_full_lifecycle_is_idempotent(env, db):
     await cog.schedule_tick(at(1))
     assert (await get_row(db, 1)).state == "live"
 
-    handler = AsyncMock()
-    cog.live_handlers.append(handler)
+    handler = m.live.handle
     m.nhl.play_by_play.return_value = SimpleNamespace(state="LIVE")
     await cog.live_tick(at(60))
     m.nhl.play_by_play.return_value = SimpleNamespace(state="OFF")
@@ -206,10 +206,21 @@ async def test_live_handler_errors_do_not_stop_finalising(env, db):
     cog, m = env
     m.nhl.schedule.return_value = scheduled("LIVE")
     await cog.schedule_tick(at(10))
-    cog.live_handlers.append(AsyncMock(side_effect=RuntimeError("boom")))
+    m.live.handle.side_effect = RuntimeError("boom")
     m.nhl.play_by_play.return_value = SimpleNamespace(state="FINAL")
     await cog.live_tick(at(150))
     assert (await get_row(db, 1)).state == "final"
+
+
+async def test_games_still_advance_without_the_live_cog(env, db):
+    cog, m = env
+    m.nhl.schedule.return_value = scheduled("LIVE")
+    await cog.schedule_tick(at(10))
+    cog.bot.get_cog = lambda name: None  # Live not loaded
+    m.nhl.play_by_play.return_value = SimpleNamespace(state="FINAL")
+    await cog.live_tick(at(150))
+    assert (await get_row(db, 1)).state == "final"
+    m.live.handle.assert_not_awaited()
 
 
 def two_live_games() -> list[ScheduledGame]:
@@ -242,11 +253,11 @@ async def test_live_feeds_are_fetched_at_once_outside_the_lock(env, db):
     m.nhl.play_by_play.side_effect = play_by_play
     handled = []
 
-    async def handler(row, pbp):
-        assert cog.lock.locked()  # handlers still run under the lock
+    async def handle(row, pbp):
+        assert cog.lock.locked()  # Live still runs under the lock
         handled.append(row.game_id)
 
-    cog.live_handlers.append(handler)
+    m.live.handle.side_effect = handle
     await cog.live_tick(at(20))
     assert sorted(asked) == [(1, {"retries": 0}), (2, {"retries": 0})]
     assert sorted(handled) == [1, 2]
@@ -269,8 +280,7 @@ async def test_a_failing_feed_only_skips_its_own_game(env, db, caplog):
         return feed
 
     m.nhl.play_by_play.side_effect = play_by_play
-    handler = AsyncMock()
-    cog.live_handlers.append(handler)
+    handler = m.live.handle
     with caplog.at_level(logging.WARNING, logger="vezina.cogs.games"):
         await cog.live_tick(at(150))
     assert [c.args[0].game_id for c in handler.await_args_list] == [2]
@@ -295,10 +305,8 @@ async def test_a_game_archived_while_its_feed_is_fetched_is_left_alone(env, db):
         return SimpleNamespace(state="OFF")
 
     m.nhl.play_by_play.side_effect = play_by_play
-    handler = AsyncMock()
-    cog.live_handlers.append(handler)
     await cog.live_tick(at(150))
-    handler.assert_not_awaited()
+    m.live.handle.assert_not_awaited()
     row = await get_row(db, 1)
     assert row.state == "archived" and row.final_at is None
 
@@ -309,8 +317,7 @@ async def test_final_games_keep_getting_slow_updates_until_archived(env, db):
     m.nhl.schedule.return_value = scheduled("LIVE")
     await cog.schedule_tick(at(-30))
     await cog.schedule_tick(at(1))
-    handler = AsyncMock()
-    cog.live_handlers.append(handler)
+    handler = m.live.handle
     m.nhl.play_by_play.return_value = SimpleNamespace(state="OFF")
     await cog.live_tick(at(150))
     assert (await get_row(db, 1)).state == "final"
@@ -341,10 +348,6 @@ async def test_archiving_drops_live_posts(env, db):
     assert await db.fetchall("SELECT * FROM live_posts") == []
     assert await db.kv_get("topic:1") is None
     m.live.forget.assert_called_once_with(1)
-
-
-def http_error(cls, status):
-    return cls(SimpleNamespace(status=status, reason="x"), "x")
 
 
 async def test_voice_failure_part_way_does_not_duplicate_the_text_channel(env, db):
@@ -384,7 +387,7 @@ async def test_a_deleted_text_channel_gets_a_fresh_webhook(env, db):
 async def test_a_deleted_webhook_is_replaced_next_tick(env, db):
     cog, m = env
     m.nhl.schedule.return_value = scheduled("FUT")
-    m.send.side_effect = [http_error(discord.NotFound, 404), None]
+    m.send.side_effect = [not_found(), None]
     await cog.schedule_tick(at(-30))
     row = await get_row(db, 1)
     assert row.state == "scheduled" and row.webhook_url is None
@@ -397,11 +400,11 @@ async def test_a_deleted_webhook_is_replaced_next_tick(env, db):
 async def test_a_rejected_pregame_post_does_not_hold_up_the_game(env, db):
     cog, m = env
     m.nhl.schedule.return_value = scheduled("FUT")
-    m.send.side_effect = http_error(discord.HTTPException, 400)
+    m.send.side_effect = http_error(400)
     await cog.schedule_tick(at(-30))
     assert (await get_row(db, 1)).state == "open"
     m.send.reset_mock(side_effect=True)
-    m.send.side_effect = http_error(discord.HTTPException, 503)
+    m.send.side_effect = http_error(503)
     m.nhl.schedule.return_value = scheduled("FUT", game_id=2)
     await cog.schedule_tick(at(-30))
     assert (await get_row(db, 2)).state == "scheduled"  # Discord trouble: retried
@@ -467,7 +470,7 @@ async def test_replace_webhook_gives_up_when_the_channel_is_gone(env, db):
     # still in the cache, but Discord says it's gone
     await store.update(db, 1, webhook_url="https://hook/stale")
     m.guild.channels[text.id] = text
-    text.create_webhook.side_effect = http_error(discord.NotFound, 404)
+    text.create_webhook.side_effect = not_found()
     assert await cog.replace_webhook(row) is None
     assert (await get_row(db, 1)).webhook_url is None
 
@@ -478,7 +481,7 @@ async def test_replace_webhook_other_failures_keep_the_url_for_a_retry(env, db):
     await cog.schedule_tick(at(-30))
     row = await get_row(db, 1)
     text = m.guild.channels[cast(int, row.text_channel_id)]
-    text.create_webhook.side_effect = http_error(discord.HTTPException, 503)
+    text.create_webhook.side_effect = http_error(503)
     with pytest.raises(discord.HTTPException):
         await cog.replace_webhook(row)
     assert (await get_row(db, 1)).webhook_url == row.webhook_url

@@ -1,12 +1,18 @@
 from types import SimpleNamespace
 
+import discord
+
 from vezina.config import Config, RolesConfig
 from vezina.permissions import (
+    dangerous_flags,
+    granted_summary,
+    grants_permissions,
     has_moderator_role,
     is_server_mod,
-    moderator_role,
     moderator_roles,
     outranks,
+    permission_label,
+    permission_labels,
 )
 
 
@@ -56,10 +62,34 @@ def test_moderator_roles_returns_every_one_the_main_first():
     g, by_id = guild(("Moderator", 1), ("Senior Mods", 88), ("Staff", 77))
     cfg = Config(roles=RolesConfig(moderator_id=77, moderator_ids=(88, 99)))
     assert moderator_roles(g, cfg) == [by_id[77], by_id[88]]  # 99: not in the guild
-    assert moderator_role(g, cfg) is by_id[77]
     assert moderator_roles(g, Config()) == [by_id[1]]  # no IDs: by name
-    assert moderator_role(g, Config()) is by_id[1]
     assert moderator_roles(g, Config(roles=RolesConfig(moderator="Nobody"))) == []
+
+
+def test_permission_label_uses_discords_names():
+    """As Server Settings shows them: the /setup warnings say what to untick."""
+    assert permission_label("mention_everyone") == "Mention @everyone"
+    assert permission_label("manage_guild") == "Manage Server"
+    assert permission_label("moderate_members") == "Timeout Members"
+    assert permission_label("view_guild_insights") == "View Server Insights"
+    assert permission_label("manage_messages") == "Manage Messages"
+    assert permission_labels(["manage_events", "create_events"]) == "Create Events, Manage Events"
+    sorted_labels = permission_labels(["manage_guild", "manage_messages"])
+    assert sorted_labels == "Manage Messages, Manage Server"
+
+
+def test_dangerous_flags_and_the_warning_naming_them():
+    risky = discord.Permissions(mention_everyone=True, kick_members=True, send_messages=True)
+    assert dangerous_flags(risky) == ["kick_members", "mention_everyone"]
+    assert granted_summary(risky) == (
+        ["kick_members", "mention_everyone"],
+        "dangerous permissions (kick_members, mention_everyone)",
+    )
+    harmless = discord.Permissions(send_messages=True, view_channel=True)
+    assert dangerous_flags(harmless) == []
+    assert granted_summary(harmless) == ([], "permissions")
+    assert grants_permissions(SimpleNamespace(permissions=harmless))
+    assert not grants_permissions(SimpleNamespace(permissions=discord.Permissions.none()))
 
 
 def test_outranks():

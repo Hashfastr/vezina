@@ -1,21 +1,19 @@
 import asyncio
-import json
-from pathlib import Path
 
 import httpx
 import pytest
 import respx
 
+from tests.data import capwages_json
 from vezina.contracts.client import CapWagesClient
 from vezina.contracts.players import Player
 
-FIXTURES = Path(__file__).parent.parent / "fixtures" / "capwages"
 API = "https://capwages.com/api/players/"
 MISSING = httpx.Response(404, json={"error": "Player not found"})
 
 
 def record(name, **player):
-    data = json.loads((FIXTURES / f"{name}.json").read_text())
+    data = capwages_json(name)
     data["data"]["player"].update(player)
     return httpx.Response(200, json=data)
 

@@ -5,14 +5,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
-from discord import app_commands
 from discord.ext import commands
 
 from tests.fakes import fake_guild, fake_interaction, fake_member, fake_role, invoke
-from tests.test_privacy import rows_naming, seed_everything
+from tests.seed import rows_naming, seed_everything
 from vezina.cogs import debug
 from vezina.cogs.moderation import COG_NAME as MODERATION_COG
-from vezina.cogs.moderation import Moderation
 from vezina.config import Config
 from vezina.exile import store as exile_store
 from vezina.moderation.linkbans import LinkBans
@@ -79,7 +77,7 @@ async def test_wipe_user_clears_the_database_resets_roles_and_logs(env):
     inter = fake_interaction(user=env.moderator, guild=env.guild, client=env.bot)
     await invoke(env.cog.wipe_user, env.cog, inter, user_of(env.member))
 
-    # all that is left is the blank profile a join creates (cogs.onboarding.admit)
+    # all that is left is the blank profile a join creates (onboarding.gate.admit)
     # and the open nomination they made (someone else's election)
     assert await rows_naming(env.bot.db, 42) == {"user_profile": 1, "nominations": 1}
     assert await profiles.get_profile(env.bot.db, 42) == Profile(42)
@@ -111,7 +109,6 @@ async def test_wipe_user_refreshes_the_exile_and_link_ban_caches(env):
 
 async def test_wipe_user_drops_their_queued_link_checks_first(env):
     order: list[str] = []
-    moderation = MagicMock(spec=Moderation)
 
     async def drop(user_id: int) -> dict:
         order.append(f"drop {user_id}")
@@ -121,7 +118,8 @@ async def test_wipe_user_drops_their_queued_link_checks_first(env):
         order.append("wipe")
         return {}
 
-    moderation.drop_link_checks = AsyncMock(side_effect=drop)
+    # not a Moderation: the loaded cog's class isn't the one debug could import
+    moderation = SimpleNamespace(drop_link_checks=AsyncMock(side_effect=drop))
     env.bot.get_cog = MagicMock(return_value=moderation)
     inter = fake_interaction(user=env.moderator, guild=env.guild, client=env.bot)
     with patch.object(debug, "wipe_user", side_effect=wipe):
@@ -151,12 +149,6 @@ async def test_wipe_user_refuses_bots(env):
     inter = fake_interaction(user=env.moderator, guild=env.guild, client=env.bot)
     await invoke(env.cog.wipe_user, env.cog, inter, SimpleNamespace(id=3, bot=True))
     assert "Bots" in inter.sent[-1][0]
-
-
-def test_wipe_user_is_moderator_only():
-    command = debug.Debug.group.get_command("wipe-user")
-    assert isinstance(command, app_commands.Command) and command.checks
-    assert debug.Debug.group.default_permissions == discord.Permissions(manage_guild=True)
 
 
 def muted_channel(channel_id: int) -> Any:

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 
 from tests.fakes import fake_category, fake_channel, fake_guild, fake_interaction, fake_role
+from tests.layout.spec_lookup import channel_overwrites
 from vezina.cogs import setup as setup_cog
 from vezina.config import Config, RolesConfig
 from vezina.cutover import store as cutover_store
@@ -21,7 +22,9 @@ from vezina.layout.reconcile import (
     SyncRolePermissions,
     reconcile,
 )
-from vezina.layout.spec import EVERYONE, build_spec, channel_overwrites
+from vezina.layout.spec import EVERYONE, build_spec
+from vezina.services import guild as guild_service
+from vezina.services.guild import live_channels
 from vezina.services.setup_lock import SETUP_RUNNING
 
 CFG = Config()
@@ -106,15 +109,6 @@ async def test_apply_move_and_sync_skips_unchanged():
     assert counts == {"MoveChannel": 1}
 
 
-def test_permission_label_uses_discords_names():
-    """As Server Settings shows them: the /setup warnings say what to untick."""
-    assert setup_cog.permission_label("mention_everyone") == "Mention @everyone"
-    assert setup_cog.permission_label("manage_guild") == "Manage Server"
-    assert setup_cog.permission_label("moderate_members") == "Timeout Members"
-    assert setup_cog.permission_label("view_guild_insights") == "View Server Insights"
-    assert setup_cog.permission_label("manage_messages") == "Manage Messages"
-
-
 def test_summarize():
     assert "already up to date" in setup_cog.summarize(Counter(), [])
     text = setup_cog.summarize(Counter({"CreateRole": 3}), ["Emoji: 32"])
@@ -169,7 +163,7 @@ def test_archived_channels_are_not_live():
     archive, hockey = fake_category("Archive"), fake_category("Hockey")
     old = fake_channel("general", archive)
     guild = fake_guild(categories=[archive, hockey], channels=[old])
-    assert setup_cog.live_channels(guild) == []
+    assert live_channels(guild) == []
     snap = setup_cog.snapshot_guild(guild, CFG)
     assert "general" not in snap.locations
 
@@ -576,7 +570,7 @@ def test_legacy_and_archive_channels_are_not_live():
     parked = [old, fake_channel("general", legacy2), fake_channel("x", archive)]
     live = fake_channel("general", hockey)
     guild = fake_guild(categories=[legacy, legacy2, archive, hockey], channels=[*parked, live])
-    assert setup_cog.live_channels(guild) == [live]
+    assert live_channels(guild) == [live]
     assert setup_cog.snapshot_guild(guild, CFG).locations == {"general": "Hockey"}
 
 
@@ -656,7 +650,7 @@ async def test_stale_role_cache_stops_setup(db, monkeypatch):
     leafs.edit = AsyncMock()  # Discord accepted it; the cache never shows it
     guild = fake_guild(roles=[leafs])
     await cutover_store.set_team_role(db, 11, "TOR")
-    monkeypatch.setattr(setup_cog.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(guild_service.asyncio, "sleep", AsyncMock())
     summary = await setup_cog.run_setup(SimpleNamespace(db=db, config=Config()), guild, [])
     assert "rerun /setup" in summary
     guild.create_role.assert_not_awaited()

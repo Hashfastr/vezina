@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
@@ -11,6 +11,7 @@ from vezina.teammods.mutes import (
     merge_overwrite,
     mute_flags,
     set_member_overwrite,
+    set_mute_overwrite,
     strip_overwrite,
 )
 from vezina.teammods.store import TeamMute
@@ -92,3 +93,30 @@ async def test_set_member_overwrite_skips_no_ops():
     empty.set_permissions.assert_awaited_once_with(who, overwrite=muted, reason="r")
     assert await set_member_overwrite(same, who, None, "r")
     same.set_permissions.assert_awaited_once_with(who, overwrite=None, reason="r")
+
+
+@pytest.mark.parametrize(
+    ("kind", "voice"),
+    [
+        (discord.TextChannel, False),
+        (discord.VoiceChannel, True),
+        (discord.StageChannel, True),
+        (discord.CategoryChannel, True),  # passed on to its voice channels
+    ],
+)
+async def test_set_mute_overwrite_denies_voice_where_it_applies(kind, voice):
+    target = MagicMock(spec=kind)
+    target.overwrites_for.return_value = discord.PermissionOverwrite(view_channel=True)
+    target.set_permissions = AsyncMock()
+    member = SimpleNamespace(id=2)
+    await set_mute_overwrite(target, member, True, "why")
+    kwargs = target.set_permissions.await_args.kwargs
+    overwrite = kwargs["overwrite"]
+    assert kwargs["reason"] == "why"
+    assert overwrite.view_channel is True and overwrite.send_messages is False
+    assert (overwrite.speak is False) is voice and (overwrite.connect is False) is voice
+    target.overwrites_for.return_value = overwrite
+    await set_mute_overwrite(target, member, False, "why")  # lifted: the rest stays
+    assert target.set_permissions.await_args.kwargs["overwrite"] == discord.PermissionOverwrite(
+        view_channel=True
+    )

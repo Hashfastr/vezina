@@ -8,11 +8,10 @@ import discord
 import httpx
 import pytest
 
-from tests.fakes import fake_interaction
+from tests.fakes import fake_interaction, frozen_datetime
 from vezina import names
 from vezina.cogs import stocks as cog_mod
 from vezina.games import store as games
-from vezina.games.store import GameRow
 from vezina.nhl.models import GameClock, PlayByPlay, ScheduledGame, parse_standings
 from vezina.onboarding import store as profiles
 from vezina.services.refs import message_in
@@ -33,22 +32,16 @@ def ticker_channel(cid=77, category=None):
 NOW = datetime(2026, 11, 24, 12, tzinfo=UTC)
 
 
-class FrozenDatetime(datetime):
-    """The cog's clock, held at NOW: a test reading "today" itself would
-    otherwise disagree with the cog's across midnight UTC."""
-
-    @classmethod
-    def now(cls, tz=None):  # pyright: ignore[reportIncompatibleMethodOverride]
-        return NOW if tz is None else NOW.astimezone(tz)
-
-
 @pytest.fixture
 def frozen(monkeypatch):
-    monkeypatch.setattr(cog_mod, "datetime", FrozenDatetime)
+    monkeypatch.setattr(cog_mod, "datetime", frozen_datetime(NOW))
 
 
 @pytest.fixture
-def env(db, nhl_fixture):
+def env(db, nhl_fixture, monkeypatch):
+    # tests/stocks/test_chart.py checks the drawing: here only which charts are
+    # drawn matters, and a real one takes ~30 ms (a reprice draws all 32)
+    monkeypatch.setattr(cog_mod.chart, "render", lambda abbrev, *args: abbrev.encode())
     rows = parse_standings(nhl_fixture("standings"))
     feed = PlayByPlay.from_api(nhl_fixture("pbp_final"))
     channel = ticker_channel()
@@ -349,6 +342,13 @@ async def test_chart_command_is_private(env):
     assert "Unknown team" in unknown.followup.send.await_args.args[0]
 
 
+async def test_chart_png_draws_a_real_chart():
+    """The one real drawing here (env stubs it): the cog's call fits chart.render."""
+    history = [(NOW - timedelta(days=1), 100), (NOW, 104)]
+    png = await cog_mod.chart_png(cog_mod.TEAMS[0], history, NOW)
+    assert png.startswith(b"\x89PNG")
+
+
 async def test_first_reprice_loads_the_past_prices_by_itself(env, frozen):
     """No /setup needed: the first standings refresh backfills the history."""
 
@@ -486,7 +486,7 @@ async def test_standings_seen_long_before_puck_drop_are_not_trusted_for_the_coun
     offline): the count before is the fresh one, so a final the standings haven't
     counted yet keeps CHI closed instead of reopening it on a known result."""
     await chi_min_game(env)
-    long_before = START - cog_mod.SNAPSHOT_TRUSTED - timedelta(minutes=1)
+    long_before = START - market.SNAPSHOT_TRUSTED - timedelta(minutes=1)
     await env.cog.reprice(env.rows, long_before)  # then offline
     once = played(env.rows, "CHI", "MIN")  # an earlier game, counted meanwhile
     await env.cog.reprice(once, START + timedelta(minutes=5))  # back, this game in progress
@@ -497,26 +497,6 @@ async def test_standings_seen_long_before_puck_drop_are_not_trusted_for_the_coun
     assert "standings count it" in (await env.cog.closed("CHI", after) or "")
     await env.cog.reprice(played(once, "CHI", "MIN"), after + timedelta(minutes=5))
     assert await env.cog.closed("CHI", after + timedelta(minutes=5)) is None
-
-
-def test_note_pregame_takes_the_lower_count_from_standings_seen_before_puck_drop():
-    row = GameRow(9, "CHI", "MIN", START, "live", None, None, None, -1, None)
-    seen = START - timedelta(hours=1)
-    old_season, new_season = {"CHI": 82, "MIN": 82}, {"CHI": 0, "MIN": 0}
-    # a new season: last season's counts are higher, the game is still in progress
-    assert cog_mod.note_pregame({}, [row], old_season, new_season, seen) == {"9": new_season}
-    # counted already (restart): the snapshot's lower counts
-    counted = {"CHI": 21, "MIN": 25}
-    snapshot = {"CHI": 20, "MIN": 24}
-    assert cog_mod.note_pregame({}, [row], snapshot, counted, seen) == {"9": snapshot}
-    # no time (a value from an older version) or too old: the fresh counts, as before
-    assert cog_mod.note_pregame({}, [row], snapshot, counted) == {"9": counted}
-    too_old = START - cog_mod.SNAPSHOT_TRUSTED - timedelta(seconds=1)
-    assert cog_mod.note_pregame({}, [row], snapshot, counted, too_old) == {"9": counted}
-    # a team missing from the snapshot keeps its fresh count
-    assert cog_mod.note_pregame({}, [row], {"CHI": 20}, counted, seen) == {
-        "9": {"CHI": 20, "MIN": 25}
-    }
 
 
 async def test_games_played_snapshot_carries_when_it_was_seen(env):

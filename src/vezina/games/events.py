@@ -1,6 +1,4 @@
-"""Live game events: turn NHL play-by-play into the few plays worth posting.
-
-Everything here is pure except `latest_gif`, which reads the `team_gifs` table.
+"""Live game events: turn NHL play-by-play into the few plays worth posting. Pure.
 
 Rules (kept deliberately simple):
 - Only goals, power-play-producing penalties, period starts and ends and the game end are
@@ -50,7 +48,6 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from vezina.db import Database
 from vezina.nhl.models import FINAL_STATES, Play, PlayByPlay
 
 # Canonical event keys.
@@ -624,7 +621,7 @@ def plan(
         reach = None
 
     def repeat(e: GameEvent) -> bool:
-        return getattr(e, "fingerprint", None) in posted
+        return e.fingerprint in posted
 
     def keep(e: GameEvent) -> bool:  # what a catch-up still posts
         return isinstance(e, Goal | GameEnd) or repeat(e)
@@ -640,15 +637,3 @@ def plan(
     skipped = sum(1 for e in fresh if not isinstance(e, Goal | GameEnd))
     summary = CatchingUp(skipped, score_at(pbp, plays[-1].sort_order))
     return Plan(summary, (*late, *resumed, *kept), through, reach)
-
-
-async def latest_gif(db: Database, team: str | None, event_key: str) -> str:
-    """The team's approved GIF for `event_key` (one of GIF_EVENT_KEYS), else the
-    built-in default. Returns a URL or a local file path (see services.gifs)."""
-    default = DEFAULT_GIFS[event_key]
-    if team is None:
-        return default
-    row = await db.fetchone(
-        "SELECT url FROM team_gifs WHERE team = ? AND event = ?", (team, event_key)
-    )
-    return row["url"] if row else default

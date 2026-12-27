@@ -6,12 +6,12 @@ from members lacking it):
 
 - Admin (ADMIN, Administrator): /setup, bans and other permanent decisions.
 - Moderator (MODERATOR, Manage Server): running the server: feeds, refreshes,
-  archiving, simulations, team-moderator appointments. A server moderator has
+  simulations, team-moderator appointments. A server moderator has
   Administrator or Manage Server, or holds a moderator role (/setup grants
   every one Manage Messages and Create/Manage Events, and reports a missing
   Manage Server, which the bot can't grant: it doesn't hold it).
 - Team moderator (TEAM_MODERATOR, Manage Messages): their team's category,
-  where they hold a Manage Messages overwrite (cogs.teammods.MOD_PERMS), so
+  where they hold a Manage Messages overwrite (teammods.seats.MOD_PERMS), so
   /team and /teamgif only show there.
 
 Visibility is a convenience: every command still checks its tier when run.
@@ -26,10 +26,14 @@ events, the role order, report pings. Without IDs the role is matched by
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
 
 import discord
 from discord import app_commands
+
+if TYPE_CHECKING:
+    from vezina.config import Config
 
 ADMIN = discord.Permissions(administrator=True)
 MODERATOR = discord.Permissions(manage_guild=True)
@@ -47,9 +51,74 @@ MODERATOR_ROLE_PERMS = (
 )
 NOT_MODERATOR = "Only server moderators can do that."
 NOT_ADMIN = "Only administrators can do that."
+# Discord's names for the permission flags whose name, title-cased, isn't it
+PERMISSION_LABELS = {
+    "manage_guild": "Manage Server",
+    "moderate_members": "Timeout Members",
+    "mention_everyone": "Mention @everyone",
+    "view_guild_insights": "View Server Insights",
+}
 
 
-def has_moderator_role(member: Any, config: Any) -> bool:
+def permission_label(flag: str) -> str:
+    """'manage_guild' -> 'Manage Server': as Server Settings shows it."""
+    return PERMISSION_LABELS.get(flag, flag.replace("_", " ").title())
+
+
+def permission_labels(flags: Iterable[str]) -> str:
+    """The flags' labels, sorted: 'Create Events, Manage Events'."""
+    return ", ".join(sorted(permission_label(f) for f in flags))
+
+
+# what no role members give themselves (a team, opt-in or onboarding role) may grant
+DANGEROUS_PERMS = frozenset(
+    {
+        "administrator",
+        "manage_guild",
+        "manage_roles",
+        "manage_channels",
+        "manage_messages",
+        "manage_nicknames",
+        "manage_threads",
+        "manage_webhooks",
+        "manage_events",
+        "manage_expressions",
+        "create_events",  # staff only on this server (cogs.event_perms)
+        "kick_members",
+        "ban_members",
+        "moderate_members",
+        "mention_everyone",
+        "view_audit_log",
+        "view_guild_insights",
+        "view_creator_monetization_analytics",
+        "move_members",
+        "mute_members",
+        "deafen_members",
+        "pin_messages",
+        "bypass_slowmode",
+    }
+)
+
+
+def dangerous_flags(permissions: Any) -> list[str]:
+    """The DANGEROUS_PERMS flags `permissions` grants, sorted."""
+    return sorted(flag for flag, on in permissions if on and flag in DANGEROUS_PERMS)
+
+
+def grants_permissions(role: Any) -> bool:
+    """Whether `role` grants any permission: a team or opt-in role that does is
+    never self-assigned (cogs.roles, cogs.role_select, cogs.onboarding)."""
+    return role.permissions.value != 0
+
+
+def granted_summary(permissions: Any) -> tuple[list[str], str]:
+    """(dangerous_flags, what to call them in a warning): "dangerous
+    permissions (flag, ...)", or "permissions" when none is dangerous."""
+    flags = dangerous_flags(permissions)
+    return flags, f"dangerous permissions ({', '.join(flags)})" if flags else "permissions"
+
+
+def has_moderator_role(member: Any, config: Config) -> bool:
     """Whether `member` holds any moderator role."""
     ids = config.roles.moderator_role_ids
     roles = getattr(member, "roles", ())
@@ -58,7 +127,7 @@ def has_moderator_role(member: Any, config: Any) -> bool:
     return any(r.name == config.roles.moderator for r in roles)
 
 
-def moderator_roles(guild: Any, config: Any) -> list[Any]:
+def moderator_roles(guild: Any, config: Config) -> list[Any]:
     """Every moderator role of the guild: those of the configured IDs that
     exist, the main one (`moderator_id`) first; without IDs the role named
     `[roles] moderator`. Empty when none is found."""
@@ -69,16 +138,7 @@ def moderator_roles(guild: Any, config: Any) -> list[Any]:
     return [] if named is None else [named]
 
 
-def moderator_role(guild: Any, config: Any) -> Any:
-    """The guild's main moderator role (`moderator_id`, the first configured ID,
-    or by name without IDs), or None."""
-    ids = config.roles.moderator_role_ids
-    if ids:
-        return guild.get_role(ids[0])
-    return next((r for r in guild.roles if r.name == config.roles.moderator), None)
-
-
-def is_server_mod(member: Any, config: Any) -> bool:
+def is_server_mod(member: Any, config: Config) -> bool:
     perms = getattr(member, "guild_permissions", None)
     if perms is not None and (
         getattr(perms, "administrator", False) or getattr(perms, "manage_guild", False)

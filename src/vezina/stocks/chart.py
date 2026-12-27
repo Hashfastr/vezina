@@ -137,10 +137,14 @@ def render(
     low, high = min(values), max(values)
     if high == low:
         low, high = low - 1, high + 1
+
+    def y_at(value: float) -> float:
+        return bottom - (value - low) / (high - low) * (bottom - top)
+
     layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
     grid = ImageDraw.Draw(layer)
     for value in (low, high):
-        y = bottom - (value - low) / (high - low) * (bottom - top)
+        y = y_at(value)
         grid.line((left, y, plot_right, y), fill=GRID, width=1)
         label = str(value)
         draw.text(
@@ -164,9 +168,6 @@ def render(
             left
             + (plot_right - left) * (at - start).total_seconds() / (end_at - start).total_seconds()
         )
-
-    def y_at(value: float) -> float:
-        return bottom - (value - low) / (high - low) * (bottom - top)
 
     knots = [(x_at(at), float(value)) for at, value in history]
     if history and end_at is not None and x_at(end_at) > knots[-1][0] + 1:

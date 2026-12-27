@@ -1,9 +1,18 @@
-"""Member role changes in as few Discord requests as possible."""
+"""Member role changes in as few Discord requests as possible, and who took a
+role off, from the audit log."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
+from collections.abc import Callable, Collection, Iterable, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
+
+import discord
+
+log = logging.getLogger(__name__)
+REMOVER_LOOKBACK = timedelta(minutes=2)  # audit entries older than this are another removal
+OFFLINE_REMOVALS_SCAN = 200  # newest role-update audit entries offline_role_removers reads
 
 
 async def change_roles(
@@ -56,3 +65,56 @@ def _unique(roles: Iterable[Any]) -> list[Any]:
         if role not in out:
             out.append(role)
     return out
+
+
+async def role_remover(member: Any, role: Any) -> int | None:
+    """Who just took `role` off `member`, from the audit log; None if it can't
+    tell (no View Audit Log, or no recent entry)."""
+    since = datetime.now(UTC) - REMOVER_LOOKBACK
+    try:
+        async for entry in member.guild.audit_logs(
+            limit=10, action=discord.AuditLogAction.member_role_update
+        ):
+            if entry.created_at < since:
+                break
+            removed = getattr(entry.before, "roles", None) or ()
+            target = getattr(entry.target, "id", None)
+            if target == member.id and any(r.id == role.id for r in removed):
+                return entry.user_id
+    except discord.HTTPException:
+        log.debug("could not read the audit log for a role removal", exc_info=True)
+    return None
+
+
+def _never(removed: Sequence[Any]) -> bool:
+    return False
+
+
+async def offline_role_removers(
+    guild: Any,
+    role_ids: Collection[int],
+    user_ids: set[int],
+    me: int | None,
+    skip: Callable[[Sequence[Any]], bool] = _never,
+) -> dict[int, int]:
+    """{member: remover} for those of `user_ids` whose latest change of a role
+    in `role_ids`, among the OFFLINE_REMOVALS_SCAN newest role updates in the
+    audit log, is someone other than `me` (the bot) taking it off: not an add,
+    nor an entry whose removed roles `skip` rejects. Empty without View Audit Log."""
+    latest: dict[int, int | None] = {}  # member -> remover, None: not counted
+    try:
+        async for entry in guild.audit_logs(
+            limit=OFFLINE_REMOVALS_SCAN, action=discord.AuditLogAction.member_role_update
+        ):
+            target = getattr(entry.target, "id", None)
+            removed = getattr(entry.before, "roles", None) or ()
+            added = getattr(entry.after, "roles", None) or ()
+            touched = any(r.id in role_ids for r in (*removed, *added))
+            if target not in user_ids or target in latest or not touched:
+                continue  # newest first: only their latest change of the role counts
+            taken = not any(r.id in role_ids for r in added)
+            by_someone = entry.user_id not in (None, me)
+            latest[target] = entry.user_id if taken and by_someone and not skip(removed) else None
+    except discord.HTTPException:
+        log.debug("could not read the audit log for role removals", exc_info=True)
+    return {uid: by for uid, by in latest.items() if by is not None}

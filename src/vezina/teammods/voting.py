@@ -5,9 +5,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from vezina.nhl.teams import Team
+
+if TYPE_CHECKING:
+    from vezina.config import Config, TeamModsConfig
 
 YES = "✅"
 NO = "❌"
@@ -31,15 +35,10 @@ def poll_closes_at(opened: datetime, tz: str) -> datetime:
 
 
 def tally(yes_ids: Iterable[int], no_ids: Iterable[int], min_turnout: int) -> Outcome:
-    """Count a poll. Passes when yes > no and yes + no >= min_turnout.
-
-    A user who reacted both ways cancels out and counts for neither side.
-    """
-    yes, no = set(yes_ids), set(no_ids)
-    both = yes & no
-    yes, no = yes - both, no - both
-    passed = len(yes) > len(no) and len(yes) + len(no) >= min_turnout
-    return Outcome(passed=passed, yes=len(yes), no=len(no))
+    """Count a poll (one vote per member: store.votes). Passes when yes > no and
+    yes + no >= min_turnout."""
+    yes, no = len(set(yes_ids)), len(set(no_ids))
+    return Outcome(passed=yes > no and yes + no >= min_turnout, yes=yes, no=no)
 
 
 def failure_reason(outcome: Outcome, min_turnout: int, cast: int, nominee_ok: bool) -> str:
@@ -100,7 +99,7 @@ class Standing:
     team_since: datetime | None  # when it was picked (None: before this was tracked)
 
 
-def standing_error(s: Standing, cfg, who: str) -> str | None:
+def standing_error(s: Standing, cfg: TeamModsConfig, who: str) -> str | None:
     """Why `who` ("You" / "They") can't take part in an election, or None.
     Guards against fresh alt accounts deciding team-moderator polls."""
     if not s.onboarded:
@@ -112,7 +111,7 @@ def standing_error(s: Standing, cfg, who: str) -> str | None:
     return None
 
 
-def nominee_error(s: Standing, cfg) -> str | None:
+def nominee_error(s: Standing, cfg: TeamModsConfig) -> str | None:
     if error := standing_error(s, cfg, "They"):
         return error
     if s.is_minor and not cfg.minors_can_moderate:
@@ -120,9 +119,42 @@ def nominee_error(s: Standing, cfg) -> str | None:
     return None
 
 
-def vote_counts(s: Standing, team: str, cfg, nominated_at: datetime | None) -> bool:
+def vote_counts(s: Standing, team: str, cfg: TeamModsConfig, nominated_at: datetime | None) -> bool:
     """A vote counts from an established member who already backed `team` when the
     poll opened (switching teams to vote in another team's poll doesn't count)."""
     if standing_error(s, cfg, "") is not None or s.team != team:
         return False
     return s.team_since is None or nominated_at is None or s.team_since <= nominated_at
+
+
+def _days(since: Any, now: datetime) -> float:
+    return (now - since).total_seconds() / 86400 if since is not None else 0.0
+
+
+def standing(member: Any, row: Any, now: datetime) -> Standing:
+    """A member's election standing from their Discord account and profile row."""
+    since = row["team_since"] if row is not None else None
+    return Standing(
+        onboarded=row is not None and row["onboarded_at"] is not None,
+        is_minor=bool(row["is_minor"]) if row is not None else False,
+        account_days=_days(member.created_at, now),
+        member_days=_days(getattr(member, "joined_at", None), now),
+        team=row["team"] if row is not None else None,
+        team_since=datetime.fromisoformat(since) if since else None,
+    )
+
+
+def appoint_error(member: Any, team: Team | None, s: Standing, config: Config) -> str | None:
+    """Why a server moderator can't appoint `member` for `team`. The election's
+    account/membership-age guards are skipped (they are anti-alt guards for votes).
+    A team whose role `member` doesn't hold is allowed: a cross-team appointment."""
+    if getattr(member, "bot", False):
+        return "Bots can't be team moderators."
+    if team is None:
+        return f"{member} has no team role; pick the team."
+    if not s.onboarded:
+        # a cross-team grant's member view allow would beat the Unverified role's deny
+        return f"{member} must finish onboarding first."
+    if s.is_minor and not config.teammods.minors_can_moderate:
+        return "They can't be a team moderator."  # never names the minor role
+    return None

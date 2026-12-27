@@ -1,8 +1,6 @@
-import json
-from pathlib import Path
-
 import pytest
 
+from tests.data import nhl_json
 from vezina.db import Database
 
 
@@ -13,13 +11,10 @@ async def db():
     await database.close()
 
 
-FIXTURES = Path(__file__).parent / "fixtures"
-
-
 @pytest.fixture
 def nhl_fixture():
     """Load a recorded NHL API response: nhl_fixture('standings')."""
-    return lambda name: json.loads((FIXTURES / "nhl" / f"{name}.json").read_text())
+    return nhl_json
 
 
 @pytest.fixture(autouse=True)

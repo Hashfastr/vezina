@@ -4,8 +4,8 @@ CapWages serves each player as JSON at /api/players/<slug>. A slug is the
 player's name in lower case ASCII with every other character run a hyphen
 ("J.T. Miller" -> "j-t-miller", "Ryan O'Reilly" -> "ryan-o-reilly"). Players
 sharing a name get "-1", "-2", ... in the order CapWages added them, so the
-right one is found by comparing the record's NHL id (`slug_candidates`, then
-vezina.contracts.client). PuckPedia, Spotrac and CapWages' own pages sit
+right one is found by comparing the record's NHL id (`slug_bases` + `suffixed`,
+then vezina.contracts.client). PuckPedia, Spotrac and CapWages' own pages sit
 behind bot challenges; this JSON is open.
 
 Money in the JSON is text ("$7,850,000"); `money` reads it, `short_money`

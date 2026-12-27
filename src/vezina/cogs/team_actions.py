@@ -5,7 +5,7 @@ only in channels of a team category. A mute is a member overwrite on the categor
 channels denying the flags in vezina.teammods.mutes, merged into whatever
 overwrite the member already had. Mutes are stored in team_mutes and lifted by
 a 1-minute loop; a /setup step re-applies active mutes after a layout sync.
-Every action is logged to #mod-reports (no pings) for server-mod oversight.
+Every action is logged to #mod-log (no pings) for server-mod oversight.
 """
 
 from __future__ import annotations
@@ -29,25 +29,13 @@ from vezina.services.text import NO_PINGS
 from vezina.skrum import store as skrum_store
 from vezina.teammods import store
 from vezina.teammods.channels import log_action, overwrite_target, team_channels
-from vezina.teammods.mutes import (
-    can_act,
-    due_mutes,
-    merge_overwrite,
-    mute_flags,
-    set_member_overwrite,
-    strip_overwrite,
-)
+from vezina.teammods.mutes import can_act, due_mutes, set_mute_overwrite
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
 REASON = "Vezina team mute"
-VOICE_TYPES = (discord.CategoryChannel, discord.VoiceChannel, discord.StageChannel)
-
-
-def flags_for(target: Any) -> tuple[str, ...]:
-    return mute_flags(voice=isinstance(target, VOICE_TYPES))
 
 
 async def set_muted(
@@ -58,11 +46,8 @@ async def set_muted(
     for target in team_channels(guild, team):
         if target.id in keep:
             continue
-        current = target.overwrites_for(member)
-        flags = flags_for(target)
-        overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
         try:
-            await set_member_overwrite(target, member, overwrite, REASON)
+            await set_mute_overwrite(target, member, muted, REASON)
         except discord.NotFound:
             log.warning("channel %s vanished while updating mute for %s", target, member)
 

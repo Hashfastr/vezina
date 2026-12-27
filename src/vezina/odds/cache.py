@@ -17,9 +17,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
-from vezina.db import Database
+from vezina.db import Database, Row
+
+if TYPE_CHECKING:
+    from vezina.config import Config  # config.py imports this module
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +35,7 @@ PROPS = "props"  # one event's player props
 EVENTS = "events"  # the provider's list of events (their ids)
 
 
-def cache_path(config: Any) -> str:
+def cache_path(config: Config) -> str:
     """`[odds] cache_path`, else odds.sqlite3 beside the main database
     (`[bot] db_path`, which VEZINA_DB_PATH overrides); in memory when the main
     database is."""
@@ -127,6 +130,18 @@ def _iso(at: datetime) -> str:
 
 def _time(text: str | None) -> datetime | None:
     return datetime.fromisoformat(text) if text else None
+
+
+def _event(r: Row) -> Event:
+    """An odds_events row (or a row joined to its columns) as an Event."""
+    return Event(
+        r["provider"],
+        r["event_id"],
+        r["away"],
+        r["home"],
+        datetime.fromisoformat(r["commence_time"]),
+        r["nhl_game_id"],
+    )
 
 
 async def save_fetch(
@@ -263,14 +278,7 @@ async def upcoming_quotes(db: Database, now: datetime) -> list[Quote]:
     )
     return [
         Quote(
-            Event(
-                r["provider"],
-                r["event_id"],
-                r["away"],
-                r["home"],
-                datetime.fromisoformat(r["commence_time"]),
-                r["nhl_game_id"],
-            ),
+            _event(r),
             Price(
                 r["event_id"],
                 r["market"],
@@ -305,14 +313,7 @@ async def upcoming_props(
     )
     return [
         PropQuote(
-            Event(
-                r["provider"],
-                r["event_id"],
-                r["away"],
-                r["home"],
-                datetime.fromisoformat(r["commence_time"]),
-                r["nhl_game_id"],
-            ),
+            _event(r),
             PropPrice(
                 r["event_id"],
                 r["market"],
@@ -342,15 +343,7 @@ async def provider_event(
     )
     if row is None:
         return None
-    event = Event(
-        row["provider"],
-        row["event_id"],
-        row["away"],
-        row["home"],
-        datetime.fromisoformat(row["commence_time"]),
-        row["nhl_game_id"],
-    )
-    return event, datetime.fromisoformat(row["fetched_at"])
+    return _event(row), datetime.fromisoformat(row["fetched_at"])
 
 
 async def newest_fetch(

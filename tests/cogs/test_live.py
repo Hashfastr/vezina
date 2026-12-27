@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.fakes import fake_interaction
+from tests.fakes import fake_interaction, forbidden, not_found
 from vezina.bot import Vezina
 from vezina.cogs import live as live_mod
 from vezina.config import Config
@@ -30,9 +30,8 @@ def pbp(nhl_fixture):
 
 @pytest.fixture
 async def env(db, monkeypatch):
-    games = SimpleNamespace(live_handlers=[])
-    cogs = {"Games": games}
-    bot = SimpleNamespace(config=Config(), db=db, get_cog=cogs.get, guilds=[])
+    games = SimpleNamespace()
+    bot = SimpleNamespace(config=Config(), db=db, get_cog={"Games": games}.get, guilds=[])
     send = AsyncMock(return_value=SimpleNamespace(id=5000))
     edit = AsyncMock()
     monkeypatch.setattr(live_mod, "send_webhook", send)
@@ -40,7 +39,7 @@ async def env(db, monkeypatch):
     await store.upsert(db, ScheduledGame(1, "EDM", "CAR", START, "LIVE"))
     await store.update(db, 1, webhook_url="https://hook/1")
     return SimpleNamespace(
-        cog=live_mod.Live(cast(Vezina, bot)), games=games, cogs=cogs, send=send, edit=edit, db=db
+        cog=live_mod.Live(cast(Vezina, bot)), games=games, send=send, edit=edit, db=db
     )
 
 
@@ -61,22 +60,6 @@ async def resume_from(db, sort_order, pbp=None):
     for n, goal in enumerate(goals):
         await live_posts.save(db, 1, goal.fingerprint, LivePost(100 + n, goal.signature, None))
     return await get_row(db, 1)
-
-
-async def test_registration_is_idempotent(env):
-    await env.cog.cog_load()
-    await env.cog.on_ready()
-    assert env.games.live_handlers == [env.cog.handle]
-    await env.cog.cog_unload()
-    assert env.games.live_handlers == []
-
-
-async def test_registers_later_when_games_missing(env):
-    del env.cogs["Games"]
-    await env.cog.cog_load()
-    env.cogs["Games"] = env.games
-    await env.cog.on_ready()
-    assert env.games.live_handlers == [env.cog.handle]
 
 
 async def test_handler_posts_and_persists(env, pbp):
@@ -208,8 +191,31 @@ async def test_deleted_goal_message_is_forgotten(env, pbp):
     env.edit.assert_not_awaited()
 
 
-def not_found():
-    return discord.NotFound(cast(Any, SimpleNamespace(status=404, reason="x")), "gone")
+async def test_failed_edit_of_a_republished_goal_does_not_hold_later_events(env, pbp):
+    """The edit of a republished goal failing (not a 404) must not stall the game:
+    later events still post, and refresh_posts retries the edit."""
+    import dataclasses
+
+    early = _unassisted(pbp, 804)
+    upto = dataclasses.replace(early, plays=tuple(p for p in early.plays if p.sort_order <= 804))
+    await env.cog.handle(await resume_from(env.db, 800), upto)
+    assert await last(env.db) == 804
+    env.send.reset_mock()
+    error = discord.HTTPException(cast(Any, SimpleNamespace(status=500, reason="x")), "down")
+    env.edit.side_effect = error
+    moved = _with_goal(pbp, 804, new_sort_order=806)  # republished, with its assists
+    await env.cog.handle(await get_row(env.db, 1), moved)
+    assert env.send.await_count == 2  # 835 period end, 839 game end
+    assert await last(env.db) == pbp.plays[-1].sort_order
+
+    env.edit.side_effect = None
+    env.edit.reset_mock()
+    await env.cog.handle(await get_row(env.db, 1), moved)
+    env.edit.assert_awaited_once()  # retried, now that the cursor is past it
+    assert env.edit.await_args.kwargs["embed"].fields[0].value != "Unassisted"
+    env.edit.reset_mock()
+    await env.cog.handle(await get_row(env.db, 1), moved)
+    env.edit.assert_not_awaited()
 
 
 async def test_webhook_deleted_mid_game_is_replaced_and_nothing_posts_twice(env, pbp):
@@ -361,6 +367,20 @@ async def test_post_summary_when_stars_out(db, nhl_fixture, monkeypatch):
     embed = sent.await_args_list[-1].kwargs["embed"]
     assert "Svechnikov" in embed.fields[0].value
     assert await store.summary_pending(db) == []
+
+
+async def test_post_summary_skips_a_malformed_goalie(db, nhl_fixture, monkeypatch):
+    await _final_game(db)
+    sent = AsyncMock()
+    monkeypatch.setattr(live_mod, "send_webhook", sent)
+    cog = _summary_cog(db, nhl_fixture)
+    box = nhl_fixture("boxscore_final")
+    box["playerByGameStats"]["awayTeam"]["goalies"] = [None]
+    cast(AsyncMock, cog.bot.nhl.boxscore).return_value = box
+    now = datetime(2026, 11, 21, 21, 1, tzinfo=UTC)
+    assert await cog.post_summary(7, now=now) is True
+    goalies = sent.await_args_list[-1].kwargs["embed"].fields[1].value
+    assert "Kochetkov" in goalies and "Levi" not in goalies
 
 
 async def test_post_summary_waits_for_stars(db, nhl_fixture, monkeypatch):
@@ -1043,10 +1063,6 @@ async def test_recovered_game_end_posts_without_new_plays(env, pbp):
     assert "CAR WIN!" in call.kwargs["embed"].description
 
 
-def _forbidden() -> discord.Forbidden:
-    return discord.Forbidden(cast(Any, SimpleNamespace(status=403, reason="x")), "no")
-
-
 async def test_failed_clock_status_retries_after_a_minute_not_every_poll(db, pbp):
     import dataclasses
     from datetime import timedelta
@@ -1054,7 +1070,7 @@ async def test_failed_clock_status_retries_after_a_minute_not_every_poll(db, pbp
     from vezina.nhl.models import GameClock
 
     voice = FakeVoice()
-    voice.edit.side_effect = _forbidden()
+    voice.edit.side_effect = forbidden()
     cog, _ = await _intermission_cog(db, voice)
     row = await get_row(db, 5)
     live = dataclasses.replace(pbp, state="LIVE", clock=GameClock(1, "REG", "12:34", True, False))
@@ -1096,7 +1112,7 @@ async def test_finished_countdown_clears_even_if_clearing_the_status_fails(db):
     voice = FakeVoice()
     cog, intermission = await _intermission_cog(db, voice)
     await intermission.start(db, 5, 1, START + timedelta(minutes=15))
-    voice.edit.side_effect = _forbidden()
+    voice.edit.side_effect = forbidden()
     await cog.tick_intermissions(now=START + timedelta(minutes=1))
     assert await intermission.active(db) != []  # a live countdown is retried
     await cog.tick_intermissions(now=START + timedelta(minutes=15))
@@ -1110,14 +1126,14 @@ async def test_one_games_topic_failure_does_not_stop_the_others(db, monkeypatch)
     await store.update(db, 5, text_channel_id=88)
     await store.update(db, 6, text_channel_id=89)
     set_channels(cog, {88: text, 89: text})
-    real_load = live_mod.load_topic
+    real_load = store.load_topic
 
     async def load(db, game_id):
         if game_id == 5:
             raise ValueError("corrupt topic record")
         return await real_load(db, game_id)
 
-    monkeypatch.setattr(live_mod, "load_topic", load)
+    monkeypatch.setattr(store, "load_topic", load)
     cog.clock_texts[5] = cog.clock_texts[6] = "🏒 1st period"
     await cog.tick_topics(now=START)
     assert text.topics == ["NYR at BOS · 🏒 1st period"]

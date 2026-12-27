@@ -12,6 +12,7 @@ from tests.fakes import (
     fake_guild,
     fake_member,
     fake_role,
+    forbidden,
     invoke,
     role_names,
     stale_cache,
@@ -19,7 +20,7 @@ from tests.fakes import (
 from vezina import names
 from vezina.cogs import onboarding as ob
 from vezina.config import Config
-from vezina.onboarding import store
+from vezina.onboarding import gate, store
 from vezina.onboarding.flow import Profile
 
 CFG = Config()
@@ -158,6 +159,11 @@ async def test_views_are_persistent(bot, monkeypatch):
     assert isinstance(view, ob.StartView)
     assert view.timeout is None and view.is_persistent()
     bot.add_dynamic_items.assert_called_once_with(
+        ob.RetiredQuestionButton, ob.RetiredGenderRequestButton
+    )
+    bot.remove_dynamic_items = MagicMock()
+    await cog.cog_unload()  # as moderation's and teammods' do
+    bot.remove_dynamic_items.assert_called_once_with(
         ob.RetiredQuestionButton, ob.RetiredGenderRequestButton
     )
 
@@ -339,10 +345,6 @@ async def test_gate_strips_access_roles_from_members_in_onboarding(bot):
     guild.members = [pending]
     await ob.gate_step(bot, guild)
     assert role_names(pending) == {R.unverified}
-
-
-def forbidden():
-    return discord.Forbidden(MagicMock(status=403), "Missing Permissions")
 
 
 async def test_completion_changes_roles_in_one_request(bot, member):
@@ -823,7 +825,7 @@ async def test_failed_unverified_on_join_is_retried_with_backoff(bot, monkeypatc
     member.add_roles.side_effect = add_roles
     await ob.Onboarding(bot).on_member_join(member)
     assert role_names(member) == {R.unverified}
-    assert sleeps == list(ob.UNVERIFIED_RETRY_DELAYS[:2])
+    assert sleeps == list(gate.UNVERIFIED_RETRY_DELAYS[:2])
 
 
 async def test_unverified_retry_stops_once_it_no_longer_applies(bot, monkeypatch):
@@ -833,7 +835,7 @@ async def test_unverified_retry_stops_once_it_no_longer_applies(bot, monkeypatch
     guild = hub_guild()
     gone = fake_member(1, guild=guild)  # left: not in guild.members
     gone.add_roles.side_effect = forbidden()
-    assert not await ob.send_to_onboarding(bot, gone, (1.0, 1.0))
+    assert not await gate.send_to_onboarding(bot, gone, (1.0, 1.0))
     assert gone.add_roles.await_count == 1
 
     exiled = fake_member(2, guild=guild)
@@ -843,8 +845,8 @@ async def test_unverified_retry_stops_once_it_no_longer_applies(bot, monkeypatch
         m.add_roles.side_effect = forbidden()
     await exile_store.add(bot.db, 2, "", None)
     await finished_profile(bot.db, 3)
-    assert not await ob.send_to_onboarding(bot, exiled, (1.0, 1.0))
-    assert not await ob.send_to_onboarding(bot, finished, (1.0, 1.0))
+    assert not await gate.send_to_onboarding(bot, exiled, (1.0, 1.0))
+    assert not await gate.send_to_onboarding(bot, finished, (1.0, 1.0))
     assert exiled.add_roles.await_count == finished.add_roles.await_count == 1
 
 
@@ -956,7 +958,7 @@ async def test_restores_skip_a_team_role_that_grants_permissions(bot, caplog):
     guild.roles.append(tor)
     await finished_profile(bot.db, 42)
     back = rejoined(guild)
-    await ob.admit(bot, back)  # rejoin, and an exile lifted (cogs.exile.release)
+    await gate.admit(bot, back)  # rejoin, and an exile lifted (cogs.exile.release)
     assert role_names(back) == {R.minor, R.female}
     assert "not giving team role 'Toronto Maple Leafs'" in caplog.text
     assert "manage_messages" in caplog.text
@@ -1014,7 +1016,7 @@ async def test_the_team_role_checked_is_the_one_given(bot, caplog):
     guild.roles += [plain, staff]  # lowest first, as in guild.roles
     await finished_profile(bot.db, 42)
     back = rejoined(guild)
-    await ob.admit(bot, back)
+    await gate.admit(bot, back)
     assert staff not in back.roles
     assert role_names(back) == {R.minor, R.female}
     assert "not giving team role 'Toronto Maple Leafs'" in caplog.text
@@ -1046,7 +1048,7 @@ async def test_setup_warns_about_self_service_roles_granting_dangerous_permissio
     )
     member = fake_member(guild=guild, roles=[role_by(guild, R.unverified)])
     await finished_profile(bot.db, 42, minor=False)
-    await ob.restore_member(bot, member, await profile_of(bot.db, 42))
+    await gate.restore_member(bot, member, await profile_of(bot.db, 42))
     assert role_names(member) == {R.female}  # still given
 
 
@@ -1146,7 +1148,7 @@ async def test_a_gender_role_given_by_hand_is_stored_and_the_others_go(bot):
     assert role_names(after) == {R.female}
     # a rejoin (no roles left) gets the hand-given gender back, not the old one
     rejoined = fake_member(42, guild=guild)
-    await ob.admit(bot, rejoined)
+    await gate.admit(bot, rejoined)
     assert role_names(rejoined) == {R.female}
 
 
@@ -1173,15 +1175,6 @@ async def test_a_gender_role_given_while_offline_survives_the_startup_restore(bo
     await ob.Onboarding(bot).on_ready()
     assert (await profile_of(bot.db, 1)).gender == "male"
     assert role_names(member) == {R.male}
-
-
-def test_hand_given_gender_is_the_one_role_besides_the_stored_genders():
-    assert ob.hand_given_gender(R, [R.unspecified, R.female], "unspecified") == "female"
-    assert ob.hand_given_gender(R, [R.male], "female") == "male"
-    assert ob.hand_given_gender(R, [R.female], "female") is None
-    assert ob.hand_given_gender(R, [R.female], None) == "female"
-    assert ob.hand_given_gender(R, [R.male, R.female], "unspecified") is None  # which one?
-    assert ob.hand_given_gender(R, [R.news], "unspecified") is None
 
 
 async def test_restores_keep_a_hand_given_women_in_hockey_role(bot):
@@ -1239,7 +1232,7 @@ async def test_a_gender_role_given_reads_the_profile_under_the_member_lock(bot):
     async with member_lock(1):
         task = asyncio.create_task(ob.gender_role_given(bot, before, after))
         await asyncio.sleep(0)
-        await store.set_gender(bot.db, 1, "female", force=True)
+        await store.set_gender(bot.db, 1, "female")
     assert not await task
     after.edit.assert_not_awaited()
     after.remove_roles.assert_not_awaited()

@@ -1,3 +1,4 @@
+from vezina.games.events import DEFAULT_GIFS, PeriodEnd, Score
 from vezina.teamgifs import rules, store
 
 URL = "https://example.com/a.gif"
@@ -50,14 +51,31 @@ async def test_team_gif_upsert_list_delete(db):
     assert await store.delete_team_gif(db, "TOR", "goal") == "https://example.com/b.gif"
     assert await store.delete_team_gif(db, "TOR", "goal") is None
     assert await store.team_gifs(db, "TOR") == {"win": URL}
+    assert await store.gif_in_use(db, URL)
+    assert not await store.gif_in_use(db, "https://example.com/b.gif")
+    rows = await db.fetchall("SELECT reviewed FROM team_gifs")
+    assert [r["reviewed"] for r in rows] == [1, 1]  # approved bytes, always
 
 
-async def test_replace_team_gif_only_if_unchanged(db):
-    await store.set_team_gif(db, "TOR", "goal", URL)
-    assert await store.replace_team_gif(db, "TOR", "goal", "https://other", "x.gif") is False
-    assert await store.replace_team_gif(db, "TOR", "goal", URL, "x.gif") is True
-    assert await store.team_gifs(db, "TOR") == {"goal": "x.gif"}
-    assert await store.gif_in_use(db, "x.gif") and not await store.gif_in_use(db, URL)
+async def test_current_gif(db):
+    default, win = DEFAULT_GIFS["goal"], DEFAULT_GIFS["win"]
+    assert await store.current_gif(db, "CAR", "goal") == default
+    assert await store.current_gif(db, None, "goal") == default
+    assert await store.current_gif(db, None, "win") == win
+    assert await store.current_gif(db, None, "powerplay") == DEFAULT_GIFS["powerplay"]
+    await store.set_team_gif(db, "CAR", "goal", "https://gif/car")
+    assert await store.current_gif(db, "CAR", "goal") == "https://gif/car"
+    assert await store.current_gif(db, "CAR", "win") == win
+
+
+async def test_event_gif_only_for_gif_events(db):
+    score = Score("EDM", "CAR", 0, 1)
+    end = PeriodEnd(sort_order=1, period=1, period_type="REG", score=score)
+    # a stray row for a period event (never set by /teamgif) is not posted
+    await db.execute(
+        "INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'period_end', 'https://gif/x')"
+    )
+    assert end.team == "CAR" and await store.event_gif(db, end) is None
 
 
 async def test_pending_ids(db):

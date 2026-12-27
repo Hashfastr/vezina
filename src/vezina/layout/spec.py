@@ -168,23 +168,6 @@ def settable_overwrites(
     return {r: (a, d) for r, (a, d) in kept.items() if a or d}, missing
 
 
-def home_category(spec: ServerSpec, channel_name: str) -> str | None:
-    """Name of the category a spec channel belongs in, or None if not in the spec."""
-    for category in spec.categories:
-        if any(ch.name == channel_name for ch in category.channels):
-            return category.name
-    return None
-
-
-def channel_overwrites(spec: ServerSpec, channel_name: str) -> Overwrites | None:
-    """The overwrites a spec channel should carry, or None if not in the spec."""
-    for category in spec.categories:
-        for channel in category.channels:
-            if channel.name == channel_name:
-                return overwrites(category.channel_access(channel), spec.role_names)
-    return None
-
-
 def _text(*named_topics: tuple[str, str]) -> tuple[ChannelSpec, ...]:
     """Text channels from (name, topic) pairs, with their category's access."""
     return tuple(ChannelSpec(n, topic=topic) for n, topic in named_topics)
@@ -246,7 +229,7 @@ def build_spec(config: Config) -> ServerSpec:
             (
                 ChannelSpec(
                     names.WELCOME,
-                    topic="Start here: answer two quick questions to unlock the server.",
+                    topic="Start here: press Get started to unlock the server.",
                     access=Access(read_only=True, unverified=True),
                 ),
                 ChannelSpec(  # members may react to announcements

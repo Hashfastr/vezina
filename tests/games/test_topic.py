@@ -34,6 +34,17 @@ def test_clock_text_is_period_only(pbp):
     assert topic.clock_text(at(pbp, "05:00", state="OFF")) == "🏁 Final"
 
 
+def test_clock_text_shootout_overtime_end_and_odd_clocks(pbp):
+    def live(clock):
+        return dataclasses.replace(pbp, state="LIVE", clock=clock)
+
+    assert topic.clock_text(live(GameClock(5, "SO", "00:00", False, False))) == "🏒 Shootout"
+    assert topic.clock_text(at(pbp, "--")) == "🏒 2nd"  # unparseable: no time to round
+    ot_end = live(GameClock(4, "OT", "00:00", False, False))
+    assert topic.clock_text(ot_end) == "⏱️ End of OT"  # no intermission after OT
+    assert topic.clock_text(dataclasses.replace(pbp, state="FUT", clock=None)) is None
+
+
 def test_intermission_text():
     ends = T + timedelta(minutes=15)
     assert topic.intermission_text(1, ends, T) == "⏱️ 1st intermission"

@@ -9,14 +9,15 @@ bets wait in the database and the first sweep once it is back on settles them
 - Commands (vezina-dp1.7): /parlay odds | place | open | history |
   leaderboard, /balance, and the moderators' /parlay void | status. Member
   commands answer only the caller unless `public` (posted in the channel,
-  mentioning no one; a refusal stays private). Placing and the wallet need a
-  finished onboarding (cogs.stocks.onboarding_error). /parlay place takes
-  MAX_LEGS leg options, autocompleted from the cached odds of games not
-  started (vezina.parlays.offers: the value is a key, decoded and priced again
-  from the odds of the moment), then an ephemeral confirmation (SlipConfirm,
-  the author's only, CONFIRM_SECONDS): Confirm checks everything again; a
-  moved price shows the new slip to confirm instead of placing, a moved line
-  is refused (the member starts over).
+  mentioning no one; a refusal stays private); /parlay leaderboard is always
+  public. Placing and the wallet need a finished onboarding
+  (cogs.stocks.onboarding_error). /parlay place takes MAX_LEGS leg options,
+  autocompleted from the cached odds of games not started
+  (vezina.parlays.offers: the value is a key, decoded and priced again from
+  the odds of the moment), then an ephemeral confirmation (SlipConfirm, the
+  author's only, CONFIRM_SECONDS): Confirm checks everything again; a moved
+  price shows the new slip to confirm instead of placing, a moved line is
+  refused (the member starts over).
 - Player props (vezina-bra): /parlay props shows one game's (fetched on
   request from The Odds API, within its budget: OddsService.fresh_props);
   the leg autocomplete offers the cached ones once they are fetched, and
@@ -55,11 +56,11 @@ import httpx
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina.cogs.stocks import Stocks, onboarding_error
+from vezina.cogs.stocks import onboarding_error
 from vezina.config import MAX_LEGS
 from vezina.modlog import record
 from vezina.nhl.models import FINAL_STATES, ScheduledGame
-from vezina.nhl.teams import BY_ABBREV, find_team
+from vezina.nhl.teams import find_team
 from vezina.odds.providers import NHLGame
 from vezina.odds.service import OddsService, status_lines
 from vezina.parlays import offers, settlement, store
@@ -68,7 +69,7 @@ from vezina.parlays.rules import VOID, GameStats, Limits, Selection, Slip, slip_
 from vezina.parlays.settlement import GameResult
 from vezina.parlays.store import BetError, Parlay
 from vezina.parlays.view import (
-    EMBED_BUDGET,
+    add_fields,
     age_text,
     bets_embed,
     preview_embed,
@@ -79,16 +80,19 @@ from vezina.parlays.view import (
     voided_text,
 )
 from vezina.permissions import moderator_only
-from vezina.services.choices import MAX_CHOICES, team_autocomplete
+from vezina.services.choices import CHOICE_NAME_MAX, MAX_CHOICES, team_autocomplete
+from vezina.services.cogs import loaded_cog
 from vezina.services.cooldowns import per_member
 from vezina.services.loops import survive
 from vezina.services.refs import parse_ref
 from vezina.services.replies import answer, refuse
 from vezina.services.text import EMBED_FIELD_MAX, NO_PINGS
+from vezina.stocks import market
 from vezina.stocks import store as stocks
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.cogs.stocks import Stocks
 
 log = logging.getLogger(__name__)
 ODDS_MINUTES = 5
@@ -373,7 +377,7 @@ class Parlays(commands.Cog):
         if parlay.message:
             await self.edit_slip(parlay)
         elif settled is not None and self.bot.config.parlays.dm_results:
-            await self.dm_result(parlay)
+            await self.dm(parlay, settled_text(parlay))
 
     async def edit_slip(self, parlay: Parlay) -> None:
         """Redraw a public slip; a deleted message or channel is skipped."""
@@ -386,10 +390,6 @@ class Parlays(commands.Cog):
             await channel.get_partial_message(message_id).edit(embed=slip_embed(parlay))
         except Exception as exc:  # a Discord or network failure: settlement goes on
             log.info("couldn't update the slip of bet %s: %r", parlay.id, exc)
-
-    async def dm_result(self, parlay: Parlay) -> None:
-        """Tell the owner of a private bet how it went."""
-        await self.dm(parlay, settled_text(parlay))
 
     async def dm(self, parlay: Parlay, text: str) -> None:
         """DM the bet's owner `text` and its slip; closed DMs (any failure) are
@@ -600,18 +600,15 @@ class Parlays(commands.Cog):
         games: dict[int, list[Offer]] = {}
         for offer in sorted(offered, key=lambda o: (o.start, o.game_id)):
             games.setdefault(offer.game_id, []).append(offer)
-        embed = discord.Embed(title="Odds", colour=COLOUR)
-        shown = 0
+        fields = []
         for picks in games.values():
             first = picks[0]
             books = ", ".join(sorted({o.bookmaker for o in picks}))
             name = f"{first.away} @ {first.home} · {offers.start_text(first.start)}"
             value = "\n".join([*offers.game_lines(picks), f"*{books}*"])[:EMBED_FIELD_MAX]
-            # Discord: 25 fields, 6000 characters (room left for the notes)
-            if shown == 25 or len(embed) + len(name) + len(value) > EMBED_BUDGET:
-                break
-            embed.add_field(name=name, value=value, inline=False)
-            shown += 1
+            fields.append((name, value))
+        embed = discord.Embed(title="Odds", colour=COLOUR)
+        shown = add_fields(embed, fields)  # room left for the notes
         notes = []
         if shown < len(games):
             notes.append(f"{len(games) - shown} more games: pick a `team`.")
@@ -657,8 +654,7 @@ class Parlays(commands.Cog):
         typed = current.lower().split()
         found = []
         for game in await self.upcoming_games(now):
-            teams = [BY_ABBREV.get(game.away), BY_ABBREV.get(game.home)]
-            hay = " ".join([game.away, game.home, *(t.name for t in teams if t)]).lower()
+            hay = f"{game.away} {game.home} {offers.team_names(game.away, game.home)}".lower()
             if all(word in hay for word in typed):
                 name = f"{game.away} @ {game.home} {offers.start_text(game.start)}"
                 found.append(app_commands.Choice(name=name, value=str(game.game_id)))
@@ -677,10 +673,11 @@ class Parlays(commands.Cog):
             {
                 o.selection.player
                 for o in offers.prop_offers(await self.odds.prop_quotes(now, game.game_id))
-                if offers.player_matches(o, current[:100])
+                if offers.player_matches(o, current[:CHOICE_NAME_MAX])
             }
         )
-        return [app_commands.Choice(name=n[:100], value=n[:100]) for n in names[:MAX_CHOICES]]
+        shown = [n[:CHOICE_NAME_MAX] for n in names[:MAX_CHOICES]]
+        return [app_commands.Choice(name=n, value=n) for n in shown]
 
     @group.command(name="props", description="A game's player props: goals, points, shots, saves")
     @per_member()
@@ -709,12 +706,8 @@ class Parlays(commands.Cog):
         embed = discord.Embed(title=title, colour=COLOUR)
         notes = []
         fields = offers.prop_fields(offered)
-        for name, value in fields:
-            # Discord: 25 fields, 6000 characters (room left for the notes)
-            if len(embed) + len(name) + len(value) > EMBED_BUDGET:
-                notes.append("More markets than fit: pick a `player`.")
-                break
-            embed.add_field(name=name, value=value, inline=False)
+        if add_fields(embed, fields) < len(fields):  # room left for the notes
+            notes.append("More markets than fit: pick a `player`.")
         if board.problem:
             notes.append(board.problem)
         elif not fields:  # props, but none of this player's
@@ -799,7 +792,7 @@ class Parlays(commands.Cog):
             *offers.offers(await self.odds.quotes(now)),
             *offers.prop_offers(await self.odds.prop_quotes(now)),
         ]
-        found = offers.choices(offered, current[:100], MAX_CHOICES)
+        found = offers.choices(offered, current[:CHOICE_NAME_MAX], MAX_CHOICES)
         return [app_commands.Choice(name=name, value=key) for name, key in found]
 
     @group.command(name="open", description="Your bets still open")
@@ -862,9 +855,9 @@ class Parlays(commands.Cog):
         if (error := await onboarding_error(db, user, "playing")) is not None:
             await refuse(interaction, public, error)
             return
-        game = self.bot.get_cog("Stocks")
+        game: Stocks | None = loaded_cog(self.bot, "Stocks")
         try:
-            if isinstance(game, Stocks):
+            if game is not None:
                 price = await game.current_prices()
             else:
                 price = await stocks.latest_prices(db)
@@ -873,7 +866,7 @@ class Parlays(commands.Cog):
             return
         account = await stocks.account(db, user)
         bets = await store.open_for(db, user)
-        shares = sum(n * price.get(team, 1) for team, n in account.holdings.items())
+        shares = market.holdings_value(account.holdings, price)
         whose = f"{interaction.user.display_name}'s" if public else "Your"
         embed = discord.Embed(title=f"{whose} balance", colour=COLOUR)
         embed.add_field(name="Cash", value=f"{account.cash} points")

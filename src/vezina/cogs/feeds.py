@@ -5,8 +5,8 @@ to #news-feed. Moderators manage subscriptions with `/feed add|remove|list`;
 /setup subscribes every team's feed channel to its NHL.com news.
 `/feed backfill` (or `/refresh backfill_days:`) posts the last few days of
 entries a channel is missing; polling and backfills take turns (one lock).
-Fetching, dedupe and storage live in `vezina.feeds`; this module only does
-Discord I/O.
+Fetching, dedupe and storage live in `vezina.feeds`; this module does the
+Discord I/O, plus the small /feed helpers (labels, choices, target channel).
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from vezina.feeds.store import (
 from vezina.nhl import teams
 from vezina.nhl.teams import Team, find_team
 from vezina.permissions import MODERATOR, moderator_only
-from vezina.services.choices import MAX_CHOICES, team_autocomplete
+from vezina.services.choices import CHOICE_NAME_MAX, MAX_CHOICES, team_autocomplete
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.replies import reply_late
@@ -272,13 +272,13 @@ async def backfill_feed(
 
 
 def feed_label(feed: Feed) -> str:
-    """'12 · Toronto Maple Leafs · NHL.com news' (at most 100 chars, Discord's limit)."""
+    """'12 · Toronto Maple Leafs · NHL.com news' (an autocomplete choice name)."""
     team = teams.BY_ABBREV.get(feed.team or "")
     who = team.name if team else "News feed"
     parsed = urlparse(feed.url)
     source = "NHL.com news" if is_nhl_stories(feed.url) else f"{parsed.hostname}{parsed.path}"
     label = f"{feed.id} · {who} · {source}"
-    return clip(label, 100)
+    return clip(label, CHOICE_NAME_MAX)
 
 
 def feed_choices(feeds: Iterable[Feed], text: str) -> list[tuple[str, int]]:

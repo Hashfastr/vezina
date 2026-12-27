@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from vezina.services.cogs import loaded_cog
+
 COG_NAME = "ModLog"
 
 
@@ -25,9 +27,7 @@ def record(bot: Any, kind: str, line: str | None = None, **data: Any) -> bool:
         journal.write(kind, line=line, **data)
     if line is None:
         return False
-    get_cog = getattr(bot, "get_cog", None)
-    cog = get_cog(COG_NAME) if callable(get_cog) else None
-    queue = getattr(cog, "queue", None)
+    queue = getattr(loaded_cog(bot, COG_NAME), "queue", None)
     if not callable(queue):
         return False
     queue(line)

@@ -15,7 +15,7 @@ from vezina.moderation.linkbans import (
     site_url,
 )
 from vezina.moderation.unmask import URL_FORM
-from vezina.moderation.virustotal import SKIP_DOMAINS
+from vezina.moderation.vt_skip import SKIP_DOMAINS
 
 
 def info(text: str) -> MessageInfo:

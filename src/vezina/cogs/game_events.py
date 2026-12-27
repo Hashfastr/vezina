@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -262,7 +262,7 @@ class GameEvents(commands.Cog):
             await event_store.save(self.bot.db, event.id, spec)
             log.info("game %s: event created (%s)", spec.game_id, spec.name)
 
-    async def _try(self, what: str, call: Any, *, gone: int | None = None) -> Any:
+    async def _try[T](self, what: str, call: Awaitable[T], *, gone: int | None = None) -> T | bool:
         """Await a Discord call: its result (True for None), or False when it
         failed and was logged. NotFound counts as done (the event is gone),
         unless `gone` is given: then that game's event was deleted by hand

@@ -30,6 +30,7 @@ from vezina.nhl.teams import TEAMS
 from vezina.services.choices import MAX_CHOICES
 from vezina.services.cooldowns import per_member
 from vezina.services.loops import survive
+from vezina.services.replies import refuse
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -128,14 +129,14 @@ class Contracts(commands.Cog):
                 found = await self.capwages.guess(text)
         except httpx.HTTPError as exc:
             log.warning("/contract %r: CapWages error: %s", text, exc)
-            await self.fail(interaction, UNREACHABLE)
+            await refuse(interaction, True, UNREACHABLE)
             return
         if found is None:
             if resolution.player is not None:
                 message = f"CapWages has no contract page for {resolution.player.name}."
             else:
                 message = not_found(text)
-            await self.fail(interaction, message)
+            await refuse(interaction, True, message)
             return
         season = current_season(datetime.now(UTC).date())
         await interaction.followup.send(embed=contract_embed(found, season))
@@ -148,14 +149,6 @@ class Contracts(commands.Cog):
             app_commands.Choice(name=p.label, value=str(p.nhl_id))
             for p in self.index.search(current[:MAX_QUERY_LENGTH], MAX_CHOICES)
         ]
-
-    async def fail(self, interaction: discord.Interaction, text: str) -> None:
-        """Replace the public "thinking…" with a note only the caller sees."""
-        try:
-            await interaction.delete_original_response()
-        except discord.HTTPException:
-            log.debug("/contract: could not delete the thinking message", exc_info=True)
-        await interaction.followup.send(text, ephemeral=True)
 
 
 async def setup(bot: Vezina) -> None:

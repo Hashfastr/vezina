@@ -728,6 +728,29 @@ async def test_balance_is_the_one_wallet(cmd):
     assert fields["Net worth"] == f"**{cash_left + 70 + 10}** points"
 
 
+async def test_balance_prices_shares_through_the_stocks_cog(cmd):
+    """It fetches the standings when no price is stored yet. Not a Stocks: the
+    loaded cog's class isn't the one parlays could import."""
+    await onboard(cmd.db)
+    await stocks.account(cmd.db, 1)
+    await stocks.buy(cmd.db, 1, "TOR", 2, {"TOR": 25})
+    cmd.bot.get_cog = {"Stocks": cmd.stocks_cog}.get
+    inter = asker(cmd)
+    await cmd.cog.balance.callback(cmd.cog, inter)
+    cmd.stocks_cog.current_prices.assert_awaited_once_with()
+    fields = {f.name: f.value for f in inter.followup.send.await_args.kwargs["embed"].fields}
+    assert fields["Shares"] == "60 points at current prices"  # 2 at the cog's 30
+
+
+async def test_balance_says_so_when_the_standings_cant_be_fetched(cmd):
+    await onboard(cmd.db)
+    cmd.stocks_cog.current_prices.side_effect = httpx.ConnectError("down")
+    cmd.bot.get_cog = {"Stocks": cmd.stocks_cog}.get
+    inter = asker(cmd)
+    await cmd.cog.balance.callback(cmd.cog, inter)
+    assert inter.followup.send.await_args.args[0] == cog_mod.NHL_DOWN
+
+
 async def test_void_is_for_moderators_and_refunds_with_a_mod_log_line(cmd):
     placed = await bet(cmd.db, leg(A, Selection(MONEYLINE, "TOR")), stake=25)
     member = fake_interaction(user=fake_member(5), client=cmd.bot)

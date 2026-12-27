@@ -32,7 +32,7 @@ import discord
 from discord.ext import commands
 
 from vezina import names
-from vezina.cogs.moderation import message_files, message_text
+from vezina.moderation.messages import message_files, message_text
 from vezina.moderation.wordlists import datasets_dir
 from vezina.modlog import record
 from vezina.modlog.format import Quote, praise_entry

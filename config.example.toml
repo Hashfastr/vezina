@@ -54,7 +54,7 @@ burst_channels = 4        # same message in this many channels (2 or more) ...
 burst_window_seconds = 30  # ... within this window (> 0): hacked-account burst
 spam_messages = 8         # this many messages (2 or more) ...
 spam_window_seconds = 10  # ... within this window (> 0): spam
-new_account_days = 7      # accounts younger than this can't post links
+new_account_days = 7      # an account younger than this: its links get a quiet report, 🆕 on #mod-log joins
 datasets_dir = ""         # word/domain lists and custom.txt; "" = datasets/ in the checkout
 hop_messages = 3          # this many messages (> 0) ...
 hop_channels = 3          # ... in this many different channels (> 0) ...
@@ -91,7 +91,7 @@ retain_departed_days = 90  # a departed member's profile, reports and swear jar 
 path = ""                 # JSON Lines log of every event #mod-log shows (and more); "" = modlog.jsonl next to db_path
 
 [posts]
-dir = "content"           # /post reads announcement.md and rules.md from here
+dir = "content"           # /post reads announcement.md, rules.md and exile.md from here (/setup posts exile.md itself)
 
 [boarding]                # #boarding: posts far more popular than usual are reposted there
 enabled = true

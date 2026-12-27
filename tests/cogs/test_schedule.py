@@ -7,7 +7,7 @@ import discord
 import httpx
 import pytest
 
-from tests.fakes import fake_interaction
+from tests.fakes import fake_interaction, frozen_datetime
 from vezina import names
 from vezina.cogs import schedule as cog_mod
 from vezina.games import event_store, schedule_view
@@ -19,15 +19,9 @@ from vezina.nhl.teams import BY_ABBREV
 NOW = datetime(2026, 11, 24, 12, tzinfo=UTC)
 
 
-class FrozenDatetime(datetime):
-    @classmethod
-    def now(cls, tz=None):  # pyright: ignore[reportIncompatibleMethodOverride]
-        return NOW if tz is None else NOW.astimezone(tz)
-
-
 @pytest.fixture
 def env(nhl_fixture, monkeypatch, db):
-    monkeypatch.setattr(cog_mod, "datetime", FrozenDatetime)
+    monkeypatch.setattr(cog_mod, "datetime", frozen_datetime(NOW))
     nhl = SimpleNamespace(
         club_schedule=AsyncMock(
             return_value=[

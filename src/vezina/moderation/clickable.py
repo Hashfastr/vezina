@@ -24,6 +24,8 @@ escape in it is read both as written (a browser's "/") and dropped
     refang(text) -> str
         `text` with the dot and colon markers read back ("evil[.]com" ->
         "evil.com"); hxxp is left to `unmask`, which reads it as http.
+    not_clickable(named) -> str
+        Why a link the detectors found can't be clicked, in a report's reason.
 """
 
 from __future__ import annotations
@@ -37,6 +39,10 @@ from vezina.moderation.unmask import (
     extract_urls,
     space_readings,
 )
+
+# a found link's reason when it isn't clickable: named without its scheme, or quoted
+NAMED = "named, not a clickable link"
+QUOTED = "quoted: in code or defanged"
 
 # Read left to right as Discord's markdown reads it (`_drop_code`): a link
 # (group 1) runs to whitespace or "<" as written, escapes and backticks in it
@@ -156,6 +162,13 @@ def clickable_hostnames(text: str) -> frozenset[str]:
     of `text` can click, paths and queries included; none named bare."""
     urls = clickable_urls(text)
     return extract_hostnames(" ".join(urls)) if urls else frozenset()
+
+
+def not_clickable(named: bool) -> str:
+    """Why a found link isn't clickable: `named` (still there once code and
+    defanged links are dropped, `clickable_text`: written without its
+    scheme), else quoted (in code or defanged)."""
+    return NAMED if named else QUOTED
 
 
 def _refang_marker(match: re.Match[str]) -> str:

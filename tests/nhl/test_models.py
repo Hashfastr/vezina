@@ -64,7 +64,7 @@ def test_parse_standings(nhl_fixture):
 
 def test_parse_standings_skips_a_malformed_row(nhl_fixture, caplog):
     """One bad row must not fail the whole refresh (the stocks game then waits for
-    complete standings, see cogs.stocks.complete_prices)."""
+    complete standings, see stocks.market.complete_prices)."""
     data = nhl_fixture("standings")
     bad = {**data["standings"][3], "points": None}
     del bad["divisionName"]
@@ -212,6 +212,27 @@ def test_three_stars_and_goalies_tolerate_nulls():
         },
     }
     assert parse_goalies(box) == []  # no time on ice: did not play
+
+
+def test_parse_goalies_skips_malformed_entries(nhl_fixture, caplog):
+    from vezina.nhl.models import parse_goalies
+
+    box = nhl_fixture("boxscore_final")
+    box["playerByGameStats"]["awayTeam"]["goalies"].insert(0, None)
+    box["playerByGameStats"]["homeTeam"]["goalies"].append("junk")
+    goalies = parse_goalies(box)
+    assert [(g.team, g.name) for g in goalies] == [("EDM", "D. Levi"), ("CAR", "P. Kochetkov")]
+    assert "malformed NHL goalie" in caplog.text
+
+
+def test_parse_goalies_skips_a_malformed_team_block(nhl_fixture):
+    from vezina.nhl.models import parse_goalies
+
+    box = nhl_fixture("boxscore_final")
+    box["playerByGameStats"]["awayTeam"] = ["junk"]
+    box["homeTeam"] = "junk"
+    assert [(g.team, g.name) for g in parse_goalies(box)] == [("", "P. Kochetkov")]
+    assert parse_goalies({"playerByGameStats": "junk"}) == []
 
 
 def test_parse_clock():

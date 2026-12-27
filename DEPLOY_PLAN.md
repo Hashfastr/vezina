@@ -45,18 +45,19 @@ server** and about the **systemd/sandbox setup**.
    (`layout/reconcile.py`). Any existing `hockey-general`, `memes`, `rules`, `help`, `announcements`,
    `welcome`, `gaming`, `food`, `hobbies`, `other-sports`, `serious`, `standings`, `skrum`, ...
    is **moved into the bot's category**, and **all of its role overwrites are replaced** with the
-   spec's. Member overwrites are kept. Existing categories called `Information`, `Roles`, `Games`,
-   `Hockey`, `Community`, `Voice`, `News`, `Staff`, `Archive` or `Stocks` get their role
-   overwrites replaced too. Nothing is ever deleted.
-   → Before `/setup`, list name collisions (see step 2 below). Rename any channel you want left
-   alone, or accept that it will be moved.
+   spec's. Member overwrites are kept. Existing categories named like the bot's (the category
+   names in `src/vezina/names.py`, the 32 full team names) get their role overwrites replaced
+   too. Nothing is ever deleted.
+   → Before `/setup`, list name collisions (see step 2 below). `/cutover map` the old channels
+   to keep and `/cutover run` (step 6) renames the other clashes to `old-<name>`, or rename by
+   hand any channel you want left alone.
 
 3. **Roles with the same name are reused.** Team roles (full names like "Boston Bruins") are
    **recoloured** to team colours. Before that, `/setup` **renames** the server's own team
    roles to the full names, keeping their members: a role named exactly a team's abbreviation or
    nickname ("TOR", "Maple Leafs", only if one role does), or one mapped with
-   `/cutover map-role old:@Leafs team:TOR` (with `[bot] setup = true`). `/cutover plan` lists them. The moderator role gets **Manage Server, Manage Messages and
-   Timeout Members** added. If a role sits above the bot's role, the bot can't edit it: `/setup`
+   `/cutover map-role old:@Leafs team:TOR` (with `[bot] setup = true`). `/cutover plan` lists them. The moderator roles get **Manage Messages, Timeout Members, Create
+   Events and Manage Events** added (not Manage Server: A8). If a role sits above the bot's role, the bot can't edit it: `/setup`
    prints "⚠️ do it yourself" notes.
    → Put the bot's role above every role it should manage (Unverified, Junior, gender roles,
    team roles).
@@ -112,7 +113,6 @@ server** and about the **systemd/sandbox setup**.
     so exercise it once after deploy (step 7).
 16. **SELinux** (Fedora/RHEL hosts): running a venv python from `/opt` is normally fine. If the
     unit fails with permission errors, check `ausearch -m avc -ts recent`.
-17. Cosmetic: `.gitignore` has a stray `grapes` line.
 
 ---
 
@@ -139,14 +139,9 @@ reachable by root).
 ### 2. Audit the existing guild (before the bot touches it)
 - [ ] Enable Developer Mode and copy the guild ID and the staff role ID.
 - [ ] List collisions with the spec. These get moved or re-permissioned:
-  - categories: Information, Roles, Games, Hockey, Community, Special Zones, Stocks, Voice, News,
-    Staff, Archive, plus the 32 full team names
-  - channels: welcome, announcements, rules, help, team-select, standings, hockey-general, serious,
-    memes, freaky-memes, skrum, food, other-sports, gaming, hobbies,
-    women-in-hockey, stocks-chat, tickers, vc-chat-1/2, gaming-1/2 (each with a `<name>-text`), news-feed, mod-reports,
-    mod-approvals, game-sim, `<team-slug>-general|memes|feed`
-  - roles: Moderator, Unverified, Junior, Male, Female, Unspecified, Women in Hockey, News Feed,
-    Team Moderator, plus the 32 full team names
+  - categories and channels: every name in `src/vezina/names.py`, each team's full name and
+    `<team-slug>-general|memes|feed`
+  - roles: the `[roles]` names in `config.example.toml` (except `admin`), plus the 32 full team names
 - [ ] Rename anything you want left untouched. Accept the rest.
 - [ ] Check there are ≥32 free emoji slots.
 - [ ] **Rehearsal (strongly recommended):** create a server from a **Server Template** of the
@@ -219,8 +214,11 @@ Watch for:
       `moderator_ids = [<role id>, ...]` under `[roles]` too.
 - [ ] Turn `/cutover` on: `setup = true` under `[bot]` in `config.toml`, then
       `systemctl restart vezina`.
-- [ ] Map old team roles: `/cutover map-role`, check with `/cutover plan` (A3).
-- [ ] Run `/setup` as an administrator. Read every ⚠️ line it returns.
+- [ ] Map the old channels to keep (`/cutover map`) and old team roles (`/cutover map-role`),
+      check with `/cutover plan` (A2, A3).
+- [ ] Run `/cutover run confirm:True` as an administrator: it builds the layout like `/setup`,
+      and renames unmapped old channels whose name the bot uses to `old-<name>` (README
+      "Cutover (existing server)"). Read every ⚠️ line it returns.
 - [ ] Give the moderator role **Manage Server** by hand (A8).
 - [ ] Run `/setup` again: it should say "Layout already up to date" plus step lines only.
 - [ ] Once the migration (and any `/cutover swears` backfill) is done, turn `/cutover` off:

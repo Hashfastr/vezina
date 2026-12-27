@@ -4,12 +4,13 @@ Members aren't asked their age or gender: finishing onboarding ("Get started")
 assumes an adult whose gender is "unspecified" (store.assume_defaults), keeping
 any answer already stored. Moderators opt members in later: the minor role by
 hand (completion_roles never takes it away), the gender by giving its role by
-hand (cogs.onboarding stores it, store.set_gender with force). Women in Hockey
+hand (cogs.onboarding stores it: store.set_gender). Women in Hockey
 is given by hand too: nothing here takes it away from a finished member.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from vezina.config import RolesConfig
@@ -45,19 +46,23 @@ def is_onboarded(profile: Profile | None) -> bool:
     return profile is not None and profile.onboarded_at is not None
 
 
-def gender_locked(profile: Profile | None) -> bool:
-    return profile is not None and profile.gender is not None
-
-
-def may_set_gender(profile: Profile | None, gender: str, *, force: bool = False) -> bool:
-    """Gender may be set once; afterwards only with force (a moderator's hand)."""
-    if gender not in GENDERS:
-        raise ValueError(f"unknown gender: {gender!r}")
-    return force or not gender_locked(profile)
-
-
 def gender_role(gender: str, roles: RolesConfig) -> str:
     return {"male": roles.male, "female": roles.female, "unspecified": roles.unspecified}[gender]
+
+
+def gender_role_names(roles: RolesConfig) -> frozenset[str]:
+    """Every gender role's name."""
+    return frozenset(gender_role(g, roles) for g in GENDERS)
+
+
+def hand_given_gender(roles: RolesConfig, held: Iterable[str], stored: str | None) -> str | None:
+    """The gender whose role a member holds (`held`: role names) besides their
+    stored one's: a moderator gave it by hand, as the bot only gives the
+    stored gender's role. None if there is none, or several (no telling which
+    is meant)."""
+    by_role = {gender_role(g, roles): g for g in GENDERS}
+    given = {by_role[name] for name in held if name in by_role} - {stored}
+    return given.pop() if len(given) == 1 else None
 
 
 def gender_roles(gender: str, roles: RolesConfig) -> RoleChange:

@@ -160,6 +160,3 @@ class MessageIndex:
 
     def channel_of(self, message_id: int) -> int | None:
         return self._channels.get(message_id)
-
-    def __len__(self) -> int:
-        return len(self._channels)

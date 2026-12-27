@@ -29,13 +29,12 @@ until it answers otherwise again (a key revoked while running too).
 
 `LinkScanner` keeps all this off on_message: `submit` only schedules, and a
 message stays up while its links wait. Each link's nested links are checked
-too (`nested_urls`: an open redirect's destination in its query or path,
-`google.com/url?q=https://evil.com`; a known redirect's without a scheme too,
-`google.com/url?q=evil.com/x`, `google.com/amp/s/evil.com/x`). It skips
-SKIP_DOMAINS (and subdomains), SKIP_HOSTS (exactly), GitHub's pages but not
-the files uploaded there, Discord CDN files but programs, archives, documents
-and web pages (`is_skipped`), and links a ban covers
-(vezina.moderation.linkbans: known bad, acted on without VirusTotal),
+too (vezina.moderation.nested: an open redirect's destination,
+`google.com/url?q=https://evil.com`). It skips the sites members link all
+day (vezina.moderation.vt_skip: GitHub's pages but not the files uploaded
+there, Discord CDN files but programs, archives, documents and web pages),
+and links a ban covers (vezina.moderation.linkbans: known bad, acted on
+without VirusTotal),
 answers every link of a message from the `link_scans` cache (a
 clean result for `clean_cache_days`, a malicious one for good), and dedupes
 links being checked: every message posting the same link waits on one lookup,
@@ -109,35 +108,21 @@ import heapq
 import itertools
 import json
 import logging
-import re
 import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
-from vezina.config import TWITTER_PROXIES, VirusTotalConfig
-from vezina.db import Database
-from vezina.linkfix.rewrite import EMBED_PROXIES
-from vezina.moderation.detectors import domain_matches
-from vezina.moderation.filetypes import (
-    ARCHIVE_EXTENSIONS,
-    EXECUTABLE_EXTENSIONS,
-    OLE_DOCUMENT_EXTENSIONS,
-    ZIP_DOCUMENT_EXTENSIONS,
-    last_extension,
-)
-from vezina.moderation.unmask import (
-    DISCORD_CDN_HOSTS,
-    DISCORD_SIGNATURE_PARAMS,
-    MAX_DECODES,
-    extract_urls,
-    renormalise_url,
-)
+from vezina.config import VirusTotalConfig
+from vezina.db import Database, Row
+from vezina.moderation.nested import nested_signed_cdn_urls, nested_urls
+from vezina.moderation.unmask import host_of, is_discord_attachment
+from vezina.moderation.vt_skip import is_skipped
 from vezina.services.defang import defang_url
 
 if TYPE_CHECKING:
@@ -164,226 +149,6 @@ DEFERRED_MAX_AGE = timedelta(days=7)  # a check deferred this long is given up
 MEMBER_DEFERRED_MAX = 100  # deferred checks one member may have; past it their oldest goes
 MESSAGE_LINKS_MAX = 20  # links of one message looked up (most telling first); more are given up
 LINKS_SHOWN = 5  # links named in one log line, then "+N more"
-NESTED_MAX = 5  # nested links read out of one link
-NESTED_DEPTH = 3  # a redirect to a redirect to ...: unwrapped this many layers
-
-# NHL clubs' own domains. Team sites live under nhl.com/<team>; these are the
-# clubs' vanity domains, each checked to redirect there (Dec 2026). Only
-# verified ones: a listed domain that lapsed could be bought by anyone.
-NHL_TEAM_DOMAINS = (
-    "anaheimducks.com",
-    "arizonacoyotes.com",
-    "bostonbruins.com",
-    "sabres.com",
-    "buffalosabres.com",
-    "calgaryflames.com",
-    "carolinahurricanes.com",
-    "chicagoblackhawks.com",
-    "blackhawks.com",
-    "coloradoavalanche.com",
-    "bluejackets.com",
-    "dallasstars.com",
-    "detroitredwings.com",
-    "edmontonoilers.com",
-    "floridapanthers.com",
-    "lakings.com",
-    "wild.com",
-    "canadiens.com",
-    "nashvillepredators.com",
-    "newjerseydevils.com",
-    "newyorkislanders.com",
-    "newyorkrangers.com",
-    "nyrangers.com",
-    "ottawasenators.com",
-    "senators.com",
-    "philadelphiaflyers.com",
-    "pittsburghpenguins.com",
-    "sanjosesharks.com",
-    "sjsharks.com",
-    "seattlekraken.com",
-    "stlouisblues.com",
-    "stlblues.com",
-    "tampabaylightning.com",
-    "mapleleafs.com",
-    "torontomapleleafs.com",
-    "utahhockeyclub.com",
-    "utahmammoth.com",
-    "canucks.com",
-    "vancouvercanucks.com",
-    "vegasgoldenknights.com",
-    "washingtoncapitals.com",
-    "winnipegjets.com",
-)
-
-# Embed fixers members post themselves (they re-serve a post from the site
-# it's on so Discord previews it), beyond the link fixer's own proxies. Checked
-# to point at the fixer projects (Dec 2026); the joke ones are vxtwitter's and
-# FxEmbed's aliases. Not instagramez.com (redirects to an ad network) or the
-# parked fxreddit.com / dead ddinstagram.com.
-EMBED_FIXER_DOMAINS = (
-    "fxtwitter.com",
-    "fixupx.com",
-    "twittpr.com",
-    "girlcockx.com",
-    "vxtwitter.com",
-    "fixvx.com",
-    "stupidpenisx.com",
-    "furryfeetx.com",
-    "kkinstagram.com",
-    "vxinstagram.com",
-    "uuinstagram.com",
-    "tnktok.com",
-    "vxtiktok.com",
-    "tiktxk.com",
-    "bskx.app",
-    "fxbsky.app",
-    "bskye.app",
-    "vxreddit.com",
-    "rxddit.com",
-)
-
-# Sites members link all day that are safe to skip (their subdomains too), and
-# the link fixer's hosts (originals and its embed proxies).
-SKIP_DOMAINS = frozenset(
-    {
-        # Discord (not its CDN: DISCORD_CDN_DOMAINS), GIFs, social media
-        "discord.com",
-        "discord.gg",
-        "tenor.com",
-        "giphy.com",
-        "gfycat.com",
-        "imgur.com",
-        "streamable.com",
-        "youtube.com",
-        "youtu.be",
-        "twitch.tv",
-        "twitter.com",
-        "x.com",
-        "bsky.app",
-        "reddit.com",
-        "redd.it",
-        "instagram.com",
-        "tiktok.com",
-        "facebook.com",
-        "fb.com",
-        "fb.watch",
-        "threads.net",
-        "threads.com",
-        "bsky.social",
-        "mastodon.social",
-        "linkedin.com",
-        "pinterest.com",
-        "snapchat.com",
-        # (no link shorteners such as t.co or bit.ly: they lead anywhere)
-        # hockey, first party: leagues and governing bodies
-        "nhl.com",
-        "nhle.com",
-        "nhl.tv",
-        "nhlpa.com",
-        "thepwhl.com",
-        "theahl.com",
-        "echl.com",
-        "chl.ca",
-        "ontariohockeyleague.com",
-        "whl.ca",
-        "theqmjhl.ca",
-        "lhjmq.qc.ca",
-        "iihf.com",
-        "hockeycanada.ca",
-        "usahockey.com",
-        "hhof.com",
-        *NHL_TEAM_DOMAINS,
-        # hockey media
-        "sportsnet.ca",
-        "tsn.ca",
-        "espn.com",
-        "theathletic.com",
-        "thescore.com",
-        "dailyfaceoff.com",
-        "puckpedia.com",
-        "capwages.com",
-        "hockey-reference.com",
-        "naturalstattrick.com",
-        "moneypuck.com",
-        "eliteprospects.com",
-        "foxsports.com",
-        "nbcsports.com",
-        "si.com",
-        "bleacherreport.com",
-        # news and everyday sites
-        "nytimes.com",
-        "cbc.ca",
-        "apnews.com",
-        "reuters.com",
-        "bbc.co.uk",
-        "theguardian.com",
-        "cnn.com",
-        "usatoday.com",
-        "yahoo.com",
-        "wikipedia.org",
-        "apple.com",
-        "spotify.com",
-        "imdb.com",
-        *EMBED_FIXER_DOMAINS,
-        *TWITTER_PROXIES,
-        *EMBED_PROXIES,
-        *(proxy for proxy, _ in EMBED_PROXIES.values()),
-    }
-)
-
-# Hosts skipped exactly, not their subdomains: Google's, Tumblr's and
-# Discord's old domain's own pages. Google's subdomains such as docs, sites,
-# drive and forms serve anyone's pages and files, and every Tumblr blog
-# (`<name>.tumblr.com`) is its owner's HTML, so they are looked up; so are
-# Google's redirects' destinations (`google.com/url?q=...`, see `nested_urls`).
-SKIP_HOSTS = frozenset(
-    {
-        "google.com",
-        "www.google.com",
-        "news.google.com",
-        "maps.google.com",
-        "tumblr.com",
-        "www.tumblr.com",
-        "discordapp.com",
-        "www.discordapp.com",
-    }
-)
-
-# Discord's CDN (cdn.discordapp.com, media.discordapp.net, images-ext-1...)
-# serves anyone's uploads: a file there is looked up when its name is a
-# program, archive, document, web page or has no extension (RISKY_FILE_EXTENSIONS);
-# images and videos, nearly all of them, are skipped (each upload is a new URL:
-# looking them all up would spend the quota).
-DISCORD_CDN_DOMAINS = frozenset({"discordapp.com", "discordapp.net"})
-RISKY_FILE_EXTENSIONS = (
-    EXECUTABLE_EXTENSIONS
-    | ARCHIVE_EXTENSIONS
-    | ZIP_DOCUMENT_EXTENSIONS
-    | OLE_DOCUMENT_EXTENSIONS
-    | frozenset(
-        {".pdf", ".rtf", ".html", ".htm", ".xhtml", ".shtml", ".mht", ".mhtml", ".svg", ".svgz"}
-    )
-)
-
-# GitHub's own pages and its repositories' (code, issues) are skipped; files
-# anyone uploads there are looked up: release downloads, raw files and source
-# archives (`/<owner>/<repo>/releases/download/...`, the latest release's
-# `/releases/latest/download/...`, `/raw/`, `/archive/`, a `?raw=` blob), issue
-# and comment attachments (`/<owner>/<repo>/files/...`, `/user-attachments/...`).
-# Its subdomains (gist, codeload, ...) and githubusercontent.com are looked up too.
-GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
-_GITHUB_FILE_PATH = re.compile(
-    r"/(?:user-attachments/|[^/]+/[^/]+/(?:releases/(?:latest/)?download|raw|archive|files)/)",
-    re.IGNORECASE,
-)
-
-# Query parameters naming an open redirect's destination, read even when it is
-# written without a scheme (`?u=evil.com/login`); `q` only on a redirect page
-# (`google.com/url?q=`, `youtube.com/redirect?q=`): elsewhere it is a search.
-REDIRECT_PARAMS = frozenset({"url", "u"})
-REDIRECT_PAGE_PARAMS = frozenset({"q"})
-REDIRECT_PAGES = frozenset({"/url", "/redirect"})
-AMP_PREFIX = "/amp/s/"  # google.com/amp/s/<host>/<path>: Google's copy of https://<host>/<path>
 
 
 @dataclass(frozen=True)
@@ -438,19 +203,6 @@ def url_id(url: str) -> str:
     return base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
 
 
-def host_of(url: str) -> str | None:
-    try:
-        host = urlsplit(url).hostname
-    except ValueError:
-        return None
-    return host.rstrip(".") if host else None
-
-
-def is_discord_attachment(url: str) -> bool:
-    """Whether `url` is a file on Discord's CDN, served only to its signed link."""
-    return host_of(url) in DISCORD_CDN_HOSTS
-
-
 def signature_expired(signed_url: str, now: datetime) -> bool:
     """Whether a signed Discord CDN link's signature has expired: its `ex`
     (expiry, hex Unix seconds) is past; False when it doesn't say."""
@@ -463,186 +215,6 @@ def signature_expired(signed_url: str, now: datetime) -> bool:
         return datetime.fromtimestamp(int(expiry, 16), UTC) <= now
     except (ValueError, OverflowError, OSError):
         return False
-
-
-def is_skipped(url: str, extra: Iterable[str] = ()) -> bool:
-    """Whether `url` is on a skipped site (or has no host to look up): a
-    configured `extra` domain, SKIP_HOSTS, SKIP_DOMAINS, a GitHub page that
-    isn't a file (GITHUB_HOSTS) or a Discord CDN file that isn't risky
-    (DISCORD_CDN_DOMAINS)."""
-    host = host_of(url)
-    if not host:
-        return True
-    if host in SKIP_HOSTS or domain_matches(host, frozenset(extra)) is not None:
-        return True
-    if host in GITHUB_HOSTS:
-        return not _github_file(url)
-    if domain_matches(host, DISCORD_CDN_DOMAINS) is not None:
-        return not risky_file(url)
-    return domain_matches(host, SKIP_DOMAINS) is not None
-
-
-def _github_file(url: str) -> bool:
-    """Whether a github.com `url` serves a file anyone uploaded (GITHUB_HOSTS)."""
-    parts = urlsplit(url)
-    raw = any(name == "raw" for name, _ in parse_qsl(parts.query, keep_blank_values=True))
-    return raw or _GITHUB_FILE_PATH.match(parts.path) is not None
-
-
-def risky_file(url: str) -> bool:
-    """Whether `url`'s file name (its last path segment) has a risky extension
-    (RISKY_FILE_EXTENSIONS) or none; False for no file name. A Discord file
-    (posted as a link or uploaded) is looked up only then."""
-    name = urlsplit(url).path.rsplit("/", 1)[-1]
-    for _ in range(MAX_DECODES):  # "x%252eexe" is x.exe encoded twice
-        name = unquote(name)
-    if not name:
-        return False
-    extension = last_extension(name)
-    return not extension or extension in RISKY_FILE_EXTENSIONS
-
-
-_SCHEMED = re.compile(r"https?://", re.IGNORECASE)
-
-
-def _schemed_urls(text: str, keep_signatures: bool = False, cap: int = NESTED_MAX) -> list[str]:
-    """The schemed links in `text` (at most `cap`), percent-decoded a layer at
-    a time (up to MAX_DECODES) until some show (`https%253A%252F%252F...`)."""
-    for _ in range(MAX_DECODES + 1):
-        if urls := extract_urls(text, cap, schemed_only=True, keep_signatures=keep_signatures):
-            return urls
-        decoded = unquote(text)
-        if decoded == text:
-            break
-        text = decoded
-    return []
-
-
-# a destination written without a scheme: a host (letters for its TLD) up to
-# its port, path, query or fragment
-_BARE_TARGET = re.compile(
-    r"(?P<host>[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})(?:[:/?#]|$)", re.IGNORECASE
-)
-
-
-def _bare_target(text: str, keep_signatures: bool = False) -> list[str]:
-    """A redirect's destination written without a scheme, read as
-    `extract_urls` reads one (`evil.com/login`, `www.evil.com`: not a bare
-    `evil.com`), percent-decoded a layer at a time up to MAX_DECODES."""
-    for _ in range(MAX_DECODES + 1):
-        if (target := _BARE_TARGET.match(text)) is not None:
-            # the target itself, not a link later on
-            urls = extract_urls(text, 1, keep_signatures=keep_signatures)
-            return urls if urls and host_of(urls[0]) == target["host"].lower() else []
-        decoded = unquote(text)
-        if decoded == text:
-            break
-        text = decoded
-    return []
-
-
-def _carried_urls(url: str, keep_signatures: bool = False, cap: int = NESTED_MAX) -> list[str]:
-    """The links `url` itself carries (about `cap`): in its query's values, and
-    in its path from a scheme on (with the query: `web.archive.org/web/2020/https://...`).
-    Only a known redirect's destination is read without a scheme: a value of
-    REDIRECT_PARAMS (REDIRECT_PAGE_PARAMS on REDIRECT_PAGES), and the path of
-    Google's AMP copy after AMP_PREFIX."""
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return []
-    # deduplicated before the cap: six copies of one decoy are one link, so
-    # they can't fill the cap ahead of the real destination
-    found: dict[str, None] = {}
-    query = f"?{parts.query}" if parts.query else ""
-    path = parts.path
-    for _ in range(MAX_DECODES + 1):
-        if (scheme := _SCHEMED.search(path)) is not None:
-            found.update(
-                dict.fromkeys(_schemed_urls(path[scheme.start() :] + query, keep_signatures, cap))
-            )
-            break
-        decoded = unquote(path)
-        if decoded == path:
-            if path.lower().startswith(AMP_PREFIX):
-                found.update(
-                    dict.fromkeys(_bare_target(path[len(AMP_PREFIX) :] + query, keep_signatures))
-                )
-            break
-        path = decoded
-    redirects = REDIRECT_PARAMS
-    if parts.path.rstrip("/").lower() in REDIRECT_PAGES:
-        redirects |= REDIRECT_PAGE_PARAMS
-    for name, value in parse_qsl(parts.query):
-        if len(found) >= cap:
-            break
-        found.update(
-            dict.fromkeys(
-                _schemed_urls(value, keep_signatures, cap)
-                or (_bare_target(value, keep_signatures) if name.lower() in redirects else [])
-            )
-        )
-    return list(found)
-
-
-def nested_urls(url: str, *, keep_signatures: bool = False) -> list[str]:
-    """The links nested in `url` (an open redirect's destination,
-    `google.com/url?q=https://evil.com`), normalised like
-    `unmask.extract_urls`, those nested in them too (NESTED_DEPTH layers), at
-    most NESTED_MAX; never `url` itself. `keep_signatures`: Discord CDN links
-    keep their signature."""
-    return _nested(url, keep_signatures, NESTED_MAX, NESTED_DEPTH)
-
-
-def nests_too_many(url: str) -> bool:
-    """Whether `url` carries a link `nested_urls` doesn't read: past
-    NESTED_MAX links or NESTED_DEPTH layers (decoys or extra redirects hiding
-    the real destination). A read one link and one layer longer finds it."""
-    read = _nested(url, False, NESTED_MAX, NESTED_DEPTH)
-    longer = _nested(url, False, NESTED_MAX + 1, NESTED_DEPTH + 1)
-    return not set(longer) <= set(read)
-
-
-def _nested(url: str, keep_signatures: bool, cap: int, depth: int) -> list[str]:
-    """`nested_urls` reading at most `cap` links, `depth` layers deep."""
-    nested: dict[str, None] = {}
-    layer = [url]
-    for _ in range(depth):
-        next_layer = []
-        for outer in layer:
-            for found in _carried_urls(outer, keep_signatures, cap):
-                if found != url and found not in nested and len(nested) < cap:
-                    nested[found] = None
-                    next_layer.append(found)
-        layer = next_layer
-    return list(nested)
-
-
-def nested_signed_cdn_urls(url: str) -> dict[str, str]:
-    """The signed Discord CDN links nested in `url`
-    (`google.com/url?q=https%3A%2F%2Fcdn.discordapp.com%2F...%3Fex%3D...`), like
-    `unmask.signed_cdn_urls`: each as `nested_urls` writes it (unsigned) -> as
-    carried (signed). Only a whole signature: one cut short (`&is=&hm=` read as
-    the redirect's own parameters) gets Discord's error page, as unsigned."""
-    signed: dict[str, str] = {}
-    for found in nested_urls(url, keep_signatures=True):
-        if not is_discord_attachment(found):
-            continue
-        params = {name for name, _ in parse_qsl(urlsplit(found).query, keep_blank_values=True)}
-        if not params >= DISCORD_SIGNATURE_PARAMS:
-            continue
-        if (unsigned := renormalise_url(found)) is not None and unsigned != found:
-            signed[unsigned] = found
-    return signed
-
-
-def with_nested_urls(urls: Iterable[str]) -> list[str]:
-    """`urls`, each followed by its `nested_urls`, deduplicated."""
-    every: dict[str, None] = {}
-    for url in urls:
-        every[url] = None
-        every.update(dict.fromkeys(nested_urls(url)))
-    return list(every)
 
 
 def shown_links(urls: Iterable[str], limit: int = LINKS_SHOWN) -> str:
@@ -1576,7 +1148,7 @@ class LinkScanner[T]:
         due = await self._due_deferred()
         return None if due is None else self._retry(*due)
 
-    async def _deferred_rows(self, *, due: bool) -> list[Any]:
+    async def _deferred_rows(self, *, due: bool) -> list[Row]:
         """Deferred checks not being checked in memory: the due ones that
         failed least first (checks made to fail can't starve a later link),
         then oldest first; else all by when they are due. [] when reading
@@ -1631,9 +1203,8 @@ class LinkScanner[T]:
                 raise _PutOffFailed
             return
         if charge_member is not None and not self.member_lookups.grant(charge_member, 1):
-            per_hour = self.member_lookups.per_hour
             until = self._now() + timedelta(seconds=self.member_lookups.free_in(charge_member))
-            reason = f"member {charge_member} over {per_hour} requests an hour"
+            reason = self.member_lookups.over(charge_member)
             if not await self._put_off(reason, until, member=charge_member):
                 raise _PutOffFailed
             return
@@ -2092,7 +1663,7 @@ class LinkScanner[T]:
 POSTED_LINK_COLUMNS = "guild_id, channel_id, message_id, author_id, posted_at, staff"
 
 
-def posted_link_of(row: Any) -> PostedLink:
+def posted_link_of(row: Row) -> PostedLink:
     """The post a link_check_posts row (POSTED_LINK_COLUMNS) keeps."""
     return PostedLink(
         row["guild_id"],

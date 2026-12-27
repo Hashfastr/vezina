@@ -153,7 +153,3 @@ def test_runs_last_in_setup():
     other = SimpleNamespace(setup_steps=((60, AsyncMock()),))
     steps = collect_steps(SimpleNamespace(cogs={"a": cog, "b": other}))
     assert steps[-1] is cog_mod.role_order_step
-
-
-def test_role_order_is_a_setup_step_not_a_command():
-    assert cog_mod.RoleOrder.__cog_app_commands__ == []

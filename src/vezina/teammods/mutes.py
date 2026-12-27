@@ -1,8 +1,9 @@
 """Decisions for team-scoped mutes: which permissions a mute denies, how
 it merges into an existing member overwrite, who may mute whom, and which
 mutes have expired; plus set_member_overwrite, the one Discord call they share
-with /skrum and team-moderator grants. The rest of the Discord side lives in
-vezina.cogs.team_actions and vezina.teammods.channels.
+with /skrum and team-moderator grants, and set_mute_overwrite, a mute's denies
+on one channel or category (team mutes and /skrum). The rest of the Discord
+side lives in vezina.cogs.team_actions and vezina.teammods.channels.
 """
 
 from __future__ import annotations
@@ -23,6 +24,8 @@ TEXT_FLAGS = (
     "send_messages_in_threads",
 )
 VOICE_FLAGS = ("speak", "connect")
+# a mute denies VOICE_FLAGS too in these (a category passes them on to its voice channels)
+MUTE_VOICE_TYPES = (discord.CategoryChannel, discord.VoiceChannel, discord.StageChannel)
 
 
 def mute_flags(voice: bool = False) -> tuple[str, ...]:
@@ -63,6 +66,15 @@ async def set_member_overwrite(
         return False
     await target.set_permissions(member, overwrite=overwrite, reason=reason)
     return True
+
+
+async def set_mute_overwrite(target: Any, member: Any, muted: bool, reason: str) -> None:
+    """Add (True) or remove (False) the mute denies for `member` on `target`, a
+    channel or category, keeping their other overwrite flags."""
+    flags = mute_flags(voice=isinstance(target, MUTE_VOICE_TYPES))
+    current = target.overwrites_for(member)
+    overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
+    await set_member_overwrite(target, member, overwrite, reason)
 
 
 def can_act(

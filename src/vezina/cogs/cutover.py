@@ -33,7 +33,6 @@ loses its permissions. Do it before the first /setup (or
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -41,9 +40,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from vezina.cogs.setup import live_channels, parked, planned_team_roles, run_setup
+from vezina.cogs.setup import planned_team_roles, run_setup
 from vezina.cogs.swearjar import COG_NAME as SWEAR_JAR_COG
-from vezina.cogs.swearjar import SwearJar
 from vezina.cutover import store
 from vezina.cutover.plan import (
     AccessCheck,
@@ -64,12 +62,15 @@ from vezina.nhl.teams import TEAMS, find_team
 from vezina.permissions import ADMIN, admin_only, moderator_only
 from vezina.services.archive import MOVABLE_CHANNELS
 from vezina.services.choices import MAX_CHOICES
+from vezina.services.cogs import loaded_cog
+from vezina.services.guild import cache_shows, live_channels, parked
 from vezina.services.replies import reply_late
 from vezina.services.setup_lock import SETUP_RUNNING, setup_lock
 from vezina.services.text import NO_PINGS, join_lines
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.cogs.swearjar import SwearJar
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /cutover"
@@ -153,21 +154,20 @@ async def access_check(bot: Any, guild: discord.Guild, p: Plan) -> AccessCheck:
 Expected = dict[int, tuple[str, int | None]]  # channel id -> (name, category id)
 
 
-async def settle(guild: Any, expected: Expected, tries: int = 40, delay: float = 0.25) -> bool:
-    """Wait until the guild cache shows every edit (Discord confirms an edit
-    before its gateway event updates the cache). /setup snapshots the cache:
-    a stale one would see a hidden #hockey-general still in place, or miss a rename."""
-    for attempt in range(tries):
-        if all(
+async def settle(guild: Any, expected: Expected) -> bool:
+    """Wait until the guild cache shows every edit (cache_shows). /setup snapshots
+    the cache: a stale one would see a hidden #hockey-general still in place, or
+    miss a rename."""
+
+    def edited() -> bool:
+        return all(
             (ch := guild.get_channel(cid)) is not None
             and ch.name == name
             and (ch.category.id if ch.category else None) == category
             for cid, (name, category) in expected.items()
-        ):
-            return True
-        if attempt < tries - 1:
-            await asyncio.sleep(delay)
-    return False
+        )
+
+    return await cache_shows(edited)
 
 
 async def execute(bot: Any, guild: discord.Guild, p: Plan) -> list[str]:
@@ -326,8 +326,8 @@ class Cutover(commands.Cog):
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         kinds = spec_channels(build_spec(self.bot.config))
-        found = [n for n in kinds if current.lower() in n]
-        return [app_commands.Choice(name=f"#{n} ({kinds[n]})", value=n) for n in found[:25]]
+        found = [n for n in kinds if current.lower() in n][:MAX_CHOICES]
+        return [app_commands.Choice(name=f"#{n} ({kinds[n]})", value=n) for n in found]
 
     @group.command(name="map", description="Keep an old channel (and its history) as a new one")
     @app_commands.describe(old="The old channel", new="The Vezina channel it becomes")
@@ -460,11 +460,11 @@ class Cutover(commands.Cog):
     @group.command(name="swears", description="Count the swear jar from earlier messages")
     @moderator_only()
     async def swears(self, interaction: discord.Interaction) -> None:
-        cog = self.bot.get_cog(SWEAR_JAR_COG)
-        if not isinstance(cog, SwearJar):
+        jar: SwearJar | None = loaded_cog(self.bot, SWEAR_JAR_COG)
+        if jar is None:
             await interaction.response.send_message("The swear jar isn't loaded.", ephemeral=True)
             return
-        await cog.start_backfill(interaction)
+        await jar.start_backfill(interaction)
 
 
 async def setup(bot: Vezina) -> None:

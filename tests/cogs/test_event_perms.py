@@ -4,7 +4,14 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.fakes import fake_category, fake_channel, fake_guild, fake_member, fake_role
+from tests.fakes import (
+    fake_category,
+    fake_channel,
+    fake_guild,
+    fake_member,
+    fake_role,
+    forbidden,
+)
 from vezina.cogs import event_perms as cog_mod
 from vezina.config import Config, RolesConfig
 from vezina.roles.events_lockdown import HELD_BY_BOT
@@ -32,10 +39,6 @@ def perm_role(name, rid, *, managed=False, bot=0, position=1, **perms):
     r.tags = SimpleNamespace(bot_id=bot) if bot else None
     r.edit = AsyncMock()
     return r
-
-
-def forbidden():
-    return discord.Forbidden(MagicMock(status=403), "Missing Permissions")
 
 
 @pytest.fixture

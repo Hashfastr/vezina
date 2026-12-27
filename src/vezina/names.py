@@ -23,7 +23,7 @@ ARCHIVE = "Archive"
 STOCKS = "Stocks"
 OTHER_SPORTS_CATEGORY = "Other Sports"
 EXILE_CATEGORY = "Exile"
-# Old channels /cutover set aside (mods only, never pruned): "Legacy", "Legacy 2", ...
+# Old channels an earlier /cutover set aside (mods only, never pruned): "Legacy", "Legacy 2", ...
 LEGACY = "Legacy"
 
 # Channels
@@ -73,7 +73,7 @@ TEAM_CHANNEL_SUFFIXES = ("general", "memes", "feed")
 
 
 def is_legacy_category(name: str) -> bool:
-    """'Legacy', 'Legacy 2', ...: where /cutover parks the server's old channels."""
+    """'Legacy', 'Legacy 2', ...: where an earlier /cutover parked the server's old channels."""
     return name == LEGACY or (name.startswith(f"{LEGACY} ") and name[len(LEGACY) + 1 :].isdigit())
 
 

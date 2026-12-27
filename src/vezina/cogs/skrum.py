@@ -15,7 +15,7 @@ moderator is told how many. Only the newest HISTORY_MAX messages of the
 window are read (a busy channel's older ones are left).
 Mutes are stored in channel_mutes, lifted by a 1-minute loop,
 and re-applied by a /setup step.
-Server moderators only; logged to #mod-reports without pings.
+Server moderators only; logged to #mod-log without pings.
 """
 
 from __future__ import annotations
@@ -33,6 +33,7 @@ from vezina import names
 from vezina.cogs.moderation import COG_NAME as MODERATION_COG
 from vezina.linkfix import store as linkfix_store
 from vezina.permissions import MODERATOR, is_server_mod, moderator_only
+from vezina.services.cogs import loaded_cog
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.replies import reply
@@ -41,10 +42,11 @@ from vezina.services.webhooks import channel_webhook, forget_channel_webhook, se
 from vezina.skrum import logic, store
 from vezina.teammods import store as teammods_store
 from vezina.teammods.channels import log_action, overwrite_target
-from vezina.teammods.mutes import merge_overwrite, mute_flags, set_member_overwrite, strip_overwrite
+from vezina.teammods.mutes import set_mute_overwrite
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.cogs.moderation import Moderation
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /skrum"
@@ -59,10 +61,7 @@ def skrum_channel(guild: Any) -> Any:
 
 async def set_channel_muted(channel: Any, member: Any, muted: bool) -> None:
     """Add (True) or remove (False) the mute denies for `member` in one channel."""
-    flags = mute_flags(voice=isinstance(channel, (discord.VoiceChannel, discord.StageChannel)))
-    current = channel.overwrites_for(member)
-    overwrite = merge_overwrite(current, flags) if muted else strip_overwrite(current, flags)
-    await set_member_overwrite(channel, member, overwrite, REASON)
+    await set_mute_overwrite(channel, member, muted, REASON)
 
 
 def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bool:
@@ -96,11 +95,9 @@ async def skrum_webhook(bot: Any, channel: Any) -> str:
 
 async def links_unchecked(bot: Any, message_ids: list[int]) -> set[int]:
     """Those of `message_ids` with a link or file moderation is still checking
-    on VirusTotal (`Moderation.links_unchecked`); none without the cog. Looked
-    up by name: load_extension re-executes the cog's module, so its class may
-    not be the one imported here."""
-    unchecked = getattr(bot.get_cog(MODERATION_COG), "links_unchecked", None)
-    return set() if unchecked is None else await unchecked(message_ids)
+    on VirusTotal (`Moderation.links_unchecked`); none without the cog."""
+    moderation: Moderation | None = loaded_cog(bot, MODERATION_COG)
+    return set() if moderation is None else await moderation.links_unchecked(message_ids)
 
 
 async def recent_messages(
@@ -119,16 +116,15 @@ async def recent_messages(
         m async for m in source.history(limit=HISTORY_MAX, after=since, oldest_first=False)
     ]
     history.reverse()
-    hooked = [msg.id for msg in history if msg.webhook_id]
-    reposts = await linkfix_store.repost_authors(bot.db, hooked)
-    originals = await linkfix_store.repost_originals(bot.db, hooked)
-    checked_as = {msg.id: originals.get(msg.id, msg.id) for msg in history}
+    reposts = await linkfix_store.reposts(bot.db, [msg.id for msg in history if msg.webhook_id])
+    checked_as = {m.id: reposts[m.id].original_id if m.id in reposts else m.id for m in history}
     unchecked = await links_unchecked(bot, sorted(set(checked_as.values())))
     moved: list[Recent] = []
     held: list[Recent] = []
     for msg in history:
+        repost = reposts.get(msg.id)
         recent = (
-            reposts.get(msg.id, msg.author.id),
+            msg.author.id if repost is None else repost.author_id,
             msg.created_at,
             msg.content,
             [a.url for a in msg.attachments],
@@ -229,32 +225,8 @@ class Skrum(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=True)
         since = discord.utils.utcnow() - logic.WINDOW
         # mute first: what they say while the move runs is not left behind
-        now = datetime.now(UTC)
-        expires = now + timedelta(minutes=minutes)
-        applied: list[discord.Member] = []  # muted by this run, not already muted here
-        for m in members:
-            already = source.id in await store.active_channels(self.bot.db, m.id, now)
-            # the row first, so the expiry loop lifts whatever was applied
-            await store.set_mute(self.bot.db, source.id, m.id, expires)
-            if not already:
-                applied.append(m)
-            try:
-                await set_channel_muted(source, m, muted=True)
-            except discord.HTTPException as exc:
-                log.warning("skrum mute of %s in %s failed: %s", m.id, source.id, exc)
-                # nothing moves, so nobody stays muted for it (an earlier mute stands)
-                for done in applied:
-                    try:
-                        if not await team_mute_covers(self.bot, source, done.id):
-                            await set_channel_muted(source, done, muted=False)
-                    except discord.HTTPException:
-                        log.warning("undoing skrum mute of %s failed; expiry lifts it", done.id)
-                    else:
-                        await store.remove_mute(self.bot.db, source.id, done.id)
-                return await interaction.followup.send(
-                    f"Couldn't mute {m.mention} here ({exc.text or exc}); nothing was moved.",
-                    ephemeral=True,
-                )
+        if (error := await self.mute_all(source, members, minutes)) is not None:
+            return await interaction.followup.send(error, ephemeral=True)
         raw, unchecked = await recent_messages(self.bot, source, since)
         moved = logic.pick_messages(raw, (m.id for m in members), since)
         held = len(logic.pick_messages(unchecked, (m.id for m in members), since))
@@ -287,6 +259,36 @@ class Skrum(commands.Cog):
         await interaction.followup.send(
             logic.move_summary(len(moved), failed, held, len(members), minutes), ephemeral=True
         )
+
+    async def mute_all(
+        self, source: Any, members: list[discord.Member], minutes: int
+    ) -> str | None:
+        """Mute `members` in `source` for `minutes`: None when all are; else why
+        one couldn't be, with this run's mutes undone (an earlier mute stands)."""
+        now = datetime.now(UTC)
+        expires = now + timedelta(minutes=minutes)
+        applied: list[discord.Member] = []  # muted by this run, not already muted here
+        for m in members:
+            already = source.id in await store.active_channels(self.bot.db, m.id, now)
+            # the row first, so the expiry loop lifts whatever was applied
+            await store.set_mute(self.bot.db, source.id, m.id, expires)
+            if not already:
+                applied.append(m)
+            try:
+                await set_channel_muted(source, m, muted=True)
+            except discord.HTTPException as exc:
+                log.warning("skrum mute of %s in %s failed: %s", m.id, source.id, exc)
+                # nothing moves, so nobody stays muted for it
+                for done in applied:
+                    try:
+                        if not await team_mute_covers(self.bot, source, done.id):
+                            await set_channel_muted(source, done, muted=False)
+                    except discord.HTTPException:
+                        log.warning("undoing skrum mute of %s failed; expiry lifts it", done.id)
+                    else:
+                        await store.remove_mute(self.bot.db, source.id, done.id)
+                return f"Couldn't mute {m.mention} here ({exc.text or exc}); nothing was moved."
+        return None
 
     async def repost(self, target: Any, moved: list[logic.Moved], members: dict[int, Any]) -> int:
         """Repost in order through the #skrum webhook; returns how many posts failed.

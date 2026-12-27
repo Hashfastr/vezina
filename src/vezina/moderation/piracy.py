@@ -11,7 +11,7 @@ either
     no host isn't a link and is left alone. Links are read as a browser reads
     them (`unmask.extract_urls`: `reddit.com\\r\\piracy`, `reddit。com`,
     invisible characters, `/r/./piracy`), redirects' destinations too
-    (`virustotal.with_nested_urls`), and the path is percent-decoded
+    (`nested.with_nested_urls`), and the path is percent-decoded
     (`/r/%70iracy`); or
   - `name:` and a site name (`name:streameast`): any host with a label that
     contains it (`streameast.app`, `thestreameast.to`, `v5.gostreameast.link`),
@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from vezina.moderation.detectors import (
     MessageInfo,
@@ -31,10 +31,9 @@ from vezina.moderation.detectors import (
     UserHistory,
     Verdict,
     domain_matches,
-    extract_hostnames,
 )
-from vezina.moderation.unmask import MAX_DECODES, extract_urls
-from vezina.moderation.virustotal import host_of, with_nested_urls
+from vezina.moderation.nested import with_nested_urls
+from vezina.moderation.unmask import extract_hostnames, extract_urls, host_of, unquote_layers
 
 _SCHEME = re.compile(r"^(?:[a-z][a-z0-9+.-]*:)?//")
 
@@ -82,11 +81,7 @@ def links_with_paths(text: str) -> list[tuple[str, str]]:
     for url in with_nested_urls(extract_urls(text)):
         if not (host := host_of(url)):
             continue
-        path = urlsplit(url).path
-        for _ in range(MAX_DECODES):
-            if (decoded := unquote(path)) == path:
-                break
-            path = decoded
+        path = unquote_layers(urlsplit(url).path)
         found.append((host, path.casefold().rstrip("/") or "/"))
     return found
 

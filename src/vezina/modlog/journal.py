@@ -13,13 +13,16 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from vezina.config import Config
 
 log = logging.getLogger(__name__)
 FILE_NAME = "modlog.jsonl"
 
 
-def journal_path(config: Any) -> Path | None:
+def journal_path(config: Config) -> Path | None:
     """`[modlog] path`, else modlog.jsonl beside the database; None for an
     in-memory database (nothing on disk to sit beside)."""
     if config.modlog.path:

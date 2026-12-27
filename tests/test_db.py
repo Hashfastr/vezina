@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from datetime import datetime
 from importlib.resources import files
 
@@ -295,3 +296,68 @@ def test_shipped_migrations_leave_transactions_to_the_runner():
     pattern = re.compile(r"^\s*(BEGIN|COMMIT|END|ROLLBACK|PRAGMA)\b", re.I | re.M)
     offenders = [v for v, sql in _migrations() if pattern.search(sql)]
     assert offenders == []
+
+
+# The first 16 hex digits of each migration's sha256. A migration a database has
+# run is never run there again, so editing it changes nothing on that server:
+# change the schema with a new migration (and add its line here).
+MIGRATION_SHA256 = {
+    "vezina.migrations": {
+        "001_init.sql": "e5192d168d506c32",
+        "018_gender_request_audit.sql": "c6b13edd0a8285c6",
+        "020_game_summary.sql": "60a631bf41c35459",
+        "021_goal_posts.sql": "4b0ec75107f674c1",
+        "022_channel_mutes.sql": "29dc11a957c31456",
+        "023_intermission.sql": "d16cd5d322d6baf6",
+        "024_live_posts.sql": "3f642c29e96ce4b0",
+        "025_schema_version_unique.sql": "9c5ee43c30f8548a",
+        "026_team_mute_owner.sql": "34bd0b416147f1c6",
+        "027_election_guards.sql": "0113abe4f1b6c844",
+        "028_one_open_request.sql": "8378be87a6d7b989",
+        "029_departed_members.sql": "6066ddd3bc13b92b",
+        "030_prune_archived_live_posts.sql": "a6dfabb3ea30535d",
+        "032_nomination_votes.sql": "65b3f3ec7bd2cd6c",
+        "033_stocks.sql": "2dec0f2bbb7221d9",
+        "034_gif_proposal_kind.sql": "31b701229bc5a33f",
+        "035_fixed_links.sql": "e3520524ee83392d",
+        "036_team_gif_reviewed.sql": "5c33c66581da0991",
+        "037_feed_posted.sql": "96a4e1e9bea984aa",
+        "038_cutover_exile.sql": "592397a3ae4b0459",
+        "039_boarding.sql": "3a15a284457e42f7",
+        "040_quarantine.sql": "754cd9a13cd14321",
+        "041_cutover_team_roles.sql": "cb5b0bed4d88a1cd",
+        "042_game_events.sql": "9af06b2f909933af",
+        "043_link_scans.sql": "ea5a1b7e04281508",
+        "044_link_bans.sql": "b12ed085251404e0",
+        "045_link_checks_pending.sql": "548f79f014f755fa",
+        "046_link_allows.sql": "c1ca35fbc5ad0db2",
+        "047_team_mods_fan_bound.sql": "5f96cb0107227e34",
+        "048_link_checks_pending_indexes.sql": "e62a749603be34a5",
+        "049_link_checks_pending_signed_url.sql": "e21fec0768e34d56",
+        "050_message_lookup_indexes.sql": "caafbc47aae19a66",
+        "055_games_game_type.sql": "f2d4293c07dd6f84",
+        "056_drop_legacy_channels.sql": "9726f19da9e9059c",
+        "057_swear_jar.sql": "22cd9096ba801e75",
+        "058_parlays.sql": "857fc980398ffea5",
+        "059_swear_messages.sql": "64af24ba266eee74",
+        "060_swear_messages_channel.sql": "cc2f61ee97392c52",
+        "061_parlay_props.sql": "9b910a3ee44debd4",
+        "062_drop_gender_requests.sql": "7fdf8eb6b55800e7",
+    },
+    "vezina.odds.migrations": {
+        "001_odds_cache.sql": "4c21e0f9f6e85d21",
+        "002_props.sql": "ba1884e1d67be14f",
+    },
+}
+
+
+@pytest.mark.parametrize("package", sorted(MIGRATION_SHA256))
+def test_migrations_are_never_edited(package):
+    shipped = {
+        f.name: hashlib.sha256(f.read_bytes()).hexdigest()[:16]
+        for f in files(package).iterdir()
+        if f.name.endswith(".sql")
+    }
+    assert shipped == MIGRATION_SHA256[package], (
+        "a migration changed: add a new one instead (a new one: list it in MIGRATION_SHA256)"
+    )

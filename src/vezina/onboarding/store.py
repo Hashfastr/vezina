@@ -6,7 +6,7 @@ Every writer upserts, so callers never need to create the row first.
 from __future__ import annotations
 
 from vezina.db import Database, Row, utcnow
-from vezina.onboarding.flow import DEFAULT_GENDER, Profile, may_set_gender
+from vezina.onboarding.flow import DEFAULT_GENDER, GENDERS, Profile, is_onboarded
 
 
 async def ensure_profile(db: Database, user_id: int) -> None:
@@ -29,6 +29,11 @@ async def get_profile(db: Database, user_id: int) -> Profile | None:
         f"SELECT {PROFILE_COLUMNS} FROM user_profile WHERE user_id = ?", (user_id,)
     )
     return _profile(row) if row is not None else None
+
+
+async def has_onboarded(db: Database, user_id: int) -> bool:
+    """Whether `user_id` finished onboarding (flow.is_onboarded)."""
+    return is_onboarded(await get_profile(db, user_id))
 
 
 async def assume_defaults(db: Database, user_id: int) -> Profile:
@@ -70,20 +75,17 @@ async def clear_minor(db: Database, user_id: int) -> bool:
     return await db.execute_count(sql, (user_id,)) > 0
 
 
-async def set_gender(db: Database, user_id: int, gender: str, *, force: bool = False) -> bool:
-    """Store the gender. Refuses (returns False) to overwrite an existing one
-    unless force=True, which a gender role given by hand uses
+async def set_gender(db: Database, user_id: int, gender: str) -> None:
+    """Store the gender whose role a moderator gave by hand
     (cogs.onboarding.gender_role_given; onboarding stores DEFAULT_GENDER,
     which only a moderator changes)."""
-    if not may_set_gender(await get_profile(db, user_id), gender, force=force):
-        return False
-    await ensure_profile(db, user_id)
-    if force:
-        await db.execute("UPDATE user_profile SET gender = ? WHERE user_id = ?", (gender, user_id))
-        return True
-    # first answer only: a racing second click finds the gender already set
-    sql = "UPDATE user_profile SET gender = ? WHERE user_id = ? AND gender IS NULL"
-    return await db.execute_count(sql, (gender, user_id)) > 0
+    if gender not in GENDERS:
+        raise ValueError(f"unknown gender: {gender!r}")
+    await db.execute(
+        "INSERT INTO user_profile (user_id, gender) VALUES (?, ?) "
+        "ON CONFLICT (user_id) DO UPDATE SET gender = excluded.gender",
+        (user_id, gender),
+    )
 
 
 async def complete_onboarding(db: Database, user_id: int) -> None:

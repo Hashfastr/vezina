@@ -49,7 +49,7 @@ import re
 from collections.abc import Iterable
 from functools import lru_cache
 
-from vezina.moderation.clickable import clickable_text, clickable_urls
+from vezina.moderation.clickable import clickable_text, clickable_urls, not_clickable
 from vezina.moderation.detectors import (
     MessageInfo,
     Severity,
@@ -58,9 +58,8 @@ from vezina.moderation.detectors import (
     domain_matches,
 )
 from vezina.moderation.linkbans import SHARED_HOSTS, mentioned_hosts
-from vezina.moderation.unmask import extract_hostnames, extract_urls, fold_confusables
-from vezina.moderation.virustotal import host_of
-from vezina.services.defang import defang_url
+from vezina.moderation.unmask import extract_hostnames, extract_urls, fold_confusables, host_of
+from vezina.services.defang import defang_for_code
 
 OFFICIAL_DOMAINS = frozenset(
     {
@@ -406,14 +405,11 @@ class DiscordLookalikeDetector:
             return None
         if (clickable := self._first(_url_hosts(clickable_urls(msg.content)))) is not None:
             return Verdict(Severity.SECURITY, _reason(*clickable), self.name, (msg.message_id,))
-        if self._named(clickable_text(msg.content)) is not None:
-            how = "named, not a clickable link"
-        else:
-            how = "quoted: in code or defanged"
+        how = not_clickable(self._named(clickable_text(msg.content)) is not None)
         return Verdict(Severity.HIGH, _reason(*named, how=how), self.name, (msg.message_id,))
 
 
 def _reason(host: str, why: str, *, how: str = "") -> str:
-    shown = defang_url(host).replace("`", "")
+    shown = defang_for_code(host, limit=None)
     qualifier = f" ({how})" if how else ""
     return f"pretends to be Discord{qualifier}: `{shown}` ({why})"

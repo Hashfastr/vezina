@@ -1,4 +1,3 @@
-import importlib.util
 import shutil
 import sqlite3
 import stat
@@ -7,17 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.scripts import load_script
 from vezina.db import Database
-
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "backup_db.py"
-
-
-def _load_script():
-    spec = importlib.util.spec_from_file_location("backup_db", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _rows(path: Path) -> dict[str, str]:
@@ -32,7 +22,7 @@ async def test_backup_of_the_running_bots_database_has_every_commit(tmp_path):
     """While the bot runs, its latest commits sit in the write-ahead log, not yet
     in vezina.sqlite3: a plain copy misses them, the backup has them, and a
     write still under way doesn't hold the backup up or end up in it."""
-    script = _load_script()
+    script = load_script("backup_db")
     live = tmp_path / "var" / "vezina.sqlite3"
     live.parent.mkdir()
     db = await Database.open(str(live))
@@ -70,7 +60,7 @@ async def test_backup_of_the_running_bots_database_has_every_commit(tmp_path):
 
 
 def test_prune_keeps_the_newest_backups_and_nothing_else_is_touched(tmp_path):
-    script = _load_script()
+    script = load_script("backup_db")
     live = tmp_path / "vezina.sqlite3"
     sqlite3.connect(live).close()
     dest = tmp_path / "backup"
@@ -85,7 +75,7 @@ def test_prune_keeps_the_newest_backups_and_nothing_else_is_touched(tmp_path):
 
 
 def test_main_writes_a_backup_and_reports_a_missing_database(tmp_path, capsys):
-    script = _load_script()
+    script = load_script("backup_db")
     live = tmp_path / "vezina.sqlite3"
     assert script.main(["--db", str(live), "--dest", str(tmp_path / "b")]) == 1
     assert "no database" in capsys.readouterr().err

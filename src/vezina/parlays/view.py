@@ -4,8 +4,9 @@ confirmation before placing, and the members' bet lists and record."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import timedelta
+from itertools import islice
 
 import discord
 
@@ -41,6 +42,7 @@ from vezina.parlays.store import Parlay, PlacedLeg, Record
 from vezina.services.text import EMBED_FIELD_MAX
 
 EMBED_BUDGET = 5500  # an embed's fields stop here (Discord's embed limit is 6000)
+FIELDS_MAX = 25  # Discord's limit on an embed's fields
 PUSH_MARK = "\N{HEAVY MINUS SIGN}"  # the heavy-minus emoji: a push or void leg
 # a leg's grade -> its mark (None: not graded yet)
 MARKS = {WON: "✅", LOST: "❌", PUSH: PUSH_MARK, VOID: PUSH_MARK, None: "⏳"}
@@ -210,20 +212,26 @@ def record_text(record: Record) -> str:
     return text
 
 
-def bets_embed(
-    title: str, parlays: Sequence[Parlay], *, description: str = "", footer: str = ""
-) -> discord.Embed:
-    """A list of bets, a field each, while Discord's limits allow (25 fields,
-    6000 characters in all: EMBED_BUDGET, footer included); the rest are
-    counted in the footer."""
-    embed = discord.Embed(title=title, description=description, colour=discord.Colour.blurple())
+def add_fields(embed: discord.Embed, fields: Iterable[tuple[str, str]], *, reserve: int = 0) -> int:
+    """Add `fields` ((name, value), not inline) while Discord's limits allow:
+    FIELDS_MAX fields, and EMBED_BUDGET characters with `reserve` more kept for
+    text added after. Returns how many were added."""
     shown = 0
-    for parlay in parlays[:25]:
-        name, value = parlay_field(parlay)
-        if len(embed) + len(name) + len(value) + len(footer) > EMBED_BUDGET:
+    for name, value in islice(fields, FIELDS_MAX - len(embed.fields)):
+        if len(embed) + len(name) + len(value) + reserve > EMBED_BUDGET:
             break
         embed.add_field(name=name, value=value, inline=False)
         shown += 1
+    return shown
+
+
+def bets_embed(
+    title: str, parlays: Sequence[Parlay], *, description: str = "", footer: str = ""
+) -> discord.Embed:
+    """A list of bets, a field each, while Discord's limits allow (add_fields,
+    footer included); the rest are counted in the footer."""
+    embed = discord.Embed(title=title, description=description, colour=discord.Colour.blurple())
+    shown = add_fields(embed, map(parlay_field, parlays), reserve=len(footer))
     more = len(parlays) - shown
     if more:
         footer = f"{more} more not shown. {footer}".strip()

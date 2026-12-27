@@ -25,7 +25,7 @@ import logging
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -37,6 +37,7 @@ from vezina.odds.providers import (
     FetchError,
     HttpProvider,
     NHLGame,
+    parse_time,
     usable_prices,
 )
 from vezina.parlays.rules import MONEYLINE, OVER, PUCKLINE, TOTAL, UNDER, american_to_milli
@@ -52,15 +53,6 @@ USER_AGENT = (
 MONEY_LINE = "MONEY_LINE_2_WAY"
 PUCK_LINE = "PUCK_LINE"
 OVER_UNDER = "OVER_UNDER"
-
-
-def _time(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
-    except ValueError:
-        return None
 
 
 def american(value: Any) -> int | None:
@@ -140,7 +132,7 @@ def parse_game(game: Any, book: str, at: datetime | None) -> ParsedGame | None:
     """One game of the feed, or None if it lacks its id, teams or start."""
     if not isinstance(game, dict):
         return None
-    game_id, start = game.get("gameId"), _time(game.get("startTimeUTC"))
+    game_id, start = game.get("gameId"), parse_time(game.get("startTimeUTC"))
     away, home = game.get("awayTeam"), game.get("homeTeam")
     if not isinstance(game_id, int) or isinstance(game_id, bool) or start is None:
         return None
@@ -166,7 +158,7 @@ def parse_feed(data: Any) -> tuple[list[Event], list[Price]]:
         games = []
     if not isinstance(games, list):
         raise ValueError("games is not a list")
-    book, at = _bookmaker(data), _time(data.get("lastUpdatedUTC"))
+    book, at = _bookmaker(data), parse_time(data.get("lastUpdatedUTC"))
     events: list[Event] = []
     prices: list[Price] = []
     for raw in games:

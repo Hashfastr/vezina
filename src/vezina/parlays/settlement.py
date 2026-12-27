@@ -264,15 +264,3 @@ def prop_verdict(
     except ValueError:  # a pick placement validation should have refused
         log.exception("can't grade %s on game %s: voiding it", leg.selection, leg.game_id)
         return VOID, "the pick can't be graded"
-
-
-def leg_grade(
-    leg: Leg,
-    result: GameResult | None,
-    now: datetime,
-    void_after: timedelta,
-    stats: GameStats | None = None,
-) -> str | None:
-    """The leg's grade (rules GRADES) once its game decides it, else None."""
-    verdict = leg_verdict(leg, result, now, void_after, stats)
-    return verdict[0] if verdict is not None else None

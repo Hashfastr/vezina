@@ -124,9 +124,9 @@ class Database:
     async def close(self) -> None:
         await self.conn.close()
 
-    async def migrate(self, migrations: str | None = None) -> int:
-        """Apply every migration not yet recorded; returns the highest version.
-        `migrations` is the package of .sql files (default: the one it was opened with).
+    async def migrate(self) -> int:
+        """Apply every migration (of the package the database was opened with) not
+        yet recorded; returns the highest version.
 
         Tracks each applied version (not just the max) so migrations merged out
         of numeric order are still applied. Each migration and its version row
@@ -136,7 +136,7 @@ class Database:
         await self.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER)")
         await self.conn.commit()
         applied = {r["version"] for r in await self.fetchall("SELECT version FROM schema_version")}
-        for version, sql in _migrations(resources.files(migrations or self.migrations)):
+        for version, sql in _migrations(resources.files(self.migrations)):
             if version in applied:
                 continue
             script = (

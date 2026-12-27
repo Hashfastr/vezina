@@ -8,7 +8,6 @@ is refused.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
@@ -18,7 +17,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from vezina import names
 from vezina.cutover import store as cutover_store
 from vezina.cutover.role_guard import team_role_refusal
 from vezina.cutover.team_roles import RoleRename, team_role_renames
@@ -44,15 +42,17 @@ from vezina.layout.reconcile import (
 )
 from vezina.layout.spec import Overwrites, build_spec, settable_overwrites
 from vezina.modlog import record
-from vezina.permissions import ADMIN
+from vezina.permissions import ADMIN, permission_labels
 from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel
 from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
+from vezina.services.guild import cache_shows, live_channels
 from vezina.services.replies import reply_late
 from vezina.services.setup_lock import SETUP_RUNNING, setup_lock
 from vezina.services.text import join_lines
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.config import Config
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /setup"
@@ -80,23 +80,6 @@ def collect_steps(bot: Any) -> list[SetupStep]:
     return [team_emoji_step, *(step for _, step in sorted(declared, key=lambda p: p[0]))]
 
 
-def parked(category: Any) -> bool:
-    """Whether channels in `category` are set aside: Archive, or Legacy (the
-    server's old channels /cutover hid)."""
-    return names.is_parked_category(getattr(category, "name", None))
-
-
-def live_channels(guild: discord.Guild) -> list[discord.abc.GuildChannel]:
-    """Non-category channels outside Archive and Legacy. Archived channels count
-    as removed, so /setup recreates a fresh channel instead of un-archiving the
-    old one; a Legacy #old-hockey-general is never mistaken for #hockey-general."""
-    return [
-        ch
-        for ch in guild.channels
-        if not isinstance(ch, discord.CategoryChannel) and not parked(ch.category)
-    ]
-
-
 def shared_flags(roles: list[discord.Role]) -> frozenset[str]:
     """The permissions every one of `roles` holds (the moderator name stands for
     several roles: SyncRolePermissions is due while one of them lacks a flag)."""
@@ -104,7 +87,7 @@ def shared_flags(roles: list[discord.Role]) -> frozenset[str]:
     return first.intersection(*rest)
 
 
-def snapshot_guild(guild: discord.Guild, config: Any) -> GuildSnapshot:
+def snapshot_guild(guild: discord.Guild, config: Config) -> GuildSnapshot:
     categories: dict[str, dict] = {c.name: {} for c in guild.categories}
     locations: dict[str, str | None] = {}
     for ch in live_channels(guild):
@@ -127,7 +110,7 @@ def snapshot_guild(guild: discord.Guild, config: Any) -> GuildSnapshot:
     return GuildSnapshot(roles, categories, locations, role_perms, role_colours)
 
 
-def missing_moderator_notes(guild: discord.Guild, config: Any) -> list[str]:
+def missing_moderator_notes(guild: discord.Guild, config: Config) -> list[str]:
     """A note for each configured moderator role ID the guild has no role for:
     /setup never creates one (a new role would get staff access nobody configured)."""
     notes = []
@@ -141,23 +124,12 @@ def missing_moderator_notes(guild: discord.Guild, config: Any) -> list[str]:
     return notes
 
 
-def permission_label(flag: str) -> str:
-    """'manage_guild' -> 'Manage Server' (Discord's names where they differ)."""
-    special = {
-        "manage_guild": "Manage Server",
-        "moderate_members": "Timeout Members",
-        "mention_everyone": "Mention @everyone",
-        "view_guild_insights": "View Server Insights",
-    }
-    return special.get(flag, flag.replace("_", " ").title())
-
-
 class Applier:
     """Applies reconcile actions to a guild, tracking what it creates by name.
     The moderator name stands for every moderator role (`guild_roles`): its
     overwrites, permissions and colour go to each of them."""
 
-    def __init__(self, guild: discord.Guild, config: Any) -> None:
+    def __init__(self, guild: discord.Guild, config: Config) -> None:
         self.guild = guild
         self.notes: list[str] = []  # what an admin must do by hand
         self.bot_flags = bot_flags(guild)
@@ -182,7 +154,7 @@ class Applier:
     def unsettable_note(self) -> str | None:
         if not self.unsettable:
             return None
-        flags = ", ".join(sorted(permission_label(f) for f in self.unsettable))
+        flags = permission_labels(self.unsettable)
         return (
             f"⚠️ Give the bot's role {flags} (Server Settings → Roles) and re-run /setup: "
             "without it, /setup can't set it in channel permissions."
@@ -275,7 +247,7 @@ class Applier:
             except discord.Forbidden:  # the role sits above the bot's
                 manual |= grant
         if manual:
-            flags = ", ".join(sorted(permission_label(f) for f in manual))
+            flags = permission_labels(manual)
             self.notes.append(
                 f"⚠️ Give the {role.name} role {flags} yourself (Server Settings → Roles)."
             )
@@ -304,7 +276,7 @@ class LayoutError(Exception):
 
 
 async def apply_actions(
-    guild: discord.Guild, actions: list[Action], config: Any, notes: list[str] | None = None
+    guild: discord.Guild, actions: list[Action], config: Config, notes: list[str] | None = None
 ) -> Counter[str]:
     """Apply actions in order; count the ones that changed something by type name.
     Steps an admin must take by hand are appended to `notes`. A refused action
@@ -340,21 +312,17 @@ async def planned_team_roles(bot: Any, guild: discord.Guild) -> list[RoleRename]
     return team_role_renames(roles, await cutover_store.team_role_mapping(bot.db))
 
 
-async def settle_roles(
-    guild: Any, expected: dict[int, str], tries: int = 40, delay: float = 0.25
-) -> bool:
-    """Wait until the guild cache shows the renamed roles (Discord confirms an
-    edit before its gateway event updates the cache): reconcile reads the cache,
-    and a stale one would create a duplicate team role."""
-    for attempt in range(tries):
-        if all(
+async def settle_roles(guild: Any, expected: dict[int, str]) -> bool:
+    """Wait until the guild cache shows the renamed roles (cache_shows):
+    reconcile reads the cache, and a stale one would create a duplicate team role."""
+
+    def renamed() -> bool:
+        return all(
             (r := guild.get_role(rid)) is not None and r.name == name
             for rid, name in expected.items()
-        ):
-            return True
-        if attempt < tries - 1:
-            await asyncio.sleep(delay)
-    return False
+        )
+
+    return await cache_shows(renamed)
 
 
 async def adopt_team_roles(bot: Any, guild: discord.Guild) -> tuple[list[str], bool]:

@@ -50,6 +50,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
+from vezina.permissions import permission_labels
+
 HIERARCHY_PERMS = frozenset(
     {
         "administrator",
@@ -64,21 +66,6 @@ HIERARCHY_PERMS = frozenset(
 
 # buckets, top to bottom
 ADMIN, MODERATOR, BOT, BOOSTER, TEAM, COLOURED, PLAIN = range(7)
-LABELS = {
-    "administrator": "Administrator",
-    "manage_guild": "Manage Server",
-    "moderate_members": "Timeout Members",
-    "mention_everyone": "Mention @everyone",
-    "view_guild_insights": "View Server Insights",
-}
-
-
-def label(flag: str) -> str:
-    return LABELS.get(flag, flag.replace("_", " ").title())
-
-
-def labels(flags: Iterable[str]) -> str:
-    return ", ".join(sorted(label(f) for f in flags))
 
 
 @dataclass(frozen=True)
@@ -209,8 +196,9 @@ def plan_role_order(
     p.strip = tuple(r for r in current if r.name in teams and r.permissions and r.id in p.movable)
     for r in current:
         if r.name in teams and r.permissions and r.id not in p.movable:
+            flags = permission_labels(r.permissions)
             p.notes.append(
-                f"⚠️ Remove every permission from @{r.name} yourself ({labels(r.permissions)}): "
+                f"⚠️ Remove every permission from @{r.name} yourself ({flags}): "
                 "team roles get their access from categories and channels."
             )
     stripped = {r.id for r in p.strip}
@@ -243,7 +231,7 @@ def plan_role_order(
     for r in above_bot:
         if bucket(r) > BOT:
             extra = (
-                f" (it has {labels(r.hierarchy_perms)}: check who it should outrank)"
+                f" (it has {permission_labels(r.hierarchy_perms)}: check who it should outrank)"
                 if r.hierarchy_perms
                 else ""
             )
@@ -259,7 +247,7 @@ def plan_role_order(
 
     if everyone_flags:
         p.notes.append(
-            f"⚠️ Not reordering: @everyone has {labels(everyone_flags)}, so every role "
+            f"⚠️ Not reordering: @everyone has {permission_labels(everyone_flags)}, so every role "
             "decides who its members outrank."
         )
         return p
@@ -293,7 +281,7 @@ def plan_role_order(
             any(bucket(o) > b for o in planned[:i]) or any(bucket(o) < b for o in planned[i + 1 :])
         ):
             why = (
-                f"it has {labels(flags)}"
+                f"it has {permission_labels(flags)}"
                 if flags
                 else "it is the top role of members who moderate by rank"
             )

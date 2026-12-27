@@ -13,15 +13,10 @@ async def test_fixed_links_round_trip(db):
     assert await store.posts_for(db, [1, 2]) == [(101, 11)]
 
 
-async def test_repost_authors(db):
+async def test_reposts(db):
     await store.add(db, 100, 1, 10, 5)
     await store.add(db, 200, 2, 10, 6)
-    assert await store.repost_authors(db, [100, 200, 300]) == {100: 5, 200: 6}
-    assert await store.repost_authors(db, []) == {}
-
-
-async def test_repost_originals(db):
-    await store.add(db, 100, 1, 10, 5)
-    await store.add(db, 200, 2, 10, 6)
-    assert await store.repost_originals(db, [100, 200, 300]) == {100: 1, 200: 2}
-    assert await store.repost_originals(db, []) == {}
+    found = await store.reposts(db, [100, 200, 300])
+    assert found == {100: store.Repost(1, 5), 200: store.Repost(2, 6)}
+    assert found[100].original_id == 1 and found[100].author_id == 5
+    assert await store.reposts(db, []) == {}

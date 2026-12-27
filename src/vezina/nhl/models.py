@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -320,24 +321,31 @@ class GoalieLine:
     def played(self) -> bool:
         return self.toi not in ("", "00:00")
 
+    @classmethod
+    def from_api(cls, team: str, g: dict[str, Any]) -> GoalieLine:
+        return cls(
+            team=team,
+            name=_name(g),
+            saves=g.get("saves") or 0,
+            shots_against=g.get("shotsAgainst") or 0,
+            save_pct=g.get("savePctg"),
+            goals_against=g.get("goalsAgainst") or 0,
+            toi=g.get("toi") or "",
+            decision=g.get("decision"),
+        )
+
+
+def _dict(value: Any) -> dict[str, Any]:
+    """`value` if the NHL sent an object there, else empty (a malformed block)."""
+    return value if isinstance(value, dict) else {}
+
 
 def parse_goalies(boxscore: dict[str, Any]) -> list[GoalieLine]:
-    """Goalies who played, away team first."""
-    stats = boxscore.get("playerByGameStats") or {}
-    lines = []
+    """Goalies who played, away team first; a malformed entry is skipped."""
+    stats = _dict(boxscore.get("playerByGameStats"))
+    lines: list[GoalieLine] = []
     for side in ("awayTeam", "homeTeam"):
-        team = (boxscore.get(side) or {}).get("abbrev", "")
-        for g in (stats.get(side) or {}).get("goalies") or ():
-            line = GoalieLine(
-                team=team,
-                name=_name(g),
-                saves=g.get("saves") or 0,
-                shots_against=g.get("shotsAgainst") or 0,
-                save_pct=g.get("savePctg"),
-                goals_against=g.get("goalsAgainst") or 0,
-                toi=g.get("toi") or "",
-                decision=g.get("decision"),
-            )
-            if line.played:
-                lines.append(line)
-    return lines
+        team = _dict(boxscore.get(side)).get("abbrev", "")
+        goalies = _dict(stats.get(side)).get("goalies") or ()
+        lines += _parse_each(goalies, partial(GoalieLine.from_api, team), "goalie")
+    return [line for line in lines if line.played]

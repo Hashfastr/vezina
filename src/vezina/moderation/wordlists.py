@@ -408,7 +408,8 @@ class Wordlists:
     custom_remove: terms /wordlist remove took out of the lists above.
     profanity: mild swearing allowed at PG-13 ("fuck" is the ceiling); only
               many of them in one message counts (excess cussing).
-    phishing_domains: HIGH. piracy_domains: WARN (piracy links).
+    phishing_domains: SECURITY when clickable, HIGH quoted or only named.
+    piracy_domains: WARN (piracy links).
     """
 
     severe: frozenset[str]

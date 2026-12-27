@@ -1,5 +1,6 @@
-"""Messages the bot deletes as housekeeping, not moderation (the link fixer's
-repost replaces the original): #mod-log leaves their deletion out.
+"""Messages the bot deletes that #mod-log needn't repost: housekeeping (the
+link fixer's repost replaces the original), or moderation a report or one
+#mod-log line already covers: #mod-log leaves their deletion out.
 
 `mark` before deleting; the mod log `consume`s the id when Discord reports
 the deletion. Bounded: ids never reported (the delete failed) age out.

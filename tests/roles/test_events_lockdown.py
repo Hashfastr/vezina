@@ -5,7 +5,6 @@ from vezina.roles.events_lockdown import (
     RoleInfo,
     RoleStrip,
     event_verdict,
-    labels,
     manual_note,
     overwrites_to_clear,
     plan_roles,
@@ -54,7 +53,6 @@ def test_only_unexempt_overwrites_allowing_event_perms_are_cleared():
 
 
 def test_labels_and_notes():
-    assert labels(["manage_events", "create_events"]) == "Create Events, Manage Events"
     assert role_label("@everyone") == "@everyone" and role_label("Fans") == "@Fans"
     note = manual_note(RoleStrip(3, "Event Host", CREATE, ABOVE_BOT), ABOVE_BOT)
     assert note == (

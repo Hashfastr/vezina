@@ -50,12 +50,6 @@ Images = list[tuple[str, bytes]]  # (division, png)
 FOOTER = "Standings as of"  # + the drawing's timestamp
 
 
-def _stored_message_id(channel: Any, stored: str | None) -> int | None:
-    """The stored message's id if it was posted in `channel`, else None (also
-    for a malformed value: a new message is posted and stored)."""
-    return message_in(stored, channel.id)
-
-
 async def _edit_stored(
     channel: Any, message_id: int | None, embeds: list[discord.Embed], images: Images
 ) -> bool:
@@ -139,9 +133,8 @@ async def refresh_standings(
     if rows is None:
         fetched: list[StandingRow] = await bot.nhl.standings()
         rows = fetched
-    dispatch = getattr(bot, "dispatch", None)
-    if notify and dispatch is not None:
-        dispatch("standings_updated", rows)
+    if notify:
+        bot.dispatch("standings_updated", rows)
     if channel is None:
         return None
     async with standings_lock():  # the loop, /refresh, /setup
@@ -152,7 +145,8 @@ async def _update(
     bot: Any, guild: discord.Guild, channel: Any, rows: list[StandingRow], force: bool, verify: bool
 ) -> Outcome:
     updated = datetime.now(UTC)
-    message_id = _stored_message_id(channel, await bot.db.kv_get(KV_KEY))
+    # a malformed value counts as no message: a new one is posted and stored
+    message_id = message_in(await bot.db.kv_get(KV_KEY), channel.id)
     fp = standings_fingerprint(rows)
     if (
         not force
@@ -213,8 +207,6 @@ class Standings(commands.Cog):
                 await refresh_standings(self.bot, guild)
             except (httpx.HTTPError, discord.HTTPException) as exc:
                 log.warning("standings refresh failed in %s: %s", guild.name, exc)
-            except Exception:
-                log.exception("standings refresh failed in %s", guild.name)
 
     @refresh_loop.before_loop
     async def _wait_ready(self) -> None:

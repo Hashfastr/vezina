@@ -10,7 +10,6 @@ from vezina.games.events import (
     PeriodEnd,
     PowerPlay,
     classify,
-    latest_gif,
     new_plays,
     plan,
 )
@@ -256,7 +255,7 @@ def test_plan_catch_up_keeps_goals_and_result(pbp):
     assert str(p.catch_up.score) == "EDM 4 - 7 CAR"
 
 
-async def test_latest_gif(db):
+def test_default_gifs():
     from pathlib import Path
 
     # every GIF event ships its own built-in GIF, each a distinct real file
@@ -265,16 +264,6 @@ async def test_latest_gif(db):
     for path in events.DEFAULT_GIFS.values():
         assert Path(path).is_file() and Path(path).read_bytes()[:6] == b"GIF89a"
         assert Path(path).stat().st_size < 8 * 1024 * 1024  # uploads on every post
-    default, win = events.DEFAULT_GIFS["goal"], events.DEFAULT_GIFS["win"]
-    assert await latest_gif(db, "CAR", "goal") == default
-    assert await latest_gif(db, None, "goal") == default
-    assert await latest_gif(db, None, "win") == win
-    assert await latest_gif(db, None, "powerplay") == events.DEFAULT_GIFS["powerplay"]
-    await db.execute(
-        "INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'goal', 'https://gif/car')"
-    )
-    assert await latest_gif(db, "CAR", "goal") == "https://gif/car"
-    assert await latest_gif(db, "CAR", "win") == win
 
 
 def test_tracked_fingerprints_and_signatures(pbp):

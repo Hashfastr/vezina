@@ -4,6 +4,7 @@ from collections import defaultdict, deque
 
 import pytest
 
+from tests.data import shipped_wordlists
 from vezina.moderation import custom, wordlists
 from vezina.moderation.wordlists import (
     REGEX_PREFIX,
@@ -35,7 +36,7 @@ def test_regex_problem_rejects_catastrophic_backtracking_quickly(pattern):
 
 
 def test_regex_problem_accepts_ordinary_and_shipped_regexes():
-    words = Wordlists.load()
+    words = shipped_wordlists()
     shipped = [t for t in words.severe | words.pg13 | words.report if t.startswith(REGEX_PREFIX)]
     assert shipped
     for term in [*shipped, r"re:\bba+z\b", r"re:\bwh?at\s+(?:the|da)\b"]:

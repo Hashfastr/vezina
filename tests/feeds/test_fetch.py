@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from tests.conftest import FIXTURES
+from tests.data import FIXTURES
 from vezina.feeds.fetch import (
     BACKFILL_PAGES,
     NHL_POLL_LIMIT,

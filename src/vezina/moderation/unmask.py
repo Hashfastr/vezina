@@ -69,6 +69,10 @@ scheme opens markdown: Discord links the rest of the run then
         ("n i g" with a Cyrillic i) or is mostly letters no Russian or Greek
         word uses (Cyrillic dze, shha, je); real Russian/Greek words keep their
         letters (Russian "raku" spelt in Cyrillic is not "paky").
+    host_of(url) -> str | None, is_discord_attachment(url) -> bool
+        A URL's host (None without one); whether it is a Discord CDN file.
+    unquote_layers(text) -> str
+        `text` percent-decoded up to MAX_DECODES layers.
 
 Linear time: a single regex scanning bare domains across a whole message
 backtracks quadratically on input like "a.a.a.…" (4000 chars froze the event
@@ -87,7 +91,7 @@ import string
 import unicodedata
 from collections.abc import Iterator
 from functools import lru_cache
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 from vezina.services.defang import DOT_TO_PLAIN
 
@@ -700,3 +704,27 @@ def signed_cdn_urls(text: str) -> dict[str, str]:
         if (unsigned := renormalise_url(url)) is not None and unsigned != url:
             signed[unsigned] = url
     return signed
+
+
+def unquote_layers(text: str) -> str:
+    """`text` percent-decoded until it no longer changes, at most MAX_DECODES
+    times ("%252e" is "%2e" is ".")."""
+    for _ in range(MAX_DECODES):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def host_of(url: str) -> str | None:
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    return host.rstrip(".") if host else None
+
+
+def is_discord_attachment(url: str) -> bool:
+    """Whether `url` is a file on Discord's CDN, served only to its signed link."""
+    return host_of(url) in DISCORD_CDN_HOSTS

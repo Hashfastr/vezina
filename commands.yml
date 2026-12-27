@@ -80,4 +80,4 @@ public:
     leaderboard: "Top traders by net worth"
     chart: "A team's price chart"
   swearers: "Who swears the most, overall or for one word"
-  "Delete fixed link": "Message menu (Apps): delete a link-fixer repost; the original poster, or anyone who can manage messages there"
+  "Delete fixed link": "Message menu (Apps): delete a link-fixer repost; the original poster, or anyone who can manage messages there"  # only registered when [links] enabled = true

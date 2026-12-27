@@ -11,10 +11,10 @@ from vezina.odds import cache
 from vezina.odds.cache import Event, Price, Usage
 from vezina.odds.providers import NHL_FEED, THE_ODDS_API, Fetched, FetchError, NHLGame
 from vezina.odds.service import (
+    MONTH_SPENT,
     NO_GAME_SOON,
     NO_PRICES,
     PROPS_DAY_SPENT,
-    PROPS_MONTH_SPENT,
     PROPS_NONE,
     PROPS_NOT_LISTED,
     PROPS_OFF,
@@ -400,6 +400,7 @@ class FakePropsSource:
     empty: bool = False
     unusable: bool = False  # props that cost credits, but none survived parsing
     listed: bool = True  # whether its event list has the games
+    events_fail: Exception | None = None  # raised by the event list
     used: int = 0
     calls: list[tuple[str, tuple[str, ...], tuple[int, ...]]] = field(default_factory=list)
     event_lists: int = 0
@@ -412,6 +413,8 @@ class FakePropsSource:
 
     async def events(self, games):
         self.event_lists += 1
+        if self.events_fail is not None:
+            raise self.events_fail
         events = tuple(
             Event(self.name, f"ev{g.game_id}", g.away, g.home, g.start, g.game_id)
             for g in games
@@ -569,7 +572,7 @@ async def test_props_never_touch_the_reserve(db, odds_db):
     )
     source = FakePropsSource(used=400)  # every answer reports the account's count
     odds = props_service(db, odds_db, source)
-    assert (await odds.fresh_props(GAME_AT_D, m(-60))).problem == PROPS_MONTH_SPENT
+    assert (await odds.fresh_props(GAME_AT_D, m(-60))).problem == MONTH_SPENT
     assert source.calls == []
 
 
@@ -656,6 +659,28 @@ async def test_an_event_the_api_no_longer_has_is_looked_up_again(db, odds_db):
     assert board.problem is None and source.event_lists == 2 and len(source.calls) == 2
     row = await odds_db.fetchone("SELECT markets FROM odds_fetches WHERE status = 'HTTP 404'")
     assert row["markets"] == "anytime_goal,points,assists,shots,saves"  # the bets' names
+
+
+async def test_unexpected_props_failures_are_counted_and_not_retried_at_once(db, odds_db):
+    """A bug or an answer nobody foresaw, in the event list or a props call, is
+    in the ledger like any failed call (a props call at its worst cost)."""
+    await add_game(db)
+    source = FakePropsSource(events_fail=TypeError("list"))
+    odds = props_service(db, odds_db, source)
+    assert (await odds.fresh_props(GAME_AT_D, m(-120))).problem == PROPS_NOT_LISTED
+    await odds.fresh_props(GAME_AT_D, m(-115))  # within min_refresh_minutes: not again
+    assert source.event_lists == 1
+    source.events_fail, source.fail = None, TypeError("props")
+    assert (await odds.fresh_props(GAME_AT_D, m(-100))).problem == PROPS_UNAVAILABLE
+    assert len(source.calls) == 1
+    rows = await odds_db.fetchall(
+        "SELECT kind, endpoint, cost, event_id, status FROM odds_fetches ORDER BY id"
+    )
+    assert [tuple(r) for r in rows] == [
+        (cache.EVENTS, "?", None, None, "error: TypeError('list')"),
+        (cache.EVENTS, "/events", 0, None, "ok"),
+        (cache.PROPS, "?", 5, f"ev{GAME}", "error: TypeError('props')"),  # 5 markets
+    ]
 
 
 async def test_the_configured_service_offers_props_only_with_a_key_and_markets(db, odds_db):

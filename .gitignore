@@ -14,11 +14,16 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 
-# Runtime (also the podman compose mounts, see compose.yaml)
+# Runtime (also the podman compose mounts, see compose.yaml); a run from the
+# checkout with the default db_path writes the database and its neighbours here
 .env
 config.toml
 *.sqlite3
 *.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+modlog.jsonl
+evidence/
 var/
 
 # Agent worktrees

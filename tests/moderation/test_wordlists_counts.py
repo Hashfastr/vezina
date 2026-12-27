@@ -4,6 +4,7 @@ from collections import Counter
 
 import pytest
 
+from tests.data import shipped_wordlists
 from vezina.config import ModerationConfig
 from vezina.moderation.detectors import ExcessCussingDetector, build_detectors
 from vezina.moderation.wordlists import Wordlists, WordMatcher
@@ -11,7 +12,7 @@ from vezina.moderation.wordlists import Wordlists, WordMatcher
 
 @pytest.fixture(scope="module")
 def profanity():
-    return WordMatcher(Wordlists.load().counted_profanity)
+    return WordMatcher(shipped_wordlists().counted_profanity)
 
 
 CORPUS = [

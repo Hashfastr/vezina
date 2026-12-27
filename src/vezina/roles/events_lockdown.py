@@ -23,16 +23,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from vezina.permissions import permission_labels
+
 EVENT_FLAGS = ("create_events", "manage_events")
-LABELS = {"create_events": "Create Events", "manage_events": "Manage Events"}
 
 ABOVE_BOT = "it sits above the bot's role"
 HELD_BY_BOT = "the bot has this role: give both to the bot's own role first"
-
-
-def labels(flags: Iterable[str]) -> str:
-    """('manage_events', 'create_events') -> 'Create Events, Manage Events'."""
-    return ", ".join(LABELS[f] for f in EVENT_FLAGS if f in set(flags))
 
 
 def role_label(name: str) -> str:
@@ -105,7 +101,7 @@ def event_verdict(creator_id: int | None, bot_id: int, creator_staff: bool | Non
 
 def manual_note(strip: RoleStrip, why: str) -> str:
     return (
-        f"⚠️ Remove {labels(strip.flags)} from {role_label(strip.name)} yourself "
+        f"⚠️ Remove {permission_labels(strip.flags)} from {role_label(strip.name)} yourself "
         f"(Server Settings → Roles; {why}): only moderators may add events."
     )
 

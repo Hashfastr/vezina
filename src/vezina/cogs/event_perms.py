@@ -22,13 +22,12 @@ from discord.ext import commands
 
 from vezina.modlog import record
 from vezina.modlog.format import one_line
-from vezina.permissions import is_server_mod, moderator_roles
+from vezina.permissions import is_server_mod, moderator_roles, permission_labels
 from vezina.roles.events_lockdown import (
     EVENT_FLAGS,
     OverwriteInfo,
     RoleInfo,
     event_verdict,
-    labels,
     manual_note,
     overwrites_to_clear,
     plan_roles,
@@ -137,7 +136,7 @@ async def strip_roles(
         record(
             bot,
             "events_lockdown",
-            f"🗓️ /setup took {labels(strip.flags)} from {role_label(strip.name)}",
+            f"🗓️ /setup took {permission_labels(strip.flags)} from {role_label(strip.name)}",
             role_id=strip.id,
             flags=sorted(strip.flags),
         )

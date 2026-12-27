@@ -88,7 +88,7 @@ def test_next_call():
     assert Target(m(0), m(30)).at == m(0)
 
 
-def test_credits_left_trusts_the_providers_count():
+def test_credits_left_counts_the_larger_use_and_never_more_than_remain():
     assert credits_left(500, 30, None) == 470
     assert credits_left(500, 30, Usage(3, None, None)) == 470
     assert credits_left(500, 30, Usage(3, 90, 410)) == 410  # used elsewhere on the key too

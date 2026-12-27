@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import pkgutil
 import signal
@@ -201,7 +202,16 @@ COMMAND_FAILED = "Something went wrong running that command; it has been logged.
 
 
 async def _tell(interaction: discord.Interaction, text: str) -> None:
-    """`reply`, quietly giving up if the interaction is gone."""
+    """`reply`, quietly giving up if the interaction is gone. A command deferred
+    publicly that hasn't answered shows "thinking…" to everyone, and the first
+    followup would fill that message (its ephemeral flag ignored): it is
+    deleted first, so only the member sees `text`."""
+    if interaction.response.type == discord.InteractionResponseType.deferred_channel_message:
+        # ClientException: original_response needs a channel discord.py knows
+        with contextlib.suppress(discord.HTTPException, discord.ClientException):
+            original = await interaction.original_response()
+            if original.flags.loading and not original.flags.ephemeral:
+                await interaction.delete_original_response()
     try:
         await reply(interaction, text)
     except discord.HTTPException:  # token expired, interaction gone

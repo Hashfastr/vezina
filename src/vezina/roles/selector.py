@@ -1,4 +1,4 @@
-"""Team selector: pure logic for the reaction-role messages in #team-select.
+"""Team selector: the reaction-role messages in #team-select.
 
 Discord allows at most 20 distinct reactions per message, so the 32 teams are
 split into one message per conference (16 each). Policy: one team per user.

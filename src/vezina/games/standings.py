@@ -1,7 +1,9 @@
 """League standings embeds: group NHL standings by division and render them.
 
-Pure: no Discord I/O. One line per team (a code-block table cannot show custom
-emojis): `1. <emoji> **TOR**  GP 20 · 12-6-2 · 26 PTS · .650 · L10 6-3-1 · W2`.
+#standings shows images (games.standings_image); these text embeds are only the
+fallback when drawing them fails (cogs.standings). Pure: no Discord I/O. One
+line per team (a code-block table cannot show custom emojis):
+`1. <emoji> **TOR**  GP 20 · 12-6-2 · 26 PTS · .650 · L10 6-3-1 · W2`.
 """
 
 from __future__ import annotations

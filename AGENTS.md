@@ -136,6 +136,7 @@ uv sync                      # install deps (+ --extra logos to regenerate logo 
 uv run pytest -q             # full test suite (no network)
 uv run ruff format . && uv run ruff check .
 uv run pyright               # type check (dev dep; needs libatomic for its bundled node)
+uv run python scripts/commands_yml.py   # after changing a command: a test fails until rerun
 uv run python -m vezina      # run the bot (needs DISCORD_TOKEN, see README)
 ```
 
@@ -160,11 +161,15 @@ from agent sandboxes; use `podman ps -a`/`podman inspect vezina`, untruncated
 ## Architecture Overview
 
 discord.py bot, one guild. `bot.py` opens shared services (`bot.db` SQLite via
-`db.py` + `migrations/*.sql`, `bot.nhl` NHL API client) and auto-loads every
-module in `vezina/cogs/`. Decision logic lives in pure packages (`layout`,
-`games`, `moderation`, `feeds`, `onboarding`, `roles`, `teammods`, `modlog`,
-`cutover`, `exile`, `posts`, `contracts`); cogs are the
-thin Discord layer. Channel/category names come only from `names.py`.
+`db.py` + `migrations/*.sql`, `bot.odds_db` with `[parlays] enabled`, `bot.nhl`
+NHL API client, `bot.link_bans`, `bot.journal`, `bot.quiet_deletes`) and loads
+every module in `vezina/cogs/` as an extension (`cogs/moderation/` is one cog
+split into modules). Decision logic lives in the feature packages (every package
+under `src/vezina/` but `cogs/`, `services/` and `migrations/`; mostly pure, a few
+Discord-side helpers such as `onboarding.gate`, `teammods.seats`); cogs are the
+thin Discord layer. Channel/category names come only from `names.py`. `scripts/` holds the
+backup and logo scripts and `commands_yml.py`, which writes `commands.yml`:
+every command, who may run it, and the config flag some need.
 
 ## Conventions & Patterns
 
@@ -172,8 +177,21 @@ thin Discord layer. Channel/category names come only from `names.py`.
 - Never hard-delete text channels: use `services.archive.archive_channel`.
 - Cogs contribute `/setup` work via a class attribute `setup_steps = ((order, fn),)`;
   never use import-time registries (load_extension re-executes cog modules).
+- Reach another cog with `services.cogs.loaded_cog(bot, name)`, typed by its class
+  imported under `TYPE_CHECKING` only: a cog class imported at run time can be an
+  older copy than the loaded cog's, so `isinstance` against it fails. Helpers several
+  cogs share go in `services/` or the feature package (`onboarding.gate`,
+  `teammods.seats`), not in a cog module. Older ones still imported from cog modules
+  (`skrum.set_channel_muted`, `team_actions.set_muted`, `boarding.boardable`,
+  `setup.run_setup`/`planned_team_roles`, `standings.refresh_standings`,
+  `stocks.onboarding_error`) are plain functions; move them when touching them. Reuse a `services/` helper (replies,
+  choices, cooldowns, locks, text, refs, guild, members, ...) before writing one.
+- Tests: Discord fakes in `tests/fakes.py`, recorded data and the shipped word
+  lists in `tests/data.py`; a test module never imports another (shared helpers
+  go in a plain module like those).
 - Persistent buttons use `DynamicItem`/`View(timeout=None)` registered in `cog_load`.
-- Schema changes: add a new numbered migration; never edit an applied one.
+- Schema changes: add a new numbered migration (and its line in `tests/test_db.py`
+  `MIGRATION_SHA256`); never edit an applied one.
 - Log moderator-relevant actions with `vezina.modlog.record(bot, kind, line, **data)`
   (#mod-log line + JSON journal); mark housekeeping deletions with
   `services.quiet_deletes.mark` so #mod-log skips them.

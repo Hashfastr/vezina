@@ -30,6 +30,26 @@ def not_found(text: str = "gone") -> discord.NotFound:
     return discord.NotFound(MagicMock(status=404), text)
 
 
+def forbidden(text: str = "Missing Permissions") -> discord.Forbidden:
+    return discord.Forbidden(MagicMock(status=403), text)
+
+
+def http_error(status: int = 500, text: str = "boom") -> discord.HTTPException:
+    return discord.HTTPException(MagicMock(status=status), text)
+
+
+def frozen_datetime(at: datetime) -> type[datetime]:
+    """A datetime class whose now() is `at` (in `tz`, when given): monkeypatched
+    over a module's `datetime`, it holds that module's clock."""
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):  # pyright: ignore[reportIncompatibleMethodOverride]
+            return at if tz is None else at.astimezone(tz)
+
+    return FrozenDatetime
+
+
 # --- Interactions -------------------------------------------------------------
 
 
@@ -37,11 +57,14 @@ class FakeResponse:
     """``interaction.response``: answered at most once, by a message, an edit,
     a modal or a defer. Each method is an AsyncMock (``await_args`` and
     ``assert_awaited_*`` work) that raises on a second answer. Messages are
-    recorded in ``sent`` as ``(content, kwargs)``, shared with the followups."""
+    recorded in ``sent`` as ``(content, kwargs)``, shared with the followups.
+    ``type`` is what answered it, as discord.py records it (a defer is a slash
+    command's); None until then, and for one built ``done``."""
 
     def __init__(self, sent: list | None = None, *, done: bool = False) -> None:
         self.sent: list = [] if sent is None else sent
         self.done = done
+        self.type: discord.InteractionResponseType | None = None
         self.deferred: list[dict[str, Any]] = []
         self.send_message = AsyncMock(side_effect=self._send_message)
         self.edit_message = AsyncMock(side_effect=self._edit_message)
@@ -54,24 +77,26 @@ class FakeResponse:
     def reset(self) -> None:
         """Unanswered again, as on a fresh interaction (mocks keep their history)."""
         self.done = False
+        self.type = None
         self.deferred.clear()
 
-    def _answer(self) -> None:
+    def _answer(self, kind: discord.InteractionResponseType) -> None:
         assert not self.done, "interaction answered twice"
         self.done = True
+        self.type = kind
 
     async def _send_message(self, content=None, **kwargs) -> None:
-        self._answer()
+        self._answer(discord.InteractionResponseType.channel_message)
         self.sent.append((content, kwargs))
 
     async def _edit_message(self, **kwargs) -> None:
-        self._answer()
+        self._answer(discord.InteractionResponseType.message_update)
 
     async def _send_modal(self, modal) -> None:
-        self._answer()
+        self._answer(discord.InteractionResponseType.modal)
 
     async def _defer(self, **kwargs) -> None:
-        self._answer()
+        self._answer(discord.InteractionResponseType.deferred_channel_message)
         self.deferred.append(kwargs)
 
 

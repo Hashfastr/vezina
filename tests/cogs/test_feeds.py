@@ -9,7 +9,7 @@ import httpx
 import pytest
 import respx
 
-from tests.conftest import FIXTURES
+from tests.data import FIXTURES
 from tests.fakes import fake_channel, fake_interaction
 from vezina.cogs import feeds as cog_mod
 from vezina.config import Config
@@ -337,8 +337,8 @@ async def test_add_ignores_an_archived_only_channel(make_cog):
 
 @respx.mock  # never fetches: there is no channel to post to
 async def test_a_legacy_namesake_is_not_a_feed_channel(make_cog):
-    """/cutover parks the server's old channels in Legacy: an old #news-feed
-    there is no more live than an archived one."""
+    """An earlier /cutover parked the server's old channels in Legacy: an old
+    #news-feed there is no more live than an archived one."""
     old = fake_channel("news-feed", SimpleNamespace(name="Legacy 2"), channel_id=1)
     cog, guild = await make_cog([old])
     assert "No #news-feed" in await cog.add_feed(guild, URL, None)

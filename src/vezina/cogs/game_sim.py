@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -24,7 +25,6 @@ from discord.ext import commands
 from vezina import names
 from vezina.games import sim, store
 from vezina.games.choices import game_choices_for
-from vezina.games.events import GIF_EVENT_KEYS, latest_gif
 from vezina.games.live_render import event_embed
 from vezina.games.postgame import postgame_embed
 from vezina.games.render import pregame_post, season_matchup
@@ -35,6 +35,7 @@ from vezina.services.gifs import default_for, media
 from vezina.services.guild import live_text_channel
 from vezina.services.replies import reply
 from vezina.services.webhooks import channel_webhook, forget_channel_webhook, send_webhook
+from vezina.teamgifs.store import event_gif
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -175,10 +176,7 @@ class GameSim(commands.Cog):
         await send_webhook(self.bot, url, embed=embed, file=image)
         for event in events:
             await asyncio.sleep(delay)
-            gif = None
-            if event.key in GIF_EVENT_KEYS:
-                gif = await latest_gif(db, event.team, event.key)
-            image, file = media(gif, default_for(event.key))
+            image, file = media(await event_gif(db, event), default_for(event.key))
             await send_webhook(self.bot, url, embed=event_embed(event, image, siren), file=file)
 
         boxscore = await self.fetch(nhl.boxscore, pbp.game_id)
@@ -188,7 +186,7 @@ class GameSim(commands.Cog):
         await send_webhook(self.bot, url, embed=postgame_embed(away, home, stars, goalies))
         await channel.send("🧪 Simulation finished.")
 
-    async def fetch(self, call: Any, *args: Any) -> Any:
+    async def fetch[T](self, call: Callable[..., Awaitable[T]], *args: Any) -> T | None:
         """NHL data for the sim; None when unavailable (that part is left out)."""
         try:
             return await call(*args)

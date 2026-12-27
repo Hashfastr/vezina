@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import NamedTuple
 
 from vezina.db import Database, utcnow
+
+
+class Repost(NamedTuple):
+    """A fixed-link post: the member's message it stands for, and that member."""
+
+    original_id: int
+    author_id: int
 
 
 def webhook_key(channel_id: int) -> str:
@@ -45,25 +53,14 @@ async def posts_for(db: Database, original_ids: Iterable[int]) -> list[tuple[int
     return [(r["message_id"], r["channel_id"]) for r in rows]
 
 
-async def repost_originals(db: Database, message_ids: Iterable[int]) -> dict[int, int]:
-    """{message_id: original_id} for those of `message_ids` that are fixed-link posts."""
+async def reposts(db: Database, message_ids: Iterable[int]) -> dict[int, Repost]:
+    """{message_id: Repost} for those of `message_ids` that are fixed-link posts."""
     ids = list(message_ids)
     if not ids:
         return {}
     marks = ",".join("?" * len(ids))
     rows = await db.fetchall(
-        f"SELECT message_id, original_id FROM fixed_links WHERE message_id IN ({marks})", ids
+        f"SELECT message_id, original_id, author_id FROM fixed_links WHERE message_id IN ({marks})",
+        ids,
     )
-    return {r["message_id"]: r["original_id"] for r in rows}
-
-
-async def repost_authors(db: Database, message_ids: Iterable[int]) -> dict[int, int]:
-    """{message_id: author_id} for those of `message_ids` that are fixed-link posts."""
-    ids = list(message_ids)
-    if not ids:
-        return {}
-    marks = ",".join("?" * len(ids))
-    rows = await db.fetchall(
-        f"SELECT message_id, author_id FROM fixed_links WHERE message_id IN ({marks})", ids
-    )
-    return {r["message_id"]: r["author_id"] for r in rows}
+    return {r["message_id"]: Repost(r["original_id"], r["author_id"]) for r in rows}

@@ -6,7 +6,7 @@ import httpx
 import pytest
 import respx
 
-from tests.conftest import FIXTURES
+from tests.data import FIXTURES
 from vezina.feeds.fetch import FeedEntry, nhl_news_url
 from vezina.feeds.store import (
     TITLE_WINDOW,
@@ -43,8 +43,6 @@ async def test_add_and_list(db):
     assert [f.id for f in feeds] == [a, b]
     assert feeds[0].team == "TOR" and feeds[0].channel_id == 1
     assert feeds[1].team is None and feeds[1].etag is None
-    assert [f.id for f in await list_feeds(db, channel_id=2)] == [b]
-    assert await list_feeds(db, channel_id=99) == []
 
 
 async def test_add_duplicate_raises(db):
@@ -74,12 +72,6 @@ async def test_select_new_first_run_returns_only_newest(db):
     fid = await add_feed(db, URL, 1)
     assert await select_new(db, fid, newest_first(1, 2, 3)) == [entry(3)]
     assert await select_new(db, fid, newest_first(1, 2, 3)) == []
-
-
-async def test_select_new_first_run_limit(db):
-    fid = await add_feed(db, URL, 1)
-    got = await select_new(db, fid, newest_first(1, 2, 3), first_run_limit=2)
-    assert got == [entry(2), entry(3)]
 
 
 async def test_select_new_returns_unseen_oldest_first(db):

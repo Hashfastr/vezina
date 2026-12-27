@@ -64,14 +64,9 @@ async def remove_feed(db: Database, feed_id: int) -> bool:
     return await db.execute_count("DELETE FROM feeds WHERE id = ?", (feed_id,)) > 0
 
 
-async def list_feeds(db: Database, channel_id: int | None = None) -> list[Feed]:
-    """All feeds, or only those posting to `channel_id`, ordered by id."""
-    if channel_id is None:
-        rows = await db.fetchall("SELECT * FROM feeds ORDER BY id")
-    else:
-        rows = await db.fetchall(
-            "SELECT * FROM feeds WHERE channel_id = ? ORDER BY id", (channel_id,)
-        )
+async def list_feeds(db: Database) -> list[Feed]:
+    """All feeds, ordered by id."""
+    rows = await db.fetchall("SELECT * FROM feeds ORDER BY id")
     return [Feed.from_row(r) for r in rows]
 
 
@@ -89,6 +84,7 @@ async def update_cache(
 # considered (posted or marked seen): an id the feed still lists is never
 # forgotten, else every poll would post it again
 SEEN_KEEP = 1000
+FIRST_RUN_POSTS = 1  # entries a newly added feed posts (see select_new)
 
 
 async def _insert_seen(
@@ -121,15 +117,13 @@ async def mark_seen(db: Database, feed_id: int, entries: Sequence[FeedEntry]) ->
             await _insert_seen(db, feed_id, listed, {e.id for e in listed})
 
 
-async def select_new(
-    db: Database, feed_id: int, entries: Sequence[FeedEntry], first_run_limit: int = 1
-) -> list[FeedEntry]:
+async def select_new(db: Database, feed_id: int, entries: Sequence[FeedEntry]) -> list[FeedEntry]:
     """Return unseen entries oldest first and mark them seen.
 
     `entries` is expected newest first (as `parse_feed` returns); only the
     newest SEEN_KEEP count, older ones are ignored. On a feed's first run
     (nothing seen yet) every entry is marked seen but only the newest
-    `first_run_limit` are returned, so adding a feed doesn't flood the channel.
+    FIRST_RUN_POSTS are returned, so adding a feed doesn't flood the channel.
     """
     listed = entries[:SEEN_KEEP]
     async with db.transaction():
@@ -147,7 +141,7 @@ async def select_new(
             return []
         await _insert_seen(db, feed_id, unseen, {e.id for e in listed})
     if first_run:
-        unseen = unseen[:first_run_limit]
+        unseen = unseen[:FIRST_RUN_POSTS]
     return list(reversed(unseen))
 
 

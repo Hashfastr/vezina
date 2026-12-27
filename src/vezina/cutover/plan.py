@@ -67,10 +67,6 @@ def legacy_category(name: str) -> str:
     return f"{LEGACY_PREFIX}{name}"[:CATEGORY_NAME_MAX]
 
 
-def is_parked(category: str | None) -> bool:
-    return names.is_parked_category(category)
-
-
 def spec_channels(spec: ServerSpec) -> dict[str, str]:
     """{spec channel name: kind}."""
     return {ch.name: ch.kind for cat in spec.categories for ch in cat.channels}
@@ -104,14 +100,14 @@ def plan(
         if problem := mapping_problem(chan, target, kinds):
             problems.append(problem)
         else:
-            adopt.append(Adopt(chan.id, chan.name, target, is_parked(chan.category)))
+            adopt.append(Adopt(chan.id, chan.name, target, names.is_parked_category(chan.category)))
     adopted = {a.id for a in adopt}
     taken = {a.target for a in adopt}
 
     renamed: list[Rename] = []
     left_alone = 0
     for chan in channels:
-        if chan.id in adopted or is_parked(chan.category):
+        if chan.id in adopted or names.is_parked_category(chan.category):
             continue
         # a spec name outside the spec's categories (or the target of a mapping)
         # would be found by /setup's name lookup: an old #hockey-general must not become
@@ -127,7 +123,7 @@ def plan(
             cat
             for cat in categories
             if cat not in spec_categories
-            and not is_parked(cat)
+            and not names.is_parked_category(cat)
             and not cat.startswith(LEGACY_PREFIX)
         )
     )

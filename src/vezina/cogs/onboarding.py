@@ -19,12 +19,13 @@ A minor role added by hand is remembered in the profile (store.mark_minor), so
 a rejoin restores it; one a moderator takes off is forgotten (store.clear_minor),
 also while the bot was offline if the audit log shows it
 (minor_roles_taken_offline). Moderators change a member's gender by giving
-the gender role by hand: it is stored too (store.set_gender with force, see
-hand_given_gender), live or on startup for changes made while the bot was
+the gender role by hand: it is stored too (store.set_gender, see
+flow.hand_given_gender), live or on startup for changes made while the bot was
 offline, so restores re-apply it instead of undoing it. Women in Hockey is
 given by hand as well; restores never take it off (flow.gender_roles), nor give
 it back: exile or a leave loses it.
-A team role that grants permissions is never handed out here (see apply_roles).
+A team role that grants permissions is never handed out here (see
+onboarding.gate.apply_roles).
 The other roles members get by themselves are handed out whatever they grant,
 but /setup warns about dangerous permissions on them (self_service_roles_step).
 """
@@ -34,7 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -44,37 +45,41 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.bot import bot_of
-from vezina.cogs.roles import grants_permissions
-from vezina.cogs.setup import permission_label
-from vezina.cutover.role_guard import dangerous_flags
 from vezina.db import utcnow
 from vezina.exile import store as exile_store
 from vezina.modlog import record
 from vezina.nhl import teams
 from vezina.onboarding import store
 from vezina.onboarding.flow import (
-    GENDERS,
     Profile,
     RoleChange,
     completion_roles,
     gated_roles,
-    gender_role,
+    gender_role_names,
     gender_roles,
+    hand_given_gender,
     is_onboarded,
 )
+from vezina.onboarding.gate import (
+    REASON,
+    UNVERIFIED_RETRY_DELAYS,
+    admit,
+    apply_roles,
+    restore_member,
+    still_ungated,
+)
 from vezina.onboarding.locks import member_lock
-from vezina.permissions import is_server_mod
+from vezina.permissions import dangerous_flags, is_server_mod, permission_label
 from vezina.services import render_state
 from vezina.services.cooldowns import per_member
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
-from vezina.services.members import change_roles
+from vezina.services.members import change_roles, offline_role_removers, role_remover
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
 
 log = logging.getLogger(__name__)
-REASON = "Vezina onboarding"
 MESSAGE_KEY = "onboarding:message"
 DRAWN_KEY = "onboarding:message_drawn"  # render_state of the #welcome message
 GRANDFATHERED_KEY = "onboarding:grandfathered"  # when members from before the bot were let in
@@ -84,39 +89,6 @@ GENDER_NOTE = "To change your profile gender, ask a moderator."
 
 
 # --- Discord helpers ---------------------------------------------------------
-
-
-TEAMS_BY_NAME = {t.name: t for t in teams.TEAMS}
-
-
-def privileged_team_add(member: discord.Member, role: discord.Role) -> bool:
-    """Whether `role` is a team role granting permissions (cogs.roles
-    grants_permissions), so it must not be handed to `member`: logged. Checks
-    the very role apply_roles would add: role names aren't unique."""
-    if role.name not in TEAMS_BY_NAME or not grants_permissions(role):
-        return False
-    flags = dangerous_flags(role.permissions)
-    what = f"dangerous permissions ({', '.join(flags)})" if flags else "permissions"
-    log.warning(
-        "not giving team role %r to %s: it grants %s; run /setup", role.name, member.id, what
-    )
-    return True
-
-
-async def apply_roles(
-    member: discord.Member, change: RoleChange, also_remove: Sequence[discord.Role] = ()
-) -> bool:
-    """Add/remove roles by name, skipping roles the guild lacks and team roles
-    that grant permissions (change_roles skips the no-ops); `also_remove` (role
-    objects) go in the same request. Returns whether any role changed."""
-    by_name = {r.name: r for r in member.guild.roles}
-    for name in (*change.add, *change.remove):
-        if name not in by_name:
-            log.warning("onboarding role %r does not exist; run /setup", name)
-    add = [by_name[n] for n in change.add if n in by_name]
-    add = [r for r in add if not privileged_team_add(member, r)]
-    remove = [by_name[n] for n in change.remove if n in by_name]
-    return await change_roles(member, add, [*remove, *also_remove], reason=REASON)
 
 
 def channel_ref(guild: discord.Guild, name: str) -> str:
@@ -392,15 +364,6 @@ async def grandfather_existing(bot: Any, guild: discord.Guild, *, setup: bool) -
     return count
 
 
-async def restore_member(
-    bot: Any, member: discord.Member, profile: Profile, also_remove: Sequence[discord.Role] = ()
-) -> bool:
-    """Re-apply a finished profile's completion roles (minor role, gender, team;
-    no Unverified), taking `also_remove` off in the same request. Returns
-    whether any role changed; raises HTTPException."""
-    return await apply_roles(member, completion_roles(profile, bot.config.roles), also_remove)
-
-
 async def restore_onboarded(bot: Any, guild: discord.Guild) -> int:
     """Re-apply the completion roles of every member who finished onboarding.
     Catches up on rejoins while the bot was offline: on_member_join never ran, so
@@ -451,97 +414,13 @@ async def remember_minors(bot: Any, guild: discord.Guild) -> int:
     return marked
 
 
-# seconds between retries of a failed Unverified add on join; after the last,
-# the periodic gate sweep (GATE_SWEEP_MINUTES) takes over
-UNVERIFIED_RETRY_DELAYS = (5.0, 30.0, 120.0)
-
-
-async def still_ungated(bot: Any, member: discord.Member) -> bool:
-    """Whether an Unverified add (a retry, or the gate sweep's) still applies:
-    the member is still here, not exiled (cogs.exile owns their roles) and
-    hasn't finished onboarding. Called under member_lock before adding it."""
-    if member.guild.get_member(member.id) is None:
-        return False
-    if await exile_store.is_exiled(bot.db, member.id):
-        return False
-    return not is_onboarded(await store.get_profile(bot.db, member.id))
-
-
-async def send_to_onboarding(
-    bot: Any,
-    member: discord.Member,
-    retry_delays: Sequence[float] = (),
-    also_remove: Sequence[discord.Role] = (),
-) -> bool:
-    """Give `member` Unverified (and take `also_remove` off in the same
-    request); on failure wait each of `retry_delays` in turn and try again
-    while still_ungated. Returns whether it was applied."""
-    unverified = RoleChange(add=(bot.config.roles.unverified,))
-    for attempt, delay in enumerate((0.0, *retry_delays)):
-        if attempt:
-            if not await still_ungated(bot, member):
-                return False
-            await asyncio.sleep(delay)
-        async with member_lock(member.id):  # see current_screen
-            if attempt and not await still_ungated(bot, member):
-                return False
-            try:
-                await apply_roles(member, unverified, also_remove)
-                return True
-            except discord.HTTPException:
-                log.exception(
-                    "could not send %s to onboarding (attempt %d)", member.id, attempt + 1
-                )
-    return False  # the gate sweep retries
-
-
-async def admit(
-    bot: Any,
-    member: discord.Member,
-    retry_delays: Sequence[float] = (),
-    also_remove: Sequence[discord.Role] = (),
-) -> bool:
-    """A member joined while the bot is online. One who finished onboarding before
-    (a rejoin within the retention period) gets their completion roles back, as
-    restore_onboarded does for rejoins while offline; anyone else, or a rejoiner
-    whose roles can't be restored, gets Unverified (see send_to_onboarding) and
-    the "Get started" flow, which restores a finished profile's roles on its
-    first click. The privacy cog's on_member_join clears the profile's left_at
-    marker. Exiled members are left to cogs.exile: any role here would show
-    them channels. `also_remove` (role objects) are taken off in the same
-    request (cogs.exile.release: Exiled). Returns False if their roles
-    couldn't be changed (logged)."""
-    if await exile_store.is_exiled(bot.db, member.id):
-        return True
-    profile = await store.get_profile(bot.db, member.id)
-    if is_onboarded(profile):
-        assert profile is not None
-        try:
-            await restore_member(bot, member, profile, also_remove)
-            return True
-        except discord.HTTPException:  # roles left unnamed: the minor role is private
-            log.exception("could not restore the onboarding roles of %s on rejoin", member.id)
-    await store.ensure_profile(bot.db, member.id)
-    return await send_to_onboarding(bot, member, retry_delays, also_remove)
-
-
-def hand_given_gender(roles: Any, held: Iterable[str], stored: str | None) -> str | None:
-    """The gender whose role a member holds (`held`: role names) besides their
-    stored one's: a moderator gave it by hand, as the bot only gives the
-    stored gender's role. None if there is none, or several (no telling which
-    is meant)."""
-    by_role = {gender_role(g, roles): g for g in GENDERS}
-    given = {by_role[name] for name in held if name in by_role} - {stored}
-    return given.pop() if len(given) == 1 else None
-
-
 async def remember_genders(bot: Any, guild: discord.Guild) -> int:
     """Store the gender of every member holding a gender role a moderator gave
     by hand while the bot was offline (hand_given_gender): restore_onboarded
     would otherwise put the stored one back. Exiled members are left to
     cogs.exile. Returns how many profiles changed."""
     roles = bot.config.roles
-    genders = {gender_role(g, roles) for g in GENDERS}
+    genders = gender_role_names(roles)
     profiles = await store.onboarded_profiles(bot.db)
     exiled = await exile_store.exiled_ids(bot.db)
     changed = 0
@@ -552,7 +431,8 @@ async def remember_genders(bot: Any, guild: discord.Guild) -> int:
         profile = profiles.get(member.id) or await store.get_profile(bot.db, member.id)
         gender = hand_given_gender(roles, held, profile.gender if profile else None)
         if gender is not None:
-            changed += await store.set_gender(bot.db, member.id, gender, force=True)
+            await store.set_gender(bot.db, member.id, gender)
+            changed += 1
     if changed:
         log.info("stored %d gender role(s) given by hand while offline", changed)
     return changed
@@ -566,7 +446,7 @@ async def gender_role_given(bot: Any, before: discord.Member, after: discord.Mem
     roles stay out of it (vezina.privacy.private_roles). Returns whether the
     stored gender changed."""
     roles = bot.config.roles
-    genders = {gender_role(g, roles) for g in GENDERS}
+    genders = gender_role_names(roles)
     added = [r.name for r in after.roles if r not in before.roles and r.name in genders]
     if not added:  # every member update lands here: no DB read for the rest
         return False
@@ -575,7 +455,7 @@ async def gender_role_given(bot: Any, before: discord.Member, after: discord.Mem
         gender = hand_given_gender(roles, added, profile.gender if profile else None)
         if gender is None or await exile_store.is_exiled(bot.db, after.id):
             return False
-        await store.set_gender(bot.db, after.id, gender, force=True)
+        await store.set_gender(bot.db, after.id, gender)
         try:
             await apply_roles(after, gender_roles(gender, roles))
         except discord.HTTPException:  # role left unnamed: gender roles are private
@@ -595,26 +475,6 @@ async def catch_up(bot: Any, guild: discord.Guild, *, setup: bool) -> tuple[int,
 
 
 GATE_SWEEP_MINUTES = 10
-REMOVER_LOOKBACK = timedelta(minutes=2)  # audit entries older than this are another removal
-
-
-async def role_remover(member: discord.Member, role: discord.Role) -> int | None:
-    """Who just took `role` off `member`, from the audit log; None if it can't
-    tell (no View Audit Log, or no recent entry)."""
-    since = datetime.now(UTC) - REMOVER_LOOKBACK
-    try:
-        async for entry in member.guild.audit_logs(
-            limit=10, action=discord.AuditLogAction.member_role_update
-        ):
-            if entry.created_at < since:
-                break
-            removed = getattr(entry.before, "roles", None) or ()
-            target = getattr(entry.target, "id", None)
-            if target == member.id and any(r.id == role.id for r in removed):
-                return entry.user_id
-    except discord.HTTPException:
-        log.debug("could not read the audit log for a role removal", exc_info=True)
-    return None
 
 
 def record_minor_cleared(bot: Any, user_id: int, by: int | None, when: str = "") -> None:
@@ -624,51 +484,19 @@ def record_minor_cleared(bot: Any, user_id: int, by: int | None, when: str = "")
     record(bot, "minor_cleared", line, user_id=user_id, by=by)
 
 
-OFFLINE_REMOVALS_SCAN = 200  # newest role-update audit entries read by minor_role_removers
-
-
-async def minor_role_removers(
-    bot: Any, guild: discord.Guild, minor_ids: set[int], user_ids: set[int]
-) -> dict[int, int]:
-    """{member: moderator} for those of `user_ids` whose latest change of a
-    minor role (`minor_ids`), among the OFFLINE_REMOVALS_SCAN newest role
-    updates in the audit log, is a moderator taking it off: not an add, not
-    the bot's own removal, not a wholesale strip that took a gender role too
-    (the rules of minor_role_taken). Empty without View Audit Log."""
-    me = getattr(getattr(bot, "user", None), "id", None)
-    roles = bot.config.roles
-    genders = {roles.male, roles.female, roles.unspecified}
-    latest: dict[int, int | None] = {}  # member -> moderator, None: not a moderator's removal
-    try:
-        async for entry in guild.audit_logs(
-            limit=OFFLINE_REMOVALS_SCAN, action=discord.AuditLogAction.member_role_update
-        ):
-            target = getattr(entry.target, "id", None)
-            removed = getattr(entry.before, "roles", None) or ()
-            added = getattr(entry.after, "roles", None) or ()
-            touched = any(r.id in minor_ids for r in (*removed, *added))
-            if target not in user_ids or target in latest or not touched:
-                continue  # newest first: only their latest change of the role counts
-            taken = not any(r.id in minor_ids for r in added)
-            wholesale = any(getattr(r, "name", None) in genders for r in removed)
-            by_moderator = entry.user_id not in (None, me)
-            latest[target] = entry.user_id if taken and by_moderator and not wholesale else None
-    except discord.HTTPException:
-        log.debug("could not read the audit log for minor role removals", exc_info=True)
-    return {uid: by for uid, by in latest.items() if by is not None}
-
-
 async def minor_roles_taken_offline(
     bot: Any, guild: discord.Guild, members: Sequence[discord.Member], profiles: dict[int, Profile]
 ) -> list[int]:
     """Forget (store.clear_minor) the minor of `members` whose minor role a
     moderator took off while the bot was offline, as minor_role_taken does
     live; restore_onboarded would otherwise add it straight back. Only on the
-    audit log's word (minor_role_removers): after a rejoin while offline
-    (Discord drops every role, with no entry), without View Audit Log, or when
-    the entry is too old to find, the role is restored. Returns the user ids
-    forgotten."""
-    minor = bot.config.roles.minor
+    audit log's word (offline_role_removers, by minor_role_taken's rules: not
+    the bot's own removal, nor a wholesale strip that took a gender role too):
+    after a rejoin while offline (Discord drops every role, with no entry),
+    without View Audit Log, or when the entry is too old to find, the role is
+    restored. Returns the user ids forgotten."""
+    roles = bot.config.roles
+    minor = roles.minor
     minor_ids = {r.id for r in guild.roles if r.name == minor}
     missing = {
         m.id
@@ -677,8 +505,15 @@ async def minor_roles_taken_offline(
     }
     if not minor_ids or not missing:
         return []
+    genders = gender_role_names(roles)
+
+    def wholesale(removed: Sequence[Any]) -> bool:
+        return any(getattr(r, "name", None) in genders for r in removed)
+
+    me = getattr(getattr(bot, "user", None), "id", None)
+    removers = await offline_role_removers(guild, minor_ids, missing, me, skip=wholesale)
     forgotten = []
-    for user_id, by in (await minor_role_removers(bot, guild, minor_ids, missing)).items():
+    for user_id, by in removers.items():
         if await store.clear_minor(bot.db, user_id):
             record_minor_cleared(bot, user_id, by, " while the bot was offline")
             forgotten.append(user_id)
@@ -697,7 +532,7 @@ async def minor_role_taken(bot: Any, before: discord.Member, after: discord.Memb
     minor = next((r for r in before.roles if r.name == roles.minor), None)
     if minor is None:
         return False
-    genders = {roles.male, roles.female, roles.unspecified}
+    genders = gender_role_names(roles)
     lost = {r.name for r in before.roles} - {r.name for r in after.roles}
     if lost & genders or await exile_store.is_exiled(bot.db, after.id):
         return False
@@ -738,14 +573,14 @@ async def self_service_roles_step(bot: Any, guild: discord.Guild) -> str | None:
     """/setup step: warn about each role ordinary members get (onboarding's
     Unverified, minor and gender roles; Women in Hockey, given by hand;
     /newsfeed, #role-select) that grants a dangerous permission
-    (cutover.role_guard.DANGEROUS_PERMS): every member who gets the role gets
+    (permissions.DANGEROUS_PERMS): every member who gets the role gets
     that too. Only reported, nothing changed or refused:
     hand-made roles from before the bot may still hold Discord's old defaults
     (Mention @everyone), and holding the roles back would break onboarding.
     Team roles and #role-select's roles are refused instead (cogs.roles,
     cogs.role_select)."""
     r = bot.config.roles
-    self_service = {r.unverified, r.minor, r.male, r.female, r.unspecified}
+    self_service = {r.unverified, r.minor, *gender_role_names(r)}
     self_service |= {r.women_in_hockey, r.news, r.swear_jar}
     lines = []
     for role in guild.roles:
@@ -772,7 +607,7 @@ async def toggle_role(
     or (joining) the member hasn't finished onboarding: a role that grants view
     access would otherwise override Unverified's deny and skip onboarding."""
     db = bot_of(interaction).db
-    if join and not is_onboarded(await store.get_profile(db, interaction.user.id)):
+    if join and not await store.has_onboarded(db, interaction.user.id):
         await interaction.response.send_message(NOT_ONBOARDED, ephemeral=True)
         return None
     if (member := interaction_member(interaction)) is None:  # guild-only commands
@@ -813,6 +648,7 @@ class Onboarding(commands.Cog):
 
     async def cog_unload(self) -> None:
         self.sweep.cancel()
+        self.bot.remove_dynamic_items(RetiredQuestionButton, RetiredGenderRequestButton)
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:

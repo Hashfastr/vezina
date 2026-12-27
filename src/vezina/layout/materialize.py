@@ -11,12 +11,15 @@ moderator access to the same roles.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING
 
 import discord
 
 from vezina.layout.spec import EVERYONE, Overwrites
 from vezina.permissions import moderator_roles
+
+if TYPE_CHECKING:
+    from vezina.config import Config
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +63,7 @@ def bot_flags(guild: discord.Guild) -> frozenset[str] | None:
     return None if me.administrator else granted_flags(me)
 
 
-def guild_roles(guild: discord.Guild, config: Any) -> SpecRoles:
+def guild_roles(guild: discord.Guild, config: Config) -> SpecRoles:
     """{spec role name: guild roles}. The moderator name maps to every role
     `moderator_roles` resolves (never to a same-named lookalike when IDs are
     set); it is absent when none can be found. Any other name maps to the

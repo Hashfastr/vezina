@@ -1,17 +1,14 @@
-import json
 from dataclasses import replace
-from pathlib import Path
 
+from tests.data import capwages_json
 from vezina.contracts.capwages import parse_player
 from vezina.contracts.players import Player
 from vezina.contracts.view import contract_embed, did_you_mean, not_found, year_table
 from vezina.nhl.teams import BY_ABBREV
 
-FIXTURES = Path(__file__).parent.parent / "fixtures" / "capwages"
-
 
 def load(name):
-    found = parse_player(json.loads((FIXTURES / f"{name}.json").read_text()))
+    found = parse_player(capwages_json(name))
     assert found is not None
     return found
 

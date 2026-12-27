@@ -12,18 +12,18 @@ from discord.ext import commands
 
 from vezina.cutover.role_guard import TEAM_NAMES
 from vezina.modlog import record
-from vezina.permissions import moderator_roles
+from vezina.permissions import moderator_roles, permission_labels
 from vezina.roles.order import (
     HIERARCHY_PERMS,
     RoleInfo,
     RoleOrderPlan,
-    labels,
     plan_role_order,
     with_permissions,
 )
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.config import Config
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /setup: role order"
@@ -68,7 +68,7 @@ def moderating_top_roles(guild: Any, cleared: frozenset[int]) -> frozenset[int]:
     return frozenset(tops)
 
 
-def guild_plan(guild: Any, config: Any, cleared: frozenset[int] = frozenset()) -> RoleOrderPlan:
+def guild_plan(guild: Any, config: Config, cleared: frozenset[int] = frozenset()) -> RoleOrderPlan:
     """The plan for `guild`; `cleared`: role ids just stripped of their permissions
     (the cache may not show that yet). The plan assumes its strip succeeds, so
     the members' powers are counted without the stripped roles' permissions."""
@@ -104,8 +104,9 @@ async def execute(bot: Any, guild: Any) -> list[str]:
             await role.edit(permissions=discord.Permissions.none(), reason=REASON)
         except discord.HTTPException as exc:
             log.warning("role order: strip @%s: %s", info.name, exc)
+            flags = permission_labels(info.permissions)
             lines.append(
-                f"⚠️ Couldn't remove @{info.name}'s permissions ({labels(info.permissions)}): "
+                f"⚠️ Couldn't remove @{info.name}'s permissions ({flags}): "
                 "do it yourself (Server Settings → Roles)."
             )
             failed = True

@@ -1,9 +1,9 @@
 """Archive service: the bot never hard-deletes text channels, it archives them.
 
-A channel being removed either moves back to its home category, or is made
-moderator-only (every moderator role, `permissions.moderator_roles`) and
-parked in the Archive category. Voice channels carry no
-history, so they are simply deleted. Old archived channels are pruned later.
+A channel being removed (a finished game's) is made moderator-only (every
+moderator role, `permissions.moderator_roles`) and parked in the Archive
+category. Voice channels carry no history, so they are simply deleted. Old
+archived channels are pruned later.
 
 The decision is a pure function (`decide`); `archive_channel` applies it.
 """
@@ -21,13 +21,7 @@ import discord
 
 from vezina import names
 from vezina.db import Database, utcnow
-from vezina.layout.materialize import PermissionOverwrites, bot_flags, guild_roles, materialize
-from vezina.layout.spec import (
-    ServerSpec,
-    channel_overwrites,
-    home_category,
-    settable_overwrites,
-)
+from vezina.layout.materialize import PermissionOverwrites
 from vezina.permissions import moderator_roles
 
 log = logging.getLogger(__name__)
@@ -50,13 +44,6 @@ MOVABLE_CHANNELS = (
 
 
 @dataclass(frozen=True)
-class Relocate:
-    """Move the channel to its home category instead of archiving it."""
-
-    category: str
-
-
-@dataclass(frozen=True)
 class ArchiveIt:
     """Make the channel moderator-only and move it to the Archive category."""
 
@@ -66,34 +53,13 @@ class DeleteVoice:
     """Delete the (voice) channel outright."""
 
 
-Decision = Relocate | ArchiveIt | DeleteVoice
+Decision = ArchiveIt | DeleteVoice
 
 
-def decide(
-    kind: Kind,
-    home_category: str | None,
-    current_category: str | None,
-    *,
-    home_taken: bool = False,
-) -> Decision:
-    """Decide what removing a channel means.
-
-    - voice channels are deleted (nothing worth keeping);
-    - a live channel with a home category elsewhere goes home, unless its home
-      already holds a channel of that name (`home_taken`);
-    - otherwise (no home, already at home, or parked in Archive/Legacy: the old
-      server's channels and archived ones must never be published) it is archived.
-    """
-    if kind == "voice":
-        return DeleteVoice()
-    if (
-        home_category is not None
-        and home_category != current_category
-        and not names.is_parked_category(current_category)
-        and not home_taken
-    ):
-        return Relocate(home_category)
-    return ArchiveIt()
+def decide(kind: Kind) -> Decision:
+    """What removing a channel means: a voice channel is deleted (nothing
+    worth keeping), any other is archived."""
+    return DeleteVoice() if kind == "voice" else ArchiveIt()
 
 
 def channel_kind(channel: discord.abc.GuildChannel) -> Kind:
@@ -134,40 +100,15 @@ async def archive_channel(
     db: Database,
     *,
     config: Any,
-    spec: ServerSpec | None = None,
     reason: str,
 ) -> Decision:
-    """Remove `channel` the safe way (see module docstring). Returns the decision applied.
-
-    With `spec`, a live spec channel outside its home category goes home and gets
-    the spec's role overwrites for it (not the category's: #rules, #welcome,
-    #freaky-memes... differ from theirs). Member overwrites are kept. One in
-    Archive/Legacy, or whose home already has a channel of its name, is archived.
-    """
-    current = channel.category.name if channel.category else None
-    home = home_category(spec, channel.name) if spec is not None else None
-    home_cat = discord.utils.get(guild.categories, name=home) if home is not None else None
-    taken = home_cat is not None and any(
-        c.name == channel.name and c.id != channel.id for c in home_cat.channels
-    )
-    decision = decide(channel_kind(channel), home, current, home_taken=taken)
-
+    """Remove `channel` the safe way (see module docstring). Returns the decision applied."""
+    decision = decide(channel_kind(channel))
     if isinstance(decision, DeleteVoice):
         await channel.delete(reason=reason)
         return decision
     if not isinstance(channel, MOVABLE_CHANNELS):
         raise TypeError(f"can't archive {channel.type} channel {channel.name}")
-    if isinstance(decision, Relocate):
-        target = discord.utils.get(guild.categories, name=decision.category)
-        if target is not None and spec is not None:  # a home comes only from the spec
-            await channel.edit(
-                category=target,
-                overwrites=_spec_overwrites(guild, channel, spec, config),
-                reason=reason,
-            )
-            return decision
-        log.warning("home category %r missing; archiving %s", decision.category, channel.name)
-        decision = ArchiveIt()
 
     moderators = moderator_roles(guild, config)
     if not moderators:
@@ -175,7 +116,7 @@ async def archive_channel(
     category = await ensure_archive_category(guild, moderators)
     # Archiving a channel already in the Archive category needs no room and keeps
     # its original archived_at, so archiving it again can't extend its retention.
-    already = current == names.ARCHIVE
+    already = channel.category is not None and channel.category.name == names.ARCHIVE
     if not already and len(category.channels) >= CATEGORY_LIMIT:
         await adopt_untracked_games(category, db)
         # channels in Archive the prune can't touch (no row) take room too
@@ -195,23 +136,6 @@ async def archive_channel(
         (channel.id, channel.name, reason, utcnow()),
     )
     return decision
-
-
-def _spec_overwrites(
-    guild: discord.Guild, channel: discord.abc.GuildChannel, spec: ServerSpec, config: Any
-) -> PermissionOverwrites:
-    """The spec's role overwrites for `channel`, plus its current member overwrites
-    (team-mod grants, mutes), as /setup's SyncOverwrites does. Flags the bot
-    doesn't hold server-wide (Use External Apps) are left out, as /setup leaves
-    them out: Discord refuses the whole edit (403) otherwise."""
-    mapping, missing = settable_overwrites(
-        channel_overwrites(spec, channel.name) or {}, bot_flags(guild)
-    )
-    if missing:
-        log.warning("bot lacks %s: left out of #%s's overwrites", sorted(missing), channel.name)
-    members = {t: o for t, o in channel.overwrites.items() if not isinstance(t, discord.Role)}
-    roles = materialize(mapping, guild_roles(guild, config), guild.self_role)
-    return {**members, **roles}
 
 
 def select_for_pruning(

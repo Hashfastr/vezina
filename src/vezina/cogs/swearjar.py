@@ -36,7 +36,6 @@ under pr1ck, "fucks" under fuck), so word: is resolved the same way.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import sqlite3
 from collections import OrderedDict
@@ -51,14 +50,14 @@ from vezina import names
 from vezina.bot import bot_of
 from vezina.cogs.boarding import boardable
 from vezina.cogs.moderation import COG_NAME as MODERATION_COG
-from vezina.cogs.moderation import Moderation
 from vezina.moderation.wordlists import REGEX_PREFIX, WordMatcher
 from vezina.modlog import record
 from vezina.modlog.format import pack
 from vezina.services.choices import CHOICE_NAME_MAX, MAX_CHOICES
+from vezina.services.cogs import loaded_cog
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
-from vezina.services.replies import reply, reply_late
+from vezina.services.replies import answer, refuse, reply, reply_late
 from vezina.services.text import NO_PINGS, clip
 from vezina.swearjar import store
 from vezina.swearjar.rules import (
@@ -74,6 +73,7 @@ from vezina.swearjar.rules import (
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.cogs.moderation import Moderation
 
 log = logging.getLogger(__name__)
 COG_NAME = "SwearJar"
@@ -90,8 +90,8 @@ DELETED_REMEMBERED = 10_000  # deleted message ids kept (SwearJar.deleted_ids)
 def profanity_matcher(bot: Any) -> WordMatcher | None:
     """The matcher excess cussing uses; None without the Moderation cog (then
     no message reaches on_clean_message anyway)."""
-    cog = bot.get_cog(MODERATION_COG)
-    return cog.profanity_matcher() if isinstance(cog, Moderation) else None
+    moderation: Moderation | None = loaded_cog(bot, MODERATION_COG)
+    return moderation.profanity_matcher() if moderation is not None else None
 
 
 async def word_autocomplete(
@@ -363,13 +363,7 @@ class SwearJar(commands.Cog, name=COG_NAME):
             board = await store.leaders(self.bot.db, BOARD_SIZE, terms)
         except sqlite3.Error:
             log.exception("could not read the swear jar board")
-            # the first followup would fill the public "thinking" message (its
-            # ephemeral flag ignored): drop that message so the error is private
-            with contextlib.suppress(discord.HTTPException):
-                await interaction.delete_original_response()
-            await interaction.followup.send(
-                "Couldn't read the swear jar; try again.", ephemeral=True
-            )
+            await refuse(interaction, True, "Couldn't read the swear jar; try again.")
             return
         empty = "Nobody has sworn yet." if term is None else "Nobody has said that one yet."
         embed = discord.Embed(
@@ -379,7 +373,7 @@ class SwearJar(commands.Cog, name=COG_NAME):
         )
         if terms is not None and len(terms) > 1:
             embed.set_footer(text=clip("Counts " + ", ".join(sorted(terms)), FOOTER_MAX))
-        await interaction.followup.send(embed=embed, allowed_mentions=NO_PINGS)
+        await answer(interaction, True, embed=embed)
 
     async def known_terms(self) -> frozenset[str]:
         """The listed profanity terms and the terms with counts (a word

@@ -208,6 +208,12 @@ def test_clickable_dangerous_link_beside_a_quoted_one_is_security(history):
     assert "y[.]example/b[.]exe" in verdict.reason
 
 
+def test_a_backtick_in_a_dangerous_link_stays_inside_its_code_span(history):
+    verdict = DangerousLinkDetector().check(msg("https://x.example/a`b/setup.exe"), history)
+    assert verdict is not None
+    assert verdict.reason == "link to a .exe file: `https://x[.]example/ab/setup[.]exe`"
+
+
 @pytest.mark.parametrize(
     "text",
     [

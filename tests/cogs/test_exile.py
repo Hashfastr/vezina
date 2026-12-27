@@ -276,7 +276,7 @@ async def test_enforce_loop_re_exiles_members(env):
 
 async def test_exiling_a_team_mod_revokes_them(env):
     """Exile is absolute: a team moderator's standing goes with /exile add, the
-    join and enforce paths alike (cogs.teammods.revoke_exiled)."""
+    join and enforce paths alike (teammods.seats.revoke_exiled)."""
     from vezina.teammods import store as teammods_store
 
     await teammods_store.add_team_mod(env.bot.db, env.alice.id, "BOS")

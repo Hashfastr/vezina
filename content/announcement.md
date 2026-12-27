@@ -31,7 +31,7 @@ We're going with the MPA's **PG-13** rating: a balance between appropriate and a
 Full rules in {#rules}. As we grow, we'll update them openly, and say why where we can.
 
 ## Getting started
-1. **{#welcome}**: press **Get started** (two quick questions).
+1. **{#welcome}**: press **Get started** to unlock the server.
 2. **{#team-select}**: react with your team's logo to unlock its channels.
 3. **Game days**: each game gets its own channel 30 min before puck drop, with live goals, penalties and scores.
 

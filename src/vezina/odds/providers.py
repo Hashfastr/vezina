@@ -23,19 +23,18 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from typing import Protocol
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
 
 import httpx
 
 from vezina.odds.cache import LINES, Event, Price, PropPrice, Usage
-from vezina.parlays.rules import MILLI, MONEYLINE, OVER, PUCKLINE, TOTAL, UNDER
+from vezina.parlays.rules import MARKETS, MILLI, MONEYLINE, OVER, PUCKLINE, TOTAL, UNDER
 
 log = logging.getLogger(__name__)
 
 NHL_FEED = "nhl"
 THE_ODDS_API = "the-odds-api"
-MARKETS = (MONEYLINE, PUCKLINE, TOTAL)
 # a market's implied probabilities (1 / decimal odds) add up to 1 plus the
 # bookmaker's margin: outside this the prices are wrong or half-updated
 MIN_OVERROUND = 1.0
@@ -126,6 +125,16 @@ class HttpProvider:
         if self.http is not None and self._own_http:
             await self.http.aclose()
             self.http = None
+
+
+def parse_time(value: Any) -> datetime | None:
+    """A provider's ISO 8601 time ("Z" for UTC) in UTC; None when missing or malformed."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
+    except ValueError:
+        return None
 
 
 # ---- validation -------------------------------------------------------------

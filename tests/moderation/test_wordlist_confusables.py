@@ -1,11 +1,12 @@
 import pytest
 
-from vezina.moderation.wordlists import Wordlists, WordMatcher, normalize
+from tests.data import shipped_wordlists
+from vezina.moderation.wordlists import WordMatcher, normalize
 
 
 @pytest.fixture(scope="module")
 def lists():
-    return Wordlists.load()
+    return shipped_wordlists()
 
 
 @pytest.mark.parametrize(

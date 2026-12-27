@@ -15,18 +15,35 @@ A team's stock trades before its puck drop and once the standings count the
 result (the team's standings games_played went past its count before the
 game), not in between: intermissions included, as the score so far is known.
 The lowest team (`floor_teams`, price 1) sets every price, so while one of
-its games is closed, every team is (see cogs.stocks.Stocks.closed).
+its games is closed, every team is (see cogs.stocks.Stocks.closed). Only
+regular-season games close (`counted_by_standings`): the standings never
+count preseason or playoff games. Prices come only from standings listing
+every team (`complete_prices`). The count before a game is taken from the
+standings seen before it ended (`note_pregame`); a game first seen after a
+restart may already be counted while it still looks in progress, so
+standings seen at most SNAPSHOT_TRUSTED before its puck drop are preferred
+then.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
-from vezina.nhl.models import FINAL_STATES, PRE_GAME_STATES, PlayByPlay, StandingRow
+from vezina.games.lifecycle import State
+from vezina.nhl.models import FINAL_STATES, PRE_GAME_STATES, REGULAR_SEASON, PlayByPlay, StandingRow
+from vezina.nhl.teams import TEAMS
+
+if TYPE_CHECKING:
+    from vezina.games.store import GameRow
 
 STARTING = 100
 FLOOR = 100
+# Standings seen at most this long before a puck drop count the teams' games before
+# it: no team plays two games that close together (see note_pregame).
+SNAPSHOT_TRUSTED = timedelta(hours=6)
 
 
 def prices(rows: Iterable[StandingRow]) -> dict[str, int]:
@@ -36,6 +53,14 @@ def prices(rows: Iterable[StandingRow]) -> dict[str, int]:
         return {}
     lowest = min(r.points for r in rows)
     return {r.abbrev: r.points - lowest + 1 for r in rows}  # exact: no float average
+
+
+def complete_prices(rows: list[StandingRow]) -> dict[str, int]:
+    """`prices` of standings listing every team, else {}: with a team left
+    out (a malformed row, see nhl.models.parse_standings) the lowest points, and
+    so every price, could jump for one refresh."""
+    price = prices(rows)
+    return price if len(price) >= len(TEAMS) else {}
 
 
 def floor_teams(price: Mapping[str, int]) -> set[str]:
@@ -74,21 +99,67 @@ class GameNow:
     pbp: PlayByPlay | None  # the live feed, when not yet seen ended
 
 
-def closed_reason(game: GameNow | None) -> str | None:
+def closed_reason(game: GameNow) -> str | None:
     """Why a team's stock can't trade right now, or None when it can.
 
     Closed from puck drop (intermissions too) until the standings (and so the
     price) include the result: otherwise anyone watching the game could trade
     on a known score or result before the price moves.
     """
-    if game is None:
-        return None
     if game.ended or (game.pbp is not None and game.pbp.state in FINAL_STATES):
         if not game.counted:
             return "the game just ended; trading reopens once the standings count it"
         return None
-    if game.pbp is None or game.pbp.state in PRE_GAME_STATES:
-        return None  # puck not dropped yet
-    if game.pbp.clock is None:
+    if game.pbp is None or game.pbp.state in PRE_GAME_STATES or game.pbp.clock is None:
         return None  # puck not dropped yet
     return "the game is on; trading reopens once the standings count it"
+
+
+def ended(row: GameRow) -> bool:
+    """The bot saw the game end (an archived game without final_at may also
+    have been postponed or missed while offline: see cogs.stocks.Stocks.closed)."""
+    return row.final_at is not None or row.state == State.FINAL
+
+
+def counted_by_standings(row: GameRow) -> bool:
+    """A regular-season game (or one of unknown type: closing is the safe side);
+    the standings never count preseason or playoff games."""
+    return row.game_type is None or row.game_type == REGULAR_SEASON
+
+
+def note_pregame(
+    notes: Mapping[str, dict[str, int]],
+    started: list[GameRow],
+    snapshot: Mapping[str, int] | None,
+    fresh: Mapping[str, int] | None = None,
+    snapshot_at: datetime | None = None,
+) -> dict[str, dict[str, int]]:
+    """{game_id: {team: games_played before it}} for the `started` games
+    (older entries are dropped). A game noted already keeps its counts; a new
+    one takes them from the `fresh` standings while it is in progress (the
+    standings don't count it yet), else from `snapshot`, the standings seen
+    before (None: unknown, the game isn't noted).
+
+    A game that ended and was counted while the bot was offline still looks in
+    progress until the live loop marks it final, and `fresh` counts it already:
+    noted from them, it would never look counted (closed for
+    cogs.stocks.ENDED_WINDOW). So when the snapshot was seen (`snapshot_at`) at
+    most SNAPSHOT_TRUSTED before its puck drop, each team's count is the lower
+    of the two: the snapshot can't miss an earlier game of the team (none is
+    that close), and the lower count also covers a new season (fresh counts
+    restart from 0)."""
+    out: dict[str, dict[str, int]] = {}
+    for g in started:
+        key = str(g.game_id)
+        if key in notes:
+            out[key] = notes[key]
+            continue
+        over = ended(g) or g.state == State.ARCHIVED
+        source = snapshot
+        if fresh is not None and not over:
+            trusted = snapshot_at is not None and snapshot_at >= g.start_utc - SNAPSHOT_TRUSTED
+            before = (snapshot or {}) if trusted else {}
+            source = {team: min(count, before.get(team, count)) for team, count in fresh.items()}
+        if source is not None and g.away in source and g.home in source:
+            out[key] = {g.away: source[g.away], g.home: source[g.home]}
+    return out

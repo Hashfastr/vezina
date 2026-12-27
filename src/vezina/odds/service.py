@@ -74,6 +74,7 @@ LOOKAHEAD = timedelta(days=8)  # NHL games to match events against (the schedule
 KEEP_EVENTS = timedelta(days=1)  # cached events are pruned this long after their start
 UNAVAILABLE = "Odds are unavailable right now."
 NO_PRICES = "The odds source has no prices right now; try again later."
+MONTH_SPENT = "This month's odds budget is spent."
 # a metered source is called on demand only when a game starts this soon (owner
 # decision, 2026-12-25): off days and breaks spend no credits on requests
 ON_DEMAND_METERED = timedelta(hours=24)
@@ -87,7 +88,6 @@ PROPS_NOT_LISTED = "The odds source doesn't list this game yet; try again later.
 PROPS_NONE = "No player props for this game yet; try again later."
 PROPS_ROSTERS = "Couldn't reach the NHL for the rosters; try again in a minute."
 PROPS_DAY_SPENT = "Today's player props budget is spent; try again tomorrow."
-PROPS_MONTH_SPENT = "This month's odds budget is spent."
 ROSTER_TTL = timedelta(hours=6)  # a team's roster, to match players, is reused this long
 EVENT_LIST_TTL = timedelta(hours=6)  # an event id is looked up again in the list after this
 DAY = timedelta(hours=24)  # the props allowance's window
@@ -135,6 +135,12 @@ def make_props_source(config: OddsConfig, providers: Mapping[str, Provider]) -> 
     if isinstance(found, TheOddsAPI):
         return found
     return TheOddsAPI(api_key=config.api_key, bookmakers=config.bookmakers)
+
+
+def unforeseen_error(provider: str, exc: Exception, usage: Usage | None = None) -> FetchError:
+    """A call that failed in a way nobody foresaw (a bug, an odd answer), as
+    a FetchError for the ledger: it halts nothing."""
+    return FetchError(provider, "?", f"error: {exc!r}"[:200], usage=usage)
 
 
 def _until_text(until: datetime) -> str:
@@ -355,7 +361,7 @@ class OddsService:
             if not schedule.budget_allows(
                 left, provider.cost, self.config.reserve, on_demand=on_demand
             ):
-                return "This month's odds budget is spent."
+                return MONTH_SPENT
         return None
 
     # ---- calling ----------------------------------------------------------
@@ -414,15 +420,8 @@ class OddsService:
             return None
         except Exception as exc:  # a bug or a response nobody foresaw: still counted
             log.exception("odds: %s failed unexpectedly", provider.name)
-            await cache.save_fetch(
-                self.odds_db,
-                provider.name,
-                at=now,
-                endpoint="?",
-                markets=MARKETS,
-                usage=Usage(cost=provider.cost),
-                status=f"error: {exc!r}"[:200],
-            )
+            failure = unforeseen_error(provider.name, exc, Usage(cost=provider.cost))
+            await self.failed(failure, now, markets=MARKETS)
             return None
         await cache.save_fetch(
             self.odds_db,
@@ -629,16 +628,7 @@ class OddsService:
             return cached
         except Exception as exc:  # a bug or a response nobody foresaw
             log.exception("odds: %s event list failed unexpectedly", source.name)
-            await cache.save_fetch(
-                self.odds_db,
-                source.name,
-                at=now,
-                endpoint="?",
-                markets=(),
-                usage=Usage(),
-                status=f"error: {exc!r}"[:200],
-                kind=EVENTS,
-            )
+            await self.failed(unforeseen_error(source.name, exc), now, markets=(), kind=EVENTS)
             return cached
         await cache.save_fetch(
             self.odds_db,
@@ -669,7 +659,7 @@ class OddsService:
         cost = source.props_cost(self.config.prop_markets)
         spent, allowed, left = await self.props_spending(source, now)
         if not schedule.budget_allows(left, cost, self.config.reserve, on_demand=False):
-            return PROPS_MONTH_SPENT  # props never touch the reserve
+            return MONTH_SPENT  # props never touch the reserve
         if spent + cost > allowed:
             return PROPS_DAY_SPENT
         return None
@@ -711,17 +701,8 @@ class OddsService:
             return None
         except Exception as exc:  # a bug or a response nobody foresaw: still counted
             log.exception("odds: %s props failed unexpectedly", source.name)
-            await cache.save_fetch(
-                self.odds_db,
-                source.name,
-                at=now,
-                endpoint="?",
-                markets=bets,
-                usage=Usage(cost=source.props_cost(markets)),
-                status=f"error: {exc!r}"[:200],
-                kind=PROPS,
-                event_id=event.event_id,
-            )
+            failure = unforeseen_error(source.name, exc, Usage(cost=source.props_cost(markets)))
+            await self.failed(failure, now, markets=bets, kind=PROPS, event_id=event.event_id)
             return None
         await cache.save_fetch(
             self.odds_db,

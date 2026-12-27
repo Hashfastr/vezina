@@ -1,3 +1,4 @@
+from tests.layout.spec_lookup import channel_overwrites, home_category
 from vezina import names
 from vezina.config import Config, RolesConfig
 from vezina.layout.spec import (
@@ -6,7 +7,6 @@ from vezina.layout.spec import (
     CategorySpec,
     ServerSpec,
     build_spec,
-    home_category,
     overwrites,
 )
 from vezina.nhl.teams import TEAMS, team
@@ -147,6 +147,12 @@ def test_team_select_read_only_with_reactions():
     assert not can(SPEC, names.ANNOUNCEMENTS, set(), "send_messages")
 
 
+def test_welcome_topic_promises_no_onboarding_questions():
+    """Onboarding asks nothing since 1.2: Get started lets a member in."""
+    (welcome,) = (c for c in category(SPEC, names.INFORMATION).channels if c.name == names.WELCOME)
+    assert welcome.topic == "Start here: press Get started to unlock the server."
+
+
 def test_role_select_sits_next_to_team_select_with_the_same_access():
     """vezina-fse: opt-in roles by reaction (cogs.role_select)."""
     roles = category(SPEC, names.ROLES)
@@ -251,8 +257,6 @@ def test_unique_channel_names_and_discord_limits():
 
 
 def test_channel_overwrites_are_the_channels_own():
-    from vezina.layout.spec import channel_overwrites
-
     rules = channel_overwrites(SPEC, names.RULES)
     memes = channel_overwrites(SPEC, names.FREAKY_MEMES)
     assert rules is not None and memes is not None

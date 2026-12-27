@@ -31,7 +31,7 @@ from discord.ext import commands, tasks
 from vezina import names
 from vezina.boarding import rules, store
 from vezina.linkfix import store as linkfix_store
-from vezina.services.guild import live_text_channel
+from vezina.services.guild import live_text_channel, parked
 from vezina.services.loops import survive
 from vezina.services.quiet_deletes import mark as mark_quiet
 from vezina.services.text import NO_PINGS
@@ -45,6 +45,7 @@ from vezina.services.webhooks import (
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.config import BoardingConfig
 
 log = logging.getLogger(__name__)
 WEBHOOK_KEY = "boarding.webhook"
@@ -63,8 +64,7 @@ def boardable(channel: Any, guild: Any, minor_role_name: str) -> bool:
         return False
     if channel.name == names.BOARDING or getattr(channel, "nsfw", False):
         return False
-    category = getattr(channel, "category", None)
-    if category is not None and names.is_parked_category(category.name):
+    if parked(getattr(channel, "category", None)):
         return False
     if not channel.permissions_for(guild.default_role).view_channel:
         return False
@@ -98,7 +98,7 @@ class Boarding(commands.Cog):
         self.prune.cancel()
 
     @property
-    def config(self) -> Any:
+    def config(self) -> BoardingConfig:
         return self.bot.config.boarding
 
     def counts(self, member: Any, now: datetime) -> bool:

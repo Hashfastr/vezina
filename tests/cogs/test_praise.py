@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.fakes import fake_channel, fake_guild, not_found
+from tests.fakes import fake_channel, fake_guild, forbidden, not_found
 from vezina import names
 from vezina.cogs import modlog as modlog_cog
 from vezina.cogs import praise as cog_mod
@@ -131,10 +131,6 @@ def posted_by(author: int) -> Any:
     replied = MagicMock(spec=discord.Message)
     replied.author = SimpleNamespace(id=author)
     return replied
-
-
-def forbidden() -> discord.Forbidden:
-    return discord.Forbidden(MagicMock(status=403), "Missing Permissions")
 
 
 def journal(env) -> list[dict]:

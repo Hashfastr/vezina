@@ -1,10 +1,14 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+from vezina.services import guild as guild_service
 from vezina.services.guild import (
     approvals_channel,
+    cache_shows,
     live_text_channel,
     live_text_channels,
     main_guild,
+    parked,
 )
 
 
@@ -48,3 +52,21 @@ def test_approvals_channel_is_the_live_mod_approvals():
     live = SimpleNamespace(name="mod-approvals", category=staff)
     assert approvals_channel(SimpleNamespace(text_channels=[parked, live])) is live
     assert approvals_channel(SimpleNamespace(text_channels=[parked])) is None
+
+
+def test_parked_categories():
+    assert parked(SimpleNamespace(name="Archive"))
+    assert parked(SimpleNamespace(name="Legacy 2"))
+    assert not parked(SimpleNamespace(name="Hockey"))
+    assert not parked(None)  # no category
+
+
+async def test_cache_shows_polls_until_the_check_holds(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(guild_service.asyncio, "sleep", sleep)
+    answers = iter([False, False, True])
+    assert await cache_shows(lambda: next(answers))
+    assert sleep.await_count == 2
+    sleep.reset_mock()
+    assert not await cache_shows(lambda: False, tries=3, delay=0.5)
+    assert [c.args for c in sleep.await_args_list] == [(0.5,), (0.5,)]  # none after the last

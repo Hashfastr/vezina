@@ -33,7 +33,7 @@ into bans (at startup: results from before bans existed).
 it can be clicked (with its scheme, outside code, not defanged) is SECURITY;
 quoted (in code or defanged) or only named ("evil.com", no scheme), HIGH. A
 banned link nested in a posted one (an open redirect's destination, an
-archived copy: `virustotal.nested_urls`) is HIGH too, as VirusTotal's verdict
+archived copy: `nested.nested_urls`) is HIGH too, as VirusTotal's verdict
 on it would be. A host only inside another URL's path or query (no scheme) is
 no mention of it.
 """
@@ -41,13 +41,13 @@ no mention of it.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import Literal
 from urllib.parse import urlsplit
 
 from vezina.db import Database, Row, utcnow
-from vezina.moderation.clickable import clickable_text, clickable_urls, refang
+from vezina.moderation.clickable import clickable_text, clickable_urls, not_clickable, refang
 from vezina.moderation.detectors import (
     MessageInfo,
     Severity,
@@ -55,8 +55,16 @@ from vezina.moderation.detectors import (
     Verdict,
     domain_matches,
 )
-from vezina.moderation.unmask import URL_FORM, extract_hostnames, extract_urls, renormalise_url
-from vezina.moderation.virustotal import SKIP_DOMAINS, Score, host_of, with_nested_urls
+from vezina.moderation.nested import with_nested_urls
+from vezina.moderation.unmask import (
+    URL_FORM,
+    extract_hostnames,
+    extract_urls,
+    host_of,
+    renormalise_url,
+)
+from vezina.moderation.virustotal import POSTED_LINK_COLUMNS, Score
+from vezina.moderation.vt_skip import SKIP_DOMAINS
 from vezina.services.defang import defang_url
 
 log = logging.getLogger(__name__)
@@ -608,81 +616,58 @@ def _stored_host(url: str, old: str) -> str:
     return ban_host(host) if host else old
 
 
-async def _renormalise_link_bans(db: Database) -> int:
-    rows = await db.fetchall(
-        "SELECT url, host, source, score, banned_by, banned_at, host_wide FROM link_bans"
-    )
+async def _renormalise_table(
+    db: Database, table: str, columns: tuple[str, ...], keep: Callable[[list[Row]], Row]
+) -> int:
+    """`table`'s links rewritten as written now (`_renormalised_groups`): the
+    rows that become one link merged into the one `keep` picks, its `host`
+    (when `columns` has one) that of the link as written now."""
+    listed = ", ".join(columns)
+    rows = await db.fetchall(f"SELECT url, {listed} FROM {table}")
+    insert = f"INSERT INTO {table} (url, {listed}) VALUES (?{', ?' * len(columns)})"
     rewritten = 0
-    for url, group in _renormalised_groups(rows, "link_bans").items():
-        keep = min(
-            group,
-            key=lambda r: (not r["host_wide"], r["source"] != "moderator", r["banned_at"]),
-        )
-        await db.executemany("DELETE FROM link_bans WHERE url = ?", [(r["url"],) for r in group])
-        await db.execute(
-            "INSERT INTO link_bans (url, host, source, score, banned_by, banned_at, host_wide) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                url,
-                _stored_host(url, keep["host"]),
-                keep["source"],
-                keep["score"],
-                keep["banned_by"],
-                keep["banned_at"],
-                keep["host_wide"],
-            ),
-        )
+    for url, group in _renormalised_groups(rows, table).items():
+        kept = keep(group)
+        values = [_stored_host(url, kept[c]) if c == "host" else kept[c] for c in columns]
+        await db.executemany(f"DELETE FROM {table} WHERE url = ?", [(r["url"],) for r in group])
+        await db.execute(insert, (url, *values))
         rewritten += _rewritten(url, group)
     return rewritten
+
+
+async def _renormalise_link_bans(db: Database) -> int:
+    """The whole-site ban kept, else a moderator's, else the oldest."""
+    return await _renormalise_table(
+        db,
+        "link_bans",
+        ("host", "source", "score", "banned_by", "banned_at", "host_wide"),
+        lambda group: min(
+            group, key=lambda r: (not r["host_wide"], r["source"] != "moderator", r["banned_at"])
+        ),
+    )
 
 
 async def _renormalise_link_allows(db: Database) -> int:
-    rows = await db.fetchall("SELECT url, host, host_wide, allowed_by, allowed_at FROM link_allows")
-    rewritten = 0
-    for url, group in _renormalised_groups(rows, "link_allows").items():
-        keep = min(group, key=lambda r: (not r["host_wide"], r["allowed_at"]))
-        await db.executemany("DELETE FROM link_allows WHERE url = ?", [(r["url"],) for r in group])
-        await db.execute(
-            "INSERT INTO link_allows (url, host, host_wide, allowed_by, allowed_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (
-                url,
-                _stored_host(url, keep["host"]),
-                keep["host_wide"],
-                keep["allowed_by"],
-                keep["allowed_at"],
-            ),
-        )
-        rewritten += _rewritten(url, group)
-    return rewritten
+    """The whole-site allow kept, else the oldest."""
+    return await _renormalise_table(
+        db,
+        "link_allows",
+        ("host", "host_wide", "allowed_by", "allowed_at"),
+        lambda group: min(group, key=lambda r: (not r["host_wide"], r["allowed_at"])),
+    )
 
 
 async def _renormalise_link_scans(db: Database) -> int:
-    rows = await db.fetchall(
-        "SELECT url, malicious, suspicious, harmless, undetected, checked_at FROM link_scans"
-    )
-    rewritten = 0
-    for url, group in _renormalised_groups(rows, "link_scans").items():
-        keep = max(
+    """The most flagging VirusTotal result kept, else the newest."""
+    return await _renormalise_table(
+        db,
+        "link_scans",
+        ("malicious", "suspicious", "harmless", "undetected", "checked_at"),
+        lambda group: max(
             group,
             key=lambda r: (r["malicious"] + r["suspicious"], r["malicious"], r["checked_at"]),
-        )
-        await db.executemany("DELETE FROM link_scans WHERE url = ?", [(r["url"],) for r in group])
-        await db.execute(
-            "INSERT INTO link_scans "
-            "(url, malicious, suspicious, harmless, undetected, checked_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (
-                url,
-                keep["malicious"],
-                keep["suspicious"],
-                keep["harmless"],
-                keep["undetected"],
-                keep["checked_at"],
-            ),
-        )
-        rewritten += _rewritten(url, group)
-    return rewritten
+        ),
+    )
 
 
 async def _renormalise_deferred_checks(db: Database) -> int:
@@ -697,9 +682,7 @@ async def _renormalise_deferred_checks(db: Database) -> int:
         posts: list[Row] = []
         for row in group:
             posts += await db.fetchall(
-                "SELECT guild_id, channel_id, message_id, author_id, posted_at, staff "
-                "FROM link_check_posts WHERE url = ?",
-                (row["url"],),
+                f"SELECT {POSTED_LINK_COLUMNS} FROM link_check_posts WHERE url = ?", (row["url"],)
             )
         await db.executemany(
             "DELETE FROM link_check_posts WHERE url = ?", [(r["url"],) for r in group]
@@ -721,8 +704,8 @@ async def _renormalise_deferred_checks(db: Database) -> int:
             ),
         )
         await db.executemany(
-            "INSERT OR IGNORE INTO link_check_posts (url, guild_id, channel_id, message_id, "
-            "author_id, posted_at, staff) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT OR IGNORE INTO link_check_posts (url, {POSTED_LINK_COLUMNS}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
             [(url, *tuple(p)) for p in posts],
         )
         rewritten += _rewritten(url, group)
@@ -775,9 +758,7 @@ class BannedLinkDetector:
             return Verdict(Severity.SECURITY, reason, self.name, (msg.message_id,))
         if self.bans.find(with_nested_urls(links)) is not None:
             how = "inside another link"
-        elif self.bans.find_in_text(clickable_text(msg.content)) is not None:
-            how = "named, not a clickable link"
         else:
-            how = "quoted: in code or defanged"
+            how = not_clickable(self.bans.find_in_text(clickable_text(msg.content)) is not None)
         reason = f"banned link ({how}): {found.label} ({found.origin})"
         return Verdict(Severity.HIGH, reason, self.name, (msg.message_id,))

@@ -22,13 +22,18 @@ from vezina.parlays.settlement import (
     GameResult,
     game_result,
     game_stats,
-    leg_grade,
     leg_verdict,
     props_ready,
 )
 
 START = datetime(2026, 11, 27, 21, tzinfo=UTC)
 VOID_AFTER = timedelta(hours=48)
+
+
+def leg_grade(leg: Leg, result: GameResult | None, now: datetime, void_after: timedelta):
+    """`leg_verdict`'s grade once the leg's game decides it, else None."""
+    verdict = leg_verdict(leg, result, now, void_after)
+    return verdict[0] if verdict is not None else None
 
 
 def leg(selection: Selection, away: str = "COL", home: str = "MIN") -> Leg:

@@ -25,10 +25,10 @@ import discord
 from discord.ext import commands
 
 from vezina import names
-from vezina.cogs.roles import fetch_selector, grants_permissions, onboarded
-from vezina.cutover.role_guard import dangerous_flags
 from vezina.exile import store as exile_store
 from vezina.modlog import record
+from vezina.onboarding.store import has_onboarded
+from vezina.permissions import granted_summary, grants_permissions
 from vezina.posts import link_channels
 from vezina.roles.role_select import (
     KV_KEY,
@@ -39,10 +39,11 @@ from vezina.roles.role_select import (
     opt_in_roles,
     reaction_repairs,
 )
+from vezina.services.cogs import loaded_cog
 from vezina.services.guild import live_text_channel, live_text_channels
 from vezina.services.locks import KeyedLocks
 from vezina.services.pick_limit import PickLimit
-from vezina.services.refs import format_ref, parse_ref
+from vezina.services.refs import fetch_ref, format_ref, parse_ref, same_embed
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -70,15 +71,12 @@ async def ensure_role_select_message(bot: Any, guild: Any) -> str | None:
         return f"Role select skipped: #{names.ROLE_SELECT} not found"
     entries = opt_in_roles(bot.config.roles)
     embed = build_embed(entries, guild)
-    message = await fetch_selector(channel, parse_ref(await bot.db.kv_get(KV_KEY)))
+    message = await fetch_ref(channel, parse_ref(await bot.db.kv_get(KV_KEY)))
     posted = message is None
     if message is None:
         message = await channel.send(embed=embed)
         await bot.db.kv_set(KV_KEY, format_ref(channel.id, message.id))
-    elif not message.embeds or (message.embeds[0].title, message.embeds[0].description) != (
-        embed.title,
-        embed.description,
-    ):
+    elif not same_embed(message, embed):
         await message.edit(embed=embed)
     missing, stray = reaction_repairs(entries, (r.emoji for r in message.reactions))
     for emoji in stray:  # a clear fires no per-member remove events: no roles change
@@ -95,7 +93,7 @@ async def remove_reactions_without_role(
     """Take back each table reaction whose member doesn't hold its role (the
     role was reset by exile or /debug wipe-user, or they left), remembered so
     the remove events change no role. Bots' reactions stay."""
-    cog = bot.get_cog(COG_NAME)
+    cog: RoleSelect | None = loaded_cog(bot, COG_NAME)
     for reaction in message.reactions:
         entry = entry_for(entries, reaction.emoji)
         role = discord.utils.get(guild.roles, name=entry.role) if entry is not None else None
@@ -105,12 +103,12 @@ async def remove_reactions_without_role(
             member = guild.get_member(user.id)
             if user.bot or (member is not None and role in member.roles):
                 continue
-            if isinstance(cog, RoleSelect):
+            if cog is not None:
                 cog.remember_take_back(user.id, reaction.emoji)
             try:
                 await message.remove_reaction(reaction.emoji, user)
             except discord.HTTPException as exc:
-                if isinstance(cog, RoleSelect):
+                if cog is not None:
                     cog.forget_take_back(user.id, reaction.emoji)
                 log.warning("could not remove reaction %s of %s: %s", reaction.emoji, user.id, exc)
 
@@ -183,7 +181,7 @@ class RoleSelect(commands.Cog):
             log.warning("opt-in role %r missing; run /setup", entry.role)
             await self.take_back(guild, payload, member)
             return
-        if not await onboarded(self.bot.db, member.id) or await exile_store.is_exiled(
+        if not await has_onboarded(self.bot.db, member.id) or await exile_store.is_exiled(
             self.bot.db, member.id
         ):
             # an opt-in role grants view access past Unverified's deny (and the
@@ -214,8 +212,7 @@ class RoleSelect(commands.Cog):
 
     def refuse_privileged(self, member: Any, role: Any) -> None:
         """Warn (log and #mod-log) that `role` was not given to `member`."""
-        flags = dangerous_flags(role.permissions)
-        what = f"dangerous permissions ({', '.join(flags)})" if flags else "permissions"
+        flags, what = granted_summary(role.permissions)
         log.warning("not giving opt-in role %r to %s: it grants %s", role.name, member.id, what)
         record(
             self.bot,

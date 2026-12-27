@@ -22,7 +22,7 @@ until a moderator acts, messages deleted, evidence kept, moderators pinged.
 - `banned_link` (vezina.moderation.linkbans): a link VirusTotal flagged before
   or a moderator banned, caught on post (no VirusTotal lookup).
 - `too_many_links` (WARN, not SECURITY): more links than the checks read
-  (unmask.MAX_URLS in a message, virustotal.NESTED_MAX links or NESTED_DEPTH
+  (unmask.MAX_URLS in a message, nested.NESTED_MAX links or NESTED_DEPTH
   layers in one link), so decoys can't push a bad link past the caps unchecked.
 """
 
@@ -30,9 +30,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from urllib.parse import unquote
 
-from vezina.moderation.clickable import clickable_text, clickable_urls
+from vezina.moderation.clickable import clickable_text, clickable_urls, not_clickable
 from vezina.moderation.detectors import MessageInfo, Severity, UserHistory, Verdict
 from vezina.moderation.filetypes import (
     ARCHIVE_EXTENSIONS,
@@ -40,9 +39,9 @@ from vezina.moderation.filetypes import (
     dangerous_kind,
     last_extension,
 )
-from vezina.moderation.unmask import MAX_DECODES, MAX_URLS, extract_urls, too_many_urls
-from vezina.moderation.virustotal import nests_too_many
-from vezina.services.defang import defang_url
+from vezina.moderation.nested import nests_too_many
+from vezina.moderation.unmask import MAX_URLS, extract_urls, too_many_urls, unquote_layers
+from vezina.services.defang import defang_for_code
 
 LINK_IGNORED = frozenset({".js", ".com", ".app", ".url"})
 _EMBEDDED_URL = re.compile(r"https?://", re.IGNORECASE)
@@ -59,12 +58,7 @@ def link_file_name(url: str) -> str:
     rest = _QUERY_OR_FRAGMENT.split(rest, maxsplit=1)[0]
     if "/" not in rest:
         return ""
-    path = rest.split("/", 1)[1]
-    for _ in range(MAX_DECODES):  # "%252e" is "." encoded twice
-        decoded = unquote(path)
-        if decoded == path:
-            break
-        path = decoded
+    path = unquote_layers(rest.split("/", 1)[1])  # "%252e" is "." encoded twice
     if inner := _EMBEDDED_URL.search(path):
         return link_file_name(path[inner.start() :])
     return path.rsplit("/", 1)[-1]
@@ -159,17 +153,13 @@ class DangerousLinkDetector:
             return None
         if (clickable := dangerous_link(clickable_urls(msg.content))) is not None:
             url, ext = clickable
-            # in code: never a live link
-            reason = f"link to a {ext} file: `{defang_url(url)[:200]}`"
+            reason = f"link to a {ext} file: `{defang_for_code(url)}`"
             return _verdict(self.name, reason, [msg.message_id])
         if found is None:
             return None
-        if dangerous_link(extract_urls(clickable_text(msg.content))) is not None:
-            how = "named, not a clickable link"
-        else:
-            how = "quoted: in code or defanged"
+        named = dangerous_link(extract_urls(clickable_text(msg.content))) is not None
         url, ext = found
-        reason = f"link to a {ext} file ({how}): `{defang_url(url)[:200]}`"
+        reason = f"link to a {ext} file ({not_clickable(named)}): `{defang_for_code(url)}`"
         return Verdict(Severity.HIGH, reason, self.name, (msg.message_id,))
 
 
@@ -178,7 +168,7 @@ class TooManyLinksDetector:
     written or as clickable (`clickable_text` reads an escaped link both ways,
     so that reading can hold twice as many: `unmask.too_many_urls`), or a link
     carrying one `nested_urls` doesn't read (past NESTED_MAX links or
-    NESTED_DEPTH layers: `virustotal.nests_too_many`). Links past a cap would
+    NESTED_DEPTH layers: `nested.nests_too_many`). Links past a cap would
     go unchecked by VirusTotal and by every link detector, so decoys could hide
     a bad one after them. WARN: the message goes; no real message has that many."""
 
@@ -190,7 +180,7 @@ class TooManyLinksDetector:
         if too_many_urls(msg.content) or too_many_urls(clickable):
             reason = f"more than {MAX_URLS} links in one message"
         elif url := next((u for u in urls if nests_too_many(u)), None):
-            reason = f"a link carrying more links than are read: `{defang_url(url)[:200]}`"
+            reason = f"a link carrying more links than are read: `{defang_for_code(url)}`"
         else:
             return None
         reason += " (too many to check)"

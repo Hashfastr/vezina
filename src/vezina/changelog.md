@@ -37,6 +37,7 @@ Plain language for members and moderators, not programmers.
 - The swear jar counts with exactly the same word list as the "too much swearing" check, so `/wordlist remove` takes a word out of both. Messages that moderation removes, and edits, are never counted; staff, archived and exile channels aren't counted. If a counted message is deleted later, by anyone (or its thread is), its swears come off the count.
 - Bets close at puck drop. Postponed or cancelled games drop out of a bet, and if every pick drops out the stake comes back.
 - While you have a bet open, you aren't topped back up to 100 points.
+- A brand-new account that puts a link in the title of someone else's thread is now reported, like one that posts a link.
 
 ### For moderators
 - `/teamgif set` and `/teamgif reset` share one short wait, spent only when the command goes through: a refused attempt (wrong channel, bad link, file too big, GIF already the default) doesn't make you wait. Server moderators don't wait at all, so resetting several GIFs in a row works.
@@ -66,6 +67,8 @@ Plain language for members and moderators, not programmers.
 - `/gamesim` only exists with `[bot] debug = true`. `/cutover` only exists with the new `[bot] setup = true` in config.toml: turn it on for moving a server onto Vezina or counting old swears, then off again (restart the bot after changing it). `/setup` keeps hiding the old channels either way.
 - For test servers: with `[bot] debug = true` in config.toml, `/debug wipe-user` deletes everything the bot stores about someone and sends them back to the start of onboarding, so you can try it as a new member. It lists what it cleared and logs to #mod-log. Off by default, and then the command doesn't exist at all.
 - When someone thanks or insults Vezina, #mod-log shows their message with the 5 messages before it and a link to it, at most once per member every 10 minutes (the reaction is still added). The phrases are in `datasets/praise.txt` and `datasets/insults.txt`; the emojis, other names for the bot, the wait and the number of messages are settings under `[praise]`, which can also turn it off.
+- A link containing a backtick no longer breaks the layout of a report.
+- When the bot gives up on a member's link checks, #mod-log names the limit they were over: the day's or the hour's (it always said the hour's).
 
 ### Behind the scenes
 - Swear counts are stored per message, member and word, and are deleted with a departed member's other data after `[privacy] retain_departed_days`. Members who left aren't shown on the boards.
@@ -77,6 +80,9 @@ Plain language for members and moderators, not programmers.
 - Player props are cached beside the odds, the players matched to the NHL's rosters by name (a name two players share isn't offered), and graded from the NHL's boxscore. Bets placed before this keep every pick as it was.
 - A departed member's bets are deleted with the rest of their stocks game data.
 - Gender requests are no longer stored: the old ones are deleted when the bot starts.
+- When a command fails, only you see the "something went wrong" message, also for commands that answer in the channel.
+- A game's summary is posted even when the NHL's data for one of its goalies is incomplete.
+- If an already-posted goal can't be updated, the game's later posts no longer wait for it.
 
 ### Announcement
 **Vezina 1.2 is here!**

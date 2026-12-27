@@ -4,7 +4,8 @@ GET /v4/sports/icehockey_nhl/odds?apiKey=...&markets=h2h,spreads,totals
 &oddsFormat=decimal&dateFormat=iso, with &bookmakers=<list> ([odds]
 bookmakers; up to 10 count as one region) else &regions=us. A call costs
 markets x regions = 3 credits; the x-requests-used / -remaining / -last
-headers report the account's usage, which wins over our own count.
+headers report the account's usage (the budget counts the larger of its count
+and ours: vezina.odds.schedule.credits_left).
 
 Response: [{id, commence_time, home_team, away_team (full names, e.g.
 "Montréal Canadiens", "St Louis Blues"), bookmakers: [{key, title,
@@ -41,7 +42,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -60,6 +61,7 @@ from vezina.odds.providers import (
     NHLGame,
     market_problem,
     match_game,
+    parse_time,
 )
 from vezina.parlays.rules import (
     ANYTIME_GOAL,
@@ -121,7 +123,6 @@ MAX_PROP_OVERROUND = 1.35
 RATE_LIMIT_BACKOFF = timedelta(minutes=60)
 # our markets -> the API's
 API_MARKETS = {MONEYLINE: "h2h", PUCKLINE: "spreads", TOTAL: "totals"}
-OUR_MARKETS = {v: k for k, v in API_MARKETS.items()}
 REGION = "us"
 # names the API used or may use besides vezina.nhl.teams' (normalized)
 ALIASES = {"utahhockeyclub": "UTA", "utahhc": "UTA"}
@@ -140,15 +141,6 @@ BY_NAME = {_normal(t.name): t.abbrev for t in TEAMS} | ALIASES
 def team_abbrev(name: Any) -> str | None:
     """An API team name as an NHL abbrev, or None."""
     return BY_NAME.get(_normal(name)) if isinstance(name, str) else None
-
-
-def _time(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
-    except ValueError:
-        return None
 
 
 def _int_header(headers: httpx.Headers, name: str) -> int | None:
@@ -210,18 +202,11 @@ def event_prices(raw: Any, event: Event, bookmakers: Sequence[str]) -> list[Pric
     for market in MARKETS:
         problems: list[str] = []
         for book in books:
-            found = next(
-                (
-                    m
-                    for m in book.get("markets") or ()
-                    if isinstance(m, dict) and m.get("key") == API_MARKETS[market]
-                ),
-                None,
-            )
+            found = _market(book, API_MARKETS[market])
             if found is None:
                 continue
             key = str(book.get("key") or "")
-            at = _time(found.get("last_update")) or _time(book.get("last_update"))
+            at = parse_time(found.get("last_update")) or parse_time(book.get("last_update"))
             group = _outcomes(market, found.get("outcomes"), event, key, at)
             problem = (
                 "unreadable outcomes"
@@ -261,7 +246,7 @@ def parse_odds(data: Any, games: Iterable[NHLGame], bookmakers: Sequence[str]) -
         if not isinstance(raw, dict):
             continue
         away, home = team_abbrev(raw.get("away_team")), team_abbrev(raw.get("home_team"))
-        start, event_id = _time(raw.get("commence_time")), raw.get("id")
+        start, event_id = parse_time(raw.get("commence_time")), raw.get("id")
         label = f"{raw.get('away_team')} @ {raw.get('home_team')} {raw.get('commence_time')}"
         if away is None or home is None or start is None or not isinstance(event_id, str):
             parsed.unmatched.append(label)
@@ -405,7 +390,7 @@ def parse_props(
             found = _market(book, key)
             if found is None:
                 continue
-            at = _time(found.get("last_update")) or _time(book.get("last_update"))
+            at = parse_time(found.get("last_update")) or parse_time(book.get("last_update"))
             by_player = _by_player(found.get("outcomes"))
             for name in by_player:
                 if name not in named:
@@ -548,7 +533,7 @@ class TheOddsAPI(HttpProvider):
         )
         if usage.cost is None:  # count the most it could have cost
             usage = Usage(self.props_cost(markets), usage.used, usage.remaining)
-        start = _time(data.get("commence_time")) or event.commence_time
+        start = parse_time(data.get("commence_time")) or event.commence_time
         listed = Event(
             event.provider, event.event_id, event.away, event.home, start, event.nhl_game_id
         )

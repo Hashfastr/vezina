@@ -33,12 +33,10 @@ class Nomination:
     closes_at: str
     status: str
     created_at: str | None = None
-    vote_buttons: bool = False  # 0 only on polls opened before migration 032 (reactions)
 
 
 def _nomination(row: Any) -> Nomination:
-    fields = {k: row[k] for k in Nomination.__dataclass_fields__}
-    return Nomination(**{**fields, "vote_buttons": bool(fields["vote_buttons"])})
+    return Nomination(**{k: row[k] for k in Nomination.__dataclass_fields__})
 
 
 @dataclass(frozen=True)
@@ -120,7 +118,7 @@ async def create_nomination(
     """Insert an open nomination closing at `closes`; returns its id.
     Raises sqlite3.IntegrityError if the nominee already has one open."""
     now = now or datetime.now(UTC)
-    return await db.execute(
+    return await db.execute(  # vote_buttons (migration 032) is no longer read
         "INSERT INTO nominations "
         "(team, nominee_id, nominator_id, closes_at, status, created_at, vote_buttons) "
         "VALUES (?, ?, ?, ?, ?, ?, 1)",
@@ -149,7 +147,9 @@ async def election_profiles(db: Database, user_ids: list[int]) -> dict[int, Any]
     return {r["user_id"]: r for r in rows}
 
 
-async def set_poll_message(db: Database, nomination_id: int, channel_id: int, message_id: int):
+async def set_poll_message(
+    db: Database, nomination_id: int, channel_id: int, message_id: int
+) -> None:
     await db.execute(
         "UPDATE nominations SET channel_id = ?, message_id = ? WHERE id = ?",
         (channel_id, message_id, nomination_id),
@@ -253,7 +253,7 @@ def _mute(row: Any) -> TeamMute:
 
 
 async def set_mute(
-    db: Database, team_abbrev: str, user_id: int, expires_at: datetime, by_server_mod=False
+    db: Database, team_abbrev: str, user_id: int, expires_at: datetime, by_server_mod: bool = False
 ) -> TeamMute:
     """Insert or extend a team mute; returns the mute as stored. A re-mute never
     shortens it (the later expiry wins), and once a server moderator imposed it, it

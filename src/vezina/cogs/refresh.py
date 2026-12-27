@@ -16,10 +16,14 @@ from vezina import names
 from vezina.cogs.standings import refresh_standings
 from vezina.nhl.models import StandingRow
 from vezina.permissions import MODERATOR, moderator_only
+from vezina.services.cogs import loaded_cog
 from vezina.services.replies import reply_late
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.cogs.feeds import Feeds
+    from vezina.cogs.games import Games
+    from vezina.cogs.stocks import Stocks
 
 log = logging.getLogger(__name__)
 Target = Literal["all", "standings", "tickers", "games", "feeds"]
@@ -77,7 +81,7 @@ async def _standings(bot: Any, guild: discord.Guild, rows: Rows, notify: bool = 
 
 
 async def _tickers(bot: Any, rows: Rows) -> str:
-    stocks = bot.get_cog("Stocks")
+    stocks: Stocks | None = loaded_cog(bot, "Stocks")
     if stocks is None:
         return "⚠️ Tickers: not loaded."
     result = await stocks.reprice(await rows(), force=True)
@@ -85,7 +89,7 @@ async def _tickers(bot: Any, rows: Rows) -> str:
 
 
 async def _games(bot: Any) -> str:
-    games = bot.get_cog("Games")
+    games: Games | None = loaded_cog(bot, "Games")
     if games is None:
         return "⚠️ Games: not loaded."
     await games.schedule_tick()
@@ -93,7 +97,7 @@ async def _games(bot: Any) -> str:
 
 
 async def _feeds(bot: Any, backfill_days: int | None = None) -> str:
-    feeds = bot.get_cog("Feeds")
+    feeds: Feeds | None = loaded_cog(bot, "Feeds")
     if feeds is None:
         return "⚠️ Feeds: not loaded."
     if backfill_days:

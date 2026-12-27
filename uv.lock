@@ -1193,6 +1193,7 @@ name = "vezina"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "aiohttp" },
     { name = "aiosqlite" },
     { name = "av" },
     { name = "discord-py" },
@@ -1218,6 +1219,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", specifier = ">=3.7.4,<4" },
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "av", specifier = ">=19.0.2" },
     { name = "cairosvg", marker = "extra == 'logos'", specifier = ">=2.7" },

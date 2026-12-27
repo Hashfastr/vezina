@@ -11,10 +11,11 @@ import discord
 import pytest
 from discord.components import _component_factory
 
-from tests.cogs.test_moderation import env as base_env  # noqa: F401 (fixture)
-from tests.cogs.test_moderation import fake_message, fan
+from tests.cogs.moderation_helpers import clicked, fake_message, fan, metadata
 from tests.fakes import fake_member
 from vezina.cogs import moderation as mod
+from vezina.cogs.moderation import buttons, name_checks
+from vezina.moderation import messages
 from vezina.moderation.detectors import Severity, Verdict
 from vezina.moderation.wordlists import Wordlists
 
@@ -27,37 +28,12 @@ WORDS = Wordlists(
 
 
 @pytest.fixture
-def env(base_env):  # noqa: F811
-    base_env.cog = mod.Moderation(base_env.bot, WORDS)
-    base_env.author.guild = base_env.guild
-    base_env.author.nick = None
-    base_env.author.edit = AsyncMock()
-    return base_env
-
-
-def metadata(
-    user_id: int,
-    *,
-    guild_installed: bool = False,
-    kind: discord.InteractionType = discord.InteractionType.application_command,
-    owners: dict[int, int] | None = None,
-) -> Any:
-    """`MessageInteractionMetadata`: `user_id` triggered it (ran the command,
-    clicked the button); `owners` (authorizing_integration_owners): by default
-    `user_id`'s own install, as for a command."""
-    return SimpleNamespace(
-        user=SimpleNamespace(id=user_id),
-        type=kind,
-        _integration_owners={1: user_id} if owners is None else owners,
-        is_guild_integration=lambda: guild_installed,
-    )
-
-
-def clicked(clicker_id: int, app_user_id: int | None) -> Any:
-    """A component click by `clicker_id` on the message of `app_user_id`'s
-    user-installed app (None: Discord didn't say whose)."""
-    owners = {} if app_user_id is None else {1: app_user_id}
-    return metadata(clicker_id, kind=discord.InteractionType.component, owners=owners)
+def env(moderation_env):
+    moderation_env.cog = mod.Moderation(moderation_env.bot, WORDS)
+    moderation_env.author.guild = moderation_env.guild
+    moderation_env.author.nick = None
+    moderation_env.author.edit = AsyncMock()
+    return moderation_env
 
 
 def app_reply(env, content="", embeds=(), *, guild_installed=False) -> Any:
@@ -170,11 +146,11 @@ def test_app_reply_as_invoker_copies_the_message():
     msg = SimpleNamespace(
         id=1, author=fake_member(77, bot=True), guild=guild, interaction_metadata=metadata(42)
     )
-    reply = mod.app_reply_as_invoker(msg)  # type: ignore[arg-type]
+    reply = messages.app_reply_as_invoker(msg)  # type: ignore[arg-type]
     assert reply is not None and reply.author is invoker and reply.id == 1
     assert msg.author.id == 77
     msg.interaction_metadata = None
-    assert mod.app_reply_as_invoker(msg) is None  # type: ignore[arg-type]
+    assert messages.app_reply_as_invoker(msg) is None  # type: ignore[arg-type]
 
 
 async def test_clicked_app_reply_is_the_app_users(env):
@@ -210,31 +186,31 @@ async def test_clicked_app_reply_of_an_unknown_app_user_is_only_reported(env, ap
     kwargs = report(env)
     assert kwargs["content"] is None and "<@60>" in kwargs["embed"].description
     detected = next(f.value for f in kwargs["embed"].fields if f.name == "Detected")
-    assert mod.CLICKED_APP_REPLY in detected
+    assert messages.CLICKED_APP_REPLY in detected
 
 
 def test_app_user_id_and_report_only_reply():
     modal = discord.InteractionType.modal_submit
-    assert mod.app_user_id(metadata(42)) == 42  # a command: its own install
-    assert mod.app_user_id(metadata(42, owners={})) == 42  # a command needs no owners entry
-    assert mod.app_user_id(clicked(60, 42)) == 42
-    assert mod.app_user_id(clicked(60, None)) is None
-    assert mod.app_user_id(metadata(60, kind=modal, owners={})) is None
+    assert messages.app_user_id(metadata(42)) == 42  # a command: its own install
+    assert messages.app_user_id(metadata(42, owners={})) == 42  # a command needs no owners entry
+    assert messages.app_user_id(clicked(60, 42)) == 42
+    assert messages.app_user_id(clicked(60, None)) is None
+    assert messages.app_user_id(metadata(60, kind=modal, owners={})) is None
     reply: Any = SimpleNamespace(author=fake_member(60), interaction_metadata=clicked(60, None))
-    assert mod.report_only_reply(reply)
+    assert messages.report_only_reply(reply)
     reply.interaction_metadata = clicked(60, 60)  # their own app's message
-    assert not mod.report_only_reply(reply)
+    assert not messages.report_only_reply(reply)
     reply.interaction_metadata = None  # a member's own message
-    assert not mod.report_only_reply(reply)
+    assert not messages.report_only_reply(reply)
 
 
 def test_embeds_are_scanned_only_in_app_replies():
     embed = discord.Embed(title="T", description="D", url="https://x.example/a")
     embed.add_field(name="N", value="V").set_footer(text="F").set_author(name="A")
     member_post: Any = SimpleNamespace(content="see", embeds=[embed])
-    assert mod.message_text(member_post) == "see"  # a link preview, not theirs
+    assert messages.message_text(member_post) == "see"  # a link preview, not theirs
     member_post.interaction_metadata = metadata(42)
-    assert mod.message_text(member_post).split("\n") == [
+    assert messages.message_text(member_post).split("\n") == [
         "see",
         "T",
         "D",
@@ -283,11 +259,11 @@ def test_app_reply_components_are_scanned():
         embeds=[],
         components=[link_button_row("https://evil.example/gift")],
     )
-    assert mod.message_text(reply) == "click below"  # a member's message has no components
+    assert messages.message_text(reply) == "click below"  # a member's message has no components
     reply.interaction_metadata = metadata(42)
-    assert mod.message_text(reply).split("\n") == ["click below", "https://evil.example/gift"]
+    assert messages.message_text(reply).split("\n") == ["click below", "https://evil.example/gift"]
     reply.components = [v2_container("free nitro", "https://evil.example/s")]
-    assert mod.message_text(reply).split("\n") == [
+    assert messages.message_text(reply).split("\n") == [
         "click below",
         "free nitro",
         "see",
@@ -308,7 +284,7 @@ def test_forwarded_embeds_and_components_are_scanned():
     )
     forward: Any = SimpleNamespace(content="", embeds=[], message_snapshots=[snapshot])
     # the forwarded app's embed and button, not Discord's preview of a link
-    assert mod.message_text(forward).split("\n") == [
+    assert messages.message_text(forward).split("\n") == [
         "[Claim your Nitro](https://evil.example/gift)",
         "https://evil.example/button",
     ]
@@ -333,7 +309,7 @@ async def test_poll_question_and_answers_are_scanned(env):
         question="best team?",
         answers=[SimpleNamespace(text="leafs"), SimpleNamespace(text="badword")],
     )
-    assert mod.to_message_info(msg).content == "best team?\nleafs\nbadword"
+    assert messages.to_message_info(msg).content == "best team?\nleafs\nbadword"
     await env.cog.on_message(msg)
     env.author.timeout.assert_awaited_once()
     env.general.get_partial_message.assert_called_once_with(msg.id)
@@ -347,7 +323,7 @@ async def test_flagged_new_thread_is_renamed_and_its_creator_muted(env):
     await env.cog.on_thread_create(t)
 
     t.edit.assert_awaited_once()
-    assert t.edit.await_args.kwargs["name"] == mod.RENAMED_THREAD
+    assert t.edit.await_args.kwargs["name"] == name_checks.RENAMED_THREAD
     env.author.timeout.assert_awaited_once()
     assert env.author.timeout.await_args.args[0] == timedelta(minutes=60)
     kwargs = report(env)
@@ -373,7 +349,7 @@ async def test_flagged_rename_goes_back_to_the_clean_title(env):
 async def test_rename_never_goes_back_to_a_flagged_title(env):
     audit_log(env, renamed(env.author.id, "heck yes"))
     await env.cog.on_thread_update(thread(env, "heck"), t := thread(env, "heck yes"))
-    assert t.edit.await_args.kwargs["name"] == mod.RENAMED_THREAD
+    assert t.edit.await_args.kwargs["name"] == name_checks.RENAMED_THREAD
 
 
 async def test_thread_renamed_by_a_non_owner_is_the_renamers(env):
@@ -397,6 +373,23 @@ async def test_thread_renamed_by_a_non_owner_is_the_renamers(env):
     assert "<@60>" in kwargs["embed"].description
     assert kwargs["view"].children[0].custom_id.endswith(":60")
     assert "changed the title you gave <#555>" in team_mod.send.await_args.args[0]
+
+
+async def test_a_new_account_s_link_in_another_s_thread_title_is_reported(env):
+    """A title with a link is judged as the renamer's even when it is clean as
+    its owner's: `new_account_link` depends on whose account it is."""
+    newcomer_id = discord.utils.time_snowflake(discord.utils.utcnow() - timedelta(days=1))
+    newcomer = fan(newcomer_id, guild=env.guild)
+    env.guild.members.append(newcomer)
+    title = "join us https://x.example/invite"
+    audit_log(env, renamed(newcomer_id, title))
+    await env.cog.on_thread_update(thread(env, "game thread"), t := thread(env, title))
+
+    t.edit.assert_not_awaited()  # LOW: reported only
+    kwargs = report(env)
+    assert f"<@{newcomer_id}>" in kwargs["embed"].description
+    assert "new_account_link" in kwargs["embed"].fields[0].value
+    newcomer.timeout.assert_not_awaited()
 
 
 async def test_thread_renamed_by_staff_or_a_bot_is_left_alone(env):
@@ -430,9 +423,9 @@ async def test_thread_rename_by_someone_unknown_mutes_no_one(env, log):
     env.author.send.assert_not_awaited()
     kwargs = report(env)
     assert kwargs["content"] is None  # LOW: no ping
-    assert [b.custom_id.split(":")[1] for b in kwargs["view"].children] == list(mod.LOW_BUTTONS)
+    assert [b.custom_id.split(":")[1] for b in kwargs["view"].children] == list(buttons.LOW_BUTTONS)
     fields = {f.name: f.value for f in kwargs["embed"].fields}
-    assert fields["Name"] == f"Thread renamed back; {mod.UNKNOWN_NAMER}"
+    assert fields["Name"] == f"Thread renamed back; {name_checks.UNKNOWN_NAMER}"
     assert fields["Action"] == "Reported only (no timeout)."
 
 
@@ -527,7 +520,7 @@ async def test_cleared_nickname_showing_a_flagged_display_name_hides_it(env):
     after.display_name = "badword"  # no nickname: the global display name shows
     await env.cog.check_nickname(old, after)
     env.author.edit.assert_awaited_once()
-    assert env.author.edit.await_args.kwargs["nick"] == mod.RENAMED_MEMBER
+    assert env.author.edit.await_args.kwargs["nick"] == name_checks.RENAMED_MEMBER
     env.author.timeout.assert_awaited_once()  # severe: HIGH
     assert report(env)["embed"].title == "Display name flagged"
     assert "changed your display name here" in env.author.send.await_args.args[0]
@@ -539,7 +532,7 @@ async def test_new_global_display_name_is_checked(env):
     before, after = SimpleNamespace(display_name="fan42"), SimpleNamespace(id=42)
     after.display_name = "heck yeah"
     await env.cog.on_user_update(before, after)
-    assert env.author.edit.await_args.kwargs["nick"] == mod.RENAMED_MEMBER
+    assert env.author.edit.await_args.kwargs["nick"] == name_checks.RENAMED_MEMBER
     env.author.timeout.assert_not_awaited()  # WARN: hidden and warned
     assert "changed your display name here" in env.author.send.await_args.args[0]
 
@@ -552,7 +545,7 @@ async def test_new_global_display_name_is_checked(env):
 async def test_newcomer_with_a_flagged_display_name(env):
     env.author.display_name = "heck"
     await env.cog.on_member_join(env.author)
-    assert env.author.edit.await_args.kwargs["nick"] == mod.RENAMED_MEMBER
+    assert env.author.edit.await_args.kwargs["nick"] == name_checks.RENAMED_MEMBER
     env.author.display_name = "fan42"
     env.author.edit.reset_mock()
     await env.cog.on_member_join(env.author)
@@ -573,7 +566,7 @@ async def test_file_names_and_alt_text_run_the_word_lists(env):
 
     alt = fake_message(env.author, env.guild, env.general, "look")
     alt.attachments = [SimpleNamespace(filename="cat.png", description="heck")]
-    assert [v.detector for v in env.cog.file_name_verdicts(alt, mod.to_message_info(alt))] == [
+    assert [v.detector for v in env.cog.file_name_verdicts(alt, messages.to_message_info(alt))] == [
         "pg13_word"
     ]
 
@@ -582,7 +575,7 @@ async def test_file_names_are_not_read_as_links(env):
     """Only the word lists read file names: "discord-gift.png" isn't a link."""
     msg = fake_message(env.author, env.guild, env.general, "look")
     msg.attachments = [SimpleNamespace(filename="discord-gift.png", description=None)]
-    assert env.cog.file_name_verdicts(msg, mod.to_message_info(msg)) == []
+    assert env.cog.file_name_verdicts(msg, messages.to_message_info(msg)) == []
 
 
 async def test_name_verdicts_never_quarantine(env):
@@ -598,7 +591,7 @@ async def test_name_verdicts_never_quarantine(env):
 
 
 def test_name_notice():
-    text = mod.name_notice("Hub", ["changed your nickname"], ["severe_word", "pg13_word"])
+    text = name_checks.name_notice("Hub", ["changed your nickname"], ["severe_word", "pg13_word"])
     assert text.startswith("**Hub**: Vezina changed your nickname for a word that isn't allowed")
     assert "/feedback" in text
-    assert "words or links that aren't allowed here" in mod.name_notice("Hub", ["x"], [])
+    assert "words or links that aren't allowed here" in name_checks.name_notice("Hub", ["x"], [])

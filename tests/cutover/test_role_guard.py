@@ -4,7 +4,7 @@ import discord
 
 from tests.fakes import fake_guild, fake_member, fake_role
 from vezina.config import Config, RolesConfig
-from vezina.cutover.role_guard import dangerous_flags, team_role_refusal
+from vezina.cutover.role_guard import team_role_refusal
 
 CFG = Config()
 
@@ -52,11 +52,6 @@ def test_roles_with_dangerous_permissions_are_refused():
     role.permissions = discord.Permissions(administrator=True, send_messages=True)
     guild = fake_guild(roles=[role])
     assert team_role_refusal(role, guild, CFG) == "it holds Administrator"
-    assert dangerous_flags(discord.Permissions(mention_everyone=True, kick_members=True)) == [
-        "kick_members",
-        "mention_everyone",
-    ]
-    assert dangerous_flags(discord.Permissions(send_messages=True, view_channel=True)) == []
 
 
 def test_roles_above_the_bot_or_the_caller_are_refused():

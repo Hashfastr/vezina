@@ -13,7 +13,8 @@ import os
 import re
 import tomllib
 import unicodedata
-from dataclasses import dataclass, field, fields
+from collections.abc import Iterable
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -29,6 +30,16 @@ DEPRECATED: dict[str, frozenset[str]] = {
 }
 
 EVENT_CAP = 100  # Discord's limit of scheduled + active events per guild
+
+
+def _discord_ids(values: Iterable[Any], where: str, what: str) -> tuple[int, ...]:
+    """`values` as a tuple of Discord IDs (positive ints); else ValueError naming
+    the setting (`where`) and the kind of ID (`what`)."""
+    ids = tuple(values)
+    for value in ids:
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ValueError(f"{where}: expected {what} IDs (numbers), got {value!r}")
+    return ids
 
 
 @dataclass(frozen=True)
@@ -67,10 +78,7 @@ class RolesConfig:
     exiled: str = "Exiled"  # sees only #exile (see cogs.exile)
 
     def __post_init__(self) -> None:
-        ids = tuple(self.moderator_ids)
-        for rid in ids:
-            if not isinstance(rid, int) or isinstance(rid, bool) or rid <= 0:
-                raise ValueError(f"[roles] moderator_ids: expected role IDs (numbers), got {rid!r}")
+        ids = _discord_ids(self.moderator_ids, "[roles] moderator_ids", "role")
         object.__setattr__(self, "moderator_ids", ids)
 
     @property
@@ -214,22 +222,22 @@ class ModLogConfig:
 
 @dataclass(frozen=True)
 class PostsConfig:
-    # where /post reads announcement.md and rules.md (relative to the working directory)
+    # where /post reads announcement.md, rules.md and exile.md (/setup posts exile.md
+    # itself); relative to the working directory
     dir: str = "content"
 
 
 @dataclass(frozen=True)
 class ExileConfig:
     # user IDs kept in #exile (see cogs.exile); taking an ID out lets them back in.
-    # /exile add/remove manage the list too, for users not listed here.
+    # /exile add (and taking the Exiled role off by hand) manage the list too, for
+    # users not listed here.
     user_ids: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
-        ids = tuple(self.user_ids)
-        for uid in ids:
-            if not isinstance(uid, int) or isinstance(uid, bool) or uid <= 0:
-                raise ValueError(f"[exile] user_ids: expected user IDs (numbers), got {uid!r}")
-        object.__setattr__(self, "user_ids", ids)
+        object.__setattr__(
+            self, "user_ids", _discord_ids(self.user_ids, "[exile] user_ids", "user")
+        )
 
 
 @dataclass(frozen=True)
@@ -678,15 +686,13 @@ def load_config(
     if gid := env.get("VEZINA_GUILD_ID", "").strip():
         if not gid.isdigit():
             raise ValueError(f"VEZINA_GUILD_ID: expected a server ID (digits), got {gid!r}")
-        built["bot"] = BotConfig(**{**built["bot"].__dict__, "guild_id": int(gid)})
+        built["bot"] = replace(built["bot"], guild_id=int(gid))
     if db_path := env.get("VEZINA_DB_PATH", "").strip():
-        built["bot"] = BotConfig(**{**built["bot"].__dict__, "db_path": db_path})
+        built["bot"] = replace(built["bot"], db_path=db_path)
     if vt_key := env.get("VIRUSTOTAL_API_KEY", "").strip():
-        built["virustotal"] = VirusTotalConfig(
-            **{**built["virustotal"].__dict__, "api_key": vt_key}
-        )
+        built["virustotal"] = replace(built["virustotal"], api_key=vt_key)
     if odds_key := env.get("ODDS_API_KEY", "").strip():
-        built["odds"] = OddsConfig(**{**built["odds"].__dict__, "api_key": odds_key})
+        built["odds"] = replace(built["odds"], api_key=odds_key)
     config = Config(token=env.get("DISCORD_TOKEN", ""), **built)
     odds_cache_path(config)  # raises when the odds cache would be the main database
     return config

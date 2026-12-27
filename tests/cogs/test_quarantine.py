@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.cogs.test_moderation import (
+from tests.cogs.moderation_helpers import (
     T0,
     fake_interaction,
     fake_message,
@@ -19,12 +19,13 @@ from tests.cogs.test_moderation import (
     report_field,
     staff,
 )
-from tests.cogs.test_moderation import env as base_env  # noqa: F401 (fixture)
 from tests.fakes import fake_channel, fake_member
 from vezina.cogs import moderation as mod
+from vezina.cogs.moderation import buttons, quarantining
 from vezina.config import Config
 from vezina.moderation import quarantine
 from vezina.moderation.actions import QUARANTINE_MINUTES
+from vezina.moderation.detectors import Severity
 from vezina.moderation.evidence import ZIP_MAX_BYTES, Download, sha256
 from vezina.moderation.reports import create_report
 
@@ -37,14 +38,14 @@ def attachment(name: str, data: bytes = MALWARE) -> Any:
 
 
 @pytest.fixture
-def env(base_env, tmp_path):  # noqa: F811
+def env(moderation_env, tmp_path):
     config = Config()
     db_path = str(tmp_path / "vezina.sqlite3")
-    base_env.bot.config = dataclasses.replace(
+    moderation_env.bot.config = dataclasses.replace(
         config, bot=dataclasses.replace(config.bot, db_path=db_path)
     )
-    base_env.guild.filesize_limit = 10 * 1024 * 1024
-    base_env.cog.fetcher = SimpleNamespace(
+    moderation_env.guild.filesize_limit = 10 * 1024 * 1024
+    moderation_env.cog.fetcher = SimpleNamespace(
         head=AsyncMock(return_value=None),
         download_all=AsyncMock(
             side_effect=lambda files, keep: [
@@ -53,8 +54,8 @@ def env(base_env, tmp_path):  # noqa: F811
         ),
         close=AsyncMock(),
     )
-    base_env.tmp_path = tmp_path
-    return base_env
+    moderation_env.tmp_path = tmp_path
+    return moderation_env
 
 
 def with_files(env, content="", files=()) -> Any:
@@ -186,7 +187,7 @@ async def quarantined_report(env) -> int:
 async def test_unmute_ends_the_quarantine(env):
     rid = await quarantined_report(env)
     interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
-    await mod.handle_report_action(interaction, "unmute", rid, 42)
+    await buttons.handle_report_action(interaction, "unmute", rid, 42)
     assert env.author.timeout.await_args.args[0] is None
     assert not await quarantine.is_quarantined(env.bot.db, 42)
 
@@ -195,7 +196,7 @@ async def test_failed_unmute_keeps_the_quarantine(env):
     rid = await quarantined_report(env)
     env.author.timeout.side_effect = discord.Forbidden(MagicMock(status=403), "no")
     interaction = fake_interaction(env, staff(7, env.role, moderate_members=True))
-    await mod.handle_report_action(interaction, "unmute", rid, 42)
+    await buttons.handle_report_action(interaction, "unmute", rid, 42)
     assert await quarantine.is_quarantined(env.bot.db, 42)
     assert await report_field(env.bot.db, rid, "status") == "open"
 
@@ -203,13 +204,13 @@ async def test_failed_unmute_keeps_the_quarantine(env):
 async def test_ban_ends_and_keep_keeps_the_quarantine(env):
     rid = await quarantined_report(env)
     keep = fake_interaction(env, staff(7, env.role, moderate_members=True))
-    await mod.handle_report_action(keep, "keep", rid, 42)
+    await buttons.handle_report_action(keep, "keep", rid, 42)
     assert env.author.timeout.await_args.args[0] == QUARANTINE  # not keep_muted_hours
     assert await quarantine.is_quarantined(env.bot.db, 42)
 
-    rid2 = await create_report(env.bot.db, 42, mod.Severity.SECURITY, "x", 1)
+    rid2 = await create_report(env.bot.db, 42, Severity.SECURITY, "x", 1)
     ban = fake_interaction(env, staff(8, env.role, administrator=True))
-    await mod.handle_report_action(ban, "ban", rid2, 42)
+    await buttons.handle_report_action(ban, "ban", rid2, 42)
     env.guild.ban.assert_awaited_once()
     assert not await quarantine.is_quarantined(env.bot.db, 42)
 
@@ -273,13 +274,13 @@ async def test_refused_zip_still_posts_hashes(env):
 
 async def test_files_are_deleted_before_the_slow_encryption(env, monkeypatch):
     deleted = env.general.get_partial_message.return_value.delete
-    real = mod.build_evidence
+    real = quarantining.build_evidence
 
     def build(*args):
         deleted.assert_awaited_once()  # downloaded, deleted, only then encrypted
         return real(*args)
 
-    monkeypatch.setattr(mod, "build_evidence", build)
+    monkeypatch.setattr(quarantining, "build_evidence", build)
     await env.cog.on_message(with_files(env, "", [attachment("x.exe")]))
     assert len(sent(env)) == 2
 
@@ -329,7 +330,7 @@ async def test_refused_evidence_file_still_posts_every_hash_and_link(env):
     msg = with_files(env, links, [attachment("setup.exe")])
     await env.cog.on_message(msg)
     posts = evidence_posted_as_text(env)
-    assert 1 < len(posts) <= mod.EVIDENCE_POSTS_MAX
+    assert 1 < len(posts) <= quarantining.EVIDENCE_POSTS_MAX
     assert all(len(p) <= 2000 for p in posts)
     assert "files not attached" in posts[0]
     listed = "".join(posts)
@@ -348,5 +349,5 @@ async def test_evidence_posted_as_text_is_capped(env):
     links = " ".join(f"https://x.example/{'a' * 60}{i}.zip" for i in range(200))
     await env.cog.on_message(fake_message(env.author, env.guild, env.general, links))
     posts = evidence_posted_as_text(env)
-    assert len(posts) == mod.EVIDENCE_POSTS_MAX
+    assert len(posts) == quarantining.EVIDENCE_POSTS_MAX
     assert posts[-1].startswith("(+") and "journal" in posts[-1]

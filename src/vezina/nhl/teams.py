@@ -84,6 +84,43 @@ BY_NHL_ID: dict[int, Team] = {t.nhl_id: t for t in TEAMS}
 DIVISIONS: tuple[str, ...] = (_A, _M, _C, _P)
 CONFERENCES: tuple[str, ...] = (_E, _W)
 
+# Each team's arena city (the schedule names the arena, not its city; see
+# games.sched_events.event_location).
+HOME_CITY = {
+    "ANA": "Anaheim, CA",
+    "BOS": "Boston, MA",
+    "BUF": "Buffalo, NY",
+    "CAR": "Raleigh, NC",
+    "CBJ": "Columbus, OH",
+    "CGY": "Calgary, AB",
+    "CHI": "Chicago, IL",
+    "COL": "Denver, CO",
+    "DAL": "Dallas, TX",
+    "DET": "Detroit, MI",
+    "EDM": "Edmonton, AB",
+    "FLA": "Sunrise, FL",
+    "LAK": "Los Angeles, CA",
+    "MIN": "St. Paul, MN",
+    "MTL": "Montréal, QC",
+    "NJD": "Newark, NJ",
+    "NSH": "Nashville, TN",
+    "NYI": "Elmont, NY",
+    "NYR": "New York, NY",
+    "OTT": "Ottawa, ON",
+    "PHI": "Philadelphia, PA",
+    "PIT": "Pittsburgh, PA",
+    "SEA": "Seattle, WA",
+    "SJS": "San Jose, CA",
+    "STL": "St. Louis, MO",
+    "TBL": "Tampa, FL",
+    "TOR": "Toronto, ON",
+    "UTA": "Salt Lake City, UT",
+    "VAN": "Vancouver, BC",
+    "VGK": "Las Vegas, NV",
+    "WPG": "Winnipeg, MB",
+    "WSH": "Washington, DC",
+}
+
 
 def team(abbrev: str) -> Team:
     """Look up a team by NHL abbreviation (case-insensitive). Raises KeyError."""

@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from tests.data import shipped_wordlists
 from vezina.config import ModerationConfig
 from vezina.moderation.detectors import (
     CrossChannelBurstDetector,
@@ -50,7 +51,7 @@ def history():
 
 @pytest.fixture(scope="module")
 def lists():
-    return Wordlists.load()
+    return shipped_wordlists()
 
 
 # --- history ---

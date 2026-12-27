@@ -6,7 +6,7 @@
 the start of onboarding, so a moderator can go through it as a new member
 (e.g. with an alt account). Discord-side state backed by those rows is undone
 first, best-effort, with failures listed in the reply: team moderator seats
-(Team Moderator role and team-category overwrites, cogs.teammods.revoke_exiled),
+(Team Moderator role and team-category overwrites, teammods.seats.revoke_exiled),
 team and /skrum mute overwrites, and a quarantine's timeout (cleared once its
 row is gone, so it isn't taken for a moderator's by-hand removal). Then every
 role the bot manages comes off and Unverified goes on (as on join). The
@@ -25,11 +25,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina.cogs.moderation import COG_NAME as MODERATION_COG
-from vezina.cogs.moderation import Moderation
-from vezina.cogs.onboarding import send_to_onboarding
 from vezina.cogs.skrum import set_channel_muted
 from vezina.cogs.team_actions import set_muted
-from vezina.cogs.teammods import revoke_exiled
 from vezina.config import RolesConfig
 from vezina.exile import store as exile_store
 from vezina.exile.locks import exile_lock
@@ -37,14 +34,19 @@ from vezina.moderation import quarantine
 from vezina.modlog import record
 from vezina.nhl.teams import BY_ABBREV, TEAMS
 from vezina.onboarding import store as profiles
+from vezina.onboarding.flow import gender_role_names
+from vezina.onboarding.gate import send_to_onboarding
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.privacy import wipe_user
+from vezina.services.cogs import loaded_cog
 from vezina.skrum import store as skrum_store
 from vezina.teammods import store as teammods_store
 from vezina.teammods.channels import overwrite_target
+from vezina.teammods.seats import revoke_exiled
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.cogs.moderation import Moderation
 
 REASON = "Vezina /debug wipe-user"
 
@@ -55,9 +57,7 @@ def managed_roles(roles: RolesConfig) -> set[str]:
     member holds none."""
     return {
         roles.minor,
-        roles.male,
-        roles.female,
-        roles.unspecified,
+        *gender_role_names(roles),
         roles.women_in_hockey,
         roles.news,
         roles.swear_jar,
@@ -112,7 +112,7 @@ async def reset_to_onboarding(bot: Any, member: discord.Member, quarantined: boo
             await member.timeout(None, reason=REASON)
         except discord.HTTPException as exc:
             failures.append(failed("quarantine timeout", exc))
-    await profiles.ensure_profile(bot.db, member.id)  # as on join (cogs.onboarding.admit)
+    await profiles.ensure_profile(bot.db, member.id)  # as on join (onboarding.gate.admit)
     managed = managed_roles(bot.config.roles)
     strip = [r for r in member.roles if r.name in managed]
     if not await send_to_onboarding(bot, member, also_remove=strip):
@@ -154,7 +154,8 @@ class Debug(commands.Cog):
         async with exile_lock(user.id):  # no exile or release in between
             failures = await undo_discord_state(self.bot, guild, user.id)
             quarantined = await quarantine.is_quarantined(self.bot.db, user.id)
-            if isinstance(moderation := self.bot.get_cog(MODERATION_COG), Moderation):
+            moderation: Moderation | None = loaded_cog(self.bot, MODERATION_COG)
+            if moderation is not None:
                 # their posts stay up unchecked, as the wipe drops their deferred ones
                 await moderation.drop_link_checks(user.id)
             changed = await wipe_user(self.bot.db, user.id)

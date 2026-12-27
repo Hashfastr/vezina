@@ -2,7 +2,7 @@
 
 A proposal starts PENDING and moves exactly once to APPROVED, DENIED,
 SUPERSEDED (a newer proposal for the same team and event) or FAILED (the
-approval message could not be posted).
+approval message could not be posted, or was deleted).
 """
 
 from __future__ import annotations
@@ -19,9 +19,6 @@ FAILED = "failed"
 
 SET = "set"  # proposal kinds: a new GIF, or back to the default
 RESET = "reset"
-# a stored GIF that was copied from a link and never reviewed as bytes (see
-# cogs.team_gifs.review_step): approving keeps it, denying resets the default
-REVIEW = "review"
 
 APPROVE_EMOJI = "✅"
 DENY_EMOJI = "❌"

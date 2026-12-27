@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from vezina.services.defang import defang_links, defang_url
+from vezina.services.defang import defang_for_code, defang_links, defang_url
 
 ESCAPED_OR_CODE = re.compile(r"\\.|`[^`]*`")
 
@@ -24,6 +24,13 @@ def assert_nothing_clickable(out: str) -> None:
 def test_defang_url_replaces_every_dot_including_fullwidth():
     assert defang_url("https://a.b.c/d.exe") == "https://a[.]b[.]c/d[.]exe"
     assert defang_url("evil\u3002com\uff0enet\uff61org") == "evil[.]com[.]net[.]org"
+
+
+def test_defang_for_code_drops_backticks_and_cuts():
+    # a backtick in a link's path would end the code span it is shown in
+    assert defang_for_code("https://evil.com/a`b.exe") == "https://evil[.]com/ab[.]exe"
+    assert defang_for_code("https://e.com/" + "x" * 300) == ("https://e[.]com/" + "x" * 300)[:200]
+    assert defang_for_code("https://e.com/" + "x" * 300, limit=None).endswith("x" * 300)
 
 
 def test_schemed_url_in_a_code_span():

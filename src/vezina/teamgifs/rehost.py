@@ -79,11 +79,6 @@ async def fetch(http: httpx.AsyncClient, url: str) -> tuple[bytes, str]:
     return fetched.content, ext
 
 
-def save_stored(stem: str, data: bytes, ext: str) -> Path:
-    """Save a team GIF as `<GIF_DIR>/<stem><ext>`."""
-    return _write(gif_dir() / f"{stem}{ext}", data)
-
-
 def save_pending(proposal_id: int, data: bytes, ext: str) -> Path:
     """Keep a proposal's downloaded bytes until it is decided."""
     return _write(pending_dir() / f"{proposal_id}{ext}", data)

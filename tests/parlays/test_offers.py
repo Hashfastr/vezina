@@ -3,7 +3,6 @@ from datetime import UTC, datetime, timedelta
 
 from vezina.odds.cache import Event, Price, Quote
 from vezina.parlays.offers import (
-    CHOICE_MAX,
     choice_name,
     choices,
     find,
@@ -14,6 +13,7 @@ from vezina.parlays.offers import (
     start_text,
 )
 from vezina.parlays.rules import MONEYLINE, OVER, PUCKLINE, TOTAL, UNDER, Selection
+from vezina.services.choices import CHOICE_NAME_MAX
 
 START = datetime(2026, 12, 27, 0, tzinfo=UTC)  # Sat 7:00 PM ET
 FETCHED = START - timedelta(hours=2)
@@ -62,7 +62,7 @@ def test_keys_round_trip_and_refuse_anything_else():
         Selection(TOTAL, OVER, 6.5),
     ):
         key = offer_key(A, selection)
-        assert len(key) <= CHOICE_MAX and parse_key(key) == (A, selection)
+        assert len(key) <= CHOICE_NAME_MAX and parse_key(key) == (A, selection)
     assert offer_key(A, Selection(MONEYLINE, "TOR")) == f"{A}:ml:TOR:"
     for text in (
         "TOR",
@@ -111,7 +111,7 @@ def test_choices_filter_by_what_is_typed_within_discords_limits():
     many = offers([quote(A + n, MONEYLINE, "BOS", None, 2300) for n in range(40)])
     found = choices(many, "bos", 25)
     assert len(found) == 25
-    assert all(len(name) <= CHOICE_MAX and len(key) <= CHOICE_MAX for name, key in found)
+    assert all(len(name) <= CHOICE_NAME_MAX and len(key) <= CHOICE_NAME_MAX for name, key in found)
 
 
 def test_start_text_is_eastern_time():
@@ -219,7 +219,7 @@ def test_props_are_listed_when_named_not_for_a_team():
     ]
     assert choices(offered, "matthews wild", 25) == []  # not COL @ MIN's
     assert len(choices(offered, "", 25)) == len(offers(board()))  # props need a word
-    assert all(len(n) <= CHOICE_MAX and len(k) <= CHOICE_MAX for n, k in named)
+    assert all(len(n) <= CHOICE_NAME_MAX and len(k) <= CHOICE_NAME_MAX for n, k in named)
 
 
 def test_prop_fields_most_likely_first_within_discords_limits():

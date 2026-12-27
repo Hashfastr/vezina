@@ -17,6 +17,7 @@ import discord
 from vezina.games.brief import FILENAME as BRIEF_FILENAME
 from vezina.games.brief import Brief, TeamBrief
 from vezina.games.brief import render as render_brief
+from vezina.games.live_render import team_colour
 from vezina.games.standings import format_pct
 from vezina.nhl.models import StandingRow
 from vezina.nhl.teams import BY_ABBREV
@@ -249,11 +250,10 @@ def broadcast_lines(broadcasts: list[Mapping[str, Any]], away: str, home: str) -
 def _pregame_header(away: str, home: str, start_utc: datetime) -> discord.Embed:
     """Title, puck drop (a Discord timestamp: each reader's own time zone) and
     the home team's colour."""
-    home_team = BY_ABBREV.get(home)
     return discord.Embed(
         title=f"{team_name(away)} @ {team_name(home)}",
         description=f"Puck drop <t:{int(start_utc.timestamp())}:t>",
-        colour=discord.Colour(home_team.color) if home_team else discord.Colour.default(),
+        colour=team_colour(home),
     )
 
 

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from vezina.games import vc_status
 from vezina.games.intermission import Countdown
 from vezina.games.live_render import period_label
-from vezina.nhl.models import PlayByPlay
+from vezina.nhl.models import FINAL_STATES, PlayByPlay
 
 MIN_INTERVAL = timedelta(minutes=5)
 
@@ -29,16 +29,23 @@ def clock_text(pbp: PlayByPlay) -> str | None:
     that just ended, as in live_render.status_line), so an intermission costs one
     topic edit: none when the countdown starts or ends.
     """
-    text = vc_status.clock_status(pbp)
+    if pbp.state in FINAL_STATES:
+        return vc_status.FINAL
     clock = pbp.clock
-    if text is None or clock is None or text == vc_status.FINAL:
-        return text
+    if clock is None:
+        return None
     label = period_label(clock.period, clock.period_type)
-    if clock.in_intermission or (text.startswith("⏱️ End of") and clock.period_type == "REG"):
+    left = vc_status.minutes_left(clock.time_remaining)
+    regulation = clock.period_type == "REG"
+    if clock.in_intermission or (regulation and left == 0):
         return f"⏱️ {label} intermission"
-    if " min left" not in text:
-        return text
-    return f"🏒 {label} period" if clock.period_type == "REG" else f"🏒 {label}"
+    if clock.period_type == "SO":
+        return "🏒 Shootout"
+    if left is None:
+        return f"🏒 {label}"
+    if left == 0:  # the end of overtime (a regulation period's reads as its intermission)
+        return f"⏱️ End of {label}"
+    return f"🏒 {label} period" if regulation else f"🏒 {label}"
 
 
 def intermission_text(period: int, ends: datetime, now: datetime) -> str | None:

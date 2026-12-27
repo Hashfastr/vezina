@@ -1,9 +1,11 @@
 import pytest
 
 from vezina.nhl.teams import (
+    BY_ABBREV,
     BY_NHL_ID,
     CONFERENCES,
     DIVISIONS,
+    HOME_CITY,
     TEAMS,
     find_team,
     team,
@@ -13,6 +15,11 @@ from vezina.nhl.teams import (
 def test_32_unique_teams():
     assert len(TEAMS) == 32
     assert len({t.abbrev for t in TEAMS}) == 32
+
+
+def test_every_team_has_a_home_city():
+    # a team missing here silently loses its city in game event locations
+    assert set(HOME_CITY) == set(BY_ABBREV)
 
 
 def test_divisions_and_conferences_balanced():

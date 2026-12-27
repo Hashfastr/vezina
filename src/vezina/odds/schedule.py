@@ -15,10 +15,11 @@ not yet started, from the games table):
   days, from the day's first target until its last puck drop.
 
 Budget: a metered source's credits left this month are the configured
-requests_per_month minus what was used, where the provider's own count (its
-usage headers, the newest call this month) wins over the local sum of costs.
-Scheduled refreshes keep `reserve` credits for on-demand ones. Player props
-(vezina-bra) keep it too, and spend at most `props_allowance` in 24 hours.
+requests_per_month minus what was used: the larger of the provider's own count
+(its usage headers, the newest call this month) and the local sum of costs,
+and never more than the provider says remain. Scheduled refreshes keep
+`reserve` credits for on-demand ones. Player props (vezina-bra) keep it too,
+and spend at most `props_allowance` in 24 hours.
 """
 
 from __future__ import annotations
@@ -26,9 +27,9 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
-from vezina.odds.cache import Usage
+from vezina.odds.cache import Usage, month_start
 
 DAY_GAP = timedelta(hours=8)
 WAVE_GAP = timedelta(minutes=60)
@@ -155,8 +156,7 @@ def budget_allows(left: int, cost: int, reserve: int, *, on_demand: bool) -> boo
 
 def month_end(now: datetime) -> datetime:
     """The start of the next UTC month (when the credits reset)."""
-    first = now.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    return (first + timedelta(days=32)).replace(day=1)
+    return (month_start(now) + timedelta(days=32)).replace(day=1)
 
 
 def days_left(now: datetime) -> int:

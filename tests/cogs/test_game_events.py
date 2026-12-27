@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.fakes import not_found
+from tests.fakes import forbidden, http_error, not_found
 from vezina.bot import Vezina
 from vezina.cogs import game_events as cog_mod
 from vezina.config import Config, GamesConfig
@@ -23,14 +23,6 @@ TODAY = date(2026, 11, 20)
 SCHEDULED = discord.EventStatus.scheduled
 ACTIVE = discord.EventStatus.active
 CANCELLED = discord.EventStatus.cancelled
-
-
-def forbidden() -> discord.Forbidden:
-    return discord.Forbidden(MagicMock(status=403), "Missing Permissions")
-
-
-def http_error() -> discord.HTTPException:
-    return discord.HTTPException(MagicMock(status=500), "boom")
 
 
 def game(game_id=1, hours: float = 24, state="FUT", **kw) -> ScheduledGame:

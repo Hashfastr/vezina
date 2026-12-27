@@ -17,15 +17,16 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina.cogs.moderation import COG_NAME as MODERATION_COG
-from vezina.cogs.moderation import Moderation
 from vezina.moderation import custom
 from vezina.moderation.wordlists import Wordlists, datasets_dir, reenable_regex
 from vezina.modlog import record
 from vezina.permissions import MODERATOR, moderator_only
+from vezina.services.cogs import loaded_cog
 from vezina.services.text import clip
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
+    from vezina.cogs.moderation import Moderation
 
 CHECK_MAX = 1000
 
@@ -47,8 +48,9 @@ class Wordlist(commands.Cog):
 
     def reload(self) -> None:
         """Make the Moderation cog use the changed lists now."""
-        if isinstance(cog := self.bot.get_cog(MODERATION_COG), Moderation):
-            cog.reload_wordlists()
+        moderation: Moderation | None = loaded_cog(self.bot, MODERATION_COG)
+        if moderation is not None:
+            moderation.reload_wordlists()
 
     async def _edit(self, interaction: discord.Interaction, word: str, action: str) -> None:
         try:

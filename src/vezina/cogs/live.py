@@ -1,9 +1,8 @@
 """Live game events: post goals, power plays, period ends and the result.
 
-Registers `handle` on the Games cog's `live_handlers` (in cog_load if Games is
-already loaded, else on_ready; registration is idempotent). Each live tick it
-posts the events since `games.last_sort_order` through the game's webhook, with
-the team's approved GIF (team_gifs), else the built-in default (events.DEFAULT_GIFS,
+The Games cog calls `handle` each live tick. It posts the events since
+`games.last_sort_order` through the game's webhook, with the team's approved
+GIF (teamgifs.store.event_gif), else the built-in default (events.DEFAULT_GIFS,
 uploaded as an attachment); period-end posts carry no GIF (see events.GIF_EVENT_KEYS).
 
 Goal and power-play messages are remembered by content fingerprint
@@ -46,23 +45,22 @@ After a game is final, `summary_loop` posts one post-game summary (three stars
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import math
 import time
+from collections.abc import Awaitable
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import discord
 import httpx
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina.db import Database
 from vezina.games import intermission, live_posts, store, topic, vc_status
 from vezina.games.events import (
-    GIF_EVENT_KEYS,
+    GameEvent,
     Goal,
     Once,
     PeriodEnd,
@@ -70,7 +68,6 @@ from vezina.games.events import (
     Plan,
     PowerPlay,
     Tracked,
-    latest_gif,
     offsetting,
     plan,
     rebase,
@@ -91,11 +88,13 @@ from vezina.games.postgame import postgame_embed, should_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
+from vezina.services.cogs import loaded_cog
 from vezina.services.cooldowns import per_member
 from vezina.services.gifs import default_for, media
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.webhooks import edit_webhook_message, send_webhook
+from vezina.teamgifs.store import event_gif
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -132,26 +131,6 @@ PERIOD_COOLDOWN = 10.0  # seconds between /period uses per channel
 SYNC_SLACK = timedelta(minutes=1)  # countdown drift tolerated before re-syncing
 
 
-topic_key = store.topic_key  # kv key of a game's last topic (format lives in store)
-
-
-async def load_topic(db: Database, game_id: int) -> tuple[str | None, datetime | None]:
-    """The last topic set for a game and when, persisted so Discord's channel-edit
-    limit (2 per 10 minutes) holds across restarts too."""
-    raw = await db.kv_get(topic_key(game_id))
-    if not raw:
-        return None, None
-    try:
-        data = json.loads(raw)
-        return data["text"], datetime.fromisoformat(data["at"])
-    except (ValueError, KeyError, TypeError):  # a corrupt value: as if never set
-        return None, None
-
-
-async def save_topic(db: Database, game_id: int, text: str, at: datetime) -> None:
-    await db.kv_set(topic_key(game_id), json.dumps({"text": text, "at": at.isoformat()}))
-
-
 class Live(commands.Cog):
     setup_steps = ((5, siren_step),)  # run by /setup, see cogs.setup.collect_steps
 
@@ -172,27 +151,22 @@ class Live(commands.Cog):
         self.period_used: dict[int, float] = {}  # channel id -> last /period (monotonic)
 
     async def cog_load(self) -> None:
-        self.register()
         self.summary_loop.start()
         self.intermission_loop.start()
 
     async def cog_unload(self) -> None:
         self.summary_loop.cancel()
         self.intermission_loop.cancel()
-        games = self.games()
-        if games is not None and self.handle in games.live_handlers:
-            games.live_handlers.remove(self.handle)
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        self.register()
         guild = main_guild(self.bot)
         if guild is not None:
             await siren_step(self.bot, guild)
 
     def games(self) -> Games | None:
-        """The Games cog, if loaded (get_cog is untyped: it returns a plain Cog)."""
-        return cast("Games | None", self.bot.get_cog("Games"))
+        """The Games cog, if loaded."""
+        return loaded_cog(self.bot, "Games")
 
     def siren(self) -> str:
         return emojis.siren(main_guild(self.bot))
@@ -245,11 +219,11 @@ class Live(commands.Cog):
         row = await store.get(self.bot.db, game_id)
         if row is None or row.state == State.ARCHIVED or row.text_channel_id is None:
             self.forget(game_id)
-            await self.bot.db.kv_delete(topic_key(game_id))
+            await self.bot.db.kv_delete(store.topic_key(game_id))
             return
         text = topic.topic(row.away, row.home, topic.status(clock, countdown, now))
         if game_id not in self.topics:  # after a restart: the last edit is in the DB
-            self.topics[game_id] = await load_topic(self.bot.db, game_id)
+            self.topics[game_id] = await store.load_topic(self.bot.db, game_id)
         last_text, last_at = self.topics[game_id]
         if not topic.should_update(text, last_text, last_at, now):
             return
@@ -263,7 +237,7 @@ class Live(commands.Cog):
         # rate-limit wait inside this one would otherwise shorten the next gap
         at = now + timedelta(seconds=monotonic() - started)
         self.topics[game_id] = (text, at)
-        await save_topic(self.bot.db, game_id, text, at)
+        await store.save_topic(self.bot.db, game_id, text, at)
 
     def forget(self, game_id: int) -> None:
         """Drop the in-memory state of a game that is over (archived or gone)."""
@@ -370,16 +344,8 @@ class Live(commands.Cog):
             return
         await interaction.followup.send(embed=embed)
 
-    def register(self) -> bool:
-        """Add `handle` to the Games cog once; False if Games is not loaded yet."""
-        games = self.games()
-        if games is None:
-            return False
-        if self.handle not in games.live_handlers:
-            games.live_handlers.append(self.handle)
-        return True
-
     async def handle(self, row: GameRow, pbp: PlayByPlay) -> None:
+        """One live tick of a game (Games.live_tick calls it, under its lock)."""
         if not row.webhook_url:
             return
         current = tracked(pbp)
@@ -516,46 +482,25 @@ class Live(commands.Cog):
                 # below a malformed play) finishes this catch-up, not a new one
                 self.catching_up[row.game_id] = todo.planned
             for event in todo.events:
-                track = isinstance(event, Goal | PowerPlay)
-                once = isinstance(event, Once)
                 # never past a play held as malformed (todo.through stops below it)
                 reached = min(event.sort_order, todo.through)
-                if once and event.fingerprint in posted:  # republished: already announced
+                post = posted.get(event.fingerprint)
+                if post is None:
+                    post = await self.send_event(row, url, event)
+                elif isinstance(event, Once):  # republished: already announced
                     await store.save_sort_order(db, row.game_id, reached)
                     continue
-                if track and event.fingerprint in posted:  # republished play: edit, don't repost
-                    # kept current: a later copy in this plan compares with this one
-                    posted[event.fingerprint] = await self.edit_post(
-                        row, event, posted[event.fingerprint]
-                    )
-                else:
-                    gif = None
-                    if event.key in GIF_EVENT_KEYS:
-                        gif = await latest_gif(db, event.team, event.key)
-                    image, file = media(gif, default_for(event.key))
-                    msg = await send_webhook(
-                        self.bot,
-                        url,
-                        embed=event_embed(event, image, self.siren()),
-                        file=file,
-                        wait=True,  # every event is a Tracked or Once: remember its message
-                    )
-                    if msg is not None:
-                        signature = event.signature if track else event.fingerprint
-                        post = LivePost(msg.id, signature, gif)
-                        posted[event.fingerprint] = post
-                        await live_posts.save(db, row.game_id, event.fingerprint, post)
+                else:  # a republished goal or power play: edit, don't repost
+                    try:
+                        post = await self.edit_post(row, event, post)
+                    except Exception:  # refresh_posts retries it once the cursor is past
+                        log.exception(
+                            "editing %s of game %s failed", event.fingerprint, row.game_id
+                        )
+                if post is not None:  # kept current: a later copy in this plan compares with it
+                    posted[event.fingerprint] = post
                 await store.save_sort_order(db, row.game_id, reached)
-                if isinstance(event, PeriodStart):  # play resumed: countdown is over
-                    await intermission.clear(db, row.game_id)
-                    self.vc_statuses.pop(row.game_id, None)
-                if isinstance(event, PeriodEnd) and intermission.starts_intermission(event):
-                    ends = discord.utils.utcnow() + intermission.LENGTH
-                    await intermission.start(db, row.game_id, event.period, ends)
-                    countdown = intermission.Countdown(
-                        row.game_id, row.voice_channel_id, event.period, ends
-                    )
-                    await self.tick_one(countdown, discord.utils.utcnow())
+                await self.after_event(row, event)
         except discord.NotFound:
             # the webhook was deleted: the failed event wasn't sent, so the next
             # poll posts it (once) through a new webhook
@@ -569,6 +514,40 @@ class Live(commands.Cog):
         # any interrupted catch-up is done, unless the cursor is held below its end
         if self.catching_up.get(row.game_id, todo.through) <= todo.through:
             self.catching_up.pop(row.game_id, None)
+
+    async def send_event(self, row: GameRow, url: str, event: GameEvent) -> LivePost | None:
+        """Post a new event with its GIF and remember its message (None if the
+        webhook returned none)."""
+        gif = await event_gif(self.bot.db, event)
+        image, file = media(gif, default_for(event.key))
+        msg = await send_webhook(
+            self.bot,
+            url,
+            embed=event_embed(event, image, self.siren()),
+            file=file,
+            wait=True,  # every event is a Tracked or Once: remember its message
+        )
+        if msg is None:
+            return None
+        signature = event.signature if isinstance(event, Goal | PowerPlay) else event.fingerprint
+        post = LivePost(msg.id, signature, gif)
+        await live_posts.save(self.bot.db, row.game_id, event.fingerprint, post)
+        return post
+
+    async def after_event(self, row: GameRow, event: GameEvent) -> None:
+        """A period start ends the intermission countdown; the end of the 1st or
+        2nd period starts one."""
+        db = self.bot.db
+        if isinstance(event, PeriodStart):  # play resumed: countdown is over
+            await intermission.clear(db, row.game_id)
+            self.vc_statuses.pop(row.game_id, None)
+        if isinstance(event, PeriodEnd) and intermission.starts_intermission(event):
+            ends = discord.utils.utcnow() + intermission.LENGTH
+            await intermission.start(db, row.game_id, event.period, ends)
+            countdown = intermission.Countdown(
+                row.game_id, row.voice_channel_id, event.period, ends
+            )
+            await self.tick_one(countdown, discord.utils.utcnow())
 
     async def replace_webhook(self, row: GameRow) -> None:
         """Have Games make the game a new webhook (Games.replace_webhook, which
@@ -626,7 +605,7 @@ class Live(commands.Cog):
                 mark = self.mark_rescinded if is_pp else self.mark_overturned
                 await self.safely(mark(row, fingerprint, post), row, fingerprint)
 
-    async def safely(self, edit: Any, row: GameRow, fingerprint: str) -> None:
+    async def safely(self, edit: Awaitable[object], row: GameRow, fingerprint: str) -> None:
         try:
             await edit
         except Exception:
@@ -666,7 +645,12 @@ class Live(commands.Cog):
         await live_posts.save(self.bot.db, row.game_id, fingerprint, updated)
 
     async def replace(
-        self, row: GameRow, post: LivePost, embed: discord.Embed, file: Any, drop_files=False
+        self,
+        row: GameRow,
+        post: LivePost,
+        embed: discord.Embed,
+        file: discord.File | None,
+        drop_files: bool = False,
     ) -> None:
         if not row.webhook_url:  # handle() checks first
             return

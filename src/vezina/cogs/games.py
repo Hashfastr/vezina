@@ -6,7 +6,7 @@ Two loops share one lock so state changes never interleave:
   Eastern, see `previous_schedule_day`), upsert it and advance every active
   game with `next_action`.
 - `live_loop` (every `games.live_poll_seconds`): fetch play-by-play for games
-  that have started and hand it to `live_handlers`, then advance the game
+  that have started and hand it to the Live cog, then advance the game
   (this is how FINAL is detected promptly). Every due game's feed is fetched
   at once, outside the lock and without retries (the next poll, seconds later,
   is the retry), so a slow or failing NHL API holds up neither the other games
@@ -16,21 +16,18 @@ Two loops share one lock so state changes never interleave:
 A game going final dispatches GAME_FINAL ("game_final", the game id): the
 parlays cog grades the bets on it.
 
-Hook for live game events: append an `async def handler(row, pbp)` to
-`cog.live_handlers` (`bot.get_cog("Games")`). It is called each live tick for
+Live game events: each live tick calls `Live.handle(row, pbp)` (cogs.live) for
 every game with open channels whose play-by-play is live or final, before the
-game is marked final. Handlers run under the lock: they must not call back into
-this cog, except `replace_webhook` (it doesn't take the lock). Post with
-vezina.services.webhooks.send_webhook(bot, row.webhook_url, ...).
+game is marked final. It runs under the lock: it must not call back into this
+cog, except `replace_webhook` (it doesn't take the lock).
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import discord
 import httpx
@@ -53,6 +50,7 @@ from vezina.games.render import pregame_post
 from vezina.games.store import GameRow
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay, ScheduledGame
 from vezina.services.archive import archive_channel
+from vezina.services.cogs import loaded_cog
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
 from vezina.services.webhooks import DEFAULT_USERNAME, delete_webhook, send_webhook
@@ -71,14 +69,11 @@ FINAL_POLL = timedelta(seconds=60)
 # dispatched with the game id when a game goes final (listeners: on_game_final)
 GAME_FINAL = "game_final"
 
-LiveHandler = Callable[[GameRow, PlayByPlay], Awaitable[None]]
-
 
 class Games(commands.Cog):
     def __init__(self, bot: Vezina) -> None:
         self.bot = bot
         self.lock = asyncio.Lock()
-        self.live_handlers: list[LiveHandler] = []
         self.final_polled: dict[int, datetime] = {}  # game_id -> last poll while final
 
     async def cog_load(self) -> None:
@@ -159,7 +154,7 @@ class Games(commands.Cog):
                 if row is None or row.state == State.ARCHIVED:
                     continue
                 if pbp.state in LIVE_STATES | FINAL_STATES:
-                    await self._run_live_handlers(row, pbp)
+                    await self._handle_live(row, pbp)
                 await self._advance_safely(row, pbp.state, now)
 
     def _poll_due(self, row: GameRow, now: datetime) -> bool:
@@ -175,12 +170,14 @@ class Games(commands.Cog):
         self.final_polled[row.game_id] = now
         return True
 
-    async def _run_live_handlers(self, row: GameRow, pbp: PlayByPlay) -> None:
-        for handler in self.live_handlers:
-            try:
-                await handler(row, pbp)
-            except Exception:
-                log.exception("live handler %r failed for game %s", handler, row.game_id)
+    async def _handle_live(self, row: GameRow, pbp: PlayByPlay) -> None:
+        live = self.live()
+        if live is None:
+            return
+        try:
+            await live.handle(row, pbp)
+        except Exception:
+            log.exception("live events of game %s failed", row.game_id)
 
     # ---- lifecycle -----------------------------------------------------------
 
@@ -340,10 +337,15 @@ class Games(commands.Cog):
                     reason=f"{REASON} (game {row.game_id} over)",
                 )
 
+    def live(self) -> Live | None:
+        """The Live cog, if loaded."""
+        live: Live | None = loaded_cog(self.bot, "Live")
+        return live
+
     def forget_live(self, game_id: int) -> None:
         """Drop the Live cog's in-memory state of a game (topic, VC status,
         pending goal overturns), so a reopened game starts fresh."""
-        live = cast("Live | None", self.bot.get_cog("Live"))
+        live = self.live()
         if live is not None:
             live.forget(game_id)
 

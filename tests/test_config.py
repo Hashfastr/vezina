@@ -1,13 +1,30 @@
+from dataclasses import fields
+
 import pytest
 
 from vezina.config import (
+    BOUNDS,
     MAX_LEGS,
     MAX_PRAISE_CONTEXT,
+    POSITIVE,
     Config,
     RolesConfig,
     VirusTotalConfig,
     load_config,
 )
+
+
+def test_range_checks_name_real_settings():
+    """A typo in POSITIVE or BOUNDS would silently skip its check."""
+    real = {
+        f"{section.name}.{setting.name}"
+        for section in fields(Config)
+        if section.name != "token"
+        for setting in fields(getattr(Config(), section.name))
+    }
+    assert sorted(POSITIVE - real) == []
+    assert sorted(set(BOUNDS) - real) == []
+    assert sorted(POSITIVE & set(BOUNDS)) == []  # BOUNDS wins: a POSITIVE entry would be dead
 
 
 def test_defaults_without_file(tmp_path):
@@ -329,7 +346,9 @@ def test_exile_user_ids(tmp_path):
     p.write_text("[exile]\nuser_ids = [123, 456]\n")
     assert load_config(p, env={}).exile.user_ids == (123, 456)
     p.write_text('[exile]\nuser_ids = ["123"]\n')
-    with pytest.raises(ValueError, match="user IDs"):
+    with pytest.raises(
+        ValueError, match=r"^\[exile\] user_ids: expected user IDs \(numbers\), got '123'$"
+    ):
         load_config(p, env={})
     p.write_text("[exile]\nuser_ids = 123\n")
     with pytest.raises(ValueError, match="expected array"):
@@ -345,7 +364,7 @@ def test_moderator_ids_list_every_moderator_role_after_the_main_one(tmp_path):
     p.write_text("[roles]\nmoderator_ids = [88]\n")
     assert load_config(p, env={}).roles.moderator_role_ids == (88,)
     for bad, match in (
-        ("moderator_ids = [0]", "moderator_ids: expected role IDs"),
+        ("moderator_ids = [0]", r"^\[roles\] moderator_ids: expected role IDs \(numbers\), got 0$"),
         ("moderator_ids = [-5]", "moderator_ids: expected role IDs"),
         ('moderator_ids = ["88"]', "moderator_ids: expected role IDs"),
         ("moderator_ids = [true]", "moderator_ids: expected role IDs"),

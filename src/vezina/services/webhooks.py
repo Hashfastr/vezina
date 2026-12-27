@@ -1,7 +1,5 @@
-"""Webhook helpers shared by the game-channel features.
-
-`session_or_client` is either a discord Client (the bot; its HTTP session is
-reused) or an aiohttp.ClientSession.
+"""The bot's webhooks: game channels, /gamesim, #boarding, /skrum and the link
+fixer post through them. `client` is the bot: its HTTP session is reused.
 """
 
 from __future__ import annotations
@@ -56,14 +54,12 @@ def member_webhook_name(display_name: str, suffix: str) -> str:
     return name[:80]
 
 
-def _webhook(session_or_client: Any, url: str) -> discord.Webhook:
-    if isinstance(session_or_client, discord.Client):
-        return discord.Webhook.from_url(url, client=session_or_client)
-    return discord.Webhook.from_url(url, session=session_or_client)
+def _webhook(client: discord.Client, url: str) -> discord.Webhook:
+    return discord.Webhook.from_url(url, client=client)
 
 
 async def send_webhook(
-    session_or_client: Any,
+    client: discord.Client,
     url: str,
     *,
     embed: discord.Embed | None = None,
@@ -98,11 +94,11 @@ async def send_webhook(
         kwargs["allowed_mentions"] = allowed_mentions
     if wait:
         kwargs["wait"] = True
-    return await _webhook(session_or_client, url).send(**kwargs)
+    return await _webhook(client, url).send(**kwargs)
 
 
 async def edit_webhook_message(
-    session_or_client: Any,
+    client: discord.Client,
     url: str,
     message_id: int,
     *,
@@ -118,10 +114,10 @@ async def edit_webhook_message(
         kwargs["attachments"] = [file]
     elif drop_files:
         kwargs["attachments"] = []
-    await _webhook(session_or_client, url).edit_message(message_id, **kwargs)
+    await _webhook(client, url).edit_message(message_id, **kwargs)
 
 
-async def delete_webhook(session_or_client: Any, url: str, *, reason: str) -> None:
+async def delete_webhook(client: discord.Client, url: str, *, reason: str) -> None:
     """Delete the webhook at `url`; an already-deleted webhook is fine."""
     with contextlib.suppress(discord.NotFound):
-        await _webhook(session_or_client, url).delete(reason=reason)
+        await _webhook(client, url).delete(reason=reason)

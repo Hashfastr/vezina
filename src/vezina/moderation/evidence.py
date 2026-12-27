@@ -27,9 +27,12 @@ import zlib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from vezina.services.defang import defang_url
+
+if TYPE_CHECKING:
+    from vezina.config import Config
 
 PASSWORD = b"infected"
 DIR_NAME = "evidence"
@@ -293,7 +296,7 @@ def evidence_messages(
     return messages
 
 
-def evidence_dir(config: Any) -> Path | None:
+def evidence_dir(config: Config) -> Path | None:
     """evidence/ beside the database (like modlog.jsonl); None for an in-memory
     database (nothing on disk to sit beside)."""
     db_path = config.bot.db_path
