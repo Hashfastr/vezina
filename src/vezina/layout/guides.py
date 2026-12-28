@@ -72,16 +72,21 @@ Game channels open before puck drop; `/period` there shows the clock and score. 
 Stock trading lives in {#stocks-chat}.""",
 )
 
-_STOCKS = """\
+
+def _stocks(betting: bool) -> str:
+    """The guide's stocks part; /leaderboard shows betting profit only with
+    betting on (vezina-l09: one leaderboard for the shared points)."""
+    profit = ", with their betting profit" if betting else ""
+    return f"""\
 Trade fake points on team stocks. A team's price follows its standings points \
 (the lowest team is 1); everyone starts with 100 points, and a team can't be \
-traded while its game is on. Every chart: {#tickers}.
+traded while its game is on. Every chart: {{#tickers}}.
 
 **Stocks**
 `/stocks buy` · `/stocks sell` (all your shares if no amount)
 `/stocks portfolio`: your cash, shares and net worth
-`/stocks leaderboard`: the top traders
-`/stocks chart`: a team's price chart (only you see it)"""
+`/stocks chart`: a team's price chart (only you see it)
+`/leaderboard`: the top members by net worth{profit}"""
 
 
 def _betting(props: bool) -> str:
@@ -91,32 +96,30 @@ def _betting(props: bool) -> str:
         if props
         else "moneyline, puck line or total"
     )
+    one_leg = "a game bet (or a player bet)" if props else "a game bet"
     counted = (
         "Overtime and shootouts count; a player's stats count overtime but not the "
         "shootout, and a player who doesn't play voids his leg."
         if props
         else "Overtime and shootouts count."
     )
-    props_line = (
-        "`/parlay props`: a game's player props (pick them in `/parlay bet`)\n" if props else ""
-    )
+    props_line = "`/props`: a game's player props (pick them in `/bet`)\n" if props else ""
     # a same game parlay (vezina-nna) takes player bets: none without props
     same_game = (
-        " A same game parlay (in `/parlay bet`) combines one game's bets instead: one game "
-        "bet plus player bets, one per player, its odds trimmed for each leg after the first."
+        " Or add more bets on the same game to make a same game parlay: one game bet plus "
+        "player bets, one per player, its odds trimmed for each leg after the first."
         if props
         else ""
     )
     return f"""
 
 **Betting** (the same points)
-Bet on NHL games before puck drop: {picks}. One leg is a single; two or more \
-(one per game) make a parlay, which pays all its legs' odds multiplied and loses \
-if any leg does.{same_game} {counted}
-`/parlay odds`: the next games' odds
-{props_line}`/parlay bet`: fill a bet slip from menus (games, bets, odds), then place it
-`/parlay open` · `/parlay history`: your bets and your record
-`/parlay leaderboard`: the top bettors by profit
+Bet on NHL games before puck drop: {picks}. One leg is {one_leg}; add another game \
+to make a parlay (one leg per game), which pays all its legs' odds multiplied and \
+loses if any leg does.{same_game} {counted}
+`/odds`: the next games' odds
+{props_line}`/bet`: fill a bet slip from menus (games, bets, odds), then place it
+`/bets` · `/bet-history`: your bets and your record
 `/balance`: your cash, shares and open bets in one place
 Add `public: True` to show everyone the answer (or your bet slip)."""
 
@@ -125,17 +128,17 @@ STOCKS_CHAT = Guide(
     names.STOCKS,
     names.STOCKS_CHAT,
     "Stocks and betting: channel guide",
-    _STOCKS + _betting(props=True),
+    _stocks(betting=True) + _betting(props=True),
 )
 
 # #stocks-chat's guide while betting is on but player props can't be offered
 # (no [odds] prop_markets or no Odds API key; cogs.channel_guides pins it
-# instead of STOCKS_CHAT): /parlay props would only say they aren't offered
+# instead of STOCKS_CHAT): /props would only say they aren't offered
 STOCKS_CHAT_NO_PROPS = Guide(
     names.STOCKS,
     names.STOCKS_CHAT,
     STOCKS_CHAT.title,
-    _STOCKS + _betting(props=False),
+    _stocks(betting=True) + _betting(props=False),
 )
 
 # #stocks-chat's guide while [parlays] enabled is false: no betting commands
@@ -144,7 +147,7 @@ STOCKS_CHAT_NO_BETTING = Guide(
     names.STOCKS,
     names.STOCKS_CHAT,
     "Stocks: channel guide",
-    _STOCKS + "\nAdd `public: True` to show everyone the answer.",
+    _stocks(betting=False) + "\nAdd `public: True` to show everyone the answer.",
 )
 
 NEWS_FEED = Guide(

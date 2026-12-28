@@ -4,6 +4,8 @@
 # admin: commands a plain member can't run (comment = who can); public: everyone.
 
 admin:
+  bet-status: "The odds source, its calls and credits (moderators)"  # moderators; only registered when [parlays] enabled = true
+  bet-void: "Void a bet or one leg: refund or leg dropped (moderators)"  # moderators; only registered when [parlays] enabled = true
   change-log: "What changed in Vezina since the last release"  # moderators
   cutover:  # admins; only registered when [bot] setup = true
     map: "Keep an old channel (and its history) as a new one"
@@ -15,6 +17,8 @@ admin:
     swears: "Count the swear jar from earlier messages"
   debug:  # moderators; only registered when [bot] debug = true
     wipe-user: "Delete all the bot stores about a user and send them back to onboarding"
+    give-points: "Add points to a member's cash (negative takes away, never below 0)"
+    settle-example: "Settle the open bets on the example game with this score"
   exile:  # moderators
     add: "Exile a member (or a user ID) to #exile"
     list: "Who is exiled"
@@ -31,9 +35,6 @@ admin:
     list: "Banned links (or unbanned ones), newest first"
     add: "Ban a link (and its whole site, unless shared)"
     remove: "Unban a link, or every ban on a site, for good"
-  parlay:  # moderators; only registered when [parlays] enabled = true
-    void: "Void a bet or one leg: refund or leg dropped (moderators)"
-    status: "The odds source, its calls and credits (moderators)"
   post: "Post or update a document (content/*.md)"  # moderators
   refresh: "Refresh standings, tickers, games and feeds now"  # moderators
   setup: "Create or repair the server layout"  # admins
@@ -57,27 +58,25 @@ admin:
 
 public:
   balance: "Your points: cash, shares, open bets"  # only registered when [parlays] enabled = true
+  bet: "A bet slip to fill from menus: games, bets and odds, then place it"  # only registered when [parlays] enabled = true
+  bet-history: "Your settled bets, newest first, and your record"  # only registered when [parlays] enabled = true
+  bets: "Your bets still open"  # only registered when [parlays] enabled = true
   contract: "An NHL player's contract: cap hit, term, clauses"
   feedback: "Send anonymous feedback to the moderators"
   gifs: "Show this team's current GIFs"
+  leaderboard: "Top members by net worth"
   newsfeed:
     join: "Get access to the news feed"
     leave: "Hide the news feed"
   nominate: "Nominate a fellow fan as team moderator"
-  parlay:  # only registered when [parlays] enabled = true
-    odds: "Odds of the upcoming games"
-    props: "A game's player props: goals, points, shots, saves"
-    bet: "A bet slip to fill from menus: games, bets and odds, then place it"
-    open: "Your bets still open"
-    history: "Your settled bets, newest first, and your record"
-    leaderboard: "Top bettors by profit"
+  odds: "Odds of the upcoming games"  # only registered when [parlays] enabled = true
   period: "Current period, clock and score of this game"
+  props: "A game's player props: goals, points, shots, saves"  # only registered when [parlays] enabled = true
   schedule: "Upcoming games: this team's next 5 here, or the next 2 days elsewhere"
   stocks:
     buy: "Buy shares of a team"
     sell: "Sell shares of a team (all if no amount)"
     portfolio: "Your cash, shares and net worth"
-    leaderboard: "Top traders by net worth"
     chart: "A team's price chart"
   swearers: "Who swears the most, overall or for one word"
   "Delete fixed link": "Message menu (Apps): delete a link-fixer repost; the original poster, or anyone who can manage messages there"  # only registered when [links] enabled = true

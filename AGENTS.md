@@ -144,10 +144,12 @@ uv run python -m vezina      # run the bot (needs DISCORD_TOKEN, see README)
 
 The live bot is the rootless podman compose container `vezina` (`compose.yaml`
 `container_name`), mounting this checkout's `config.toml`, `var/` and `data/`.
-Restart it (picks up config and code changes) from the repo root:
+Restart it (picks up config and code changes) from the repo root. Build first,
+while the bot keeps running, so it is only down for the stop and start:
 
 ```bash
-podman compose down && podman compose up -d --build
+podman compose build
+podman compose down && podman compose up -d
 podman logs --since 1m vezina   # verify: "logged in as ..."
 ```
 
@@ -183,8 +185,8 @@ every command, who may run it, and the config flag some need.
   cogs share go in `services/` or the feature package (`onboarding.gate`,
   `teammods.seats`), not in a cog module. Older ones still imported from cog modules
   (`skrum.set_channel_muted`, `team_actions.set_muted`, `boarding.boardable`,
-  `setup.run_setup`/`planned_team_roles`, `standings.refresh_standings`,
-  `stocks.onboarding_error`) are plain functions; move them when touching them. Reuse a `services/` helper (replies,
+  `setup.run_setup`/`planned_team_roles`, `standings.refresh_standings`)
+  are plain functions; move them when touching them. Reuse a `services/` helper (replies,
   choices, cooldowns, locks, text, refs, guild, members, ...) before writing one.
 - Tests: Discord fakes in `tests/fakes.py`, recorded data and the shipped word
   lists in `tests/data.py`; a test module never imports another (shared helpers

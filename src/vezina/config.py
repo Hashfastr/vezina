@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from vezina.moderation.wordlists import normalize
@@ -54,7 +55,8 @@ class BotConfig:
     guild_id: int = 0
     db_path: str = "vezina.sqlite3"
     log_level: str = "INFO"
-    # registers /debug and /gamesim (cogs.debug, cogs.game_sim); off in production
+    # registers /debug and /gamesim (cogs.debug, cogs.game_sim) and, with betting
+    # on, the example game (vezina.parlays.example); off in production
     debug: bool = False
     setup: bool = False  # registers /cutover (cogs.cutover): on for a server migration only
 
@@ -356,7 +358,7 @@ class OddsConfig:
     # refreshed this often on game days (until the last puck drop)
     min_refresh_minutes: int = 15
     # player props (vezina-bra): The Odds API markets (PROP_MARKET_KEYS) fetched
-    # one game at a time, only when a member asks (/parlay props, or a prop bet
+    # one game at a time, only when a member asks (/props, or a prop bet
     # on stale odds); a call costs up to one credit per market. () = no props
     prop_markets: tuple[str, ...] = (
         "player_goal_scorer_anytime",
@@ -425,16 +427,16 @@ def _refresh_minutes(key: str, value: Any) -> tuple[int, ...]:
 
 
 # the most legs a slip can have: [parlays] max_legs can't exceed it, and
-# /parlay void's `leg` option goes up to it
+# /bet-void's `leg` option goes up to it
 MAX_LEGS = 10
 
 
 @dataclass(frozen=True)
 class ParlaysConfig:
-    # betting (cogs.parlays): off = no /parlay or /balance commands, no odds calls,
+    # betting (cogs.parlays): off = no betting commands (/bet ...) or /balance, no odds calls,
     # no odds cache file, no settlement; open bets wait, untouched, until it is on
     enabled: bool = False
-    max_legs: int = MAX_LEGS  # legs per slip (1 is a straight bet)
+    max_legs: int = MAX_LEGS  # legs per slip (1 is a game or player bet)
     max_open: int = 10  # open bets per member
     max_stake: int = 0  # points per bet; 0 = no limit but the member's cash
     max_payout: int = 0  # a win pays at most this (never less than the stake); 0 = no cap
@@ -457,6 +459,51 @@ class ParlaysConfig:
             raise ValueError(
                 "[parlays] same_game_factor: above 0 and at most 1, in thousandths "
                 f"(like 0.85), got {factor!r}"
+            )
+
+
+def _public_url(url: str) -> None:
+    """[web] public_url: an http(s) base URL the bet links start with, like
+    "https://bets.example.com": no trailing slash, query or fragment."""
+    parts = urlsplit(url)
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or url.endswith("/")
+        or len(url.split()) != 1
+    ):
+        raise ValueError(
+            "[web] public_url: an http(s) URL without a trailing slash, "
+            f'like "https://bets.example.com", got {url!r}'
+        )
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    # the bet slip web page (vezina.web, cogs.web; epic vezina-ojs): off = no
+    # listener and no links. Needs [parlays] enabled (checked by Config)
+    enabled: bool = False
+    # the address the page listens on: keep it local and put a reverse proxy
+    # (TLS) in front; env VEZINA_WEB_HOST wins (compose.yaml sets 0.0.0.0, the
+    # container's own interface, published to the host's 127.0.0.1 only)
+    host: str = "127.0.0.1"
+    port: int = 8080
+    # where members reach the page, e.g. "https://bets.example.com" (the reverse
+    # proxy in front of host:port): bet links start with it. Required when enabled
+    public_url: str = ""
+    link_hours: int = 24  # a link to a slip not yet placed works this long
+
+    def __post_init__(self) -> None:
+        if not self.host.strip() or len(self.host.split()) != 1:
+            raise ValueError(f'[web] host: an address like "127.0.0.1", got {self.host!r}')
+        if self.public_url:
+            _public_url(self.public_url)
+        elif self.enabled:
+            raise ValueError(
+                '[web] public_url: required with enabled = true (like "https://bets.example.com")'
             )
 
 
@@ -542,6 +589,14 @@ class Config:
     odds: OddsConfig = field(default_factory=OddsConfig)
     parlays: ParlaysConfig = field(default_factory=ParlaysConfig)
     praise: PraiseConfig = field(default_factory=PraiseConfig)
+    web: WebConfig = field(default_factory=WebConfig)
+
+    def __post_init__(self) -> None:
+        # the page builds and places bets: without betting it has nothing to do
+        if self.web.enabled and not self.parlays.enabled:
+            raise ValueError(
+                "[web] enabled: the bet page needs betting on too ([parlays] enabled = true)"
+            )
 
 
 # intervals a loop sleeps between runs: 0 would poll Discord/the NHL non-stop
@@ -593,11 +648,14 @@ BOUNDS: dict[str, tuple[int, int | None]] = {
     # 0 looks every clean link up again (the quota); over a month trusts a site
     # that turned malicious since
     "virustotal.clean_cache_days": (1, 30),
-    # a slip has 1 leg (a straight bet) up to MAX_LEGS
+    # a slip has 1 leg (a game or player bet) up to MAX_LEGS
     "parlays.max_legs": (1, MAX_LEGS),
     # props are posted the day of the game: farther ahead only spends credits
     "odds.props_hours_before": (1, 48),
     "praise.context_messages": (0, MAX_PRAISE_CONTEXT),
+    "web.port": (1, 65_535),
+    # an unplaced slip's link: a week at most (a slip's games are days away at most)
+    "web.link_hours": (1, 168),
 }
 
 
@@ -686,7 +744,8 @@ def load_config(
     VEZINA_GUILD_ID / VEZINA_DB_PATH (the last two override [bot] guild_id / db_path; the
     container sets VEZINA_DB_PATH so the database lands on its volume whatever
     config.toml says) / VIRUSTOTAL_API_KEY (overrides [virustotal] api_key) /
-    ODDS_API_KEY ([odds] api_key: environment only).
+    ODDS_API_KEY ([odds] api_key: environment only) / VEZINA_WEB_HOST
+    (overrides [web] host: the container listens on its own interface).
 
     Secrets come from the process environment, falling back to `env_file`
     (real environment variables win). Passing `env` skips both, for tests.
@@ -721,6 +780,8 @@ def load_config(
         built["virustotal"] = replace(built["virustotal"], api_key=vt_key)
     if odds_key := env.get("ODDS_API_KEY", "").strip():
         built["odds"] = replace(built["odds"], api_key=odds_key)
+    if web_host := env.get("VEZINA_WEB_HOST", "").strip():
+        built["web"] = replace(built["web"], host=web_host)
     config = Config(token=env.get("DISCORD_TOKEN", ""), **built)
     odds_cache_path(config)  # raises when the odds cache would be the main database
     return config

@@ -1,0 +1,384 @@
+"""Placing a bet slip, and what its menus list, for every front end: the
+/bet panel (cogs.parlays BetPanel) and the bet page (vezina-ojs) call the
+same `Betting`, so the page adds no betting rule of its own. No Discord
+types: a public bet's slip is posted through a `SlipPoster` the front end
+gives.
+
+`Betting` is what placing needs from the bot (the database, the odds
+service, the NHL's schedule, [parlays], the shared placing cooldown and the
+journal); cogs.parlays makes one (Parlays.betting) for each use, so a
+config change applies at once.
+
+- What the menus list: `panel_offers` (the games' odds, refreshed first when
+  stale and allowed, and the player props already fetched), `game_props`
+  (one game's props, fetched as /props fetches them, with their players'
+  teams).
+- `place`, the one way to place (a draft.Draft, the slip's lasting state, at
+  the prices the member agreed to): the member's `cooldown` (one placing
+  attempt every 15 s, from the panel or the page: the same Cooldown, so it
+  also keeps two front ends from placing one slip twice at once), onboarding,
+  `prepare` (the legs priced again from the odds of the moment, refreshed
+  when stale and allowed; every rule: rules.slip_error), then a price that
+  moved since is refused (ODDS_MOVED, `Placement.repriced`); else `storing`
+  (the front end marks its slip placed: whatever fails once the bet is
+  stored, it can't place it a second time) and `commit` (store.place
+  checks the cash and open-bet limit again; the front end's `claim`, in the
+  same transaction: a bet link's draft placed once, vezina.web.links claim;
+  the journal; a public bet's slip posted). A refusal the member fixes or
+  confirms by placing again at once (a leg gone, a rule, a moved price,
+  store.place's, a claim refused) gives the cooldown back.
+
+The panel posts a public bet's slip in the channel /bet was used in; the
+bet page's are to be posted in #stocks-chat (names.STOCKS_CHAT, where /bet's
+guide is), a missing channel being a failed post. Placing sends no DM:
+a private bet's owner hears when it settles ([parlays] dm_results).
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+import httpx
+
+from vezina.config import ParlaysConfig
+from vezina.db import Database
+from vezina.nhl.client import NHLClient
+from vezina.nhl.models import ScheduledGame
+from vezina.odds.service import PROPS_UNAVAILABLE, OddsService
+from vezina.onboarding.store import onboarding_error
+from vezina.parlays import example, offers, store, tree
+from vezina.parlays.draft import Draft
+from vezina.parlays.offers import Offer
+from vezina.parlays.rules import Limits, Selection, Slip, factor_milli, has_started, slip_error
+from vezina.parlays.store import BetError, Parlay
+from vezina.parlays.tree import GONE_OFF_OFFER, GONE_STARTED
+from vezina.services.cooldowns import Cooldown, wait_text
+from vezina.stocks import store as stocks
+
+log = logging.getLogger(__name__)
+NOT_PLACED = "Not placed:"
+NHL_DOWN = "Couldn't reach the NHL right now; try again in a minute."
+ODDS_MOVED = "Not placed: the odds changed since you looked. Check them and place again."
+SLIP_TAKEN = f"{NOT_PLACED} your slip changed or was placed elsewhere meanwhile."
+# what became of a public bet's slip (Placement.posted), and the receipt's words
+POSTED = "posted"
+UNRECORDED = "unrecorded"  # posted, but it won't show the result
+NOT_POSTED = "not_posted"
+POST_TEXTS = {
+    POSTED: "Its slip is posted in this channel.",
+    UNRECORDED: "Its slip is posted in this channel, but it won't show the result.",
+    NOT_POSTED: "It couldn't be posted here, so only you see it.",
+}
+
+# Posts a public bet's slip for everyone: where it was posted, (channel id,
+# message id), for its result to be shown there; None when it couldn't be
+# (told the logs, not raised).
+SlipPoster = Callable[[Parlay], Awaitable[tuple[int, int] | None]]
+# Claims the bet just stored (its id) for the slip placed, in the transaction
+# storing it: False refuses it, and nothing is stored (Placement.taken).
+Claim = Callable[[int], Awaitable[bool]]
+
+
+class _Refused(Exception):
+    """A claim refused the bet: rolls its storing back."""
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """A slip priced from the odds of the moment, or why it can't be placed
+    (member-facing, as shown) and, among its legs, those gone for good: {leg
+    index: why} (off the offer, or their game started)."""
+
+    slip: Slip | None
+    error: str | None
+    age: timedelta | None  # how old the prices are
+    gone: dict[int, str] = field(default_factory=dict)
+    broke_rule: bool = False  # refused by a rule (slip_error): fixable on the slip at once
+
+
+@dataclass(frozen=True)
+class Placement:
+    """What placing a slip came to: the bet and its receipt line, or why
+    nothing was placed (`text`, member-facing), with the legs gone for good
+    ({leg index: why}: take them off) or the legs priced again when a price
+    moved (show them)."""
+
+    parlay: Parlay | None
+    text: str
+    gone: dict[int, str] = field(default_factory=dict)
+    repriced: Slip | None = None
+    posted: str | None = None  # a public bet's slip: POSTED, UNRECORDED or NOT_POSTED
+    taken: bool = False  # the claim refused it: the slip changed or was placed elsewhere
+
+
+@dataclass(frozen=True)
+class Betting:
+    """What placing needs from the bot (see the module)."""
+
+    db: Database
+    odds: OddsService
+    nhl: NHLClient
+    config: ParlaysConfig
+    cooldown: Cooldown  # a placing attempt per member every 15 s, from any front end
+    journal: Callable[..., object]  # vezina.modlog.record, the bot given
+
+    def limits(self) -> Limits:
+        return Limits.of(self.config)
+
+    def same_game_factor(self) -> int:
+        """[parlays] same_game_factor in thousandths: what a same game parlay
+        placed now is priced with (and keeps)."""
+        return factor_milli(self.config.same_game_factor)
+
+    # ---- what the menus list ---------------------------------------------
+
+    async def panel_offers(self, now: datetime) -> tuple[list[Offer], str | None]:
+        """What the slip's menus list: the games' odds (refreshed first
+        when stale and allowed, as for /odds) and the player props
+        already fetched; and why the odds couldn't be refreshed, if so."""
+        board = await self.odds.fresh_quotes(now)
+        offered = offers.offers(board.quotes)
+        if self.odds.props_offered():
+            offered += offers.prop_offers(await self.odds.prop_quotes(now))
+        return offered, board.problem
+
+    async def game_props(
+        self, game_id: int, now: datetime
+    ) -> tuple[list[Offer], dict[int, str], str | None]:
+        """A game's player props for the slip's Player bets, fetched as
+        /props fetches them (OddsService.fresh_props: its window, budget
+        and pacing, and its member-facing reasons), with their players' teams
+        from the NHL rosters: (props, {player id: team}, why there are none).
+        A failure is logged, and the member told props are unavailable."""
+        try:
+            game = next((g for g in await self.odds.bet_games(now) if g.game_id == game_id), None)
+            if game is None:  # not an NHL game any more: nothing on offer
+                return [], {}, None
+            board = await self.odds.fresh_props(game, now)
+            found = offers.prop_offers(board.quotes)
+            if not found:
+                return [], {}, board.problem
+            players = await self.odds.game_players(game, now) or []
+        except Exception:
+            log.exception("player props of game %s for a bet slip failed", game_id)
+            return [], {}, PROPS_UNAVAILABLE
+        return found, {p.nhl_id: p.team for p in players}, None
+
+    # ---- placing ---------------------------------------------------------
+
+    async def nhl_games(self, offered: Sequence[Offer]) -> dict[int, ScheduledGame]:
+        """The NHL's schedule entries of the offers' games (their state and
+        start): this week's schedule, plus the day of any game it misses. The
+        debug example game's is its own (no NHL call for it)."""
+        found = {
+            o.game_id: example.scheduled_game(o.start)
+            for o in offered
+            if example.is_example(o.game_id)
+        }
+        if found and all(example.is_example(o.game_id) for o in offered):
+            return found
+        found.update({g.id: g for g in await self.nhl.schedule()})
+        missing = {
+            o.start.astimezone(offers.EASTERN).date() for o in offered if o.game_id not in found
+        }
+        for day in sorted(missing):
+            found.update({g.id: g for g in await self.nhl.schedule(day)})
+        return found
+
+    async def offered_now(
+        self, picks: Sequence[tuple[int, Selection]], now: datetime
+    ) -> tuple[list[Offer], str | None, timedelta | None]:
+        """What the picks can be priced from now: the game markets (only if a
+        pick is one) and each picked game's player props, each refreshed
+        first when stale and allowed; why some couldn't be (member-facing),
+        and how old the oldest prices are."""
+        offered: list[Offer] = []
+        problems: list[str] = []
+        ages: list[timedelta] = []
+        if any(not selection.is_prop for _, selection in picks):
+            board = await self.odds.fresh_quotes(now)
+            offered += offers.offers(board.quotes)
+            problems += [board.problem] if board.problem else []
+            ages += [age] if (age := board.age(now)) is not None else []
+        prop_games = sorted({game_id for game_id, selection in picks if selection.is_prop})
+        if prop_games:
+            upcoming = {g.game_id: g for g in await self.odds.bet_games(now)}
+            for game_id in prop_games:
+                if (game := upcoming.get(game_id)) is None:
+                    continue  # not an NHL game any more: not on offer
+                props = await self.odds.fresh_props(game, now)
+                offered += offers.prop_offers(props.quotes)
+                problems += [props.problem] if props.problem else []
+                ages += [age] if (age := props.age(now)) is not None else []
+        return offered, " ".join(dict.fromkeys(problems)) or None, max(ages, default=None)
+
+    async def attempt(
+        self,
+        user_id: int,
+        stake: int,
+        picks: Sequence[tuple[int, Selection] | None],
+        now: datetime,
+    ) -> Prepared:
+        """Start placing: charge the member's `cooldown` (a member on it is
+        told how long to wait), check onboarding, then `prepare` the slip."""
+        if (wait := self.cooldown.wait(user_id, now)) is not None:
+            return Prepared(None, wait_text(wait.total_seconds()), None)
+        if (error := await onboarding_error(self.db, user_id, "betting")) is not None:
+            return Prepared(None, error, None)
+        return await self.prepare(user_id, stake, picks, now)
+
+    async def prepare(
+        self,
+        user_id: int,
+        stake: int,
+        picks: Sequence[tuple[int, Selection] | None],
+        now: datetime,
+    ) -> Prepared:
+        """Price the picked legs (None: a pick that isn't one, never on
+        offer) from the odds of the moment (refreshed first when stale and
+        allowed) and check the slip against every rule. Legs all on one game
+        make a same game parlay, priced with today's factor (one leg alone is
+        a game or player bet)."""
+        known = [pick for pick in picks if pick is not None]
+        offered, problem, age = await self.offered_now(known, now)
+        why = f" {problem}" if problem else ""
+        found = [None if pick is None else offers.find(offered, *pick) for pick in picks]
+        chosen = [offer for offer in found if offer is not None]
+        if len(chosen) < len(found):
+            missing = [n for n, offer in enumerate(found) if offer is None]
+            # with a problem (odds too old and not refreshed) the legs may be
+            # missing only for now: none is gone for good
+            gone = {} if problem else dict.fromkeys(missing, GONE_OFF_OFFER)
+            text = (
+                f"{NOT_PLACED} Leg {missing[0] + 1} isn't on offer any more (its game started, "
+                f"its line moved or its odds are too old); pick it again.{why}"
+            )
+            return Prepared(None, text, age, gone)
+        try:
+            games = await self.nhl_games(chosen)
+        except httpx.HTTPError:
+            return Prepared(None, f"{NOT_PLACED} {NHL_DOWN}", age)
+        legs = tuple(
+            o.leg(games[o.game_id].start_utc if o.game_id in games else o.start) for o in chosen
+        )
+        slip = Slip(legs, stake, tree.same_game_factor(legs, self.same_game_factor()))
+        account = await stocks.account(self.db, user_id)  # opens it: placing needs it
+        game_states = {game_id: g.state for game_id, g in games.items()}
+        error = slip_error(
+            slip,
+            now=now,
+            cash=account.cash,
+            open_count=len(await store.open_for(self.db, user_id)),
+            game_states=game_states,
+            limits=self.limits(),
+        )
+        if error is None:
+            return Prepared(slip, None, age)
+        started = {
+            n: GONE_STARTED for n, leg in enumerate(legs) if has_started(leg, now, game_states)
+        }
+        return Prepared(None, f"{NOT_PLACED} {error}{why}", age, started, broke_rule=True)
+
+    async def place(
+        self,
+        user_id: int,
+        draft: Draft,
+        agreed: Sequence[tuple[int, Selection, int]],
+        *,
+        poster: SlipPoster | None,
+        now: datetime,
+        storing: Callable[[], None] | None = None,
+        claim: Claim | None = None,
+    ) -> Placement:
+        """Place the draft (its legs, at its stake, public or not) if its legs
+        are still at the prices the member agreed to (`agreed`:
+        tree.locked of the legs shown), posting a public bet's slip with
+        `poster` (None: nowhere to post it); `claim` (a bet link's: the draft
+        placed once) runs as the bet is stored. See the module."""
+        if draft.stake is None:
+            raise ValueError("a draft is placed at its stake")
+        prepared = await self.attempt(user_id, draft.stake, draft.picks(), now)
+        if prepared.gone:
+            self.cooldown.forget(user_id)
+            return Placement(None, prepared.error or NOT_PLACED, gone=prepared.gone)
+        if prepared.slip is None:
+            if prepared.broke_rule:
+                self.cooldown.forget(user_id)
+            return Placement(None, prepared.error or NOT_PLACED)
+        if tree.locked(prepared.slip.legs) != tuple(agreed):
+            self.cooldown.forget(user_id)
+            return Placement(None, ODDS_MOVED, repriced=prepared.slip)
+        if storing is not None:
+            storing()
+        return await self.commit(user_id, prepared.slip, draft.public, poster, now, claim)
+
+    async def commit(
+        self,
+        user_id: int,
+        slip: Slip,
+        public: bool,
+        poster: SlipPoster | None,
+        now: datetime,
+        claim: Claim | None = None,
+    ) -> Placement:
+        """Place a slip `prepare` priced: debit and record it (store.place
+        checks again what another task could change: the cash, the open-bet
+        limit) and `claim` it in the same transaction, journal it and post a
+        public bet's slip. Refused by store.place (BetError) or the claim:
+        nothing stored, the cooldown given back."""
+        try:
+            async with self.db.transaction():
+                placed = await store.place(
+                    self.db,
+                    user_id,
+                    slip,
+                    max_open=self.config.max_open,
+                    max_payout=self.config.max_payout,
+                    at=now,
+                )
+                if claim is not None and not await claim(placed.id):
+                    raise _Refused
+        except BetError as exc:
+            self.cooldown.forget(user_id)
+            return Placement(None, f"{NOT_PLACED} {exc}")
+        except _Refused:
+            self.cooldown.forget(user_id)
+            return Placement(None, SLIP_TAKEN, taken=True)
+        self.journal(
+            "parlay_placed",
+            parlay_id=placed.id,
+            user_id=placed.user_id,
+            stake=placed.stake,
+            odds_milli=placed.odds_milli,
+            legs=len(placed.legs),
+            same_game_factor_milli=placed.same_game_factor_milli,
+            public=public,
+        )
+        content = f"Placed: {placed.kind.lower()} #{placed.id}."
+        if not public:
+            return Placement(placed, content)
+        posted = await self.post_slip(placed, poster)
+        return Placement(placed, f"{content} {POST_TEXTS[posted]}", posted=posted)
+
+    async def post_slip(self, parlay: Parlay, poster: SlipPoster | None) -> str:
+        """Post a public bet's slip (edited as it settles): POSTED,
+        UNRECORDED or NOT_POSTED. The bet is placed already: a failure is
+        logged and said, never raised."""
+        if poster is None:
+            return NOT_POSTED
+        try:
+            where = await poster(parlay)
+        except Exception:
+            log.exception("posting the slip of bet %s failed", parlay.id)
+            return NOT_POSTED
+        if where is None:
+            return NOT_POSTED
+        try:
+            await store.set_message(self.db, parlay.id, *where)
+        except Exception:
+            log.exception("recording the posted slip of bet %s failed", parlay.id)
+            return UNRECORDED
+        return POSTED

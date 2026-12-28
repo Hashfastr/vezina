@@ -346,7 +346,7 @@ def build_spec(config: Config) -> ServerSpec:
                     names.STOCKS_CHAT,
                     # betting's commands exist only with [parlays] enabled (cogs.parlays)
                     topic=(
-                        "Trade fake points on team stocks, bet them on games (/parlay, "
+                        "Trade fake points on team stocks, bet them on games (/bet, "
                         "/balance) and talk markets."
                         if config.parlays.enabled
                         else "Trade fake points on team stocks and talk markets."

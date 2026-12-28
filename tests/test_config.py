@@ -351,7 +351,7 @@ def test_odds_source_settings(tmp_path):
 
 def test_props_credits_per_day_covers_one_props_call(tmp_path):
     """A call costs up to a credit per prop market: a smaller daily allowance
-    would refuse every /parlay props, forever."""
+    would refuse every /props, forever."""
     p = tmp_path / "c.toml"
     p.write_text("[odds]\nprops_credits_per_day = 4\n")  # the 5 default markets
     with pytest.raises(ValueError, match=r"props_credits_per_day: at least one per prop market"):
@@ -538,6 +538,87 @@ def test_praise_emojis_discord_takes(tmp_path, emoji):
     ],
 )
 def test_bad_praise_settings_fail_at_load(tmp_path, toml, match):
+    p = tmp_path / "c.toml"
+    p.write_text(toml)
+    with pytest.raises(ValueError, match=match):
+        load_config(p, env={})
+
+
+WEB_ON = (
+    '[parlays]\nenabled = true\n[web]\nenabled = true\npublic_url = "https://bets.example.com"\n'
+)
+
+
+def test_web_off_by_default_and_listening_locally(tmp_path):
+    web = load_config(tmp_path / "none.toml", env={}).web
+    assert (web.enabled, web.host, web.port, web.public_url, web.link_hours) == (
+        False,
+        "127.0.0.1",
+        8080,
+        "",
+        24,
+    )
+    p = tmp_path / "c.toml"
+    p.write_text(WEB_ON + 'host = "0.0.0.0"\nport = 8443\nlink_hours = 168\n')
+    web = load_config(p, env={}).web
+    assert (web.enabled, web.host, web.port, web.public_url, web.link_hours) == (
+        True,
+        "0.0.0.0",
+        8443,
+        "https://bets.example.com",
+        168,
+    )
+
+
+def test_web_host_env_overrides_the_file(tmp_path):
+    # compose.yaml sets VEZINA_WEB_HOST=0.0.0.0: inside the container the page
+    # must listen on the container's interface, whatever config.toml says
+    p = tmp_path / "c.toml"
+    p.write_text(WEB_ON)
+    assert load_config(p, env={"VEZINA_WEB_HOST": " 0.0.0.0 "}).web.host == "0.0.0.0"
+    assert load_config(p, env={"VEZINA_WEB_HOST": ""}).web.host == "127.0.0.1"
+
+
+def test_web_needs_betting_on(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[web]\nenabled = true\npublic_url = "https://bets.example.com"\n')
+    with pytest.raises(ValueError, match=r"\[web\] enabled: .*\[parlays\] enabled = true"):
+        load_config(p, env={})
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://bets.example.com", "http://localhost:8080", "https://example.com/bets"],
+)
+def test_web_public_urls_taken(tmp_path, url):
+    p = tmp_path / "c.toml"
+    p.write_text(f'[parlays]\nenabled = true\n[web]\nenabled = true\npublic_url = "{url}"\n')
+    assert load_config(p, env={}).web.public_url == url
+
+
+@pytest.mark.parametrize(
+    ("toml", "match"),
+    [
+        (WEB_ON.replace('public_url = "https://bets.example.com"\n', ""), "public_url: required"),
+        ('[web]\npublic_url = "https://bets.example.com/"\n', "public_url: an http"),
+        ('[web]\npublic_url = "bets.example.com"\n', "public_url: an http"),
+        ('[web]\npublic_url = "ftp://bets.example.com"\n', "public_url: an http"),
+        ('[web]\npublic_url = "https://"\n', "public_url: an http"),
+        ('[web]\npublic_url = "https://bets.example.com?x=1"\n', "public_url: an http"),
+        ('[web]\npublic_url = "https://bets.example.com#x"\n', "public_url: an http"),
+        ('[web]\npublic_url = "https://user@bets.example.com"\n', "public_url: an http"),
+        ('[web]\npublic_url = "https://bets.example.com x"\n', "public_url: an http"),
+        ('[web]\nhost = ""\n', "host: an address"),
+        ('[web]\nhost = "127.0.0.1 x"\n', "host: an address"),
+        ("[web]\nport = 0\n", "port: must be from 1 to 65535"),
+        ("[web]\nport = 65536\n", "port: must be from 1 to 65535"),
+        ('[web]\nport = "8080"\n', "port: expected int"),
+        ("[web]\nlink_hours = 0\n", "link_hours: must be from 1 to 168"),
+        ("[web]\nlink_hours = 169\n", "link_hours: must be from 1 to 168"),
+        ("[web]\ntypo = 1\n", r"unknown config keys in \[web\]"),
+    ],
+)
+def test_bad_web_settings_fail_at_load(tmp_path, toml, match):
     p = tmp_path / "c.toml"
     p.write_text(toml)
     with pytest.raises(ValueError, match=match):

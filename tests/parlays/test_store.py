@@ -87,9 +87,9 @@ async def test_place_debits_once_and_records_the_locked_legs(db):
     assert await parlays.get(db, bet.id) == bet
 
 
-async def test_a_single_is_a_one_leg_slip(db):
+async def test_a_game_bet_is_a_one_leg_slip(db):
     bet = await place(db, 1, 10, leg(1, 1909))
-    assert bet.kind == "Single" and bet.potential_payout == 19
+    assert bet.kind == "Game bet" and bet.potential_payout == 19
 
 
 async def test_max_payout_caps_the_potential_payout(db):
@@ -323,17 +323,14 @@ async def test_stats_without_bets(db):
     )
 
 
-async def test_leaderboard_by_profit_without_departed_members(db):
-    for user, stake, grade in ((1, 10, WON), (2, 10, LOST), (3, 50, WON)):
+async def test_profits_are_from_settled_bets_by_member(db):
+    """/leaderboard's betting column (vezina-l09)."""
+    for user, stake, grade in ((1, 10, WON), (2, 10, LOST), (3, 50, WON), (3, 10, LOST)):
         bet = await place(db, user, stake, leg(1, 2000))
         await grade_all(db, bet.id, grade)
         await parlays.settle(db, bet.id)
     await place(db, 4, 10)  # open bets don't count
-    assert await parlays.leaderboard(db) == [(3, 50), (1, 10), (2, -10)]
-    await db.execute(
-        "INSERT INTO user_profile (user_id, left_at) VALUES (3, ?)", ("2026-01-01T00:00:00+00:00",)
-    )
-    assert await parlays.leaderboard(db) == [(1, 10), (2, -10)]
+    assert await parlays.profits(db) == {1: 10, 2: -10, 3: 40}
 
 
 # ---- the stocks wallet ------------------------------------------------------

@@ -1,0 +1,1087 @@
+/* The bet page (vezina.web; vezina-ojs.5 and .6).
+
+   Before placing: the link's slip, built leg by leg as on /bet's panel (a
+   game, its bet type, then a side; or Player bets: a team, a player, then
+   a bet), each leg's odds and the running cashout beside it, the stake on
+   top, and Place. Afterwards: the bet placed from it, its legs' status,
+   read again every minute until it settles.
+
+   The rules and prices are all the bot's (the link's JSON API,
+   vezina.web.api): this only draws what it answers and sends the member's
+   picks. The first state comes embedded in the page (#bet-state). Saves
+   carry the version they were made on; a slip changed elsewhere comes back
+   (409) and is drawn as it is now. */
+"use strict";
+
+(() => {
+  const API = `${window.location.pathname.replace(/\/+$/, "")}/api`;
+  const STAKE_MAX = 1e12; // vezina.parlays.slip STAKE_MAX
+  const SAVE_DELAY = 600; // ms after the last change to the stake
+  const MINUTE = 60000; // an open bet is read again this often; older odds on return
+  const PROPS = "props"; // the Player bets bet type (vezina.parlays.tree PROPS)
+
+  // what the page says (the bot's wording where it has one)
+  const T = {
+    title: "Your bet slip",
+    stakeFormat: "Type your stake as a whole number of points, like 25.",
+    stakeCash: (cash) => `You have ${pts(cash)} points in cash; stake at most that.`,
+    stakeMax: (max) => `The most you can stake is ${pts(max)} points.`,
+    stakeHint: (cash, max) =>
+      `You have ${pts(cash)} points in cash${max ? `, at most ${pts(max)} a bet` : ""}.`,
+    noStake: "Set your stake first.",
+    emptySlip: "Add a leg first.",
+    noLegs: "No legs yet: add one to start.",
+    refused: "Take off the legs marked above to place.",
+    tooShort: "Trimmed, these odds are too short to place.",
+    full: (max) => `A slip can have at most ${max} legs.`,
+    noGame: "No game has odds right now.",
+    noOtherGame: "No other game has odds right now.",
+    noSameGame: "No other bet on this game fits your slip.",
+    oneLeg: (adds) => `Add leg: ${adds.join("; ")}.`,
+    anotherGame: "another game makes it a parlay",
+    sameGame: "more bets on this game make it a same game parlay",
+    parlay: "Parlay: one leg per game. Add leg adds another game.",
+    sameGameParlay: "Add leg adds more bets on this game.",
+    otherGroup: "Another game: makes it a parlay",
+    sameGroup: (game) => `More bets on ${game.away} @ ${game.home}: makes it a same game parlay`,
+    changed: "Your slip changed elsewhere (on Discord or in another tab); here it is.",
+    changedLegs: "Your slip changed before it was placed; check it and place again.",
+    moved: (titles) => `Odds changed: ${titles.join(", ")}.`,
+    offline: "Couldn't reach the bet page: check your connection and try again.",
+    gone: "This link doesn't work any more. Use /bet on Discord for a new one.",
+    failed: "Something went wrong. Reload the page and try again.",
+    updating: "Updating…",
+    placing: "Placing…",
+    public: "Everyone in #stocks-chat",
+    publicHint: "Your slip is posted there, mentioning no one.",
+    private: "Only me",
+  };
+  const STATUS = { open: "Open", won: "Won", lost: "Lost", push: "Push", void: "Void" };
+
+  const main = document.getElementById("page");
+  const ui = {}; // the slip view's lasting elements
+  let state = null; // the link's state as last read (vezina.web.api state_json)
+  let draft = null; // the slip as edited here: {legs, stake, public}
+  let dirty = false; // `draft` has a change not sent yet
+  let saveTimer = 0;
+  let saving = null; // the saves in flight (a promise)
+  let placing = false;
+  let receivedAt = Date.now(); // when `state` was read
+  let games = null; // GET games, read for the legs `gamesFor`
+  let gamesFor = null;
+  let gamesError = "";
+  let gamesRead = 0; // the latest games request (older answers are dropped)
+  let adding = null; // the leg being added: {gameId, type, team, playerId, key, props}
+  let pending = {}; // offer key -> the title of a leg added here, not priced yet
+  let moved = {}; // offer key -> its odds before they moved
+  let placedMessage = ""; // the placed bet's banner: how placing went, or that it settled
+  let focusHeading = false; // just placed here: the placed bet's heading takes the focus
+  let pollTimer = 0;
+  let focusId = ""; // focus this element after the next draw
+
+  // ---- small helpers ----------------------------------------------------------
+
+  function pts(n) {
+    return Number(n).toLocaleString("en-US");
+  }
+
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(attrs || {})) {
+      if (value === null || value === undefined || value === false) continue;
+      if (name === "class") node.className = value;
+      else if (name === "text") node.textContent = value;
+      else if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+      else node.setAttribute(name, value === true ? "" : String(value));
+    }
+    for (const child of children.flat()) {
+      if (child !== null && child !== undefined && child !== false) node.append(child);
+    }
+    return node;
+  }
+
+  function memberText() {
+    return `${state.member.name} · ${pts(state.member.cash)} points in cash`;
+  }
+
+  function legsKey(legs) {
+    return JSON.stringify(legs || []);
+  }
+
+  function copyDraft(d) {
+    return { legs: [...d.legs], stake: d.stake, public: d.public };
+  }
+
+  /** "BOS @ TOR: TOR moneyline" -> its game and its pick. */
+  function splitTitle(title) {
+    const at = title.indexOf(": ");
+    return at < 0 ? ["", title] : [title.slice(0, at), title.slice(at + 2)];
+  }
+
+  /** How old the odds are, as vezina.parlays.view age_text says it. */
+  function ageText(seconds) {
+    const minutes = Math.max(0, Math.floor(seconds / 60));
+    if (minutes < 1) return "less than a minute";
+    if (minutes < 60) return `${minutes} min`;
+    return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  }
+
+  function timeText(iso) {
+    if (!iso) return "";
+    return new Date(iso).toLocaleString(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+
+  /** A stake as typed ("1,000" too): {stake} (null: none) or {error}. */
+  function parseStake(text) {
+    const digits = text.replace(/[\s,_]/g, "");
+    if (!digits) return { stake: null };
+    if (!/^\d+$/.test(digits)) return { error: T.stakeFormat };
+    const stake = Number(digits);
+    if (stake < 1 || stake > STAKE_MAX) return { error: T.stakeFormat };
+    return { stake };
+  }
+
+  /** Why the stake can't be placed, or "". */
+  function stakeProblem() {
+    const parsed = parseStake(ui.stake.value);
+    if (parsed.error) return parsed.error;
+    if (parsed.stake === null) return "";
+    if (parsed.stake > state.member.cash) return T.stakeCash(state.member.cash);
+    const max = state.limits.max_stake;
+    if (max && parsed.stake > max) return T.stakeMax(max);
+    return "";
+  }
+
+  // ---- the API ------------------------------------------------------------------
+
+  /** {ok, status, body}; a write carries the page's header (vezina.web.api). */
+  async function send(method, path, body) {
+    const init = { method, headers: { Accept: "application/json" }, cache: "no-store" };
+    if (body !== undefined) {
+      init.headers["Content-Type"] = "application/json";
+      init.headers["X-Vezina-Bet"] = "1";
+      init.body = JSON.stringify(body);
+    }
+    let response;
+    try {
+      response = await fetch(`${API}/${path}`, init);
+    } catch {
+      return { ok: false, status: 0, body: { error: T.offline } };
+    }
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!data || typeof data !== "object") {
+      data = { error: response.status === 404 ? T.gone : T.failed };
+    }
+    return { ok: response.ok, status: response.status, body: data };
+  }
+
+  // ---- the state ----------------------------------------------------------------
+
+  /** Take `next` (a state read from the bot); `adopt`: its slip replaces the
+      one edited here (a conflict, a refresh, a failed write). */
+  function applyState(next, adopt) {
+    const before = state;
+    state = next;
+    receivedAt = Date.now();
+    if (state.bet) {
+      showPlaced();
+      return;
+    }
+    if (!ui.stake) buildSlip();
+    const announce = noteMoves(before, next);
+    if (adopt || !draft || !dirty) {
+      const legsChanged = !draft || legsKey(draft.legs) !== legsKey(next.draft.legs);
+      draft = copyDraft(next.draft);
+      if (adopt) dirty = false;
+      if (adopt || document.activeElement !== ui.stake) {
+        ui.stake.value = draft.stake === null ? "" : String(draft.stake);
+      }
+      ui.audience[draft.public ? "public" : "private"].checked = true;
+      if (legsChanged && adding) adding = newAdding(); // its menus were for the old legs
+    }
+    for (const key of Object.keys(pending)) {
+      if (next.draft.legs.includes(key)) delete pending[key];
+    }
+    if (gamesFor !== legsKey(next.draft.legs)) loadGames();
+    drawSlip();
+    if (announce) say(announce);
+  }
+
+  /** A refused request's state (`body.state`) taken back; placed elsewhere
+      (on Discord, in another tab), the refusal says so on the placed bet. */
+  function adoptRefused(body) {
+    if (body.state.bet) placedMessage = body.error;
+    applyState(body.state, true);
+  }
+
+  /** Remember the legs whose odds moved since `before`: what to say. */
+  function noteMoves(before, next) {
+    const legs = next.slip ? next.slip.legs : [];
+    const keys = new Set(legs.map((leg) => leg.key));
+    for (const key of Object.keys(moved)) if (!keys.has(key)) delete moved[key];
+    if (!before || !before.slip) return "";
+    const old = new Map(before.slip.legs.map((leg) => [leg.key, leg]));
+    const titles = [];
+    for (const leg of legs) {
+      const was = old.get(leg.key);
+      if (!was || was.odds_milli === null || leg.odds_milli === null) continue;
+      if (was.odds_milli !== leg.odds_milli) {
+        moved[leg.key] = was.odds_text;
+        titles.push(`${splitTitle(leg.title)[1]} ${leg.odds_text}`);
+      }
+    }
+    return titles.length ? T.moved(titles) : "";
+  }
+
+  async function loadGames() {
+    const basis = legsKey(state.draft.legs);
+    const read = ++gamesRead;
+    const answer = await send("GET", "games");
+    if (read !== gamesRead || state.bet) return;
+    if (answer.ok) {
+      games = answer.body;
+      gamesFor = basis;
+      gamesError = "";
+      if (basis !== legsKey(state.draft.legs)) {
+        loadGames(); // the legs changed meanwhile
+        return;
+      }
+      if (adding && adding.gameId === null) pickOnlyGame();
+      // opened while loading: its game menu couldn't take the focus then
+      if (adding && document.activeElement === document.body) focusId = "add-game";
+    } else if (answer.body.state) {
+      adoptRefused(answer.body);
+      return;
+    } else {
+      games = null;
+      gamesFor = null;
+      gamesError = answer.body.error;
+    }
+    drawSlip();
+  }
+
+  function gamesReady() {
+    return games !== null && gamesFor === legsKey(draft.legs);
+  }
+
+  // ---- saving -------------------------------------------------------------------
+
+  function saveSoon(delay) {
+    dirty = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flush, delay);
+  }
+
+  /** Send the slip's changes now; resolves once nothing is left to send:
+      true, or false when a save was refused (the slip is the bot's again). */
+  function flush() {
+    clearTimeout(saveTimer);
+    if (!saving) {
+      saving = saveAll().finally(() => {
+        saving = null;
+      });
+    }
+    return saving;
+  }
+
+  async function saveAll() {
+    while (dirty) {
+      dirty = false;
+      const sent = copyDraft(draft);
+      const answer = await send("PUT", "draft", { draft: sent, version: state.version });
+      if (answer.ok) {
+        applyState(answer.body, false);
+        continue;
+      }
+      dirty = false;
+      clearTimeout(saveTimer);
+      pending = {};
+      if (answer.body.state) adoptRefused(answer.body);
+      else applyState(state, true);
+      sayError(answer.body.error);
+      return false;
+    }
+    return true;
+  }
+
+  // ---- the slip view --------------------------------------------------------------
+
+  function buildSlip() {
+    document.title = T.title;
+    const radio = (value, label, hint) =>
+      el(
+        "div",
+        { class: "choice" },
+        (ui.audience[value] = el("input", {
+          type: "radio",
+          name: "audience",
+          id: `audience-${value}`,
+          value,
+          onchange: () => {
+            draft.public = value === "public";
+            saveSoon(0);
+          },
+        })),
+        el(
+          "label",
+          { for: `audience-${value}` },
+          label,
+          hint ? el("span", { class: "hint" }, hint) : null,
+        ),
+      );
+    ui.audience = {};
+    main.replaceChildren(
+      el(
+        "header",
+        { class: "card top" },
+        el(
+          "div",
+          { class: "who" },
+          el("h1", { text: T.title }),
+          (ui.member = el("p", { class: "muted" })),
+        ),
+        (ui.kind = el("p", { class: "kind" })),
+        el(
+          "div",
+          { class: "stake" },
+          el("label", { for: "stake", text: "Stake (points)" }),
+          (ui.stake = el("input", {
+            id: "stake",
+            type: "text",
+            inputmode: "numeric",
+            autocomplete: "off",
+            placeholder: "Points, like 25",
+            "aria-describedby": "stake-note",
+            oninput: onStake,
+          })),
+          (ui.stakeNote = el("p", { id: "stake-note", class: "hint" })),
+        ),
+      ),
+      el(
+        "section",
+        { class: "card", "aria-labelledby": "legs-title" },
+        el("h2", { id: "legs-title", text: "Legs" }),
+        (ui.legs = el("ol", { class: "legs" })),
+        el(
+          "div",
+          { class: "add" },
+          (ui.add = el("button", {
+            type: "button",
+            id: "add",
+            class: "secondary",
+            text: "+ Add leg",
+            "aria-describedby": "add-note",
+            onclick: openAdding,
+          })),
+          (ui.addNote = el("p", { id: "add-note", class: "hint" })),
+        ),
+      ),
+      el(
+        "section",
+        { class: "card summary", "aria-label": "Your bet" },
+        (ui.totals = el("dl", { class: "totals" })),
+        (ui.trim = el("p", { class: "hint" })),
+        el(
+          "p",
+          { class: "age" },
+          (ui.age = el("span")),
+          el("button", { type: "button", class: "link", text: "Refresh odds", onclick: refresh }),
+        ),
+        (ui.problem = el("p", { class: "hint" })),
+        el(
+          "fieldset",
+          { class: "audience" },
+          el("legend", { text: "Who sees the bet" }),
+          radio("private", T.private),
+          radio("public", T.public, T.publicHint),
+        ),
+        (ui.error = el("p", { class: "error", role: "alert" })),
+        (ui.status = el("p", { class: "status", role: "status" })),
+        (ui.place = el("button", {
+          type: "button",
+          id: "place",
+          class: "primary",
+          "aria-describedby": "place-note",
+          onclick: place,
+        })),
+        (ui.placeNote = el("p", { id: "place-note", class: "hint" })),
+      ),
+    );
+  }
+
+  /** The legs drawn as priced: as many as lead both the slip here and the bot's. */
+  function pricedCount() {
+    const priced = state.slip ? state.slip.legs : [];
+    let n = 0;
+    while (n < draft.legs.length && n < priced.length && draft.legs[n] === priced[n].key) n++;
+    return n;
+  }
+
+  function sameLegs() {
+    return legsKey(draft.legs) === legsKey(state.draft.legs);
+  }
+
+  function drawSlip() {
+    if (!ui.stake || state.bet) return;
+    const slip = state.slip;
+    const current = sameLegs();
+    ui.member.textContent = memberText();
+    ui.kind.textContent = current ? slip.kind || "No legs yet" : T.updating;
+    drawStakeNote();
+    drawLegs();
+    drawAdd();
+    drawSummary(current);
+    if (focusId) {
+      const target = document.getElementById(focusId);
+      focusId = "";
+      if (target) target.focus();
+    }
+  }
+
+  function drawStakeNote() {
+    const problem = stakeProblem();
+    ui.stakeNote.textContent = problem || T.stakeHint(state.member.cash, state.limits.max_stake);
+    ui.stakeNote.classList.toggle("error", Boolean(problem));
+    ui.stake.setAttribute("aria-invalid", problem ? "true" : "false");
+  }
+
+  function drawLegs() {
+    const keep = document.activeElement && document.activeElement.id;
+    const count = pricedCount();
+    const rows = draft.legs.map((key, n) => legRow(key, n, n < count ? state.slip.legs[n] : null));
+    if (adding) rows.push(addingRow());
+    if (!rows.length) rows.push(el("li", { class: "empty", text: T.noLegs }));
+    ui.legs.replaceChildren(...rows);
+    if (keep && !focusId && !document.activeElement.id) {
+      const again = document.getElementById(keep);
+      if (again) again.focus();
+    }
+  }
+
+  function legRow(key, n, priced) {
+    const title = priced ? priced.title : pending[key] || `Leg ${n + 1}`;
+    const [game, pick] = splitTitle(title);
+    const refusal = priced && priced.refusal;
+    let note = null;
+    if (refusal) note = el("p", { class: "note refusal" }, refusal);
+    else if (priced && moved[key]) {
+      note = el("p", { class: "note moved" }, `Odds moved from ${moved[key]}.`);
+    }
+    const odds = priced ? priced.odds_text || "—" : "…";
+    const cashout = priced && priced.cashout !== null ? pts(priced.cashout) : priced ? "—" : "…";
+    return el(
+      "li",
+      { class: `leg${refusal ? " refused" : ""}${priced ? "" : " pending"}` },
+      el("span", { class: "no", "aria-hidden": "true", text: String(n + 1) }),
+      el(
+        "div",
+        { class: "pick" },
+        game ? el("span", { class: "game", text: game }) : null,
+        el("strong", { text: pick }),
+      ),
+      el(
+        "div",
+        { class: "nums" },
+        el("span", { class: "odds" }, el("span", { class: "label", text: "Odds " }), odds),
+        el("span", { class: "cashout" }, el("span", { class: "label", text: "Cashout " }), cashout),
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "remove",
+          id: `remove-${n}`,
+          "aria-label": `Remove leg ${n + 1}: ${title}`,
+          disabled: placing,
+          onclick: () => removeLeg(n),
+        },
+        "×",
+      ),
+      note,
+    );
+  }
+
+  // ---- adding a leg ---------------------------------------------------------------
+
+  function step(id, label, control, hint) {
+    return el(
+      "div",
+      { class: "step" },
+      el("label", { for: id, text: label }),
+      control,
+      hint ? el("p", { class: "hint", id: `${id}-hint`, text: hint }) : null,
+    );
+  }
+
+  /** A menu: `items` are {value, label} or {label, options: [...]} (a group). */
+  function menu(id, placeholder, items, value, onChange, described) {
+    const node = el("select", { id, "aria-describedby": described ? `${id}-hint` : null });
+    node.append(el("option", { value: "", disabled: true, text: placeholder }));
+    const option = (item) => el("option", { value: item.value, text: item.label });
+    for (const item of items) {
+      const group = item.options && el("optgroup", { label: item.label }, item.options.map(option));
+      node.append(group || option(item));
+    }
+    node.value = value === null || value === undefined ? "" : String(value);
+    node.addEventListener("change", () => onChange(node.value));
+    return node;
+  }
+
+  function waiting(id, text) {
+    return el("select", { id, disabled: true }, el("option", { text }));
+  }
+
+  function game(id) {
+    return games.games.find((g) => g.id === id) || null;
+  }
+
+  function addableGames() {
+    return gamesReady() ? games.games.filter((g) => g.branch !== null) : [];
+  }
+
+  function pickOnlyGame() {
+    const found = addableGames();
+    if (found.length === 1) adding.gameId = found[0].id;
+  }
+
+  function gameItems() {
+    const option = (g) => ({ value: g.id, label: g.title });
+    const found = addableGames();
+    const same = found.filter((g) => g.branch === "same_game");
+    const other = found.filter((g) => g.branch === "parlay");
+    if (same.length && other.length) {
+      return [
+        { label: T.sameGroup(same[0]), options: same.map(option) },
+        { label: T.otherGroup, options: other.map(option) },
+      ];
+    }
+    return found.map(option);
+  }
+
+  function addingRow() {
+    const n = draft.legs.length;
+    const steps = el("div", { class: "steps" });
+    let odds = "";
+    let note = null;
+    if (!gamesReady()) {
+      const text = gamesError ? "—" : "Loading games…";
+      steps.append(step("add-game", "Game", waiting("add-game", text)));
+      if (gamesError) note = el("p", { class: "note refusal", text: gamesError });
+    } else {
+      const items = gameItems();
+      steps.append(
+        step("add-game", "Game", menu("add-game", "Pick a game", items, adding.gameId, pickGame)),
+      );
+      if (!items.length) note = el("p", { class: "note refusal", text: addAnswer().text });
+      const picked = adding.gameId === null ? null : game(adding.gameId);
+      if (picked) {
+        const types = picked.bet_types.map((t) => ({ value: t.key, label: t.name }));
+        const chosen = picked.bet_types.find((t) => t.key === adding.type);
+        const typeMenu = menu("add-type", "Pick a bet type", types, adding.type, pickType, chosen);
+        steps.append(step("add-type", "Bet type", typeMenu, chosen ? chosen.description : ""));
+        if (adding.type === PROPS) note = propSteps(steps, picked);
+        else if (adding.type) {
+          const sides = (picked.sides[adding.type] || []).map((s) => ({
+            value: s.key,
+            label: s.label,
+          }));
+          const pick = (key) => pickBet(key, picked);
+          steps.append(
+            step("add-bet", "Bet", menu("add-bet", "Pick your bet", sides, adding.key, pick)),
+          );
+        }
+      }
+      if (adding.key) odds = adding.odds;
+    }
+    steps.append(
+      el(
+        "div",
+        { class: "step confirm" },
+        el("button", {
+          type: "button",
+          id: "add-confirm",
+          class: "primary",
+          text: "Add to slip",
+          disabled: !adding.key,
+          onclick: addLeg,
+        }),
+      ),
+    );
+    return el(
+      "li",
+      { class: "leg adding", "aria-label": `New leg ${n + 1}` },
+      el("span", { class: "no", "aria-hidden": "true", text: String(n + 1) }),
+      steps,
+      el(
+        "div",
+        { class: "nums" },
+        el("span", { class: "odds" }, el("span", { class: "label", text: "Odds " }), odds || "—"),
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "remove",
+          id: "add-cancel",
+          "aria-label": "Cancel this leg",
+          onclick: cancelAdding,
+        },
+        "×",
+      ),
+      note,
+    );
+  }
+
+  /** Player bets' steps: a team, a player, then a bet; or why there are none. */
+  function propSteps(steps, picked) {
+    const props = adding.props;
+    if (!props || props.loading) {
+      steps.append(step("add-team", "Team", waiting("add-team", "Loading player bets…")));
+      return null;
+    }
+    if (props.error || !props.list.length) {
+      const why = props.error || props.problem || T.noSameGame;
+      return el("p", { class: "note refusal", text: why });
+    }
+    const teams = new Map();
+    for (const prop of props.list) {
+      const team = prop.team || "-";
+      if (!teams.has(team)) teams.set(team, []);
+      teams.get(team).push(prop);
+    }
+    const rank = (t) => (t === picked.away ? 0 : t === picked.home ? 1 : t === "-" ? 3 : 2);
+    const order = [...teams.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    const teamLabel = (t) => {
+      if (t === "-") return teams.size === 1 ? "Every player" : "Other players";
+      const names = { [picked.away]: picked.away_name, [picked.home]: picked.home_name };
+      return names[t] && names[t] !== t ? `${t}: ${names[t]}` : t;
+    };
+    const teamItems = order.map((t) => ({ value: t, label: teamLabel(t) }));
+    const teamMenu = menu("add-team", "Pick a team", teamItems, adding.team, pickTeam);
+    steps.append(step("add-team", "Team", teamMenu));
+    if (!adding.team || !teams.has(adding.team)) return null;
+    const players = new Map();
+    for (const prop of teams.get(adding.team)) players.set(prop.player_id, prop.player);
+    const surname = (name) => String(name).trim().split(/\s+/).pop().toLowerCase();
+    const bySurname = (a, b) =>
+      surname(a[1]).localeCompare(surname(b[1])) || String(a[1]).localeCompare(String(b[1]));
+    const playerItems = [...players.entries()]
+      .sort(bySurname)
+      .map(([id, name]) => ({ value: id, label: name }));
+    const playerId = adding.playerId;
+    const playerMenu = menu("add-player", "Pick a player", playerItems, playerId, pickPlayer);
+    steps.append(step("add-player", "Player", playerMenu));
+    if (adding.playerId === null) return null;
+    const markets = new Map();
+    for (const prop of props.list) {
+      if (prop.player_id !== adding.playerId) continue;
+      if (!markets.has(prop.market_name)) markets.set(prop.market_name, []);
+      markets.get(prop.market_name).push({ value: prop.key, label: prop.label });
+    }
+    // grouped by market when the player has bets in more than one
+    const betItems =
+      markets.size > 1
+        ? [...markets.entries()].map(([label, options]) => ({ label, options }))
+        : [...markets.values()].flat();
+    const pick = (key) => pickProp(key, picked);
+    steps.append(
+      step("add-bet", "Bet", menu("add-bet", "Pick your bet", betItems, adding.key, pick)),
+    );
+    return null;
+  }
+
+  function newAdding() {
+    // the picks so far; `key`, `odds` and `title`: the bet picked, ready to add
+    const fresh = { gameId: null, type: null, team: null, playerId: null, props: null };
+    Object.assign(fresh, { key: null, odds: "", title: "" });
+    if (gamesReady()) {
+      const found = addableGames();
+      if (found.length === 1) fresh.gameId = found[0].id;
+    }
+    return fresh;
+  }
+
+  function openAdding() {
+    adding = newAdding();
+    focusId = "add-game";
+    drawSlip();
+  }
+
+  function cancelAdding() {
+    adding = null;
+    focusId = "add";
+    drawSlip();
+  }
+
+  function pickGame(value) {
+    Object.assign(adding, { gameId: Number(value), type: null, team: null, playerId: null });
+    Object.assign(adding, { key: null, props: null });
+    focusId = "add-game";
+    drawSlip();
+  }
+
+  function pickType(value) {
+    Object.assign(adding, { type: value, team: null, playerId: null, key: null, props: null });
+    focusId = "add-type";
+    if (value === PROPS) loadProps(adding);
+    drawSlip();
+  }
+
+  async function loadProps(asked) {
+    asked.props = { loading: true };
+    const answer = await send("GET", `games/${asked.gameId}/props`);
+    if (adding !== asked || asked.type !== PROPS) return; // picked something else meanwhile
+    if (answer.ok) asked.props = { list: answer.body.props, problem: answer.body.problem };
+    else if (answer.body.state) {
+      adoptRefused(answer.body);
+      return;
+    } else asked.props = { error: answer.body.error };
+    drawSlip();
+  }
+
+  function pickTeam(value) {
+    Object.assign(adding, { team: value, playerId: null, key: null });
+    focusId = "add-team";
+    drawSlip();
+  }
+
+  function pickPlayer(value) {
+    Object.assign(adding, { playerId: Number(value), key: null });
+    focusId = "add-player";
+    drawSlip();
+  }
+
+  function pickBet(key, picked) {
+    const side = (picked.sides[adding.type] || []).find((s) => s.key === key);
+    if (!side) return;
+    const title = `${picked.away} @ ${picked.home}: ${side.label}`;
+    Object.assign(adding, { key, odds: side.odds_text, title });
+    focusId = "add-bet";
+    drawSlip();
+  }
+
+  function pickProp(key, picked) {
+    const prop = adding.props.list.find((p) => p.key === key);
+    if (!prop) return;
+    const title = `${picked.away} @ ${picked.home}: ${prop.player} ${prop.pick}`;
+    Object.assign(adding, { key, odds: prop.odds_text, title });
+    focusId = "add-bet";
+    drawSlip();
+  }
+
+  function addLeg() {
+    if (!adding || !adding.key) return;
+    pending[adding.key] = adding.title;
+    draft.legs = [...draft.legs, adding.key];
+    adding = null;
+    focusId = "add";
+    clearMessages();
+    saveSoon(0);
+    drawSlip();
+  }
+
+  function removeLeg(n) {
+    draft.legs = draft.legs.filter((_, i) => i !== n);
+    focusId = n < draft.legs.length ? `remove-${n}` : "add";
+    clearMessages();
+    saveSoon(0);
+    drawSlip();
+  }
+
+  /** Whether one more leg can be added and, either way, what to say. */
+  function addAnswer() {
+    const max = state.limits.max_legs;
+    if (draft.legs.length >= max) return { ok: false, text: T.full(max) };
+    if (!gamesReady() || !sameLegs()) return { ok: true, text: "" };
+    const { other_game: otherGame, same_game: sameGame } = games.adds;
+    const legs = state.slip.legs.filter((leg) => !leg.refusal);
+    if (!otherGame && !sameGame) {
+      let text = legs.length === 0 ? T.noGame : state.slip.same_game ? T.noSameGame : T.noOtherGame;
+      if (games.problem) text = `${text} ${games.problem}`;
+      return { ok: false, text };
+    }
+    if (legs.length === 1) {
+      const adds = [otherGame ? T.anotherGame : null, sameGame ? T.sameGame : null].filter(Boolean);
+      return { ok: true, text: T.oneLeg(adds) };
+    }
+    if (legs.length > 1) {
+      return { ok: true, text: state.slip.same_game ? T.sameGameParlay : T.parlay };
+    }
+    return { ok: true, text: "" };
+  }
+
+  function drawAdd() {
+    const answer = addAnswer();
+    ui.add.hidden = Boolean(adding);
+    ui.add.disabled = !answer.ok || placing;
+    ui.addNote.textContent = adding ? "" : answer.text;
+  }
+
+  // ---- the summary and placing ------------------------------------------------------
+
+  function row(term, value) {
+    return el("div", { class: "row" }, el("dt", { text: term }), el("dd", { text: value }));
+  }
+
+  function drawSummary(current) {
+    const slip = state.slip;
+    ui.totals.classList.toggle("stale", !current);
+    ui.totals.setAttribute("aria-busy", current ? "false" : "true");
+    ui.totals.replaceChildren(
+      row("Total odds", slip.odds_text || "—"),
+      row("Pays if it wins", slip.payout !== null ? `${pts(slip.payout)} points` : "—"),
+    );
+    ui.trim.textContent = slip.same_game ? slip.same_game.text : "";
+    ui.problem.textContent = state.problem || "";
+    drawAge();
+    const blocked = placeBlock();
+    const kind = current && slip.kind ? slip.kind.toLowerCase() : "bet";
+    ui.place.textContent = placing ? T.placing : `Place ${kind}`;
+    ui.place.disabled = placing || Boolean(blocked);
+    ui.placeNote.textContent = placing ? "" : blocked;
+  }
+
+  function drawAge() {
+    const seconds = state.slip && state.slip.odds_age_seconds;
+    if (seconds === null || seconds === undefined) {
+      ui.age.textContent = "";
+      return;
+    }
+    const age = seconds + Math.floor((Date.now() - receivedAt) / 1000);
+    ui.age.textContent = `Odds from ${ageText(age)} ago.`;
+  }
+
+  /** Why Place can't be pressed now, or "". */
+  function placeBlock() {
+    if (!draft.legs.length) return T.emptySlip;
+    if (!sameLegs()) return T.updating; // a leg added or removed here: not priced yet
+    if (state.slip.legs.some((leg) => leg.refusal)) return T.refused;
+    const stake = stakeProblem();
+    if (stake) return stake;
+    if (parseStake(ui.stake.value).stake === null) return T.noStake;
+    if (state.slip.too_short) return T.tooShort;
+    return "";
+  }
+
+  function onStake() {
+    const parsed = parseStake(ui.stake.value);
+    if (!parsed.error && parsed.stake !== draft.stake) {
+      draft.stake = parsed.stake;
+      saveSoon(SAVE_DELAY);
+    }
+    drawStakeNote();
+    drawSummary(sameLegs());
+  }
+
+  async function place() {
+    if (placing || placeBlock()) return;
+    const shown = state.slip.legs.map((leg) => [leg.key, leg.odds_milli]);
+    placing = true;
+    clearMessages();
+    drawSlip();
+    const saved = await flush();
+    placing = false;
+    if (state.bet) return; // placed elsewhere: showing it already
+    if (!saved) {
+      drawSlip(); // the refused save said why
+      return;
+    }
+    const now = state.slip.legs.map((leg) => [leg.key, leg.odds_milli]);
+    if (JSON.stringify(now.map(([key]) => key)) !== JSON.stringify(shown.map(([key]) => key))) {
+      drawSlip();
+      sayError(T.changedLegs);
+      return;
+    }
+    placing = true;
+    drawSlip();
+    const answer = await send("POST", "place", {
+      version: state.version,
+      public: draft.public,
+      odds: shown.map(([, odds]) => odds),
+    });
+    placing = false;
+    if (answer.ok) {
+      placedMessage = answer.body.message;
+      focusHeading = true;
+      applyState(answer.body.state, true);
+      return;
+    }
+    if (answer.body.state) adoptRefused(answer.body);
+    else drawSlip();
+    sayError(answer.body.error);
+  }
+
+  async function refresh() {
+    await flush();
+    const answer = await send("GET", "state");
+    if (!answer.ok) {
+      sayError(answer.body.error);
+      return;
+    }
+    const changed = answer.body.version !== state.version;
+    clearMessages();
+    applyState(answer.body, true);
+    if (changed && !state.bet) say(T.changed);
+  }
+
+  // ---- messages -------------------------------------------------------------------
+
+  /** The member acted: last time's errors and moved-odds notes are read. */
+  function clearMessages() {
+    moved = {};
+    if (ui.error) ui.error.textContent = "";
+    if (ui.status) ui.status.textContent = "";
+  }
+
+  function sayError(text) {
+    if (ui.error) ui.error.textContent = text;
+  }
+
+  function say(text) {
+    if (ui.status) ui.status.textContent = text;
+  }
+
+  // ---- the placed bet ------------------------------------------------------------------
+
+  function chip(status) {
+    return el("span", { class: `chip ${status}`, text: STATUS[status] || status });
+  }
+
+  function showPlaced() {
+    const bet = state.bet;
+    for (const key of Object.keys(ui)) delete ui[key];
+    clearTimeout(saveTimer);
+    document.title = `${bet.kind} #${bet.id}`;
+    const factor = bet.same_game_factor;
+    const legs = bet.legs.map((leg) => {
+      const [game, pick] = splitTitle(leg.title);
+      return el(
+        "li",
+        { class: `leg placed ${leg.status}` },
+        el("span", { class: "no", "aria-hidden": "true", text: String(leg.no) }),
+        el(
+          "div",
+          { class: "pick" },
+          el("span", { class: "game", text: `${game} · ${timeText(leg.start)}` }),
+          el("strong", { text: pick }),
+        ),
+        el("div", { class: "nums" }, el("span", { class: "odds", text: leg.odds_text })),
+        chip(leg.status),
+      );
+    });
+    const open = bet.status === "open";
+    const when = [`Placed ${timeText(bet.placed_at)}.`];
+    if (bet.settled_at) when.push(`Settled ${timeText(bet.settled_at)}.`);
+    if (open) when.push("This page updates every minute until the bet settles.");
+    const heading = el("h1", { tabindex: "-1", text: `${bet.kind} #${bet.id}` });
+    main.replaceChildren(
+      el(
+        "header",
+        { class: "card top" },
+        el(
+          "div",
+          { class: "who" },
+          heading,
+          el("p", { class: "muted", text: memberText() }),
+        ),
+        el("p", { class: "kind" }, chip(bet.status)),
+      ),
+      el("p", { class: "status banner", role: "status", text: placedMessage }),
+      el(
+        "section",
+        { class: "card", "aria-labelledby": "legs-title" },
+        el("h2", { id: "legs-title", text: "Legs" }),
+        el("ol", { class: "legs" }, legs),
+      ),
+      el(
+        "section",
+        { class: "card summary", "aria-label": "Your bet" },
+        el(
+          "dl",
+          { class: "totals" },
+          row("Stake", `${pts(bet.stake)} points`),
+          row("Odds", bet.odds_text),
+          open
+            ? row("Pays if it wins", `${pts(bet.payout_if_won)} points`)
+            : row("Result", bet.result),
+        ),
+        factor
+          ? el(
+              "p",
+              { class: "hint" },
+              "Same game parlay: its legs' odds multiplied, " +
+                `× ${factor} for each leg after the first. ` +
+                "A void leg drops out and the rest are re-priced the same way.",
+            )
+          : null,
+        el("p", { class: "hint", text: when.join(" ") }),
+      ),
+    );
+    placedMessage = "";
+    if (focusHeading) {
+      focusHeading = false;
+      heading.focus();
+    }
+    clearTimeout(pollTimer);
+    if (open) pollTimer = setTimeout(poll, MINUTE);
+  }
+
+  async function poll() {
+    if (document.hidden) {
+      pollTimer = setTimeout(poll, MINUTE);
+      return;
+    }
+    const answer = await send("GET", "state");
+    if (answer.ok) {
+      const bet = answer.body.bet;
+      if (bet && bet.status !== state.bet.status) placedMessage = `Settled. ${bet.result}.`;
+      applyState(answer.body, true);
+      return;
+    }
+    if (answer.status !== 404) pollTimer = setTimeout(poll, MINUTE);
+  }
+
+  // ---- start --------------------------------------------------------------------------
+
+  function start() {
+    let data;
+    try {
+      data = JSON.parse(document.getElementById("bet-state").textContent);
+    } catch {
+      data = { error: T.failed };
+    }
+    if (!data.state) {
+      main.replaceChildren(
+        el(
+          "section",
+          { class: "card" },
+          el("h1", { text: T.title }),
+          el("p", { class: "error", role: "alert", text: data.error }),
+        ),
+      );
+      return;
+    }
+    applyState(data.state, true);
+    if (!state.bet && !draft.legs.length) openAdding();
+    setInterval(() => {
+      if (ui.age) drawAge();
+    }, 30000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden || state.bet || !ui.stake) return;
+      if (Date.now() - receivedAt > MINUTE) refresh();
+    });
+  }
+
+  start();
+})();

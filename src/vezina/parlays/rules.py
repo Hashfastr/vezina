@@ -1,4 +1,4 @@
-"""Parlay and straight-bet rules (pure: no Discord or database I/O).
+"""Bet and parlay rules (pure: no Discord or database I/O).
 
 Odds are integers: decimal odds in thousandths (`odds_milli`, 1.909 -> 1909),
 rounded down when converted, so no payout is ever rounded up in the member's
@@ -42,7 +42,7 @@ it at 1.00 or less.
 
 A slip is lost as soon as any leg loses. Once every leg is graded it wins at
 the product of its won legs' odds (push and void legs drop out at 1.00, so a
-parlay reduced to one leg pays as a straight bet); a same game parlay's are
+parlay reduced to one leg pays as a game or player bet); a same game parlay's are
 trimmed again for the legs left, re-priced as DraftKings re-prices one, and
 its win never pays less than the stake. When every leg pushed or was voided
 the stake is refunded (status VOID).
@@ -106,7 +106,10 @@ GRADES = (WON, LOST, PUSH, VOID)
 OPEN = "open"
 STATUSES = (OPEN, WON, LOST, VOID)
 
-SAME_GAME_PARLAY = "Same game parlay"  # its kind (`slip_kind`), as every embed names it
+# the kinds of bet (`slip_kind`), as every embed names them (vezina-l09)
+GAME_BET = "Game bet"  # one leg: a game's winner, puck line or total
+PLAYER_BET = "Player bet"  # one leg: a player prop
+SAME_GAME_PARLAY = "Same game parlay"
 
 
 # ---- models -----------------------------------------------------------------
@@ -306,11 +309,13 @@ def payout(
 # ---- validation -------------------------------------------------------------
 
 
-def slip_kind(legs: int, same_game: bool = False) -> str:
-    """ "Single" for a straight bet, "Same game parlay", else "N-leg parlay"."""
-    if legs == 1:
-        return "Single"
-    return SAME_GAME_PARLAY if same_game else f"{legs}-leg parlay"
+def slip_kind(selections: Sequence[Selection], same_game: bool = False) -> str:
+    """The kind of a bet on `selections` (its legs' picks): one leg is a
+    "Game bet" or a "Player bet" (a prop); more a "Same game parlay" or an
+    "N-leg parlay"."""
+    if len(selections) == 1:
+        return PLAYER_BET if selections[0].is_prop else GAME_BET
+    return SAME_GAME_PARLAY if same_game else f"{len(selections)}-leg parlay"
 
 
 def prop_point_ok(point: float | None) -> bool:
@@ -415,7 +420,9 @@ def same_game_error(legs: Sequence[Leg]) -> str | None:
     """Why the legs can't make a same game parlay, or None: 2 legs or more,
     all on one game, none clashing with another (`same_game_clash`)."""
     if len(legs) < 2:
-        return "A same game parlay needs 2 legs or more on its game; one leg is a single."
+        return (
+            "A same game parlay needs 2 legs or more on its game; one leg is a game or player bet."
+        )
     first = legs[0]
     for n, leg in enumerate(legs):
         if leg.game_id != first.game_id:
@@ -456,7 +463,7 @@ def repeat_error(leg: Leg, first: Selection) -> str:
     """The refusal of a second leg on a game (`first` its first pick) in a
     slip that isn't a same game parlay."""
     hint = (
-        "to combine them, make it a same game parlay in `/parlay bet`"
+        "to combine them, make it a same game parlay in `/bet`"
         if first.is_prop or leg.selection.is_prop
         else "a game's bets move together, so they can't be combined"
     )
@@ -479,6 +486,13 @@ def leg_error(
     return None
 
 
+def leg_count_error(count: int, max_legs: int) -> str | None:
+    """Why a slip of `count` legs is too long ([parlays] max_legs), or None."""
+    if count > max_legs:
+        return f"A slip can have at most {max_legs} legs; this one has {count}."
+    return None
+
+
 def slip_error(
     slip: Slip,
     *,
@@ -498,8 +512,8 @@ def slip_error(
     legs = slip.legs
     if not legs:
         return "Pick at least one leg."
-    if len(legs) > limits.max_legs:
-        return f"A slip can have at most {limits.max_legs} legs; this one has {len(legs)}."
+    if (error := leg_count_error(len(legs), limits.max_legs)) is not None:
+        return error
     same_game = slip.same_game_factor_milli is not None
     if same_game and (error := same_game_error(legs)) is not None:
         return error
@@ -591,7 +605,7 @@ def slip_result(
     is pending; else (WON, payout of the won legs) or, with no leg won, (VOID,
     stake): the refund. A same game parlay's won legs are trimmed by its
     factor once per won leg beyond the first: its push and void legs drop
-    out and the rest are re-priced (one left pays as a straight bet)."""
+    out and the rest are re-priced (one left pays as a game or player bet)."""
     grades = [grade for _, grade in legs]
     if LOST in grades:
         return LOST, 0

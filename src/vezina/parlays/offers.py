@@ -2,7 +2,7 @@
 
 One offer per game, market and side: the line and price of the quote the
 odds service picked (one source per game and market, one bookmaker per
-market). The /parlay bet panel's menus list them (vezina.parlays.slip): an
+market). The /bet panel's menus list them (vezina.parlays.slip): an
 option's value is a compact key (`offer_key`: "game_id:market:side:point")
 that the slip decodes (`parse_key`) and looks up (`find`); placing looks
 the legs up again in the odds of the moment, never trusting the price or
@@ -10,7 +10,7 @@ the line the member saw.
 
 Player props (vezina-bra, `prop_offers`): one offer per game, market,
 player, side and point, keyed "game_id:market:player_id:side:point".
-`prop_fields` lays one game's props out for /parlay props.
+`prop_fields` lays one game's props out for /props.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ CODES = {
     LAST_GOAL: "lgs",
 }
 MARKET_OF_CODE = {code: market for market, code in CODES.items()}
-# the prop markets as they are listed (the panel's menus, /parlay props): the most bet first
+# the prop markets as they are listed (the panel's menus, /props): the most bet first
 PROP_ORDER = (
     ANYTIME_GOAL,
     POINTS,
@@ -82,7 +82,7 @@ PROP_ORDER = (
     FIRST_GOAL,
     LAST_GOAL,
 )
-# a prop market's title on the /parlay props board
+# a prop market's title on the /props board
 PROP_TITLES = {
     ANYTIME_GOAL: "Anytime goal",
     FIRST_GOAL: "First goal",

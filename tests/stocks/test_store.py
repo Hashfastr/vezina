@@ -120,3 +120,12 @@ async def test_concurrent_sells_sell_each_share_once(db):
     assert acct.cash == 100 and acct.holdings == {}
     rows = await db.fetchall("SELECT shares FROM stock_trades WHERE user_id = 1 ORDER BY id")
     assert [r["shares"] for r in rows] == [4, -4]  # no top-up: the sale covered it
+
+
+async def test_adjust_cash_adds_and_takes_away_never_below_zero(db):
+    assert await stocks.adjust_cash(db, 1, 250) == (250, market.STARTING + 250)  # opens it
+    assert await stocks.adjust_cash(db, 1, -50) == (-50, market.STARTING + 200)
+    assert await stocks.adjust_cash(db, 1, -1_000) == (-(market.STARTING + 200), 0)
+    # an account without shares or bets is topped up to the floor at its next use
+    assert (await stocks.account(db, 1)).cash == market.FLOOR
+    assert await stocks.adjust_cash(db, 1, -5) == (-5, market.FLOOR - 5)

@@ -14,6 +14,8 @@ from vezina.cogs import stocks as cog_mod
 from vezina.games import store as games
 from vezina.nhl.models import GameClock, PlayByPlay, ScheduledGame, parse_standings
 from vezina.onboarding import store as profiles
+from vezina.parlays import store as bets
+from vezina.parlays.rules import LOST, MONEYLINE, WON, Leg, Selection, Slip
 from vezina.services.refs import message_in
 from vezina.stocks import market
 from vezina.stocks import store as stocks
@@ -49,7 +51,10 @@ def env(db, nhl_fixture, monkeypatch):
     nhl = SimpleNamespace(
         standings=AsyncMock(return_value=rows), play_by_play=AsyncMock(return_value=feed)
     )
-    bot = SimpleNamespace(db=db, nhl=nhl, config=SimpleNamespace(bot=SimpleNamespace(guild_id=1)))
+    config = SimpleNamespace(
+        bot=SimpleNamespace(guild_id=1), parlays=SimpleNamespace(enabled=False)
+    )
+    bot = SimpleNamespace(db=db, nhl=nhl, config=config)
     bot.get_guild = lambda _id: guild
     cog = cog_mod.Stocks(cast(Any, bot))
     return SimpleNamespace(cog=cog, bot=bot, db=db, rows=rows, feed=feed, channel=channel)
@@ -242,6 +247,58 @@ async def test_portfolio_and_leaderboard(env):
     await cast(Any, env.cog.leaderboard.callback)(env.cog, inter)
     board = inter.followup.send.await_args.kwargs["embed"]
     assert board.description.startswith("1. <@5> · **100**")
+
+
+async def settled_bet(db, user_id: int, stake: int, won: bool) -> None:
+    """A settled one-leg bet at 2.00 (vezina.parlays.store)."""
+    leg = Leg(1, "BOS", "TOR", NOW, Selection(MONEYLINE, "TOR"), 2000, "dk", NOW, "nhl", "1")
+    await stocks.account(db, user_id)
+    placed = await bets.place(db, user_id, Slip((leg,), stake), max_open=10, at=NOW)
+    await bets.grade_leg(db, placed.id, 1, WON if won else LOST)
+    await bets.settle(db, placed.id)
+
+
+async def test_one_leaderboard_by_net_worth_with_betting_profit_while_betting_is_on(env):
+    """vezina-l09: /leaderboard ranks the shared points by net worth (as
+    /stocks portfolio counts it) and, with [parlays] enabled, shows each
+    member's betting profit; off, it mentions only open bets left over."""
+    await onboard(env.db)
+    await reply(env, env.cog.buy, "CHI", 1)
+    await settled_bet(env.db, 6, 10, won=True)  # 110 cash
+    await settled_bet(env.db, 7, 20, won=False)  # 80 cash
+    open_bet = Leg(2, "COL", "MIN", NOW, Selection(MONEYLINE, "MIN"), 2000, "dk", NOW, "nhl", "2")
+    still_open = await bets.place(env.db, 7, Slip((open_bet,), 30), max_open=10, at=NOW)
+    price = await env.cog.current_prices()
+    assert (await stocks.account(env.db, 5)).worth(price) == 100
+    env.bot.config.parlays.enabled = True
+    inter = interaction()
+    await cast(Any, env.cog.leaderboard.callback)(env.cog, inter)
+    call = inter.followup.send.await_args
+    board = call.kwargs["embed"]
+    assert call.kwargs["ephemeral"] is False and board.title == "Leaderboard"
+    assert board.description.splitlines() == [
+        "1. <@6> · **110** · bets +10",
+        "2. <@5> · **100** · bets +0",
+        "3. <@7> · **80** · bets -20",
+    ]
+    assert board.footer.text == cog_mod.LEADERBOARD_BETTING
+    env.bot.config.parlays.enabled = False
+    inter = interaction()
+    await cast(Any, env.cog.leaderboard.callback)(env.cog, inter)
+    board = inter.followup.send.await_args.kwargs["embed"]
+    assert board.description.splitlines() == [
+        "1. <@6> · **110**",
+        "2. <@5> · **100**",
+        "3. <@7> · **80**",  # 50 cash and the open bet at its stake
+    ]
+    assert board.footer.text == cog_mod.LEADERBOARD_OPEN_BETS  # it counts: say so
+    await bets.grade_leg(env.db, still_open.id, 1, LOST)
+    await bets.settle(env.db, still_open.id)
+    inter = interaction()
+    await cast(Any, env.cog.leaderboard.callback)(env.cog, inter)
+    board = inter.followup.send.await_args.kwargs["embed"]
+    assert board.description.splitlines()[-1] == "3. <@7> · **50**"
+    assert "bet" not in f"{board.title} {board.description} {board.footer.text}".lower()
 
 
 async def test_portfolio_can_be_public_without_pings(env):

@@ -14,7 +14,7 @@ from vezina.cogs.stocks import Stocks
 
 PACED = {
     "/contract": Contracts.contract,
-    "/parlay props": Parlays.props_command,  # may spend The Odds API's credits
+    "/props": Parlays.props_command,  # may spend The Odds API's credits
     "/schedule": Schedule.schedule,
     "/stocks chart": Stocks.chart_command,
 }

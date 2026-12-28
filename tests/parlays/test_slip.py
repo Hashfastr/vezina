@@ -2,11 +2,13 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from vezina.odds.cache import Event, Price, PropPrice, PropQuote, Quote
+from vezina.parlays.draft import Draft
 from vezina.parlays.offers import Offer, find, offer_key, offers, prop_offers
 from vezina.parlays.rules import MONEYLINE, OVER, PUCKLINE, TOTAL, UNDER, Selection, Slip
 from vezina.parlays.slip import (
     ADDING,
     BET,
+    BRANCH,
     GAME,
     GONE_FROM_MENU,
     KIND,
@@ -14,9 +16,7 @@ from vezina.parlays.slip import (
     MENU_MAX,
     NO_GAMES,
     PARLAY,
-    PARLAY_TYPE,
     PLAYER,
-    PROPS,
     REMOVING,
     SAME_GAME,
     SIDE,
@@ -27,7 +27,7 @@ from vezina.parlays.slip import (
     bet_options,
     game_options,
     kind_options,
-    locked,
+    leg_title,
     market_options,
     parse_stake,
     player_bets,
@@ -36,7 +36,8 @@ from vezina.parlays.slip import (
     share_options,
     side_options,
 )
-from vezina.parlays.view import PARLAY_RULE, same_game_rule
+from vezina.parlays.tree import GONE_OFF_OFFER, GONE_STARTED, PROPS, locked
+from vezina.parlays.view import PARLAY_RULE, pick_text, slip_rules
 
 START = datetime(2026, 12, 27, 0, tzinfo=UTC)  # Sat 7:00 PM ET
 FETCHED = START - timedelta(hours=2)
@@ -100,6 +101,8 @@ def slip(*legs: str, props_offered: bool = False, max_legs: int = 10) -> BetSlip
     state = BetSlip(max_legs, props_offered, board())
     for leg in legs:
         state.start_adding()
+        if state.step() == BRANCH:  # another game: a parlay
+            assert state.choose(PARLAY)
         game_id = leg.split(":")[0]
         market = {"ml": MONEYLINE, "pl": PUCKLINE, "tot": TOTAL}[leg.split(":")[1]]
         assert state.choose(game_id) and state.choose(market) and state.choose(leg)
@@ -212,7 +215,7 @@ def test_a_player_with_more_bets_than_a_menu_holds_gets_a_market_menu():
     found = prop_offers([*shots, prop(MATTHEWS, "Auston Matthews", "points", "over", 0.5, 1300)])
     state = BetSlip(10, True, board())
     state.start_adding()
-    assert state.choose(PARLAY) and state.choose(str(A)) and state.choose(PROPS)
+    assert state.choose(str(A)) and state.choose(PROPS)
     state.load_props(A, found, {MATTHEWS: "TOR"}, None)  # as the cog fetched them
     assert state.choose("TOR:0") and state.choose(str(MATTHEWS))
     assert state.step() == MARKET
@@ -333,7 +336,6 @@ def test_placing_takes_back_gone_legs_and_moved_prices():
 def test_player_bets_fetch_the_games_props_each_time_they_are_picked():
     state = BetSlip(10, True, board())
     state.start_adding()
-    state.choose(PARLAY)
     state.choose(str(A))
     assert state.choose(PROPS) and state.needs_props() == A
     assert state.step() == KIND  # until they're in
@@ -368,66 +370,104 @@ def test_stakes_are_whole_points():
         assert parse_stake(text) is None, text
 
 
-# ---- same game parlays (vezina-nna) -------------------------------------------
+# ---- the kind follows from the legs (vezina-l09); same game parlays (vezina-nna)
 
 
-def same_game_slip() -> BetSlip:
-    """An empty slip with player bets offered, priced at [parlays] same_game_factor 0.85."""
-    return BetSlip(10, True, board(), same_game_factor_milli=850)
+def same_game_slip(*legs: str) -> BetSlip:
+    """A slip with player bets offered, priced at [parlays] same_game_factor
+    0.85, with `legs` (offer keys of game markets) on it."""
+    state = slip(*legs, props_offered=True)
+    state.same_game_factor_milli = 850
+    return state
 
 
-def test_an_empty_slip_picks_a_parlay_type_first_when_player_bets_are_offered():
+def add_matthews(state: BetSlip, key: str = f"{A}:pts:{MATTHEWS}:over:1.5") -> None:
+    """Adding a leg at BOS @ TOR's bet types: Player bets -> TOR -> Matthews -> `key`."""
+    assert state.choose(PROPS) and state.needs_props() == A
+    state.load_props(A, props(), TEAMS, None)
+    assert state.choose("TOR:0") and state.choose(str(MATTHEWS)) and state.choose(key)
+
+
+def test_an_empty_slip_starts_with_a_game_and_one_leg_is_a_game_or_player_bet():
     state = same_game_slip()
     state.start_adding()
-    assert (state.step(), state.placeholder()) == (PARLAY_TYPE, "Parlay or same game parlay?")
-    assert state.at_first_menu() and state.adding_text() == ""
-    options = state.options()
-    assert [(o.label, o.value) for o in options] == [
-        ("Parlay: one leg per game", PARLAY),
-        ("Same game parlay", SAME_GAME),
-    ]
-    assert options[1].description == (
-        "2 legs or more on one game, its odds trimmed \N{MULTIPLICATION SIGN} 0.85 for each leg "
-        "after the first"
+    assert (state.step(), state.placeholder(), state.at_first_menu()) == (GAME, "Pick a game", True)
+    assert state.rules_text() == slip_rules(True, 850)
+    assert "same game parlay" in state.rules_text()
+    assert BetSlip(10, False, board()).rules_text() == PARLAY_RULE  # no player bets: no SGP
+    assert [o.label for o in kind_options(board(), A, props=True)][-1] == "Player bets"
+    assert state.choose(str(A)) and state.choose(MONEYLINE) and state.choose(TOR_ML)
+    assert (state.kind(), state.same_game_id(), state.same_game_factor()) == (
+        "Game bet",
+        None,
+        None,
     )
-    assert state.rules_text() == f"{PARLAY_RULE} {same_game_rule(850)}"
-    assert state.choose(SAME_GAME) and state.step() == GAME and not state.at_first_menu()
-    assert (state.adding_text(), state.rules_text()) == ("Same game parlay", same_game_rule(850))
-    state.back()
-    assert state.step() == PARLAY_TYPE
-    state.back()
-    assert state.mode == SLIP
-    without = BetSlip(10, False, board())  # no player bets: no same game parlay to make
-    without.start_adding()
-    assert (without.step(), without.at_first_menu(), without.rules_text()) == (
-        GAME,
-        True,
-        PARLAY_RULE,
-    )
+    alone = same_game_slip()
+    alone.start_adding()
+    assert alone.choose(str(A))
+    add_matthews(alone)  # a lone player bet still works
+    assert (alone.kind(), alone.odds()) == ("Player bet", 2050)
     nothing = BetSlip(10, True, [])
     nothing.start_adding()
     nothing.tidy()
     assert nothing.mode == SLIP and nothing.notes == [NO_GAMES]
 
 
-def test_a_same_game_parlay_stays_on_its_game_and_lists_only_what_its_legs_leave():
-    state = same_game_slip()
+def test_a_one_leg_slip_adds_another_game_or_more_bets_on_its_game():
+    state = same_game_slip(TOR_ML)
     state.start_adding()
-    assert state.choose(SAME_GAME) and state.choose(str(A)) and state.choose(MONEYLINE)
-    assert state.choose(TOR_ML) and (state.same_game, state.kind()) == (True, "Single")
-    assert (state.same_game_id(), state.same_game_factor(), state.odds()) == (A, None, 1666)
-    state.start_adding()  # its game is its legs': straight to the bet types
-    assert (state.step(), state.path.game_id, state.at_first_menu()) == (KIND, A, True)
+    assert (state.step(), state.at_first_menu()) == (BRANCH, True)
+    assert state.placeholder() == "Add another game, or more bets on this game?"
+    assert [(o.label, o.value, o.description) for o in state.options()] == [
+        ("Another game: makes it a parlay", PARLAY, "One leg per game: any bet on another game"),
+        (
+            "More bets on BOS @ TOR: makes it a same game parlay",
+            SAME_GAME,
+            "One game bet and player bets, one per player; odds \N{MULTIPLICATION SIGN} 0.85 "
+            "per extra leg",
+        ),
+    ]
+    arrow = " \N{RIGHTWARDS ARROW} "
+    assert state.choose(PARLAY) and state.step() == GAME and not state.at_first_menu()
+    assert state.adding_text() == "Parlay"
+    assert [o.value for o in state.options()] == [str(B)]  # one leg per game
+    state.back()
+    assert state.step() == BRANCH
+    assert state.choose(SAME_GAME) and (state.step(), state.path.game_id) == (KIND, A)
+    assert state.adding_text() == f"Same game parlay{arrow}BOS @ TOR · Sat 7:00 PM ET"
     assert [o.label for o in state.options()] == ["Player bets"]  # it has its one game bet
-    assert state.choose(PROPS) and state.needs_props() == A
-    state.load_props(A, props(), TEAMS, None)
-    assert state.choose("TOR:0") and state.choose(str(MATTHEWS))
-    assert state.choose(f"{A}:pts:{MATTHEWS}:over:1.5")
-    assert (state.kind(), state.same_game_factor(), state.odds()) == ("Same game parlay", 850, 2903)
+    state.back()
+    assert state.step() == BRANCH
+    state.back()
+    assert state.mode == SLIP
+    plain = slip(TOR_ML)  # no player bets: only another game, no BRANCH menu
+    plain.start_adding()
+    assert (plain.step(), plain.at_first_menu()) == (GAME, True)
+    plain.back()
+    assert plain.mode == SLIP
+    last = same_game_slip(COL_ML)  # no other game: straight to more bets on its game
+    last.offered = [o for o in last.offered if o.game_id == B]
+    last.start_adding()
+    assert (last.step(), last.path.game_id, last.at_first_menu()) == (KIND, B, True)
+
+
+def test_a_same_game_parlay_stays_on_its_game_and_lists_only_what_its_legs_leave():
+    state = same_game_slip(TOR_ML)
+    state.start_adding()
+    assert state.choose(SAME_GAME)
+    add_matthews(state)
+    assert (state.kind(), state.same_game_id(), state.same_game_factor()) == (
+        "Same game parlay",
+        A,
+        850,
+    )
+    assert state.odds() == 2903
     state.stake = 100
     assert state.payout(max_payout=0) == 290  # 100 x 1.666 x 2.05 x 0.85
     assert state.stake_hint(120, 0) == "You have 120 points. A win pays 2.903 times the stake."
-    state.start_adding()
+    state.start_adding()  # its game is its legs': straight to the bet types, no other game
+    assert (state.step(), state.path.game_id, state.at_first_menu()) == (KIND, A, True)
+    assert [o.label for o in state.options()] == ["Player bets"]
     state.choose(PROPS)
     state.load_props(A, props(), TEAMS, None)
     state.choose("TOR:0")
@@ -445,6 +485,35 @@ def test_a_same_game_parlay_stays_on_its_game_and_lists_only_what_its_legs_leave
     assert state.mode == SLIP
 
 
+def test_a_parlay_adds_only_games_it_has_no_leg_on():
+    state = same_game_slip(TOR_ML, COL_ML)
+    assert (state.kind(), state.same_game_id(), state.same_game_factor()) == (
+        "2-leg parlay",
+        None,
+        None,
+    )
+    state.start_adding()
+    assert (state.step(), state.options()) == (GAME, [])  # both games have a leg
+    state.tidy()
+    assert state.mode == SLIP and NO_GAMES in state.notes
+    prop = find(props(), A, Selection("points", "over", 1.5, MATTHEWS))
+    assert prop is not None and not state.fits(prop)
+
+
+def test_taking_legs_off_back_to_one_opens_both_branches():
+    sgp = same_game_slip(TOR_ML)
+    sgp.start_adding()
+    sgp.choose(SAME_GAME)
+    add_matthews(sgp)
+    parlay = same_game_slip(TOR_ML, COL_ML)
+    for state in (sgp, parlay):
+        state.start_removing()
+        assert state.choose("1")
+        state.start_adding()
+        assert state.step() == BRANCH and [o.value for o in state.options()] == [PARLAY, SAME_GAME]
+        assert state.kind() == "Game bet"
+
+
 def test_a_same_game_parlay_never_backs_two_players_to_score_the_first_goal():
     first = prop_offers(
         [
@@ -456,12 +525,13 @@ def test_a_same_game_parlay_never_backs_two_players_to_score_the_first_goal():
     )
     state = same_game_slip()
     state.start_adding()
-    for value in (SAME_GAME, str(A), PROPS):
+    for value in (str(A), PROPS):
         assert state.choose(value)
     state.load_props(A, first, TEAMS, None)
     assert state.choose("TOR:0") and state.choose(str(MATTHEWS))
-    assert state.choose(f"{A}:fgs:{MATTHEWS}:yes:")
+    assert state.choose(f"{A}:fgs:{MATTHEWS}:yes:") and state.kind() == "Player bet"
     state.start_adding()
+    assert state.choose(SAME_GAME)
     state.choose(PROPS)
     state.load_props(A, first, TEAMS, None)
     assert [o.label for o in state.options()] == ["BOS: Boston Bruins"]  # Matthews has his bet
@@ -469,27 +539,90 @@ def test_a_same_game_parlay_never_backs_two_players_to_score_the_first_goal():
     assert [o.label for o in state.options()] == ["Not to score the first goal -1250 (1.08)"]
 
 
-def test_an_emptied_slip_picks_its_parlay_type_again():
-    state = same_game_slip()
+def test_a_game_that_starts_while_adding():
+    """Another game picked stays picked (its game menu); more bets on the
+    slip's game lose that game's leg too: an empty slip's game menu."""
+    later = same_game_slip(COL_ML)  # COL @ MIN starts an hour after BOS @ TOR
+    later.start_adding()
+    assert later.choose(PARLAY) and later.choose(str(A))
+    later.prune(START)  # BOS @ TOR drops the puck
+    assert later.notes == ["That game has started: pick another."]
+    assert (later.step(), later.path.same_game, len(later.legs)) == (GAME, False, 1)
+    later.tidy()  # no other game left
+    assert later.mode == SLIP and NO_GAMES in later.notes
+    state = same_game_slip(TOR_ML)
     state.start_adding()
-    for value in (SAME_GAME, str(A), MONEYLINE, TOR_ML):
-        assert state.choose(value)
-    state.clear()
-    state.start_adding()
-    assert state.step() == PARLAY_TYPE
-    for value in (PARLAY, str(A), MONEYLINE, TOR_ML):
-        assert state.choose(value)
-    assert (state.same_game, state.same_game_id(), state.kind()) == (False, None, "Single")
-    state.start_adding()
-    assert state.step() == GAME and [o.value for o in state.options()] == [str(B)]
-
-
-def test_a_game_that_starts_keeps_the_parlay_type_picked():
-    state = same_game_slip()
-    state.start_adding()
-    state.choose(SAME_GAME)
-    state.choose(str(A))
-    state.prune(START)  # BOS @ TOR drops the puck
-    assert state.notes == ["That game has started: pick another."]
-    assert (state.step(), state.path.same_game) == (GAME, True)
+    assert state.choose(SAME_GAME)
+    state.prune(START)
+    assert state.legs == [] and (state.step(), state.path.same_game) == (GAME, None)
     assert [o.value for o in state.options()] == [str(B)]
+
+
+def test_a_parlay_cut_to_one_leg_while_adding_keeps_adding_another_game():
+    """BOS @ TOR dropping the puck takes a parlay down to one leg mid-add: it
+    stays on another game (no BRANCH menu, the pick still counts, Back works)."""
+    c = 2026020502  # NYR @ NJD at 9
+    event = Event("nhl", str(c), "NYR", "NJD", START + timedelta(hours=2), c)
+    third = offers(
+        [Quote(event, Price(event.event_id, MONEYLINE, "NYR", None, 1900, "dk"), FETCHED)]
+    )
+    picking = same_game_slip(TOR_ML, COL_ML)
+    picking.offered += third
+    picking.start_adding()
+    assert picking.step() == GAME
+    picking.prune(START)
+    assert (picking.step(), picking.path.same_game, len(picking.legs)) == (GAME, False, 1)
+    assert not picking.at_first_menu()  # Back goes to the BRANCH menu
+    nyr = key(c, Selection(MONEYLINE, "NYR"))
+    assert picking.choose(str(c)) and picking.choose(MONEYLINE) and picking.choose(nyr)
+    assert picking.kind() == "2-leg parlay" and GONE_FROM_MENU not in picking.notes
+    deeper = same_game_slip(TOR_ML, COL_ML)
+    deeper.offered += third
+    deeper.start_adding()
+    assert deeper.choose(str(c)) and deeper.step() == KIND
+    deeper.prune(START)
+    assert (deeper.step(), deeper.path.game_id, deeper.at_first_menu()) == (KIND, c, False)
+    deeper.back()
+    assert (deeper.step(), deeper.path.same_game) == (GAME, False)
+    deeper.back()
+    assert deeper.step() == BRANCH
+
+
+# ---- the link's draft (vezina-ojs.8) ---------------------------------------------
+
+
+def test_a_draft_with_the_same_legs_gives_its_stake_and_keeps_the_menu():
+    state = slip(TOR_ML)
+    state.start_adding()
+    assert not state.load_draft(Draft((TOR_ML,), 25, True), FETCHED)
+    assert (state.stake, state.public, state.mode) == (25, True, ADDING)
+    assert state.notes == []
+
+
+def test_a_draft_with_other_legs_rebuilds_the_slip_and_closes_the_menu():
+    state = slip(TOR_ML)
+    state.start_adding()
+    tor_line = key(A, Selection(PUCKLINE, "TOR", -1.5))
+    gone = key(B, Selection(PUCKLINE, "MIN", -1.5))  # not on offer
+    assert state.load_draft(Draft((COL_ML, gone, tor_line), 5), FETCHED)
+    assert state.mode == SLIP and state.draft() == Draft((COL_ML, tor_line), 5)
+    assert [leg.odds_milli for leg in state.legs] == [1800, 2700]  # as on offer
+    assert state.notes == [f"Leg 2 is off your slip: {GONE_OFF_OFFER}"]
+
+
+def test_a_draft_leg_gone_from_the_offer_is_named_as_the_slip_had_it():
+    state = slip(TOR_ML, COL_ML)
+    [tor] = [leg for leg in state.legs if leg.game_id == A]
+    state.offered = [o for o in state.offered if o.game_id != A]
+    assert state.load_draft(Draft((COL_ML, TOR_ML)), FETCHED)
+    assert state.draft() == Draft((COL_ML,))
+    assert state.notes == [f"{leg_title(tor)} is off your slip: {GONE_OFF_OFFER}"]
+
+
+def test_a_draft_leg_whose_game_started_comes_off():
+    state = slip()
+    assert state.load_draft(Draft((TOR_ML, COL_ML)), START)  # A starts at START, B later
+    assert state.draft() == Draft((COL_ML,))
+    assert state.notes == [
+        f"BOS @ TOR: {pick_text(Selection(MONEYLINE, 'TOR'))} is off your slip: {GONE_STARTED}"
+    ]

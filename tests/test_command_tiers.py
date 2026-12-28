@@ -34,9 +34,14 @@ TIERS = {
     "contract": EVERYONE,
     "period": EVERYONE,
     "stocks": EVERYONE,
-    # its void and status subcommands are moderator_only (Discord has no
-    # per-subcommand visibility): members see them but are refused
-    "parlay": EVERYONE,
+    "leaderboard": EVERYONE,
+    "odds": EVERYONE,  # betting's: registered only with [parlays] enabled = true
+    "props": EVERYONE,
+    "bet": EVERYONE,
+    "bets": EVERYONE,
+    "bet-history": EVERYONE,
+    "bet-void": permissions.MODERATOR,  # betting's too
+    "bet-status": permissions.MODERATOR,
     "balance": EVERYONE,
     "newsfeed": EVERYONE,
     "swearers": EVERYONE,

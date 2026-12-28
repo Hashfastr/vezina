@@ -1,4 +1,4 @@
-"""Stocks game cog: /stocks commands and the #tickers board.
+"""Stocks game cog: /stocks commands, /leaderboard and the #tickers board.
 
 Prices follow the standings (stocks.market.prices): every standings refresh
 (cogs.standings dispatches `standings_updated`) reprices the teams, records
@@ -52,7 +52,8 @@ from vezina.games.render import LOGO_DIR
 from vezina.games.store import GameRow
 from vezina.nhl.models import FINAL_STATES, StandingRow
 from vezina.nhl.teams import TEAMS, Team, find_team
-from vezina.onboarding.store import get_profile
+from vezina.onboarding.store import onboarding_error
+from vezina.parlays import store as bets
 from vezina.services import render_state
 from vezina.services.choices import team_autocomplete
 from vezina.services.cogs import loaded_cog
@@ -79,6 +80,14 @@ ENDED_WINDOW = timedelta(hours=12)  # finished games are followed this long afte
 REDRAW_AFTER = timedelta(hours=24)  # redraw unchanged tickers this often anyway
 STALE_REDRAWS = 3  # unchanged tickers past REDRAW_AFTER redrawn per repricing, at most
 COLOUR = 0x4B5260
+# /leaderboard's footer: with [parlays] enabled; off, with open bets left on
+# the board (they wait in the database and count at their stake); off and none
+# (no betting words then)
+LEADERBOARD_OPEN_BETS = (
+    "Net worth in points: cash, shares at current prices and open bets at their stake."
+)
+LEADERBOARD_BETTING = f"{LEADERBOARD_OPEN_BETS} Bets: profit from settled bets."
+LEADERBOARD_STOCKS = "Net worth in points: cash and shares at current prices."
 
 
 def ticker_key(team: str) -> str:
@@ -141,15 +150,6 @@ def holdings_lines(acct: stocks.Account, price: dict[str, int]) -> list[str]:
         f"`{team}` {shares} x {price.get(team, 1)} = **{shares * price.get(team, 1)}**"
         for team, shares in sorted(acct.holdings.items())
     ]
-
-
-async def onboarding_error(db: Database, user_id: int, doing: str = "trading") -> str | None:
-    """Why the member can't play the stocks game (trade, or bet: cogs.parlays)
-    yet, or None: it takes a finished onboarding."""
-    profile = await get_profile(db, user_id)
-    if profile is None or profile.onboarded_at is None:
-        return f"Finish onboarding in #{names.WELCOME} before {doing}."
-    return None
 
 
 async def chart_png(team: Team, history: Sequence[tuple[datetime, int]], now: datetime) -> bytes:
@@ -493,21 +493,44 @@ class Stocks(commands.Cog):
         )
         await answer(interaction, public, embed=embed)
 
-    @group.command(name="leaderboard", description="Top traders by net worth")
+    @app_commands.command(name="leaderboard", description="Top members by net worth")
+    @app_commands.guild_only()
     async def leaderboard(self, interaction: discord.Interaction) -> None:
+        """The one leaderboard of the points stocks and bets share (vezina-l09):
+        net worth (stocks.store.Account.worth: cash, shares at current prices,
+        open bets at their stake), and each member's betting profit with
+        [parlays] enabled (read from the database: the parlays cog needn't be
+        loaded). Off, the footer mentions open bets only when a member on the
+        board has some left over."""
         await interaction.response.defer(thinking=True)  # public: the board is for everyone
         try:
             price = await self.current_prices()
         except httpx.HTTPError:
             await refuse(interaction, True, "Couldn't reach the NHL; try again.")
             return
-        board = await stocks.leaderboard(self.bot.db, price)
-        lines = [f"{i}. <@{user}> · **{worth}**" for i, (user, worth) in enumerate(board, 1)]
+        db = self.bot.db
+        board = await stocks.leaderboard(db, price)
+        betting = self.bot.config.parlays.enabled
+        profits = await bets.profits(db) if betting else {}
+        lines = []
+        for i, (user, worth) in enumerate(board, 1):
+            line = f"{i}. <@{user}> · **{worth}**"
+            if betting:
+                line += f" · bets {profits.get(user, 0):+d}"
+            lines.append(line)
         embed = discord.Embed(
-            title="Stock market leaderboard",
-            description="\n".join(lines) or "No traders yet.",
-            colour=COLOUR,
+            title="Leaderboard", description="\n".join(lines) or "No players yet.", colour=COLOUR
         )
+        if betting:
+            footer = LEADERBOARD_BETTING
+        else:
+            staked = await bets.open_stakes_by_user(db)
+            footer = (
+                LEADERBOARD_OPEN_BETS
+                if any(user in staked for user, _ in board)
+                else LEADERBOARD_STOCKS
+            )
+        embed.set_footer(text=footer)
         await answer(interaction, True, embed=embed)
 
     @group.command(name="chart", description="A team's price chart")

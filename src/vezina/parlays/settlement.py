@@ -56,6 +56,8 @@ OFFICIAL = "OFF"  # gameState once the NHL has made the game's stats official
 # a game still FINAL this long after its start grades its props anyway
 PROPS_FINAL_WAIT = timedelta(hours=6)
 SHOOTOUT = "SO"  # a period's periodType
+# a leg's grade, and why it is void (None unless VOID): leg_verdict's
+Verdict = tuple[str, str | None]
 POWER_PLAY = "pp"  # a goal's strength (ev, pp, sh)
 
 
@@ -212,7 +214,7 @@ def leg_verdict(
     now: datetime,
     void_after: timedelta,
     stats: GameStats | None = None,
-) -> tuple[str, str | None] | None:
+) -> Verdict | None:
     """(grade, why it is void) once the leg's game decides it, else None; the
     reason is None unless the grade is VOID. `result` None: the NHL no longer
     has the game. `stats`: the game's player stats, for a player prop (None:
@@ -249,7 +251,7 @@ def prop_verdict(
     now: datetime,
     void_after: timedelta,
     stats: GameStats | None,
-) -> tuple[str, str | None] | None:
+) -> Verdict | None:
     """`leg_verdict` of a player prop on a final game: pending until its
     stats are official (props_ready) and read; unread stats void it
     void_after after its start."""

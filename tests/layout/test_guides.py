@@ -61,21 +61,26 @@ def test_team_general_explains_team_moderators_and_lists_team_commands():
     assert "stocks" not in used and "contract" not in used
 
 
+# every member's betting command (vezina-l09); the moderators' /bet-void and
+# /bet-status aren't for members
+BETTING = {"odds", "props", "bet", "bets", "bet-history", "balance"}
+
+
 def test_stocks_guide_is_about_stocks_and_betting():
     used = {name for name, _ in mentioned(STOCKS_CHAT.body)}
-    assert used == {"stocks", "parlay", "balance"}
-    # every member's /parlay command; the moderators' void and status aren't for members
-    listed = {sub for name, sub in mentioned(STOCKS_CHAT.body) if name == "parlay"}
-    assert listed == app_commands_by_name()["parlay"] - {"void", "status"}
+    assert used == {"stocks", "leaderboard"} | BETTING
+    assert "`/leaderboard`: the top members by net worth, with their betting profit" in (
+        STOCKS_CHAT.body.splitlines()
+    )
 
 
 def test_stocks_guide_without_betting_names_no_betting_command():
-    """vezina-cdq: pinned while [parlays] enabled = false (no /parlay, no /balance)."""
+    """vezina-cdq: pinned while [parlays] enabled = false (no /bet, no /balance)."""
     guide = STOCKS_CHAT_NO_BETTING
     assert (guide.category, guide.channel) == (STOCKS_CHAT.category, STOCKS_CHAT.channel)
-    assert {name for name, _ in mentioned(guide.body)} == {"stocks"}
+    assert {name for name, _ in mentioned(guide.body)} == {"stocks", "leaderboard"}
     assert "bet" not in guide.body.lower() and guide.body == guide.body.strip()
-    assert STOCKS_CHAT.body.startswith(guide.body.rsplit("\n", 1)[0])  # the same stocks part
+    assert "`/leaderboard`: the top members by net worth" in guide.body.splitlines()
 
 
 def test_stocks_guide_without_props_names_every_other_betting_command():
@@ -86,30 +91,33 @@ def test_stocks_guide_without_props_names_every_other_betting_command():
         STOCKS_CHAT.channel,
         STOCKS_CHAT.title,
     )
-    listed = {sub for name, sub in mentioned(guide.body) if name == "parlay"}
-    assert listed == {sub for name, sub in mentioned(STOCKS_CHAT.body) if name == "parlay"} - {
-        "props"
-    }
-    assert "player" not in guide.body and "balance" in guide.body
+    used = {name for name, _ in mentioned(guide.body)}
+    assert used == {"stocks", "leaderboard"} | BETTING - {"props"}
+    assert "player" not in guide.body
 
 
 def test_stocks_guides_point_at_the_bet_slip_panel():
-    """vezina-90e: /parlay bet, with or without player props; with them, the
-    props line says they can be picked there too."""
-    line = "`/parlay bet`: fill a bet slip from menus (games, bets, odds), then place it"
+    """vezina-90e: /bet, with or without player props; with them, the props
+    line says they can be picked there too."""
+    line = "`/bet`: fill a bet slip from menus (games, bets, odds), then place it"
     for guide in (STOCKS_CHAT, STOCKS_CHAT_NO_PROPS):
         assert line in guide.body.splitlines()
-    assert "player props (pick them in `/parlay bet`" in STOCKS_CHAT.body
+    assert "player props (pick them in `/bet`" in STOCKS_CHAT.body
 
 
-def test_only_the_props_guide_describes_same_game_parlays():
-    """vezina-nna: a same game parlay takes player bets, so only the guide
-    pinned while they are offered says how one combines a game's bets."""
+def test_stocks_guides_say_how_legs_make_each_kind_of_bet():
+    """vezina-l09: one leg is a game bet (or a player bet), another game makes a
+    parlay; with player bets offered, more bets on the same game make a same
+    game parlay (vezina-nna: it takes player bets, so only that guide says so)."""
     assert (
-        "if any leg does. A same game parlay (in `/parlay bet`) combines one game's bets "
-        "instead: one game bet plus player bets, one per player, its odds trimmed for each leg "
-        "after the first."
+        "One leg is a game bet (or a player bet); add another game to make a parlay (one leg "
+        "per game), which pays all its legs' odds multiplied and loses if any leg does. Or add "
+        "more bets on the same game to make a same game parlay: one game bet plus player bets, "
+        "one per player, its odds trimmed for each leg after the first."
     ) in " ".join(STOCKS_CHAT.body.split())
+    assert "One leg is a game bet; add another game to make a parlay" in " ".join(
+        STOCKS_CHAT_NO_PROPS.body.split()
+    )
     assert "same game" not in STOCKS_CHAT_NO_PROPS.body
 
 
@@ -121,9 +129,9 @@ def test_stocks_topic_names_betting_only_while_parlays_are_enabled():
                     return channel.topic
         raise AssertionError("no #stocks-chat")
 
-    assert "/parlay" not in topic(Config()) and "/balance" not in topic(Config())
+    assert "/bet" not in topic(Config()) and "/balance" not in topic(Config())
     on = topic(Config(parlays=ParlaysConfig(enabled=True)))
-    assert "/parlay" in on and "/balance" in on
+    assert "/bet" in on and "/balance" in on
 
 
 def test_each_guide_sits_in_its_spec_channel_once():

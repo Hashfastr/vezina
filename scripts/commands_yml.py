@@ -40,12 +40,19 @@ TIER_NAMES = {
     permissions.TEAM_MODERATOR: "team moderators",
 }
 # commands their cog adds only with a config flag on
+BETTING = "[parlays] enabled = true"
 REGISTERED_ONLY_WITH = {
-    "balance": "[parlays] enabled = true",
+    "balance": BETTING,
+    "bet": BETTING,
+    "bet-history": BETTING,
+    "bet-status": BETTING,
+    "bet-void": BETTING,
+    "bets": BETTING,
     "cutover": "[bot] setup = true",
     "debug": "[bot] debug = true",
     "gamesim": "[bot] debug = true",
-    "parlay": "[parlays] enabled = true",
+    "odds": BETTING,
+    "props": BETTING,
     MENU_NAME: "[links] enabled = true",
 }
 # the message menu (cogs.links), the one app command outside __cog_app_commands__

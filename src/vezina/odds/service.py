@@ -6,7 +6,7 @@ vezina.odds.providers) and calls them:
 - `scheduled_refresh(now)`: the parlays cog's loop, every few minutes; calls
   a source only when vezina.odds.schedule says a refresh is due (game days
   only) and, for a metered source, the month's budget less the reserve allows.
-- `fresh_quotes(now)`: for /parlay odds and place (vezina-dp1.7): when the
+- `fresh_quotes(now)`: for /odds and placing (vezina-dp1.7): when the
   newest prices are older than [parlays] bet_max_age_minutes, refresh first
   if allowed (the reserve may be used; a metered source only when a game
   starts within ON_DEMAND_METERED), then return the cached prices no older
@@ -24,7 +24,7 @@ for the provider's back-off, then the next scheduled call goes ahead.
 
 Player props (vezina-bra) come from The Odds API only (`props_source`, the
 provider's or the fallback's client if it is one), one game at a time and
-only on request: `fresh_props(game)` (/parlay props, or a prop bet on props
+only on request: `fresh_props(game)` (/props, or a prop bet on props
 older than bet_max_age_minutes) calls it when the game starts within [odds]
 props_hours_before, its props weren't fetched in the last
 min_refresh_minutes (nor bought in the last bet_max_age_minutes, even if none
@@ -176,7 +176,7 @@ def best_quotes(
 
 @dataclass(frozen=True)
 class OddsBoard:
-    """What /parlay odds and place work from."""
+    """What /odds and placing work from."""
 
     quotes: tuple[Quote, ...]  # fresh, of games not started, one fetch per game and market
     # when the oldest of those prices was fetched (no prices: the newest
@@ -191,7 +191,7 @@ class OddsBoard:
 
 @dataclass(frozen=True)
 class PropBoard:
-    """One game's player props, for /parlay props and placing a prop leg."""
+    """One game's player props, for /props and placing a prop leg."""
 
     game_id: int
     quotes: tuple[PropQuote, ...]  # at most bet_max_age_minutes old
@@ -318,6 +318,12 @@ class OddsService:
             self.db, [s.value for s in State], now - MATCH_WINDOW, now + LOOKAHEAD
         )
         return [NHLGame(r.game_id, r.away, r.home, r.start_utc) for r in rows]
+
+    async def bet_games(self, now: datetime) -> list[NHLGame]:
+        """The games bets may be on (/props, a slip's player bets, placing):
+        `nhl_games`, which the odds calls go by; with [bot] debug, the example
+        game too (vezina.parlays.example ExampleOdds)."""
+        return await self.nhl_games(now)
 
     async def credits(self, provider: Provider | PropsSource, now: datetime) -> tuple[int, int]:
         """(used, left) of a metered source this month, every kind of call."""

@@ -36,6 +36,7 @@ PERSONAL_ROWS = (
     ("stock_holdings", "user_id"),
     ("stock_trades", "user_id"),
     ("stock_accounts", "user_id"),
+    ("bet_links", "user_id"),  # before parlays, whose bets' links cascade with them
     ("parlays", "user_id"),  # their parlay_legs go with them (ON DELETE CASCADE)
     ("swear_counts", "user_id"),
     ("swear_messages", "user_id"),
@@ -105,6 +106,7 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
     - parlays and their parlay_legs (bets paid from the stocks wallet; the legs
       by ON DELETE CASCADE): deleted, open ones too (their stake goes with
       the account).
+    - bet_links (their private links to the bet page): deleted.
     - swear_counts and swear_messages (the swear jar): deleted; the
       #swear-jar lines stay.
     - fixed_links (which link-fixer posts were theirs): deleted; the posts stay

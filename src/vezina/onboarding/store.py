@@ -5,6 +5,7 @@ Every writer upserts, so callers never need to create the row first.
 
 from __future__ import annotations
 
+from vezina import names
 from vezina.db import Database, Row, utcnow
 from vezina.onboarding.flow import DEFAULT_GENDER, GENDERS, Profile, is_onboarded
 
@@ -29,6 +30,15 @@ async def get_profile(db: Database, user_id: int) -> Profile | None:
         f"SELECT {PROFILE_COLUMNS} FROM user_profile WHERE user_id = ?", (user_id,)
     )
     return _profile(row) if row is not None else None
+
+
+async def onboarding_error(db: Database, user_id: int, doing: str = "trading") -> str | None:
+    """Why the member can't play the stocks game (trade, or bet:
+    vezina.parlays.placing) yet, or None: it takes a finished onboarding."""
+    profile = await get_profile(db, user_id)
+    if profile is None or profile.onboarded_at is None:
+        return f"Finish onboarding in #{names.WELCOME} before {doing}."
+    return None
 
 
 async def has_onboarded(db: Database, user_id: int) -> bool:

@@ -22,7 +22,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Skrum | Moves up to 5 members' last 5 min of messages from a channel into `#skrum` (webhook as each member, no pings), mutes them in the source channel for N min, pings them in `#skrum`. Messages whose links or files are still being checked on VirusTotal stay behind (the moderator is told how many); in a busy channel the newest 500 are read. Server mods. | `/skrum` |
 | Team mods | Fans nominate; the poll closes at midnight (`[teammods] poll_timezone`, Eastern) ending the day after it opens and counts only established fans of that team (see `[teammods]`). Votes are Approve/Reject buttons stored by the bot, so a team mod can't remove votes, and a deleted poll is reposted with its votes intact. Team mods can mute/purge in their category and propose or reset their team's GIFs, which server mods approve with ✅/❌ in `#mod-approvals`; `/teamgif set` and `/teamgif reset` share one per-member cooldown of 60 s, spent only when the command goes through (a refused one doesn't count); server mods have none. A GIF is an uploaded file or a direct link to one (.gif, .mp4, .webp or .png; GIF pages such as klipy.com/gifs/... are refused). The whole file is decoded to check it, and MP4/WebP are converted to GIF so the live posts show them. Limitation: team mods get Discord's own Manage Messages in their category, so they can still delete anyone's message there by hand, server mods' included (only `/team purge` spares server mods); server mods can review deletions in the audit log and `/teammod remove` the mod. Server mods can `/teammod appoint` a fan without a vote. Team roles are one per member, so a team mod is bound to their fan role (dropping it revokes them), except that server mods can `/teammod appoint member team:` for a team whose role the member doesn't hold: such a cross-team mod (marked in `/teammod list`) keeps that team through team-role changes, so one member can moderate several teams. Every team mod is still revoked on leaving the server, exile, or `/teammod remove`. | `/nominate`, `/team`, `/teamgif`, `/gifs`, `/teammod` (server mods) |
 | Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`; /setup subscribes every team to its NHL.com news. `/feed backfill` posts the last 1-7 days a channel is missing. A channel skips a headline it already showed in the last 48 h, so a story NHL.com publishes twice (on the team's site and league-wide, under different links) posts once. | `/feed add/remove/list/backfill` |
-| Stocks and betting | `Stocks` category with `#stocks-chat` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; a member who holds no shares and has under 100 cash (sold out at a loss) is topped back up to 100; shares held are never covered. A team can't be traded from puck drop until the standings count the result (intermissions included); while the lowest-priced team (price 1) plays, no team trades, since its result moves every price. Only regular-season games close trading (the standings never count preseason or playoff games), and while the standings can't be fetched a finished game's teams stay closed rather than reopen at a price without its result. With `[parlays] enabled = true`, members also bet the same points on NHL games, singles and parlays: see [Betting](#betting). | `/stocks buy/sell/portfolio/leaderboard/chart` (chart: just for you), `/parlay odds/props/place/open/history/leaderboard`, `/balance` |
+| Stocks and betting | `Stocks` category with `#stocks-chat` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; a member who holds no shares and has under 100 cash (sold out at a loss) is topped back up to 100; shares held are never covered. A team can't be traded from puck drop until the standings count the result (intermissions included); while the lowest-priced team (price 1) plays, no team trades, since its result moves every price. Only regular-season games close trading (the standings never count preseason or playoff games), and while the standings can't be fetched a finished game's teams stay closed rather than reopen at a price without its result. With `[parlays] enabled = true`, members also bet the same points on NHL games (game bets, player bets, parlays): see [Betting](#betting). One `/leaderboard` ranks everyone by net worth (with each member's betting profit while betting is on). | `/stocks buy/sell/portfolio/chart` (chart: just for you), `/leaderboard`, `/odds`, `/props`, `/bet`, `/bets`, `/bet-history`, `/balance` |
 | Schedule | Upcoming games, visible only to the caller: in a team's channel (or a thread there) that team's next 5 games, anywhere else every game in the next 2 days. Live games marked, times in each reader's time zone; a game with a Discord event links to it. | `/schedule` |
 | Contracts | An NHL player's contract, posted in the channel: cap hit, term and total, how it ends (UFA/RFA), clauses, a year-by-year table (cap hit, salary, signing bonus, clause) and any signed extension. Names come from every NHL roster (rebuilt daily, kept in the database), so suggestions appear as you type and typed names are matched forgivingly: case, accents, dots (`jt miller`), last name alone (`mcdavid`), initials (`q hughes`), short first names (`zach bolduc`), typos (`quin hughs`). When several players fit (`hughes`), only the caller sees the list. A name on no roster is looked up as typed. Data from [CapWages](https://capwages.com) (its JSON API; PuckPedia and Spotrac block bots), cached for an hour. | `/contract <player>` |
 | Cutover | Moves an existing server onto the layout. Map old channels onto new ones to keep their history (old `#general` → `#hockey-general`). Every other old channel is left where it is, as it is, for you to manage by hand; only one whose name the layout uses is renamed in place to `old-<name>` (else `/setup`, which finds channels by name, would take it over). Old categories are kept, renamed to `old-<name>` (even ones the mapping empties), then `/setup` runs. The server's own team roles are kept, members and all: `/setup` renames a role named a team's abbreviation or nickname ("TOR", "Maple Leafs") to the team's full name; `/cutover map-role` names any other ("Leafs"). Rerunnable. `/cutover` is registered only with `[bot] setup = true`: turn it on for the migration (or a swear jar backfill), then off. `/setup` hides old channels from Unverified and Exiled either way. | `/cutover plan/unmap-role/swears` (server mods), `/cutover map/unmap/map-role/run` (admins); `[bot] setup = true` only |
@@ -41,19 +41,20 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 ## Betting
 
 Off unless `[parlays] enabled = true`. Off, there is no betting at all: no
-`/parlay` or `/balance` command, no odds calls, no odds cache file, no
-settlement, and the `#stocks-chat` topic and guide leave betting out (`/setup`
-updates them). Bets placed while it was on stay open, untouched (their stakes
+betting command (`/bet`, `/bets`, `/odds`, `/props`, `/bet-history`,
+`/bet-void`, `/bet-status`) and no `/balance`, no odds calls, no odds cache
+file, no settlement; `/leaderboard` shows net worth alone, and the
+`#stocks-chat` topic and guide leave betting out (`/setup` updates them). Bets placed while it was on stay open, untouched (their stakes
 still count in net worth); once it is back on, the first sweep settles them
 from the NHL's results, or voids them if their game never became final within
 `void_after_hours`. Until then their stakes are frozen: there is no
-`/parlay void` to refund them, and a member with such a bet isn't topped back
+`/bet-void` to refund them, and a member with such a bet isn't topped back
 up to 100. Turn betting off for good only once no bet is open
 (`SELECT count(*) FROM parlays WHERE status = 'open'`).
 
 Members bet their stocks game points on NHL games: one wallet (`/balance`
 shows the cash, the shares at current prices, the open bets and the net worth;
-`/stocks portfolio` and the stocks leaderboard count open bets at their stake).
+`/stocks portfolio` and `/leaderboard` count open bets at their stake).
 Betting needs a finished onboarding, like trading.
 
 **Rules** (as a real sportsbook):
@@ -63,8 +64,8 @@ Betting needs a finished onboarding, like trading.
   graded on the final score with overtime and the shootout: the NHL credits
   the shootout winner one goal, as sportsbooks do. Player props too: see
   [Player props](#player-props).
-- One leg is a single (a straight bet); two or more legs, at most one per game,
-  make a parlay. A win pays the stake × every leg's decimal odds multiplied,
+- One leg is a game bet (a player bet when it backs a player prop); legs on
+  different games, at most one per game, make a parlay. A win pays the stake × every leg's decimal odds multiplied,
   rounded down to a whole point, stake included. A parlay loses as soon as any
   leg loses. One leg per game holds for props too: a game's bets move together
   (a player's goal, his points, his team's win), so multiplying their odds
@@ -79,15 +80,15 @@ Betting needs a finished onboarding, like trading.
   trimmed odds would be 1.00 or less is refused. It loses as soon as any leg
   loses, and keeps the factor it was placed with: like DraftKings, a push or
   void leg drops out and the rest are re-priced the same way (one leg left pays
-  as a single, even when that is more than the whole bet would have paid; a
+  as that leg alone, even when that is more than the whole bet would have paid; a
   win never pays less than the stake), capped by the `max_payout` in effect
   when it was placed.
 - A leg that lands exactly on a whole-number line pushes; a game postponed or
   cancelled, or not final `[parlays] void_after_hours` (48) after its start,
   voids its legs. Push and void legs drop out at 1.00 (a parlay left with one
-  leg pays as a single); a bet whose every leg pushed or was voided is refunded.
+  leg pays as that leg alone); a bet whose every leg pushed or was voided is refunded.
 - Bets close at puck drop: a slip with any game started is refused. A bet is
-  placed with `/parlay bet` only. Odds are locked when the bet is placed: its
+  placed with `/bet` only. Odds are locked when the bet is placed: its
   slip shows the legs, the combined odds and what a win pays as it is built,
   and sending its Place form places the bet, unless a price moved since the
   slip showed it (the slip then shows the new prices: Place again) or a leg's
@@ -101,7 +102,7 @@ Betting needs a finished onboarding, like trading.
   stake comes out of cash. A member with open bets isn't topped back up to 100
   until they settle.
 - Moderators can void a bet or one of its legs (a palpable odds error, a bug)
-  with `/parlay void id reason [leg]`: the stake is refunded, or the leg drops
+  with `/bet-void id reason [leg]`: the stake is refunded, or the leg drops
   out at 1.00 (a same game parlay's other legs are re-priced); a line goes to
   `#mod-log` and the owner is told.
 
@@ -110,13 +111,13 @@ mentioning no one):
 
 | Command | What |
 |---|---|
-| `/parlay odds [team]` | the moneyline, puck line and total of the games in the next 36 hours, in American and decimal odds, with the bookmaker and the prices' age |
-| `/parlay props game [player]` | a game's player props (fetched when asked, see [Player props](#player-props)), the most likely first, or one player's |
-| `/parlay bet` | a bet slip only you see, built from menus: an empty slip first picks a parlay (one leg per game) or a same game parlay (when player props are offered; emptied, it picks again); Add leg lists the games not started that have odds (the 25 soonest; a parlay's game already on the slip isn't listed; a same game parlay's next legs stay on its game, with no menu), then Winner, Puck line, Total goals or Player bets (a same game parlay's: only those its legs leave), then a side or line with its odds (Player bets: a team, a player, then his bet; the game's props are fetched then, as `/parlay props` fetches them). Remove leg, Clear; Place asks for the stake (and shows your cash) and whether everyone sees the bet, then places it. The slip shows the combined odds (a same game parlay's trimmed, and how; one leg alone places as a single), and what a win pays once a stake was entered; it closes after 14 minutes |
-| `/parlay open`, `/parlay history [page]` | your open bets, each leg ✅ won / ❌ lost / ⏳ pending / ➖ push or void; your settled bets, newest first, and your record (W-L-P, staked, returned, profit, best hit) |
-| `/parlay leaderboard` | the top bettors by profit from settled bets (always public) |
+| `/odds [team]` | the moneyline, puck line and total of the games in the next 36 hours, in American and decimal odds, with the bookmaker and the prices' age |
+| `/props game [player]` | a game's player props (fetched when asked, see [Player props](#player-props)), the most likely first, or one player's |
+| `/bet` | a bet slip only you see, built from menus; its kind follows from its legs. The first leg: a game (the 25 soonest not started that have odds), then Winner, Puck line, Total goals or Player bets (when props are offered: a team, a player, then his bet; the game's props are fetched then, as `/props` fetches them), then a side or line with its odds: alone it is a game bet (or a player bet). From one leg, Add leg asks where to add: another game (a parlay: one leg per game, so its games already on the slip aren't listed) or more bets on this game (a same game parlay: one game bet and player bets, one per player, only what its legs leave). A parlay's Add leg goes on to another game, a same game parlay's stays on its game; taking legs off back to one asks again. Remove leg, Clear; Place asks for the stake (and shows your cash) and whether everyone sees the bet, then places it. The slip names its kind (game bet, player bet, parlay, same game parlay) and says what Add leg does, shows the combined odds (a same game parlay's trimmed, and how), and what a win pays once a stake was entered; it closes after 14 minutes |
+| `/bets`, `/bet-history [page]` | your open bets, each leg ✅ won / ❌ lost / ⏳ pending / ➖ push or void; your settled bets, newest first, and your record (W-L-P, staked, returned, profit, best hit) |
+| `/leaderboard` | the top 10 members by net worth (cash, shares at current prices, open bets at their stake), each with their profit from settled bets; the stocks game's board too (always public; registered with betting off, without the betting column) |
 | `/balance` | your one wallet |
-| `/parlay void`, `/parlay status` | moderators: void a bet or leg; the odds source, its last and next calls and the credits used and left this month |
+| `/bet-void`, `/bet-status` | moderators (hidden from members): void a bet or leg; the odds source, its last and next calls and the credits used and left this month |
 
 **Odds** come from `[odds] provider`: `nhl` (default), the betting-partner feed
 of the NHL's own site, free and keyless (`nhl_country` `US` = DraftKings, `CA`
@@ -147,8 +148,8 @@ scoring at all, the first goal or the last goal. They come from The Odds API
 only (the NHL's partner feed has none, and no free source was found), so they
 need `ODDS_API_KEY`; `[odds] prop_markets = []` turns them off.
 
-- **Fetched only when asked**: `/parlay props game`, Player bets on a game in
-  `/parlay bet` (or placing a prop leg on props over `bet_max_age_minutes`
+- **Fetched only when asked**: `/props game`, Player bets on a game in
+  `/bet` (or placing a prop leg on props over `bet_max_age_minutes`
   old) fetches that one game's props, only
   within `[odds] props_hours_before` (8) of puck drop, at most once per
   `bet_max_age_minutes` (60) a game (an answer with no props yet, which costs
@@ -159,7 +160,7 @@ need `ODDS_API_KEY`; `[odds] prop_markets = []` turns them off.
   dip into `reserve`, and spend at most `props_credits_per_day` (100) in any 24
   hours, or less: what is left of the month beyond the reserve, shared evenly
   over the month's days left (used is the larger of the API's `x-requests-used`
-  count and ours; left never exceeds its `-remaining`). `/parlay status` shows
+  count and ours; left never exceeds its `-remaining`). `/bet-status` shows
   what they spent.
 - **What a night costs**: about 7 games a night (1,312 games over ~190 game
   days), each fetched once or twice while members bet on it, is 7 × 1.5 × 5 ≈
@@ -190,6 +191,92 @@ need `ODDS_API_KEY`; `[odds] prop_markets = []` turns them off.
   however late; one it doesn't have, or can't be read, voids it after
   `void_after_hours`.
 
+### Bet page
+
+A small web page served by the bot itself (`vezina.web`, `cogs.web`; no
+second process), where a member builds and follows a bet in the browser
+through a private link. Off by default: `[web] enabled = false` opens no port,
+shows no link and changes nothing else. It needs `[parlays] enabled = true`
+and `[web] public_url` too; the bot refuses to start otherwise, naming the
+setting.
+
+What members do:
+
+- `/bet` answers with its panel and an **Open in browser** button: the
+  member's private link to the same slip. The page shows the stake at the
+  top, one row per leg (game, bet type, then a side; or Player bets: team,
+  player, bet) with its odds and the running cashout on the right, and
+  **+ Add leg** for another row. The rules, prices and limits are /bet's: the
+  page builds every slip the panel allows and nothing it refuses.
+- The panel and the page edit one slip: a change on either shows on the
+  other (the panel's **Refresh** reads it again). The slip is placed once,
+  from either side; a placed bet appears in `/bets` and posts or DMs exactly
+  like one placed on Discord.
+- After placing, the same link shows the bet: each leg's status (open, won,
+  lost, push, void), what it pays and its result, read again every minute
+  until it settles. A bet placed on Discord gets the link too, on its receipt
+  (**See it in your browser**).
+- A slip's link works for `[web] link_hours` (24); a placed bet's while the
+  bet is open and for 30 days after it settles. Any other address shows one
+  plain "Not found" page, whether a link was ever there or not.
+
+The link is a secret: whoever has it can place bets with the member's cash.
+It is only ever sent to the member (ephemeral replies), never in public
+posts or in the bot's logs (they name a link by its hash's first characters).
+A member has one live slip link: opening `/bet` turns off their older ones
+(an older panel carries on without its link). A link posted in the server
+(new or edited message) is turned off at once, the message removed (it
+doesn't show in #mod-log) and its author told by DM.
+
+The page listens on `[web] host`:`port` (`127.0.0.1:8080`), never meant to be
+reached directly: put a reverse proxy with TLS in front of it, on your
+domain, proxying to `localhost:8080`, and set `public_url` to that domain
+(`"https://bets.example.com"`, no trailing slash): links start with it.
+With Caddy:
+
+```text
+bets.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Keep the proxy's access log off, or keep it from recording paths: a link's
+path is its secret. Caddy logs no requests unless a `log` directive asks; with
+nginx, put `access_log off;` in the page's `location`.
+
+The page trusts no `X-Forwarded-*` header for anything security-relevant.
+It answers `GET /healthz` with `ok`, serves its static files (`page.js` and
+`style.css`, no build step, nothing from other sites) from the package under
+`/static/`, and every other address with one plain 404 page. Writes must be
+JSON with the page's own header (another site can't send them), bodies over
+16 KB are refused, and a link is limited to about one request a second (a
+burst of 60); addresses that find no link are limited per client IP. Every
+response carries a strict Content-Security-Policy (only its own files, no
+frames), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`
+and `Cache-Control: no-store` (static files: `no-cache`). aiohttp's access log
+is off: a link's path is a secret. A port already in use is logged ("the bet
+page could not listen on ...") and the bot runs on without the page; once it
+listens it logs "bet page listening on http://...".
+
+Under podman the page listens on the container's own interface (compose sets
+`VEZINA_WEB_HOST=0.0.0.0`, which wins over `[web] host`), and `compose.yaml`
+publishes no port: one taken on the host would stop the bot from starting.
+With `[web] enabled = true`, publish it to the host's loopback only, in a
+`compose.override.yaml` next to `compose.yaml` (podman compose reads it; keep
+`port = 8080`, the container side, and pick a free host port: check with
+`ss -ltn`):
+
+```yaml
+services:
+  vezina:
+    ports:
+      - "127.0.0.1:8080:8080"   # host 127.0.0.1:8080 -> the container's 8080
+```
+
+then `podman compose down && podman compose up -d` and point the proxy at
+that host port. Never publish
+it without `127.0.0.1:`: that is every interface of the host.
+
 ## Who sees which commands
 
 Discord hides a command from members who lack its permission
@@ -200,9 +287,9 @@ Discord hides a command from members who lack its permission
 | Tier | Visible with | Commands |
 |---|---|---|
 | Administrator | Administrator | `/setup`, `/cutover` (only with `[bot] setup = true`; moderators may still run its `plan`, `unmap-role` and `swears`); the Ban button on reports |
-| Moderator | Manage Server | `/feed`, `/refresh`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/links`, `/post`, `/change-log`, `/debug` and `/gamesim` (both only with `[bot] debug = true`) |
+| Moderator | Manage Server | `/feed`, `/refresh`, `/skrum`, `/teammod`, `/exile`, `/wordlist`, `/links`, `/post`, `/change-log`, `/bet-void` and `/bet-status` (both only with `[parlays] enabled = true`), `/debug` and `/gamesim` (both only with `[bot] debug = true`) |
 | Team moderator | Manage Messages (their category's overwrite) | `/team`, `/teamgif` (only inside their team's category) |
-| Everyone | — | `/nominate`, `/gifs`, `/schedule`, `/contract`, `/period`, `/stocks`, `/parlay` (its `void` and `status` only for moderators) and `/balance` (both only with `[parlays] enabled = true`), `/newsfeed`, `/swearers`, `/feedback` |
+| Everyone | — | `/nominate`, `/gifs`, `/schedule`, `/contract`, `/period`, `/stocks`, `/leaderboard`, `/odds`, `/props`, `/bet`, `/bets`, `/bet-history` and `/balance` (all but `/leaderboard` only with `[parlays] enabled = true`), `/newsfeed`, `/swearers`, `/feedback` |
 
 Moderators are members of a moderator role: `[roles] moderator_id` (the main
 one) and `moderator_ids` (any others), or, while neither is set, the role named
@@ -689,8 +776,10 @@ Work is tracked with `bd` (beads); see `AGENTS.md`.
 
 ### Debug mode (test servers only)
 
-`[bot] debug = true` in `config.toml` registers `/debug wipe-user` and
-`/gamesim` (moderators); off (the default), the commands don't exist at all.
+`[bot] debug = true` in `config.toml` registers `/debug wipe-user`,
+`/debug give-points`, `/debug settle-example` and `/gamesim` (moderators), and
+with `[parlays] enabled = true` puts an example game on offer; off (the
+default), none of it exists at all.
 `/debug wipe-user user` (a member, or a pasted user ID) deletes every row the database holds about that
 user, as if they had never joined: profile (minor status, gender, team),
 moderation reports, stocks game and bets (open ones too), swear jar
@@ -707,6 +796,25 @@ member still in the server then loses every role the bot manages and gets
 `Unverified`, back at the start of onboarding. The reply lists the tables it
 cleared; `#mod-log` gets a line, and the moderation journal gets a new entry
 (nothing in it is rewritten or removed).
+
+`/debug give-points member amount` adds points to a member's cash (a negative
+amount takes them away, never below 0; an account holding no shares and no
+open bet is still topped back up to 100 at its next use, as always). The reply
+is private; `#mod-log` gets a line.
+
+The example game (debug and betting on) is **EXAMPLE @ DEBUG** (made-up teams,
+so every title and pick says it's the example), always starting 2 to 3 hours
+from now, so it never starts on its own. It has a moneyline, puck line, total
+and player props (the bets of `[odds] prop_markets`, for four made-up players
+a team) at fixed odds, and goes through the normal path: `/odds`, `/props`,
+`/bet`, the bet page and placing (re-pricing and every rule) all see it, with
+no odds API call, credit or cached row. The NHL settlement never touches its
+bets (debug off, they stay open until `/bet-void`). `/debug settle-example
+away_score home_score [props]` settles its open legs with that final score,
+and its player bets all won (`all`), all lost (`none`) or each at random
+(`random`, the default); the bets then settle as usual (payouts, public slips
+edited, DMs) and `#mod-log` gets a line. A bet placed on it after that waits
+for the next `/debug settle-example`.
 
 ## Dev-guild verification checklist
 

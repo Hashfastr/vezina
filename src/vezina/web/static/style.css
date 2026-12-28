@@ -1,0 +1,532 @@
+/* The bet page's styles (vezina.web): the 404 page and the bet page
+   (page.js). Light and dark follow the device; color only says something
+   (won, lost, void, an error), the rest is type and spacing. */
+
+:root {
+  color-scheme: light dark;
+  --text: #1b1f24;
+  --muted: #59636e;
+  --background: #f6f8fa;
+  --card: #ffffff;
+  --border: #d1d9e0;
+  --field: #ffffff;
+  --accent: #0a58ca;
+  --accent-text: #ffffff;
+  --focus: #0969da;
+  --won: #1a7f37;
+  --lost: #cf222e;
+  --void: #59636e;
+  --radius: 0.75rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e6edf3;
+    --muted: #9198a1;
+    --background: #0d1117;
+    --card: #151b23;
+    --border: #3d444d;
+    --field: #0d1117;
+    --accent: #4493f8;
+    --accent-text: #0d1117;
+    --focus: #4493f8;
+    --won: #3fb950;
+    --lost: #ff7b72;
+    --void: #9198a1;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--background);
+}
+
+main {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+}
+
+h1,
+h2 {
+  margin: 0;
+  line-height: 1.25;
+}
+
+h1 {
+  font-size: 1.5rem;
+}
+
+h2 {
+  font-size: 1.125rem;
+  margin-bottom: 0.5rem;
+}
+
+p {
+  color: var(--muted);
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* ---- the bet page ---------------------------------------------------------- */
+
+.page {
+  display: grid;
+  gap: 1rem;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.25rem;
+}
+
+.card > p,
+.who > p {
+  margin: 0.25rem 0 0;
+}
+
+.muted,
+.hint {
+  color: var(--muted);
+}
+
+.hint {
+  font-size: 0.875rem;
+  margin: 0.25rem 0 0;
+}
+
+.hint:empty,
+.error:empty,
+.status:empty {
+  display: none;
+}
+
+.error,
+.hint.error,
+.refusal {
+  color: var(--lost);
+}
+
+.status {
+  color: var(--text);
+}
+
+.banner {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
+
+/* the top: who, the kind, the stake */
+.top {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    "who kind"
+    "stake stake";
+  gap: 1rem;
+  align-items: start;
+}
+
+.who {
+  grid-area: who;
+}
+
+.kind {
+  grid-area: kind;
+  margin: 0;
+  font-weight: 600;
+  color: var(--text);
+  text-align: right;
+}
+
+.stake {
+  grid-area: stake;
+}
+
+label,
+legend {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+
+input[type="text"],
+select {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+#stake {
+  max-width: 14rem;
+  font-variant-numeric: tabular-nums;
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--lost);
+}
+
+select:disabled {
+  color: var(--muted);
+}
+
+/* buttons */
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.primary,
+.secondary {
+  min-height: 2.75rem;
+  padding: 0.5rem 1.25rem;
+  border-radius: 0.5rem;
+  font-weight: 600;
+}
+
+.primary {
+  color: var(--accent-text);
+  background: var(--accent);
+  border: 1px solid var(--accent);
+}
+
+.secondary {
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+.link {
+  padding: 0;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+}
+
+/* the legs: number, pick, numbers on the right, remove */
+.legs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.leg {
+  display: grid;
+  grid-template-columns: 1.75rem 1fr auto 2.75rem;
+  grid-template-areas:
+    "no pick nums remove"
+    ". note note note";
+  gap: 0.25rem 0.75rem;
+  align-items: center;
+  min-height: 4rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.leg:first-child {
+  border-top: 0;
+}
+
+.no {
+  grid-area: no;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.pick {
+  grid-area: pick;
+  display: grid;
+  min-width: 0;
+}
+
+.game {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.nums {
+  grid-area: nums;
+  display: grid;
+  justify-items: end;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cashout {
+  font-weight: 600;
+}
+
+.label {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.remove {
+  grid-area: remove;
+  width: 2.75rem;
+  height: 2.75rem;
+  font-size: 1.25rem;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+}
+
+.remove:hover {
+  border-color: var(--border);
+}
+
+.note {
+  grid-area: note;
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+.moved {
+  color: var(--text);
+}
+
+.refused .pick,
+.refused .nums,
+.pending .nums {
+  color: var(--muted);
+}
+
+.empty {
+  padding: 0.75rem 0;
+  color: var(--muted);
+}
+
+/* the leg being added: its menus, one after the other */
+.adding {
+  grid-template-areas:
+    "no steps nums remove"
+    ". note note note";
+  align-items: start;
+}
+
+.steps {
+  grid-area: steps;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.75rem;
+}
+
+.adding .nums,
+.adding .remove {
+  margin-top: 1.75rem;
+}
+
+.confirm {
+  align-self: end;
+}
+
+.add {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+}
+
+/* the summary */
+.totals {
+  margin: 0;
+}
+
+.totals.stale {
+  opacity: 0.6;
+}
+
+.row {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.25rem 0;
+}
+
+.row dt {
+  color: var(--muted);
+}
+
+.row dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.age {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.audience {
+  margin: 1rem 0;
+  padding: 0;
+  border: 0;
+}
+
+.choice {
+  display: flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  padding: 0.25rem 0;
+}
+
+.choice input {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.choice label {
+  font-weight: 400;
+  margin: 0;
+}
+
+.choice .hint {
+  display: block;
+}
+
+#place {
+  width: 100%;
+}
+
+.summary .error,
+.summary .status {
+  margin: 0 0 0.75rem;
+}
+
+/* the placed bet: a status chip per leg and for the bet */
+.chip {
+  display: inline-block;
+  padding: 0.125rem 0.625rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+}
+
+.chip.won {
+  color: var(--won);
+  border-color: var(--won);
+}
+
+.chip.lost {
+  color: var(--lost);
+  border-color: var(--lost);
+}
+
+.chip.void,
+.chip.push {
+  color: var(--void);
+  border-style: dashed;
+}
+
+.leg.placed {
+  grid-template-columns: 1.75rem 1fr auto auto;
+  grid-template-areas: "no pick nums remove";
+}
+
+.leg.placed .chip {
+  grid-area: remove;
+  justify-self: end;
+}
+
+.leg.placed.void .pick,
+.leg.placed.push .pick {
+  color: var(--muted);
+}
+
+/* phones: each leg's numbers go under its pick, still on the right */
+@media (max-width: 30rem) {
+  main {
+    padding: 1rem 0.75rem;
+  }
+
+  .card {
+    padding: 1rem;
+  }
+
+  .leg,
+  .adding {
+    grid-template-columns: 1.5rem 1fr 2.75rem;
+    grid-template-areas:
+      "no pick remove"
+      ". nums nums"
+      ". note note";
+  }
+
+  .adding {
+    grid-template-areas:
+      "no steps remove"
+      ". nums nums"
+      ". note note";
+  }
+
+  .adding .nums {
+    margin-top: 0;
+  }
+
+  .nums {
+    grid-auto-flow: column;
+    justify-content: end;
+    gap: 1rem;
+  }
+
+  .leg.placed {
+    grid-template-columns: 1.5rem 1fr auto;
+    grid-template-areas:
+      "no pick remove"
+      ". nums nums";
+  }
+
+  .leg.placed .chip {
+    align-self: start;
+  }
+
+  .steps {
+    grid-template-columns: 1fr;
+  }
+
+  #stake {
+    max-width: none;
+  }
+}

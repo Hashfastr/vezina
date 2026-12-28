@@ -14,11 +14,25 @@ in-memory copies of those rows follow: their queued VirusTotal checks are
 dropped first (`Moderation.drop_link_checks`, so none is written back after),
 the exile list's cache and the link bans' are refreshed after. Logged to
 #mod-log; the moderation journal file gets a new line and is never rewritten.
+
+/debug give-points adds points to a member's cash (a negative amount takes
+them away, never below 0: vezina.stocks.store adjust_cash), to test betting
+and the stocks game; logged to #mod-log.
+
+/debug settle-example (vezina-vx5) settles the open legs on the example game
+betting has with debug on (vezina.parlays.example: never graded from the
+NHL), with the final score given and its player bets all won, all lost or
+each at random (`props`), graded by vezina.parlays.settlement as any game's;
+the bets then settle as usual (cogs.parlays grade_legs: payouts, public
+slips, DMs). It needs [parlays] enabled (else it says betting is off) and is
+logged to #mod-log.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import random
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any, Literal
 
 import discord
 from discord import app_commands
@@ -36,10 +50,16 @@ from vezina.nhl.teams import BY_ABBREV, TEAMS
 from vezina.onboarding import store as profiles
 from vezina.onboarding.flow import gender_role_names
 from vezina.onboarding.gate import send_to_onboarding
+from vezina.parlays import example, settlement
+from vezina.parlays import store as parlays_store
+from vezina.parlays.rules import GRADES
+from vezina.parlays.settlement import Verdict
+from vezina.parlays.store import PlacedLeg
 from vezina.permissions import MODERATOR, moderator_only
 from vezina.privacy import wipe_user
 from vezina.services.cogs import loaded_cog
 from vezina.skrum import store as skrum_store
+from vezina.stocks import store as stocks
 from vezina.teammods import store as teammods_store
 from vezina.teammods.channels import overwrite_target
 from vezina.teammods.seats import revoke_exiled
@@ -47,8 +67,15 @@ from vezina.teammods.seats import revoke_exiled
 if TYPE_CHECKING:
     from vezina.bot import Vezina
     from vezina.cogs.moderation import Moderation
+    from vezina.cogs.parlays import Parlays
 
 REASON = "Vezina /debug wipe-user"
+MAX_POINTS = 1_000_000_000  # /debug give-points' amount, either way
+MAX_SCORE = 20  # /debug settle-example's scores
+# /debug settle-example's `props`: its player bets all won, all lost, or each at random
+PropsHit = Literal["all", "none", "random"]
+BETTING_OFF = "Betting is off ([parlays] enabled = false): there is no example game."
+NOTHING_OPEN = "No open legs on the example game: place a bet on it with `/bet` first."
 
 
 def managed_roles(roles: RolesConfig) -> set[str]:
@@ -126,6 +153,42 @@ def wiped_lines(changed: dict[str, int]) -> list[str]:
     return ["Rows deleted or cleared:", *(f"- {t}: {n}" for t, n in sorted(changed.items()))]
 
 
+def prop_hit(props: PropsHit, rng: random.Random) -> bool:
+    """Whether one player bet wins, as /debug settle-example's `props` says."""
+    if props == "random":
+        return rng.random() < 0.5
+    return props == "all"
+
+
+def example_verdicts(
+    legs: list[PlacedLeg],
+    away_goals: int,
+    home_goals: int,
+    props: PropsHit,
+    now: datetime,
+    void_after: timedelta,
+    rng: random.Random,
+) -> list[tuple[PlacedLeg, Verdict]]:
+    """Each example leg's verdict (settlement.leg_verdict) on its final
+    result with this score; a player bet's on stats making it win or lose
+    (`props`, example.prop_stats)."""
+    result = example.final_result(away_goals, home_goals)
+    verdicts = []
+    for placed in legs:
+        selection = placed.leg.selection
+        stats = example.prop_stats(selection, prop_hit(props, rng)) if selection.is_prop else None
+        verdict = settlement.leg_verdict(placed.leg, result, now, void_after, stats)
+        if verdict is not None:
+            verdicts.append((placed, verdict))
+    return verdicts
+
+
+def grade_counts(verdicts: list[tuple[PlacedLeg, Verdict]]) -> str:
+    """ "2 won, 1 lost": how many legs got each grade."""
+    counts = [(g, sum(1 for _, (grade, _) in verdicts if grade == g)) for g in GRADES]
+    return ", ".join(f"{n} {g}" for g, n in counts if n)
+
+
 class Debug(commands.Cog):
     group = app_commands.Group(
         name="debug",
@@ -178,6 +241,90 @@ class Debug(commands.Cog):
         if failures:
             lines += ["Couldn't undo in Discord:", *(f"- {f}" for f in failures)]
         await interaction.followup.send("\n".join(lines), ephemeral=True)
+
+    @group.command(
+        name="give-points",
+        description="Add points to a member's cash (negative takes away, never below 0)",
+    )
+    @app_commands.describe(member="Who gets them", amount="Points to add; negative takes away")
+    @moderator_only()
+    async def give_points(
+        self,
+        interaction: discord.Interaction,
+        member: discord.Member,
+        amount: app_commands.Range[int, -MAX_POINTS, MAX_POINTS],
+    ) -> None:
+        if member.bot:
+            await interaction.response.send_message("Bots have no cash.", ephemeral=True)
+            return
+        change, cash = await stocks.adjust_cash(self.bot.db, member.id, amount)
+        record(
+            self.bot,
+            "debug_give_points",
+            f"💰 {interaction.user.mention} changed {member.mention} `{member}`'s cash by "
+            f"{change:+} points (now {cash}) with /debug give-points",
+            user_id=member.id,
+            by=interaction.user.id,
+            amount=amount,
+            change=change,
+            cash=cash,
+        )
+        await interaction.response.send_message(
+            f"{member.mention}'s cash: {change:+} points, now {cash}.", ephemeral=True
+        )
+
+    @group.command(
+        name="settle-example",
+        description="Settle the open bets on the example game with this score",
+    )
+    @app_commands.describe(
+        away_score=f"{example.AWAY}'s goals",
+        home_score=f"{example.HOME}'s goals",
+        props="Player bets: all win, none win, or each at random (default)",
+    )
+    @moderator_only()
+    async def settle_example(
+        self,
+        interaction: discord.Interaction,
+        away_score: app_commands.Range[int, 0, MAX_SCORE],
+        home_score: app_commands.Range[int, 0, MAX_SCORE],
+        props: PropsHit = "random",
+    ) -> None:
+        game: Parlays | None = loaded_cog(self.bot, "Parlays")
+        if game is None:
+            await interaction.response.send_message(BETTING_OFF, ephemeral=True)
+            return
+        # slips are edited and DMs sent as the bets settle
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        now = datetime.now(UTC)
+        async with game.settle_lock:  # not beside a settlement pass or /bet-void
+            legs = await parlays_store.pending_legs(self.bot.db, example.EXAMPLE_GAME_ID)
+            verdicts = example_verdicts(
+                legs, away_score, home_score, props, now, game.void_after(), random.Random()
+            )
+            bets = await game.grade_legs(example.EXAMPLE_GAME_ID, verdicts, now)
+        if not verdicts:
+            await interaction.followup.send(NOTHING_OPEN, ephemeral=True)
+            return
+        score = f"{example.AWAY} {away_score} @ {example.HOME} {home_score}"
+        grades = grade_counts(verdicts)
+        record(
+            self.bot,
+            "debug_settle_example",
+            f"🧪 {interaction.user.mention} settled the example game ({score}, player bets: "
+            f"{props}) with /debug settle-example: {grades}",
+            by=interaction.user.id,
+            away_score=away_score,
+            home_score=home_score,
+            props=props,
+            legs=len(verdicts),
+            parlay_ids=bets,
+        )
+        ids = ", ".join(f"#{n}" for n in bets)
+        await interaction.followup.send(
+            f"Example game final: {score}. {len(verdicts)} legs graded ({grades}) on bets {ids}.",
+            ephemeral=True,
+        )
 
 
 async def setup(bot: Vezina) -> None:

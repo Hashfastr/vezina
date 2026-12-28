@@ -113,6 +113,20 @@ server** and about the **systemd/sandbox setup**.
     so exercise it once after deploy (step 7).
 16. **SELinux** (Fedora/RHEL hosts): running a venv python from `/opt` is normally fine. If the
     unit fails with permission errors, check `ausearch -m avc -ts recent`.
+17. **The bet page (`[web]`) is off by default and opens no port.** Turning it on needs
+    `[parlays] enabled = true` and `[web] public_url` (the bot refuses to start without
+    them). It listens on `127.0.0.1:8080` (`[web] host`/`port`): put a TLS reverse proxy on
+    your domain in front, proxying to `localhost:8080`, and set `public_url` to that domain
+    (README "Bet page"). Never expose the port itself. A port already in use is logged and
+    the bot runs on without the page: check for "bet page listening on" in the log.
+    - The update that brings it adds migrations **064** (`bet_links`) and **065** (its
+      draft versions), applied at start whether `[web]` is on or not: back up the database
+      first, as for every update (rollback = the pre-update copy).
+    - Keep the proxy's access log off for the page, or keep it from recording paths: a link's
+      path is its secret (Caddy logs nothing unless a `log` directive asks; nginx:
+      `access_log off;` in its `location`).
+    - After turning it on, `/bet` shows **Open in browser**; open it and check the page loads
+      over `public_url` (`https://<domain>/healthz` answers `ok`).
 
 ---
 
@@ -295,4 +309,12 @@ loginctl enable-linger && systemctl --user enable podman-restart.service   # sta
   `moderator_ids = [<second moderator role id>]` under `[roles]` in the live `config.toml`
   and restart (`podman compose down && podman compose up -d`), so `/setup` gives that role
   moderator access too.
+- The bet page (`[web]`, off by default): compose sets `VEZINA_WEB_HOST=0.0.0.0` (the
+  container's interface) but publishes no port, so an update never fails on a host port in
+  use. With `[web] enabled = true`, publish it in `compose.override.yaml` to the host's
+  loopback only, `ports: ["127.0.0.1:<free port>:8080"]` (check `ss -ltn` first: on the
+  current host 8080 and 8081 are taken by other containers), set `[web] public_url` to the
+  proxy's address, and point the reverse proxy at that port (README "Bet page"; access log
+  off, B17). The update adds migrations 064 and 065: take the stopped-bot copy of
+  `var/vezina.sqlite3*` as above before starting it.
 - Never run this and the systemd unit at the same time (same token).

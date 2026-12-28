@@ -175,7 +175,7 @@ async def guides_step(bot: Any, guild: discord.Guild) -> str | None:
         elif guide is STOCKS_CHAT and not (
             bot.config.odds.prop_markets and bot.config.odds.api_key
         ):
-            guide = STOCKS_CHAT_NO_PROPS  # /parlay props would say they aren't offered
+            guide = STOCKS_CHAT_NO_PROPS  # /props would say they aren't offered
         channel = layout_channel(guild, guide.category, guide.channel)
         if channel is None:
             continue

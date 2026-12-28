@@ -65,7 +65,8 @@ class Parlay:
 
     @property
     def kind(self) -> str:
-        return rules.slip_kind(len(self.legs), self.same_game_factor_milli is not None)
+        selections = [placed.leg.selection for placed in self.legs]
+        return rules.slip_kind(selections, self.same_game_factor_milli is not None)
 
     @property
     def payout_cap(self) -> int:
@@ -446,16 +447,15 @@ async def stats(db: Database, user_id: int) -> Record:
     )
 
 
-async def leaderboard(db: Database, limit: int = 10) -> list[tuple[int, int]]:
-    """[(user_id, profit from settled bets)] best first, members who left the
-    server (user_profile.left_at set) left out."""
+async def profits(db: Database) -> dict[int, int]:
+    """{user_id: profit from settled bets}, members with none left out (the
+    /leaderboard's betting column)."""
     rows = await db.fetchall(
         "SELECT user_id, SUM(payout - stake) AS profit FROM parlays WHERE status != ? "
-        "AND user_id NOT IN (SELECT user_id FROM user_profile WHERE left_at IS NOT NULL) "
-        "GROUP BY user_id ORDER BY profit DESC, user_id LIMIT ?",
-        (OPEN, limit),
+        "GROUP BY user_id",
+        (OPEN,),
     )
-    return [(r["user_id"], r["profit"]) for r in rows]
+    return {r["user_id"]: r["profit"] for r in rows}
 
 
 async def open_stakes(db: Database, user_id: int) -> int:

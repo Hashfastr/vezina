@@ -6,6 +6,8 @@
 #
 # Everything persistent lives in the repo root (all gitignored):
 #   .env            DISCORD_TOKEN, VEZINA_GUILD_ID (passed as environment)
+#   compose.override.yaml  optional, read by podman compose: e.g. the bet
+#                   page's port (README "Bet page")
 #   config.toml     settings, required (may be empty: missing, podman makes a
 #                   directory there); a copy of config.example.toml is fine
 #   var/            the SQLite database (members' ages and genders: keep private)
@@ -35,6 +37,12 @@ services:
     env_file: .env
     environment:
       VEZINA_DB_PATH: /app/var/vezina.sqlite3  # wins over .env and config.toml
+      # the bet page ([web] enabled) listens on the container's own interface,
+      # whatever config.toml's [web] host says; nothing is published here (a
+      # port taken on the host would stop the bot starting): with [web] on,
+      # publish it to the host's 127.0.0.1 in compose.override.yaml (README
+      # "Bet page"), the reverse proxy's target
+      VEZINA_WEB_HOST: 0.0.0.0
     # rootless: the bot runs as your own UID, so var/ and data/team_gifs/
     # stay owned by you on the host
     userns_mode: keep-id

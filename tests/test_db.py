@@ -344,6 +344,8 @@ MIGRATION_SHA256 = {
         "061_parlay_props.sql": "9b910a3ee44debd4",
         "062_drop_gender_requests.sql": "7fdf8eb6b55800e7",
         "063_same_game_parlays.sql": "f1ba1845e2f9bf6a",
+        "064_bet_links.sql": "0070ba54c46d5974",
+        "065_bet_link_versions.sql": "12417a2e387a2b88",
     },
     "vezina.odds.migrations": {
         "001_odds_cache.sql": "4c21e0f9f6e85d21",

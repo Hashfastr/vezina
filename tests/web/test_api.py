@@ -1,0 +1,705 @@
+import json
+import logging
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from tests.fakes import FakeChannel, member
+from vezina.cogs import parlays as cog_mod
+from vezina.config import Config, ParlaysConfig, WebConfig
+from vezina.exile import store as exile_store
+from vezina.nhl.models import ScheduledGame
+from vezina.odds.cache import Event, Price, PropPrice, PropQuote, Quote
+from vezina.odds.providers import NHLGame
+from vezina.odds.service import PROPS_NONE, OddsBoard, PropBoard
+from vezina.onboarding import store as profiles
+from vezina.parlays import store, tree
+from vezina.parlays.draft import Draft
+from vezina.parlays.offers import offer_key, offers, prop_offers
+from vezina.parlays.placing import ODDS_MOVED, SLIP_TAKEN
+from vezina.parlays.rules import MONEYLINE, OVER, TOTAL, WON, leg_count_error
+from vezina.services.cooldowns import Cooldown
+from vezina.stocks import market
+from vezina.stocks import store as stocks
+from vezina.web import api, links, shell
+from vezina.web.app import API, NOT_FOUND_PAGE, make_app
+from vezina.web.limits import RateLimit
+
+A, B = 2026020500, 2026020501  # BOS @ TOR, COL @ MIN
+MATTHEWS = 8479318
+TOR_ML = f"{A}:ml:TOR:"
+BOS_ML = f"{A}:ml:BOS:"
+COL_ML = f"{B}:ml:COL:"
+WRITE = {api.PAGE_HEADER: "1"}
+
+
+def matthews_points(start: datetime, fetched: datetime) -> PropQuote:
+    e = Event("nhl", str(A), "BOS", "TOR", start, A)
+    points = PropPrice(e.event_id, "points", MATTHEWS, "Auston Matthews", OVER, 1.5, 2050, "dk")
+    return PropQuote(e, points, fetched)
+
+
+@pytest.fixture
+async def world(db):
+    """A bot with the Parlays cog over fake odds two hours before two games,
+    member 1 onboarded in the guild with a live link, and the page's client."""
+    now = datetime.now(UTC)
+    start = now + timedelta(hours=2)
+    fetched = now - timedelta(minutes=5)
+
+    def q(game_id, mkt, outcome, point, odds):
+        away, home = ("BOS", "TOR") if game_id == A else ("COL", "MIN")
+        event = Event("nhl", str(game_id), away, home, start, game_id)
+        return Quote(event, Price(event.event_id, mkt, outcome, point, odds, "dk"), fetched)
+
+    quotes = (
+        q(A, MONEYLINE, "BOS", None, 2300),
+        q(A, MONEYLINE, "TOR", None, 1666),
+        q(A, TOTAL, OVER, 6.5, 1909),
+        q(A, TOTAL, "under", 6.5, 1909),
+        q(B, MONEYLINE, "COL", None, 1800),
+        q(B, MONEYLINE, "MIN", None, 2050),
+    )
+    prop = matthews_points(start, fetched)
+    cached: list[PropQuote] = []  # the props fetched so far (OddsService's cache)
+
+    async def fresh_props(game, now=None):
+        cached[:] = [prop]
+        return PropBoard(game.game_id, (prop,), fetched, None)
+
+    odds = SimpleNamespace(
+        close=AsyncMock(),
+        fresh_quotes=AsyncMock(return_value=OddsBoard(quotes, fetched, False, None)),
+        props_offered=lambda: True,
+        prop_quotes=AsyncMock(side_effect=lambda now, game_id=None: list(cached)),
+        fresh_props=AsyncMock(side_effect=fresh_props),
+        bet_games=AsyncMock(
+            return_value=[NHLGame(A, "BOS", "TOR", start), NHLGame(B, "COL", "MIN", start)]
+        ),
+        game_players=AsyncMock(return_value=None),
+    )
+    schedule = [
+        ScheduledGame(A, "BOS", "TOR", start, "FUT"),
+        ScheduledGame(B, "COL", "MIN", start, "FUT"),
+    ]
+    channel = FakeChannel("stocks-chat", cid=77, no_pings=True)
+    members = {1: member(1)}
+    guild = SimpleNamespace(get_member=members.get, text_channels=[channel])
+    cogs: dict[str, Any] = {}
+    bot: Any = SimpleNamespace(
+        db=db,
+        config=Config(
+            parlays=ParlaysConfig(enabled=True),
+            web=WebConfig(enabled=True, public_url="https://bets.example.com"),
+        ),
+        nhl=SimpleNamespace(schedule=AsyncMock(return_value=schedule)),
+        journal=MagicMock(),
+        guilds=[guild],
+        get_guild=lambda gid: guild,
+        get_cog=cogs.get,
+    )
+    cog = cog_mod.Parlays(bot, odds=cast(Any, odds))
+    cog.placing = Cooldown(timedelta(0))  # the shared cooldown has its own test
+    cogs["Parlays"] = cog
+    await profiles.assume_defaults(db, 1)
+    await profiles.complete_onboarding(db, 1)
+    token = await links.create(db, 1, now, 24)
+    app = make_app(bot)
+    async with TestClient(TestServer(app)) as client:
+        yield SimpleNamespace(
+            client=client,
+            app=app,
+            bot=bot,
+            cog=cog,
+            db=db,
+            odds=odds,
+            channel=channel,
+            members=members,
+            token=token,
+            prop_key=offer_key(A, prop_offers([prop])[0].selection),
+            offered=offers(quotes),
+            start=start,
+        )
+
+
+async def get(world, path: str = "state", token: str | None = None):
+    return await world.client.get(f"/{token or world.token}/api/{path}")
+
+
+async def put(world, draft: dict, version: int, token: str | None = None):
+    return await world.client.put(
+        f"/{token or world.token}/api/draft",
+        json={"draft": draft, "version": version},
+        headers=WRITE,
+    )
+
+
+async def place(world, version: int, odds: list[int], public: bool = False, token=None):
+    return await world.client.post(
+        f"/{token or world.token}/api/place",
+        json={"version": version, "public": public, "odds": odds},
+        headers=WRITE,
+    )
+
+
+def draft(*legs: str, stake: int | None = 10, public: bool = False) -> dict:
+    return {"legs": list(legs), "stake": stake, "public": public}
+
+
+async def saved(world, *legs: str, stake: int | None = 10) -> dict:
+    response = await put(world, draft(*legs, stake=stake), (await link(world)).version)
+    assert response.status == 200
+    return await response.json()
+
+
+async def link(world, token: str | None = None) -> links.BetLink:
+    found = await links.lookup(world.db, token or world.token, datetime.now(UTC))
+    assert found is not None
+    return found
+
+
+async def bets(world) -> list:
+    return await store.open_for(world.db, 1)
+
+
+async def cash(world) -> int:
+    return (await stocks.account(world.db, 1)).cash
+
+
+# ---- the shell and the 404s ---------------------------------------------------------
+
+
+def embedded(page: str) -> dict:
+    """The data the page's shell embeds (vezina.web.shell)."""
+    start = page.index(f'id="{shell.STATE_ID}">') + len(f'id="{shell.STATE_ID}">')
+    return json.loads(page[start : page.index("</script>", start)])
+
+
+async def test_a_live_link_gets_the_page_with_its_state(world):
+    await saved(world, TOR_ML)
+    response = await world.client.get(f"/{world.token}")
+    assert response.status == 200
+    assert response.content_type == "text/html"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "Content-Security-Policy" in response.headers
+    page = await response.text()
+    assert '<script src="/static/page.js" defer></script>' in page
+    # the state GET state answers, so the page draws without asking
+    assert embedded(page) == {"state": await (await get(world)).json()}
+
+
+async def test_a_placed_links_page_embeds_the_bet(world):
+    state = await saved(world, TOR_ML)
+    odds = [leg["odds_milli"] for leg in state["slip"]["legs"]]
+    assert (await place(world, state["version"], odds)).status == 200
+    page = await (await world.client.get(f"/{world.token}")).text()
+    data = embedded(page)["state"]
+    assert data["draft"] is None and data["bet"]["kind"] == "Game bet"
+    assert [leg["status"] for leg in data["bet"]["legs"]] == ["open"]
+
+
+async def test_the_page_says_when_betting_is_off(world):
+    world.bot.get_cog = lambda name: None  # no Parlays cog
+    response = await world.client.get(f"/{world.token}")
+    assert response.status == 200
+    assert embedded(await response.text()) == {"error": api.BETTING_OFF}
+
+
+async def test_a_members_name_cant_end_the_embedded_state(world):
+    world.members[1].display_name = "</script><script>alert(1)</script>"
+    page = await (await world.client.get(f"/{world.token}")).text()
+    assert page.count("</script>") == 2  # the state's and page.js's, nothing else
+    assert embedded(page)["state"]["member"]["name"] == "</script><script>alert(1)</script>"
+
+
+async def dead_link(world, how: str) -> str:
+    now = datetime.now(UTC)
+    if how == "not a token":
+        return "jifojwoi"
+    if how == "unknown":
+        return links.new_token()
+    if how == "expired":
+        return await links.create(world.db, 1, now - timedelta(hours=25), 24)
+    if how == "revoked":
+        await links.revoke(world.db, world.token)
+    elif how == "left the guild":
+        world.members.clear()
+    elif how == "exiled":
+        await exile_store.add(world.db, 1, "spam", None)
+    elif how == "exiled role":
+        world.members[1] = member(1, world.bot.config.roles.exiled)
+    return world.token
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["not a token", "unknown", "expired", "revoked", "left the guild", "exiled", "exiled role"],
+)
+async def test_a_dead_link_is_the_plain_404_everywhere(world, how):
+    token = await dead_link(world, how)
+    requests = [
+        world.client.get(f"/{token}"),
+        world.client.get(f"/{token}/api/state"),
+        world.client.get(f"/{token}/api/games"),
+        world.client.get(f"/{token}/api/games/{A}/props"),
+        world.client.put(
+            f"/{token}/api/draft", json={"draft": draft(), "version": 0}, headers=WRITE
+        ),
+        world.client.post(
+            f"/{token}/api/place", json={"version": 0, "public": False, "odds": []}, headers=WRITE
+        ),
+    ]
+    for request in requests:
+        response = await request
+        assert response.status == 404
+        assert await response.text() == NOT_FOUND_PAGE
+    world.odds.fresh_props.assert_not_awaited()
+
+
+# ---- state ----------------------------------------------------------------------------
+
+
+async def test_a_new_links_state_is_an_empty_slip(world):
+    response = await get(world)
+    assert response.status == 200
+    state = await response.json()
+    assert state["member"] == {"name": "user1", "cash": market.STARTING}
+    assert state["version"] == links.NEW_VERSION
+    assert state["limits"] == {"max_legs": 10, "max_stake": ParlaysConfig().max_stake}
+    assert state["draft"] == {"legs": [], "stake": None, "public": False}
+    assert state["slip"]["legs"] == [] and state["slip"]["kind"] is None
+    assert state["slip"]["payout"] is None and state["bet"] is None and state["problem"] is None
+
+
+async def test_a_saved_draft_is_priced_leg_by_leg(world):
+    response = await put(world, draft(TOR_ML, COL_ML), 0)
+    assert response.status == 200
+    state = await response.json()
+    assert state["version"] == 1
+    slip = state["slip"]
+    assert slip["kind"] == "2-leg parlay" and slip["same_game"] is None
+    assert [leg["title"] for leg in slip["legs"]] == [
+        "BOS @ TOR: TOR moneyline",
+        "COL @ MIN: COL moneyline",
+    ]
+    assert [leg["odds_text"] for leg in slip["legs"]] == ["-150 (1.666)", "-125 (1.80)"]
+    assert [leg["cashout"] for leg in slip["legs"]] == [16, 29]  # the running cashout
+    assert [leg["refusal"] for leg in slip["legs"]] == [None, None]
+    assert slip["payout"] == 29 and slip["odds_milli"] == 2998
+    assert 0 <= slip["odds_age_seconds"] <= 400 and slip["odds_age_text"] == "5 min"
+    found = await link(world)
+    assert found.draft == Draft((TOR_ML, COL_ML), 10) and found.version == 1
+    assert (await (await get(world)).json()) == state  # GET state says the same
+
+
+async def test_refused_legs_say_why_in_the_panels_words(world):
+    gone = "2026020599:ml:NYR:"
+    response = await put(world, draft(TOR_ML, BOS_ML, gone), 0)
+    slip = (await response.json())["slip"]
+    _, refused = tree.draft_legs(Draft((TOR_ML, BOS_ML, gone)), world.offered, datetime.now(UTC))
+    assert [leg["refusal"] for leg in slip["legs"]] == [None, refused[1], tree.GONE_OFF_OFFER]
+    assert [leg["cashout"] for leg in slip["legs"]] == [16, None, None]
+    assert slip["legs"][2]["title"] == "NYR moneyline" and slip["legs"][2]["odds_milli"] is None
+    assert slip["kind"] == "Game bet" and slip["payout"] == 16
+
+
+async def test_a_same_game_parlay_shows_its_trim_and_trimmed_cashouts(world):
+    await get(world, f"games/{A}/props")  # the props fetched, as the page does
+    response = await put(world, draft(TOR_ML, world.prop_key, stake=100), 0)
+    slip = (await response.json())["slip"]
+    assert slip["kind"] == "Same game parlay"
+    assert slip["same_game"]["factor_milli"] == 850
+    assert slip["same_game"]["text"].startswith("Same game parlay: the legs' odds multiplied")
+    assert [leg["cashout"] for leg in slip["legs"]] == [166, 290]
+    assert slip["payout"] == 290  # what placing would store (test_placing)
+
+
+# ---- saving -----------------------------------------------------------------------
+
+
+async def test_a_save_on_an_old_version_gets_the_links_state(world):
+    await links.save_draft(world.db, world.token, Draft((COL_ML,), 5), 0, datetime.now(UTC))
+    response = await put(world, draft(TOR_ML), 0)  # the page read version 0
+    assert response.status == 409
+    body = await response.json()
+    assert body["error"] == api.SLIP_CHANGED
+    assert body["state"]["version"] == 1
+    assert body["state"]["draft"] == {"legs": [COL_ML], "stake": 5, "public": False}
+    assert (await link(world)).draft == Draft((COL_ML,), 5)
+
+
+@pytest.mark.parametrize(
+    ("sent", "status", "error"),
+    [
+        ({"draft": draft(stake=0), "version": 0}, 422, api.BAD_STAKE),
+        ({"draft": draft(stake=True), "version": 0}, 422, api.BAD_STAKE),
+        ({"draft": draft(*[TOR_ML] * 11), "version": 0}, 422, None),
+        ({"draft": {"legs": [1], "stake": 1, "public": False}, "version": 0}, 400, None),
+        ({"draft": draft(), "version": "0"}, 400, None),
+        ({"draft": draft(), "version": -1}, 400, None),
+        ({"draft": draft(), "version": 10**30}, 400, None),  # past SQLite's integers
+        ({"draft": [], "version": 0}, 400, None),
+        ([], 400, None),
+    ],
+)
+async def test_a_draft_that_isnt_one_is_refused(world, sent, status, error):
+    response = await world.client.put(f"/{world.token}/api/draft", json=sent, headers=WRITE)
+    assert response.status == status
+    text = (await response.json())["error"]
+    if status == 400:
+        assert text == api.BAD_REQUEST
+    elif error is None:
+        assert text == "A slip can have at most 10 legs; this one has 11."
+    else:
+        assert text == error
+    assert (await link(world)).version == 0
+
+
+# ---- games and props ------------------------------------------------------------------
+
+
+def by_id(games: list[dict]) -> dict[int, dict]:
+    return {game["id"]: game for game in games}
+
+
+async def test_an_empty_slips_games_are_all_first_legs(world):
+    body = await (await get(world, "games")).json()
+    assert body["version"] == 0 and body["adds"] == {"other_game": True, "same_game": False}
+    games = by_id(body["games"])
+    assert [game["id"] for game in body["games"]] == [A, B]
+    assert games[A]["title"].startswith("BOS @ TOR · ") and games[A]["branch"] == "first"
+    names = (games[A]["away_name"], games[A]["home_name"])
+    assert names == ("Boston Bruins", "Toronto Maple Leafs")
+    assert [t["key"] for t in games[A]["bet_types"]] == [MONEYLINE, TOTAL, tree.PROPS]
+    assert [t["name"] for t in games[A]["bet_types"]] == ["Winner", "Total goals", "Player bets"]
+    assert [s["key"] for s in games[A]["sides"][MONEYLINE]] == [BOS_ML, TOR_ML]
+    assert games[A]["sides"][MONEYLINE][1]["label"] == "TOR moneyline -150 (1.666)"
+    assert list(games[B]["sides"]) == [MONEYLINE]
+
+
+async def test_a_one_leg_slip_branches_to_a_parlay_or_its_own_game(world):
+    await saved(world, TOR_ML)
+    body = await (await get(world, "games")).json()
+    assert body["adds"] == {"other_game": True, "same_game": True}
+    games = by_id(body["games"])
+    assert games[A]["branch"] == "same_game" and games[A]["on_slip"]
+    # one game bet per same game parlay: only player bets are left on it
+    assert [t["key"] for t in games[A]["bet_types"]] == [tree.PROPS] and games[A]["sides"] == {}
+    assert games[B]["branch"] == "parlay" and not games[B]["on_slip"]
+
+
+async def test_a_parlay_on_every_game_can_take_no_leg(world):
+    await saved(world, TOR_ML, COL_ML)
+    body = await (await get(world, "games")).json()
+    assert body["adds"] == {"other_game": False, "same_game": False}
+    assert all(game["branch"] is None and game["bet_types"] == [] for game in body["games"])
+
+
+async def test_props_are_fetched_through_fresh_props_for_a_game_the_slip_can_take(world):
+    response = await get(world, f"games/{A}/props")
+    assert response.status == 200
+    body = await response.json()
+    [prop] = body["props"]
+    assert body["game_id"] == A and body["problem"] is None
+    assert prop["key"] == world.prop_key and prop["player"] == "Auston Matthews"
+    assert prop["market_name"] == "Points" and prop["pick"] == "Over 1.5 points"
+    assert prop["odds_text"] == "+105 (2.05)"
+    world.odds.fresh_props.assert_awaited_once()
+
+
+async def test_props_refusal_texts_are_the_odds_services(world):
+    world.odds.fresh_props.side_effect = None
+    world.odds.fresh_props.return_value = PropBoard(A, (), None, PROPS_NONE)
+    body = await (await get(world, f"games/{A}/props")).json()
+    assert body == {"game_id": A, "props": [], "problem": PROPS_NONE}
+
+
+async def test_a_player_bet_leg_stays_placeable_past_the_props_cache(world):
+    await get(world, f"games/{A}/props")
+    await saved(world, world.prop_key)
+    # an hour on: the props cache reads nothing ([parlays] bet_max_age_minutes)
+    world.odds.prop_quotes.side_effect = lambda now, game_id=None: []
+    world.odds.fresh_props.reset_mock()
+    state = await (await get(world)).json()
+    [leg] = state["slip"]["legs"]
+    assert leg["refusal"] is None and leg["odds_milli"] == 2050  # refreshed as placing does
+    world.odds.fresh_props.assert_awaited()  # its window, budget and pacing
+    games = by_id((await (await get(world, "games")).json())["games"])
+    assert games[A]["on_slip"] and games[A]["branch"] == "same_game"
+    response = await place(world, state["version"], [2050])
+    assert response.status == 200
+    [placed] = await bets(world)
+    assert placed.kind == "Player bet"
+
+
+async def test_a_slip_without_player_bets_fetches_no_props(world):
+    await saved(world, TOR_ML)
+    await get(world)
+    assert (await place(world, 1, [1666])).status == 200
+    world.odds.fresh_props.assert_not_awaited()
+
+
+async def test_no_props_are_fetched_for_a_game_the_slip_cant_take(world):
+    await saved(world, TOR_ML, COL_ML)
+    response = await get(world, f"games/{A}/props")
+    assert response.status == 422
+    assert (await response.json()) == {"error": api.NOT_ADDABLE}
+    world.odds.fresh_props.assert_not_awaited()
+
+
+# ---- placing ------------------------------------------------------------------------
+
+
+async def test_placing_a_public_bet_posts_it_in_stocks_chat_and_shows_the_bet(world):
+    await saved(world, TOR_ML)
+    response = await place(world, 1, [1666], public=True)
+    assert response.status == 200
+    body = await response.json()
+    [placed] = await bets(world)
+    assert body["message"] == f"Placed: game bet #{placed.id}. {api.POST_TEXTS['posted']}"
+    bet = body["state"]["bet"]
+    assert bet["id"] == placed.id and bet["kind"] == "Game bet" and bet["status"] == "open"
+    assert bet["payout_if_won"] == 16 and bet["result"] == "Open: pays 16 points if it wins"
+    assert [leg["status"] for leg in bet["legs"]] == ["open"]
+    assert body["state"]["draft"] is None and body["state"]["slip"] is None
+    assert (await link(world)).parlay_id == placed.id  # the same link shows the bet
+    [message] = world.channel.messages.values()
+    assert world.token not in str(message.embed.to_dict())
+    assert world.token not in str(world.bot.journal.mock_calls)
+    assert await cash(world) == market.STARTING - 10
+
+
+async def test_a_private_bet_is_not_posted(world):
+    await saved(world, TOR_ML)
+    body = await (await place(world, 1, [1666])).json()
+    [placed] = await bets(world)
+    assert body["message"] == f"Placed: game bet #{placed.id}."
+    assert world.channel.messages == {}
+
+
+async def test_a_link_places_one_bet(world):
+    await saved(world, TOR_ML)
+    assert (await place(world, 1, [1666])).status == 200
+    again = await place(world, 2, [1666])
+    assert again.status == 409
+    body = await again.json()
+    assert body["error"] == api.ALREADY_PLACED and body["state"]["bet"] is not None
+    saving = await put(world, draft(COL_ML), 2)
+    assert saving.status == 409 and (await saving.json())["error"] == api.ALREADY_PLACED
+    assert len(await bets(world)) == 1 and await cash(world) == market.STARTING - 10
+
+
+async def test_moved_odds_place_nothing_and_show_the_slip_repriced(world):
+    await saved(world, TOR_ML)
+    response = await place(world, 1, [1700])  # the page showed older odds
+    assert response.status == 409
+    body = await response.json()
+    assert body["error"] == ODDS_MOVED
+    assert body["state"]["slip"]["legs"][0]["odds_milli"] == 1666
+    assert await bets(world) == []
+
+
+async def test_a_stale_version_places_nothing(world):
+    await saved(world, TOR_ML)
+    await links.save_draft(world.db, world.token, Draft((COL_ML,), 10), 1, datetime.now(UTC))
+    response = await place(world, 1, [1666])
+    assert response.status == 409
+    body = await response.json()
+    assert body["error"] == api.SLIP_CHANGED and body["state"]["draft"]["legs"] == [COL_ML]
+    assert await bets(world) == []
+
+
+async def test_a_leg_whose_game_started_places_nothing(world):
+    await saved(world, TOR_ML)
+    world.odds.fresh_quotes.return_value = OddsBoard((), None, False, None)  # off the offer
+    response = await place(world, 1, [1666])
+    assert response.status == 409
+    body = await response.json()
+    assert body["error"] == f"Not placed: TOR moneyline: {tree.GONE_OFF_OFFER}"
+    assert body["state"]["slip"]["legs"][0]["refusal"] == tree.GONE_OFF_OFFER
+    assert await bets(world) == []
+
+
+async def test_a_stake_the_rules_refuse_is_a_422_with_placings_text(world):
+    await saved(world, TOR_ML, stake=market.STARTING + 1)
+    response = await place(world, 1, [1666])
+    assert response.status == 422
+    body = await response.json()
+    assert body["error"].startswith("Not placed:") and body["state"]["slip"] is not None
+    assert await bets(world) == []
+
+
+@pytest.mark.parametrize(
+    ("legs", "stake", "error"), [((), 10, api.EMPTY_SLIP), ((TOR_ML,), None, api.NO_STAKE)]
+)
+async def test_an_empty_or_unstaked_slip_places_nothing(world, legs, stake, error):
+    await saved(world, *legs, stake=stake)
+    response = await place(world, 1, [1666] * len(legs))
+    assert response.status == 422 and (await response.json()) == {"error": error}
+
+
+async def test_one_placing_every_15_s_across_the_members_links(world):
+    world.cog.placing = Cooldown(timedelta(seconds=15))
+    other = await links.create(world.db, 1, datetime.now(UTC), 24)
+    await saved(world, TOR_ML)
+    response = await put(world, draft(COL_ML), 0, token=other)
+    assert response.status == 200
+    assert (await place(world, 1, [1666])).status == 200
+    refused = await place(world, 1, [1800], token=other)
+    assert refused.status == 422
+    assert (await refused.json())["error"].startswith("Slow down: you can use that again in")
+    assert len(await bets(world)) == 1
+
+
+async def test_a_claim_refused_meanwhile_places_nothing(world, monkeypatch):
+    await saved(world, TOR_ML)
+
+    def refusing(*args: Any):
+        async def attach_bet(parlay_id: int) -> bool:
+            return False
+
+        return attach_bet
+
+    monkeypatch.setattr(links, "claim", refusing)
+    response = await place(world, 1, [1666])
+    assert response.status == 409 and (await response.json())["error"] == SLIP_TAKEN
+    assert await bets(world) == [] and await cash(world) == market.STARTING
+
+
+async def test_a_placed_bets_legs_show_their_grades(world):
+    await saved(world, TOR_ML)
+    await place(world, 1, [1666])
+    [placed] = await bets(world)
+    await store.grade_leg(world.db, placed.id, 1, WON, at=datetime.now(UTC))
+    await store.settle(world.db, placed.id, at=datetime.now(UTC))
+    bet = (await (await get(world)).json())["bet"]
+    assert bet["status"] == WON and [leg["status"] for leg in bet["legs"]] == [WON]
+    assert bet["result"] == "Won: paid 16 points (+6)" and bet["payout"] == 16
+
+
+# ---- the writes' guards ---------------------------------------------------------------
+
+
+async def test_a_write_without_the_page_header_is_refused(world):
+    response = await world.client.put(
+        f"/{world.token}/api/draft", json={"draft": draft(TOR_ML), "version": 0}
+    )
+    assert response.status == 403
+    assert (await response.json()) == {"error": api.NOT_FROM_PAGE}
+    assert (await link(world)).version == 0
+
+
+async def test_a_write_that_isnt_json_is_refused(world):
+    response = await world.client.post(
+        f"/{world.token}/api/place",
+        data='{"version": 0, "public": false, "odds": []}',
+        headers={**WRITE, "Content-Type": "text/plain"},
+    )
+    assert response.status == 415
+    assert (await response.json()) == {"error": api.BAD_REQUEST}
+    form = await world.client.put(f"/{world.token}/api/draft", data={"a": "b"}, headers=WRITE)
+    assert form.status == 415
+
+
+async def test_unreadable_json_is_a_400(world):
+    response = await world.client.put(
+        f"/{world.token}/api/draft",
+        data=b"{not json",
+        headers={**WRITE, "Content-Type": "application/json"},
+    )
+    assert response.status == 400 and (await response.json()) == {"error": api.BAD_REQUEST}
+
+
+async def test_a_version_too_large_to_store_is_a_400(world, caplog):
+    await saved(world, TOR_ML)
+    response = await place(world, 2**63, [1666])
+    assert response.status == 400 and (await response.json()) == {"error": api.BAD_REQUEST}
+    assert "Traceback" not in caplog.text and await bets(world) == []
+
+
+async def test_a_body_over_the_limit_is_a_413(world):
+    big = {"draft": draft(TOR_ML), "version": 0, "padding": "x" * api.MAX_BODY}
+    response = await world.client.put(f"/{world.token}/api/draft", json=big, headers=WRITE)
+    assert response.status == 413
+    assert (await response.json()) == {"error": api.TOO_LARGE}
+    assert (await link(world)).version == 0
+
+
+async def test_writes_have_no_cors_answer(world):
+    response = await world.client.options(
+        f"/{world.token}/api/draft",
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "PUT"},
+    )
+    assert response.status == 405
+    assert "Access-Control-Allow-Origin" not in response.headers
+
+
+async def test_a_link_past_its_rate_limit_waits(world):
+    world.app[API].per_link = RateLimit(2, 0.01)
+    assert (await get(world)).status == 200
+    assert (await get(world)).status == 200
+    response = await get(world)
+    assert response.status == 429
+    assert (await response.json()) == {"error": api.SLOW_DOWN}
+    assert int(response.headers["Retry-After"]) >= 1
+    other = await links.create(world.db, 1, datetime.now(UTC), 24)
+    assert (await get(world, token=other)).status == 200  # another link isn't held back
+
+
+async def test_only_paths_that_find_no_link_count_against_the_ip(world):
+    world.app[API].per_ip = RateLimit(2, 0.01)
+    for _ in range(3):  # a live link isn't charged to the (proxy's) IP
+        assert (await get(world)).status == 200
+    assert (await world.client.get("/wp-login.php")).status == 404
+    assert (await world.client.get(f"/{links.new_token()}/api/state")).status == 404
+    response = await world.client.get("/.env")  # a scanner past the limit
+    assert response.status == 429 and (await response.json()) == {"error": api.SLOW_DOWN}
+    assert (await world.client.get(f"/{links.new_token()}")).status == 429
+    assert (await get(world)).status == 200  # the members' links still work
+    assert (await world.client.get(f"/{world.token}")).status == 200
+
+
+async def test_a_failure_is_logged_without_the_token(world, monkeypatch, caplog):
+    monkeypatch.setattr(world.cog, "betting", MagicMock(side_effect=RuntimeError("bug")))
+    with caplog.at_level(logging.ERROR):
+        response = await get(world)
+    assert response.status == 500
+    assert (await response.json()) == {"error": api.FAILED}
+    hashed = links.token_hash(world.token)
+    assert f"the bet page's state failed (link {links.short(hashed)})" in caplog.text
+    assert world.token not in caplog.text
+
+
+async def test_without_the_parlays_cog_betting_is_off(world):
+    world.bot.get_cog = lambda name: None
+    response = await get(world)
+    assert response.status == 503 and (await response.json()) == {"error": api.BETTING_OFF}
+
+
+# ---- pure pieces ----------------------------------------------------------------------
+
+
+def test_a_rate_limit_refills_per_key():
+    limit = RateLimit(2, 1.0)
+    assert limit.wait("a", 0.0) is None and limit.wait("a", 0.0) is None
+    assert limit.wait("a", 0.0) == pytest.approx(1.0)
+    assert limit.wait("b", 0.0) is None
+    assert limit.wait("a", 1.0) is None
+
+
+def test_a_rate_limit_forgets_full_buckets_when_it_holds_many(monkeypatch):
+    monkeypatch.setattr("vezina.web.limits.MAX_KEYS", 2)
+    limit = RateLimit(1, 1.0)
+    limit.wait("a", 0.0)
+    limit.wait("b", 0.0)
+    limit.wait("c", 5.0)  # a and b are full again
+    assert set(limit._buckets) == {"c"}
+
+
+def test_the_leg_count_error_is_slip_errors():
+    assert leg_count_error(10, 10) is None
+    assert leg_count_error(11, 10) == "A slip can have at most 10 legs; this one has 11."

@@ -45,6 +45,11 @@ async def seed_everything(db, uid: int) -> None:
             (uid, NOW),
         ),
         (
+            "INSERT INTO bet_links (token_hash, user_id, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?)",
+            (f"hash{uid}", uid, NOW, NOW),
+        ),
+        (
             "INSERT INTO swear_counts (user_id, term, count, last_at) VALUES (?, 'x', 1, ?)",
             (uid, NOW),
         ),

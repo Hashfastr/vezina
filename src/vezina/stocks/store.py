@@ -139,6 +139,19 @@ async def account(db: Database, user_id: int) -> Account:
     return acct
 
 
+async def adjust_cash(db: Database, user_id: int, amount: int) -> tuple[int, int]:
+    """Add `amount` to the member's cash (negative takes away, never below 0;
+    /debug give-points), the account opened first as by `account`. Returns
+    (the change made, the cash now); the FLOOR top-up applies at its next use."""
+    await account(db, user_id)
+    async with db.transaction():
+        row = await db.fetchone("SELECT cash FROM stock_accounts WHERE user_id = ?", (user_id,))
+        assert row is not None
+        cash = max(0, row["cash"] + amount)
+        await db.execute("UPDATE stock_accounts SET cash = ? WHERE user_id = ?", (cash, user_id))
+    return cash - row["cash"], cash
+
+
 async def _apply_floor(db: Database, user_id: int) -> None:
     acct = await _load(db, user_id)
     if acct is None:

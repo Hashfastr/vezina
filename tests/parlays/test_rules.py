@@ -121,8 +121,12 @@ def test_max_payout_caps_but_never_below_the_stake():
 
 
 def test_slip_kind():
-    assert rules.slip_kind(1) == "Single"
-    assert rules.slip_kind(3) == "3-leg parlay"
+    """vezina-l09: one leg is a game bet, or a player bet when it is a prop."""
+    ml, total = Selection(MONEYLINE, "TOR"), Selection(TOTAL, OVER, 6.5)
+    assert rules.slip_kind([ml]) == rules.GAME_BET == "Game bet"
+    assert rules.slip_kind([Selection(rules.GOALS, OVER, 0.5, 8479318)]) == "Player bet"
+    assert rules.PLAYER_BET == "Player bet"
+    assert rules.slip_kind([ml, total, ml]) == "3-leg parlay"
 
 
 # ---- validation -------------------------------------------------------------
@@ -461,9 +465,11 @@ def test_a_same_game_parlay_is_trimmed_once_per_leg_after_the_first():
 
 
 def test_a_same_game_parlay_is_named_so():
-    assert rules.slip_kind(3, same_game=True) == rules.SAME_GAME_PARLAY == "Same game parlay"
-    assert rules.slip_kind(1, same_game=True) == "Single"
-    assert rules.slip_kind(3) == "3-leg parlay"
+    ml = Selection(MONEYLINE, "TOR")
+    assert rules.slip_kind([ml] * 3, same_game=True) == rules.SAME_GAME_PARLAY
+    assert rules.SAME_GAME_PARLAY == "Same game parlay"
+    assert rules.slip_kind([ml], same_game=True) == "Game bet"
+    assert rules.slip_kind([ml] * 3) == "3-leg parlay"
 
 
 def test_a_same_game_parlay_takes_one_game_bet_and_one_bet_per_player():
@@ -472,7 +478,7 @@ def test_a_same_game_parlay_takes_one_game_bet_and_one_bet_per_player():
     assert rules.same_game_error([ml, points, goal]) is None
     assert rules.same_game_error([points, goal]) is None  # player bets only
     refusals = [
-        ([ml], "needs 2 legs or more on its game; one leg is a single"),
+        ([ml], "needs 2 legs or more on its game; one leg is a game or player bet"),
         ([ml, leg(2, MCDAVID_POINTS, away="COL", home="MIN")], "BOS @ TOR and COL @ MIN are two"),
         ([ml, total], "takes one game bet (winner, puck line or total)"),
         ([points, ml, leg(1, Selection(PUCKLINE, "TOR", -1.5))], "takes one game bet"),
@@ -514,7 +520,7 @@ def test_slip_error_checks_a_same_game_parlay_with_the_other_rules():
     # a parlay still takes one leg per game: a same game parlay combines a game's bets
     assert check(ml, points) == (
         "One leg per game: BOS @ TOR is picked twice (to combine them, make it a same game "
-        "parlay in `/parlay bet`)."
+        "parlay in `/bet`)."
     )
     assert "so they can't be combined" in (check(ml, leg(1, Selection(TOTAL, OVER, 6.5))) or "")
 

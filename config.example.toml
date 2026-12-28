@@ -11,8 +11,10 @@ guild_id = 0              # or env VEZINA_GUILD_ID; the one server the bot serve
 db_path = "vezina.sqlite3"  # or env VEZINA_DB_PATH (compose sets it); systemd: "/opt/vezina/var/vezina.sqlite3"
 log_level = "INFO"        # DEBUG, INFO, WARNING, ERROR or CRITICAL (any case); discord.py's token-bearing loggers stay at INFO
 debug = false             # true registers /debug wipe-user (moderators): deletes all the bot stores about a user
-                          # and sends them back to onboarding, to test it; and /gamesim (replays a game into
-                          # #game-sim). For a test server only; leave it off.
+                          # and sends them back to onboarding, to test it; /debug give-points (adds to or takes
+                          # from a member's cash); /gamesim (replays a game into #game-sim); and with [parlays]
+                          # enabled an example game to bet on (EXAMPLE @ DEBUG, no odds calls), settled by
+                          # /debug settle-example. For a test server only; leave it off.
 setup = false             # true registers /cutover (map, plan, run, swears, ...): enable it for a server migration
                           # or a swear jar backfill, then turn it off again (restart the bot after changing it)
 
@@ -136,7 +138,7 @@ reserve = 100             # credits scheduled refreshes leave for on-demand ones
 refresh_minutes_before_first = [600, 120, 30]  # scheduled refreshes on game days: minutes before the day's first puck drop
 refresh_minutes_before_wave = [30]             # ... and before each later wave of puck drops (an hour or more after the first)
 min_refresh_minutes = 15  # the least time between two calls to a source; the free NHL feed refreshes this often on game days; > 0
-# player props (/parlay props): The Odds API only (needs ODDS_API_KEY), fetched one game at a time when a member asks;
+# player props (/props): The Odds API only (needs ODDS_API_KEY), fetched one game at a time when a member asks;
 # a call costs up to 1 credit per market (see README "Player props" for the credits a night and the plan to pick)
 prop_markets = ["player_goal_scorer_anytime", "player_points", "player_assists", "player_shots_on_goal", "player_total_saves"]
                           # also: player_goal_scorer_first/_last, player_goals, player_blocked_shots, player_power_play_points,
@@ -144,10 +146,10 @@ prop_markets = ["player_goal_scorer_anytime", "player_points", "player_assists",
 props_hours_before = 8    # a game's props are fetched only this close to puck drop; 1 to 48
 props_credits_per_day = 100  # props spend at most this in 24 h, never more than the month's credits left (less reserve) / days left; >= the number of prop_markets
 
-[parlays]                 # parlays and straight bets with the stocks game's points
-enabled = false           # true turns betting on: /parlay and /balance, odds calls and their cache, settlement. Off: none of it
+[parlays]                 # bets (game bets, player bets, parlays) with the stocks game's points
+enabled = false           # true turns betting on: /bet, /bets, /odds, /props, /bet-history, /bet-void, /bet-status and /balance, odds calls and their cache, settlement. Off: none of it
                           # (open bets wait untouched and settle, or void after void_after_hours, once it is back on)
-max_legs = 10             # legs per slip (one leg is a straight bet); 1 to 10
+max_legs = 10             # legs per slip (one leg is a game or player bet); 1 to 10
 max_open = 10             # open bets per member; > 0
 max_stake = 0             # points per bet; 0 = up to the member's cash
 max_payout = 0            # a win pays at most this (never less than the stake); 0 = no cap
@@ -164,3 +166,13 @@ praise_emoji = "❤️"       # the reaction to thanks: an emoji, or a server em
 insult_emoji = "😢"       # ... and to insults
 log_cooldown_minutes = 10  # at most one #mod-log entry per member this often (0 = every time); the reaction is always added
 context_messages = 5      # earlier messages the #mod-log entry quotes (0 to 10), the bot's own included
+
+[web]                     # the bet slip web page: a member's private link to build and follow a bet in the browser (README "Bet page")
+enabled = false           # true serves the page (needs [parlays] enabled = true too, and public_url); off: no listener, no links
+host = "127.0.0.1"        # the address it listens on: keep it local, a reverse proxy (TLS) in front. Env VEZINA_WEB_HOST wins:
+                          # compose.yaml sets 0.0.0.0 (the container's own interface; publish it to the host's 127.0.0.1 only)
+port = 8080               # 1 to 65535; under podman keep 8080 (the container side) and pick the host port in compose.override.yaml
+public_url = ""           # where members reach the page through the proxy, e.g. "https://bets.example.com" (http(s), no trailing slash); bet links start with it,
+                          # and a message showing one (this address or its host, then a link) is removed and the link turned off.
+                          # A link's path is its secret: keep the proxy's access log off (nginx: access_log off; Caddy logs none by default)
+link_hours = 24           # a link to a slip not yet placed works this long (1 to 168); a member's newest /bet turns their older ones off
