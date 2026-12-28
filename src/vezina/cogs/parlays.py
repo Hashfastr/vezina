@@ -21,8 +21,9 @@ bets wait in the database and the first sweep once it is back on settles them
   takes off a leg whose game started or whose line moved (nothing placed;
   Place again).
 - The slip's kind follows from its legs (vezina-l09): one leg is a game or
-  player bet; from there Add leg goes to another game (a parlay, one leg per
-  game) or to more bets on the same game (a same game parlay, vezina-nna).
+  player bet; from there Add leg's bet type is Add another game (a parlay,
+  one leg per game) or Add player bet, on the same game (a same game parlay,
+  vezina-nna; vezina-8qh).
   Placing prices a same game parlay with [parlays] same_game_factor, and
   the bet keeps that factor. Those rules on the legs alone are
   vezina.parlays.tree's, shared with the bet page.
@@ -31,7 +32,7 @@ bets wait in the database and the first sweep once it is back on settles them
   any panel or page), onboarding, prices from the odds of the moment
   (refreshed when stale and allowed; every rule: vezina.parlays.rules
   slip_error), store.place, the journal, and a public bet's slip posted in
-  the channel /bet was used in (`slip_poster`).
+  #the-books (`books_poster`), from either front end.
   Exile needs no check here: Vezina.guard_interactions refuses an exiled
   member's every interaction, buttons, menus and forms included.
 - Player props (vezina-bra): /props shows one game's (fetched on
@@ -172,6 +173,8 @@ BAD_STAKE = "Type your stake as a whole number of points, like 25."
 STAKE_TEXT_MAX = 20  # the stake field's length: "1,000,000,000,000" fits
 PUBLIC_BET = "public"  # the stake form's audience menu values
 PRIVATE_BET = "private"
+# the public choice: the slip goes to #the-books, as on the bet page (vezina-8qh)
+POST_TO_BOOKS = f"Post to #{names.THE_BOOKS}"
 # the bet links' buttons (vezina.web.links), on the panel and on its receipt
 OPEN_IN_BROWSER = "Open in browser"
 BET_IN_BROWSER = "See it in your browser"
@@ -252,7 +255,7 @@ class PanelButton(discord.ui.Button["BetPanel"]):
 
 class StakeModal(discord.ui.Modal):
     """The bet slip panel's Place form: the stake (the last one entered,
-    prefilled) and who sees the bet, a menu. Sending it places the bet
+    prefilled) and who sees the bet, a menu (Only me, or POST_TO_BOOKS). Sending it places the bet
     (BetPanel.submit) if the slip is still the one it was opened on (`shown`);
     it lasts as long as the panel, and FORM_GRACE more to say the slip
     closed."""
@@ -269,12 +272,7 @@ class StakeModal(discord.ui.Modal):
             default=None if state.stake is None else str(state.stake),
             max_length=STAKE_TEXT_MAX,
         )
-        everyone = discord.SelectOption(
-            label="Everyone in this channel",
-            value=PUBLIC_BET,
-            description="Your slip is posted here, mentioning no one",
-            default=state.public,
-        )
+        everyone = discord.SelectOption(label=POST_TO_BOOKS, value=PUBLIC_BET, default=state.public)
         only_me = discord.SelectOption(label="Only me", value=PRIVATE_BET, default=not state.public)
         self.audience: discord.ui.Select[StakeModal] = discord.ui.Select(
             options=[only_me, everyone]
@@ -356,9 +354,9 @@ class BetPanel(discord.ui.View):
     def timeout(self, value: float | None) -> None:
         """Ignored (View's own default included): the panel closes at `closes`."""
 
-    def embed(self, now: datetime) -> discord.Embed:
+    def embed(self) -> discord.Embed:
         max_payout = self.cog.bot.config.parlays.max_payout
-        return bet_slip_embed(self.state, max_payout=max_payout, now=now, closes=self.closes)
+        return bet_slip_embed(self.state, max_payout=max_payout, closes=self.closes)
 
     def redraw(self) -> None:
         """The components of the slip's state: its buttons, or a menu."""
@@ -420,7 +418,7 @@ class BetPanel(discord.ui.View):
             return
         self.state.tidy()
         self.redraw()
-        await interaction.edit_original_response(content=None, embed=self.embed(now), view=self)
+        await interaction.edit_original_response(content=None, embed=self.embed(), view=self)
 
     # ---- the link's draft (vezina-ojs.8) ---------------------------------
 
@@ -504,7 +502,13 @@ class BetPanel(discord.ui.View):
 
     async def pick(self, value: str, now: datetime) -> None:
         """A menu pick; Player bets fetch the game's props first."""
-        if self.state.choose(value) and (game_id := self.state.needs_props()) is not None:
+        if self.state.choose(value):
+            await self.fetch_props(now)
+
+    async def fetch_props(self, now: datetime) -> None:
+        """The game's props, when the menu reached needs them (BetSlip.needs_props:
+        Player bets, or Add player bet on the slip's game)."""
+        if (game_id := self.state.needs_props()) is not None:
             found, teams, problem = await self.cog.betting().game_props(game_id, now)
             self.state.load_props(game_id, found, teams, problem)
 
@@ -512,13 +516,15 @@ class BetPanel(discord.ui.View):
         await self.update(interaction, self.reload_games)
 
     async def reload_games(self, now: datetime) -> None:
-        """Add leg: the menus' odds as of now, then the game menu."""
+        """Add leg: the menus' odds as of now, then the first menu (a same game
+        parlay's player bets: their props fetched)."""
         offered, problem = await self.cog.betting().panel_offers(now)
         self.state.offered = offered
         self.state.prune(now)
         if problem:
             self.state.note(problem)
         self.state.start_adding()
+        await self.fetch_props(now)
 
     async def show_legs(self, interaction: discord.Interaction) -> None:
         await self.update(interaction, lambda _now: self.state.start_removing())
@@ -630,7 +636,7 @@ class BetPanel(discord.ui.View):
             self.owner_id,
             state.draft(),
             locked(state.legs),
-            poster=slip_poster(self.command.channel),
+            poster=self.cog.books_poster(),
             now=now,
             storing=self.storing,
             claim=claim,
@@ -664,7 +670,7 @@ class BetPanel(discord.ui.View):
                     item.disabled = True
             with contextlib.suppress(discord.HTTPException):
                 await self.command.edit_original_response(
-                    content=PANEL_EXPIRED, embed=self.embed(datetime.now(UTC)), view=self
+                    content=PANEL_EXPIRED, embed=self.embed(), view=self
                 )
 
     async def on_error(
@@ -1001,10 +1007,11 @@ class Parlays(commands.Cog):
             journal=partial(record, self.bot),
         )
 
-    def page_poster(self) -> SlipPoster | None:
-        """Where a public bet placed on the bet page posts its slip (vezina-ojs.3):
-        #the-books, where /bet's guide is (`slip_poster`); None when the
-        channel is missing (the bet is placed, its slip not posted)."""
+    def books_poster(self) -> SlipPoster | None:
+        """Where a public bet placed on the panel or the bet page posts its slip
+        (vezina-ojs.3, vezina-8qh): #the-books, where /bet's guide is
+        (`slip_poster`); None when the channel is missing (the bet is placed,
+        its slip not posted)."""
         guild = main_guild(self.bot)
         channel = live_text_channel(guild, names.THE_BOOKS) if guild is not None else None
         return slip_poster(channel)
@@ -1223,7 +1230,7 @@ class Parlays(commands.Cog):
             return
         link = await self.panel_link(user, now)
         panel = BetPanel(self, interaction, state, link)
-        await interaction.followup.send(embed=panel.embed(now), view=panel, ephemeral=True)
+        await interaction.followup.send(embed=panel.embed(), view=panel, ephemeral=True)
 
     @app_commands.command(name="bets", description="Your bets still open")
     @app_commands.guild_only()

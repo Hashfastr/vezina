@@ -42,24 +42,21 @@ from vezina.parlays.rules import (
 )
 from vezina.parlays.store import Parlay, PlacedLeg, Record
 from vezina.services.text import EMBED_DESCRIPTION_MAX, EMBED_FIELD_MAX, clip
+from vezina.web.shell import TITLE as BET_PAGE_TITLE
 
 if TYPE_CHECKING:  # vezina.parlays.slip imports this module
     from vezina.parlays.slip import BetSlip
 
 TIMES = "\N{MULTIPLICATION SIGN}"
-PARLAY_RULE = "One leg is a game bet. Add another game to make a parlay, one leg per game."
 # the /bet panel's line for the kind of its slip and what Add leg can add
-# to it now (vezina-l09; BetSlip.adds)
-ONE_LEG = "place it as it is"
-ADD_ANOTHER_GAME = "another game makes it a parlay"
-ADD_SAME_GAME = "more bets on this game make it a same game parlay"
+# to it now (vezina-l09; BetSlip.adds); none for one leg, as on the bet page
 PARLAY_LINE = "**Parlay**: one leg per game."
 PARLAY_ADDS = f"{PARLAY_LINE} Add leg adds another game."
 SAME_GAME_ADDS = "Add leg adds more bets on this game."
-# a same game parlay (vezina-nna): a void's re-pricing, and trimmed odds that
-# wouldn't pay (rules.same_game_odds_error)
-VOID_REPRICES = "A void leg drops out and the rest are re-priced the same way, as DraftKings does."
+# a same game parlay (vezina-nna): trimmed odds that wouldn't pay
+# (rules.same_game_odds_error)
 TOO_SHORT = "1.00 or less once trimmed: a win wouldn't pay back more than the stake"
+TOTAL_PAYMENT = "Total Payment"  # what a win pays, as the bet page says it (vezina-kv6)
 
 EMBED_BUDGET = 5500  # an embed's fields stop here (Discord's embed limit is 6000)
 FIELDS_MAX = 25  # Discord's limit on an embed's fields
@@ -146,37 +143,16 @@ def result_text(parlay: Parlay) -> str:
     if parlay.status == VOID:
         why = f" ({parlay.void_reason})" if parlay.void_reason else ""
         return f"Void: {parlay.stake} points refunded{why}"
-    return f"Open: pays {parlay.payout_if_won} points if it wins"
-
-
-def same_game_rule(factor_milli: int) -> str:
-    """What a same game parlay takes and how its odds are trimmed."""
-    return (
-        "A same game parlay takes 2 legs or more on one game: one game bet (winner, puck line "
-        "or total) and player bets, one per player. Its legs' odds multiplied are trimmed "
-        f"{TIMES} {decimal_text(factor_milli)} for each leg after the first."
-    )
-
-
-def slip_rules(props_offered: bool, factor_milli: int) -> str:
-    """How legs make a bet, an empty /bet slip's footer: a same game parlay's
-    rule too when player bets are offered (without them it can't be made)."""
-    if not props_offered:
-        return PARLAY_RULE
-    return (
-        "One leg is a game bet or a player bet. Add another game to make a parlay, one leg per "
-        "game, or more bets on the same game to make a same game parlay. "
-        f"{same_game_rule(factor_milli)}"
-    )
+    return f"Open - Pays {parlay.payout_if_won} points"
 
 
 def same_game_text(odds: Sequence[int], factor_milli: int) -> str:
-    """How a same game parlay's odds come about: "**Same game parlay**: the
-    legs' odds multiplied, 7.513, x 0.85 for each leg after the first = 5.428"
-    (a multiplication sign, not an x)."""
+    """How a same game parlay's odds come about: "Odds multiplied 7.513,
+    x 0.85 legs 2 onward = 5.428" (a multiplication sign, not an x). The
+    slip's kind heading already says "Same game parlay" (owner)."""
     return (
-        f"**Same game parlay**: the legs' odds multiplied, {decimal_text(combined_odds(odds))}, "
-        f"{TIMES} {decimal_text(factor_milli)} for each leg after the first = "
+        f"Odds multiplied {decimal_text(combined_odds(odds))}, "
+        f"{TIMES} {decimal_text(factor_milli)} legs 2 onward = "
         f"{decimal_text(combined_odds(odds, factor_milli))}"
     )
 
@@ -193,10 +169,14 @@ def slip_embed(parlay: Parlay) -> discord.Embed:
     embed.add_field(name="Result", value=result_text(parlay), inline=False)
     factor = parlay.same_game_factor_milli
     if factor is not None:
-        trim = f"{TIMES} {decimal_text(factor)} for each leg after the first"
-        footer = f"Same game parlay: its legs' odds multiplied, {trim}. {VOID_REPRICES}"
-        embed.set_footer(text=footer)
+        embed.set_footer(text=same_game_note(factor))
     return embed
+
+
+def same_game_note(factor_milli: int) -> str:
+    """A placed same game parlay's note under its slip, the bet page's too:
+    "Same game parlay, odds multiplied x 0.85 legs 2 onward" (vezina-8qh)."""
+    return f"Same game parlay, odds multiplied x {decimal_text(factor_milli)} legs 2 onward"
 
 
 def settled_text(parlay: Parlay) -> str:
@@ -239,66 +219,52 @@ def age_text(age: timedelta | None) -> str:
     return f"{minutes // 60} h {minutes % 60} min"
 
 
-def one_leg_text(kind: str, *, other_game: bool, same_game: bool) -> str:
-    """A one-leg slip's line: "**Game bet**: place it as it is, or Add leg:
-    another game makes it a parlay, more bets on this game make it a same game
-    parlay.", naming only what Add leg can add now."""
-    adds = [text for ok, text in ((other_game, ADD_ANOTHER_GAME), (same_game, ADD_SAME_GAME)) if ok]
-    more = f", or Add leg: {', '.join(adds)}" if adds else ""
-    return f"**{kind}**: {ONE_LEG}{more}."
-
-
 def kind_lines(slip: BetSlip) -> list[str]:
     """The /bet panel's lines on the slip's kind and what Add leg can add to
-    it now (BetSlip.adds), after a blank line; none for an empty slip."""
+    it now (BetSlip.adds), after a blank line; none for an empty or a one-leg
+    slip (its kind heads the legs; the bet page dropped that hint: vezina-kv6)."""
     legs = slip.legs
     other_game, same_game = slip.adds()
     if (factor := slip.same_game_factor()) is not None:
         trim = same_game_text([leg.odds_milli for leg in legs], factor)
         return ["", trim, SAME_GAME_ADDS] if same_game else ["", trim]
-    if len(legs) == 1:
-        return ["", one_leg_text(slip.kind(), other_game=other_game, same_game=same_game)]
-    if legs:
+    if len(legs) > 1:
         return ["", PARLAY_ADDS if other_game else PARLAY_LINE]
     return []
 
 
-def bet_slip_embed(
-    slip: BetSlip, *, max_payout: int, now: datetime, closes: datetime
-) -> discord.Embed:
-    """The /bet panel: its notes, the legs as last priced, the slip's kind and
+def bet_slip_embed(slip: BetSlip, *, max_payout: int, closes: datetime) -> discord.Embed:
+    """The /bet panel, titled as the bet page (vezina-8qh): its notes, the
+    slip's kind heading the legs as last priced (as the page's heading),
     what Add leg does with it (a same game parlay's odds trimmed, and how),
-    where adding a leg stands and when the
-    panel closes; then the combined odds and, once a stake was entered, the
-    stake and what a win pays. An empty slip says how legs make a bet."""
+    where adding a leg stands and when the panel closes; then the combined
+    odds and, once a stake was entered, the stake and what a win pays."""
     lines = [f"**{note}**" for note in slip.notes]
     if lines:
         lines.append("")
-    lines += slip.leg_lines() or ["No legs yet."]
     legs = slip.legs
+    if legs:
+        lines.append(f"**{slip.kind()}**")
+    lines += slip.leg_lines() or ["No legs yet."]
     lines += kind_lines(slip)
     adding = slip.adding_text()
     if adding is not None:
         lines += ["", f"**Adding a leg**: {adding}" if adding else "**Adding a leg**"]
     lines += ["", f"This slip closes <t:{int(closes.timestamp())}:R>."]
     embed = discord.Embed(
-        title=f"Your bet slip: {slip.kind().lower()}" if legs else "Your bet slip",
+        title=BET_PAGE_TITLE,
         description=clip("\n".join(lines), EMBED_DESCRIPTION_MAX),
         colour=discord.Colour.gold(),
     )
     if not legs:
-        embed.set_footer(text=slip.rules_text())
         return embed
     odds = slip.odds()
     embed.add_field(name="Odds", value=odds_text(odds) if odds > MILLI else TOO_SHORT)
     paid = slip.payout(max_payout)
     if paid is not None and odds > MILLI:
         embed.add_field(name="Stake", value=f"{slip.stake} points")
-        embed.add_field(name="Pays if it wins", value=f"{paid} points")
-    embed.set_footer(
-        text=f"Odds age: {age_text(slip.odds_age(now))}. Place asks for your stake; "
-        "a placed bet can't be cancelled."
-    )
+        embed.add_field(name=TOTAL_PAYMENT, value=f"{paid} points")
+    embed.set_footer(text="Place asks for your stake; a placed bet can't be cancelled.")
     return embed
 
 

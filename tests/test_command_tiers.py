@@ -14,6 +14,7 @@ commands_yml = load_script("commands_yml")
 EVERYONE = None
 TIERS = {
     "setup": permissions.ADMIN,
+    "setup-og": permissions.ADMIN,  # temporary (cogs.setup_og)
     "cutover": permissions.ADMIN,  # registered only with [bot] setup = true
     "exile": permissions.MODERATOR,
     "wordlist": permissions.MODERATOR,

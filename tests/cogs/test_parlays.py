@@ -60,7 +60,7 @@ from vezina.parlays.rules import (
 )
 from vezina.parlays.slip import ADDING, PARLAY, SAME_GAME, SLIP
 from vezina.parlays.tree import GONE_OFF_OFFER, PROPS, draft_legs, locked
-from vezina.parlays.view import SAME_GAME_ADDS, one_leg_text
+from vezina.parlays.view import SAME_GAME_ADDS
 from vezina.permissions import NOT_MODERATOR
 from vezina.services.cooldowns import Cooldown
 from vezina.stocks import market
@@ -565,7 +565,8 @@ async def test_odds_and_props_show_the_example_games_with_debug(db):
 @pytest.fixture
 def cmd(db):
     """The cog with its commands' world: odds two hours before two games, the
-    NHL's schedule, a channel that refuses pings."""
+    NHL's schedule, #the-books (where /bet is used and public slips go), a
+    channel that refuses pings."""
     now = datetime.now(UTC)
     start = now + timedelta(hours=2)
 
@@ -618,6 +619,7 @@ def cmd(db):
         get_partial_messageable=lambda cid: channel,
         get_user=lambda uid: None,
         fetch_user=AsyncMock(),
+        guilds=[SimpleNamespace(get_member=lambda uid: None, text_channels=[channel])],
     )
     cog = cog_mod.Parlays(cast(Any, bot), odds=cast(Any, odds))
     cog.placing = Cooldown(timedelta(0))  # the placing cooldown has its own tests
@@ -1280,7 +1282,8 @@ async def test_bet_opens_the_members_own_slip_on_the_game_menu_for_14_minutes(cm
     assert inter.response.deferred == [{"ephemeral": True, "thinking": True}]
     cmd.odds.fresh_quotes.assert_awaited_once()  # stale odds are refreshed first, if allowed
     embed = inter.followup.send.await_args.kwargs["embed"]
-    assert embed.title == "Your bet slip" and "No legs yet." in embed.description
+    assert embed.title == "Hock(b)et(ting)" and "No legs yet." in embed.description
+    assert embed.footer.text is None  # no rules footer (vezina-8qh)
     assert menu(panel).placeholder == "Pick a game"
     assert [o.label[:9] for o in menu(panel).options] == ["BOS @ TOR", "COL @ MIN"]
     assert buttons(panel) == {"Back to slip": True}
@@ -1324,8 +1327,8 @@ async def test_a_leg_is_a_game_a_bet_type_and_a_side_then_its_game_leaves_the_me
     ]
     added = await pick(panel, TOR_ML)
     embed = edited(added)["embed"]
-    assert embed.title == "Your bet slip: game bet"
-    assert "1. BOS @ TOR" in embed.description
+    assert embed.title == "Hock(b)et(ting)"
+    assert "**Game bet**\n1. BOS @ TOR" in embed.description
     assert "**TOR moneyline** -150 (1.666)" in embed.description
     assert {f.name: f.value for f in embed.fields} == {"Odds": "-150 (1.666)"}
     assert buttons(panel) == {"Add leg": True, "Remove leg": True, "Clear": True, "Place": True}
@@ -1361,8 +1364,34 @@ async def test_a_public_bet_from_the_panel_posts_its_slip_without_pings(cmd):
     [message] = cmd.channel.messages.values()  # FakeChannel(no_pings=True) checked the send
     assert message.embed.title == f"2-leg parlay #{placed.id}"
     assert placed.message == f"77:{message.id}"  # edited as it settles
-    assert "posted in this channel" in edited(sent)["content"]
+    assert "posted in #the-books" in edited(sent)["content"]
     assert journaled(cmd, "parlay_placed")[0]["public"] is True
+
+
+async def test_a_public_bet_from_the_panel_posts_in_the_books_wherever_bet_was_used(cmd):
+    """vezina-8qh: like the bet page's, a public bet's slip goes to #the-books,
+    not to the channel /bet was used in; without #the-books it is placed, not
+    posted."""
+    _, panel = await with_legs(cmd, TOR_ML)
+    elsewhere = FakeChannel("general", cid=5, no_pings=True)
+    panel.command.channel = elsewhere  # /bet used in #general
+    form, sent = await place_from(panel, "10", public=True)
+    assert [(o.label, o.description) for o in form.audience.options] == [
+        ("Only me", None),
+        ("Post to #the-books", None),
+    ]
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert elsewhere.messages == {} and len(cmd.channel.messages) == 1
+    posted = f"Placed: game bet #{placed.id}. Its slip is posted in #the-books."
+    assert edited(sent)["content"] == posted
+    cmd.bot.guilds[0].text_channels = []  # no #the-books
+    _, panel = await with_legs(cmd, COL_ML)
+    _, sent = await place_from(panel, "10", public=True)
+    [_, unposted] = await parlays.open_for(cmd.db, 1)
+    assert edited(sent)["content"] == (
+        f"Placed: game bet #{unposted.id}. It couldn't be posted in #the-books, so only you see it."
+    )
+    assert unposted.message is None and len(cmd.channel.messages) == 1
 
 
 async def test_moved_odds_place_nothing_and_show_the_slip_repriced(cmd):
@@ -1375,7 +1404,7 @@ async def test_moved_odds_place_nothing_and_show_the_slip_repriced(cmd):
     assert embed.description.startswith(f"**{cog_mod.ODDS_MOVED}**")
     assert "**TOR moneyline** -167 (1.60)" in embed.description
     fields = {f.name: f.value for f in embed.fields}
-    assert (fields["Stake"], fields["Pays if it wins"]) == ("40 points", "64 points")
+    assert (fields["Stake"], fields["Total Payment"]) == ("40 points", "64 points")
     form, sent = await place_from(panel, "40", public=True)
     assert form.stake.default == "40"  # the stake and audience entered before
     assert [o.default for o in form.audience.options] == [False, True]
@@ -1633,7 +1662,7 @@ async def test_a_slip_that_fails_to_post_still_says_the_bet_is_placed(cmd, caplo
         _, sent = await place_from(panel, "10", public=True)
     [placed] = await parlays.open_for(cmd.db, 1)
     assert edited(sent)["content"] == (
-        f"Placed: game bet #{placed.id}. It couldn't be posted here, so only you see it."
+        f"Placed: game bet #{placed.id}. It couldn't be posted in #the-books, so only you see it."
     )
     assert f"posting the slip of bet {placed.id} failed" in caplog.text
     assert placed.message is None and panel.finished
@@ -1644,7 +1673,7 @@ async def test_a_slip_that_fails_to_post_still_says_the_bet_is_placed(cmd, caplo
         _, sent = await place_from(panel, "10", public=True)
     [_, posted] = await parlays.open_for(cmd.db, 1)
     assert edited(sent)["content"] == (
-        f"Placed: game bet #{posted.id}. Its slip is posted in this channel, but it won't show "
+        f"Placed: game bet #{posted.id}. Its slip is posted in #the-books, but it won't show "
         "the result."
     )
     assert f"recording the posted slip of bet {posted.id} failed" in caplog.text
@@ -1722,7 +1751,8 @@ async def test_odds_that_cant_be_refreshed_keep_the_slips_legs(cmd):
 
 
 async def test_a_same_game_parlay_from_the_panel_stays_on_its_game_and_is_priced_trimmed(cmd):
-    """vezina-l09: a game bet first, then Add leg -> more bets on this game."""
+    """vezina-l09: a game bet first, then Add leg -> Bet type: Add player bet,
+    straight to its game's teams (vezina-8qh: no bet type menu)."""
     await onboard(cmd.db)
     with_props(cmd)  # Auston Matthews over 1.5 points at 1.95
     cmd.odds.game_players.return_value = [Player(MATTHEWS, "Auston", "Matthews", "TOR", "C", 34)]
@@ -1732,30 +1762,36 @@ async def test_a_same_game_parlay_from_the_panel_stays_on_its_game_and_is_priced
     await pick(panel, str(A))
     await pick(panel, MONEYLINE)
     one = await pick(panel, TOR_ML)
-    assert edited(one)["embed"].title == "Your bet slip: game bet"  # one leg alone
-    assert one_leg_text("Game bet", other_game=True, same_game=True) in description(one)
+    assert "\n**Game bet**\n1. BOS @ TOR" in description(one)  # one leg alone
+    assert "Add leg" not in description(one)  # its kind heads the legs (vezina-kv6)
     await press(panel, "Add leg")
-    assert menu(panel).placeholder == "Add another game, or more bets on this game?"
-    assert [o.value for o in menu(panel).options] == [PARLAY, SAME_GAME]
+    assert menu(panel).placeholder == "Bet type"
+    assert [(o.label, o.value, o.description) for o in menu(panel).options] == [
+        ("Add another game", PARLAY, None),
+        ("Add player bet", SAME_GAME, "Same-game parlay adds 0.85 multiplier"),
+    ]
     assert buttons(panel) == {"Back to slip": True}  # its first menu
-    await pick(panel, SAME_GAME)
-    assert [o.label for o in menu(panel).options] == ["Player bets"]  # it has its game bet
+    await pick(panel, SAME_GAME)  # straight to the teams: its props fetched
+    assert menu(panel).placeholder == "Pick a team"
+    assert [o.value for o in menu(panel).options] == ["TOR:0"]
     assert buttons(panel) == {"Back": True, "Back to slip": True}
-    for value in (PROPS, "TOR:0", str(MATTHEWS)):
+    for value in ("TOR:0", str(MATTHEWS)):
         await pick(panel, value)
     two = await pick(panel, MATTHEWS_OVER)
     embed = edited(two)["embed"]
-    assert embed.title == "Your bet slip: same game parlay"
+    assert embed.title == "Hock(b)et(ting)"
+    assert "\n**Same game parlay**\n1. BOS @ TOR" in embed.description
     assert (
-        "the legs' odds multiplied, 3.248, \N{MULTIPLICATION SIGN} 0.85 for each leg after the "
-        "first = 2.761"
+        "Odds multiplied 3.248, \N{MULTIPLICATION SIGN} 0.85 legs 2 onward = 2.761"
     ) in embed.description
     assert SAME_GAME_ADDS in embed.description
     assert {f.name: f.value for f in embed.fields} == {"Odds": "+176 (2.761)"}
-    await press(panel, "Add leg")  # its game: straight to what its legs leave
-    assert menu(panel).placeholder == "Pick a bet type"
-    assert buttons(panel) == {"Back to slip": True}
-    await press(panel, "Back to slip")
+    fetched = cmd.odds.fresh_props.await_count
+    more = await press(panel, "Add leg")  # its game: straight to its player bets, fetched again
+    assert cmd.odds.fresh_props.await_count == fetched + 1
+    # Matthews, its one player, has his leg: nothing left, back on the slip
+    assert panel.state.mode == SLIP
+    assert description(more).startswith("**No other bet on this game fits your slip.**")
     form, sent = await place_from(panel, "50")
     assert form.title == "Place your same game parlay"
     assert form.children[0].description == "You have 100 points. A win pays 2.761 times the stake."
@@ -1769,7 +1805,7 @@ async def test_a_same_game_parlay_from_the_panel_stays_on_its_game_and_is_priced
     receipt = edited(sent)
     assert receipt["content"] == f"Placed: same game parlay #{placed.id}."
     assert receipt["embed"].title == f"Same game parlay #{placed.id}"
-    assert receipt["embed"].footer.text.endswith("re-priced the same way, as DraftKings does.")
+    assert receipt["embed"].footer.text == "Same game parlay, odds multiplied x 0.85 legs 2 onward"
     [entry] = journaled(cmd, "parlay_placed")
     assert entry["same_game_factor_milli"] == 850
 
@@ -1796,7 +1832,9 @@ async def test_a_void_re_prices_a_same_game_parlay_with_the_factor_it_was_placed
         f"A moderator voided leg 2 of your same game parlay #{placed.id} (bad line). "
         "Won: paid 164 points (+114)."
     )
-    assert "as DraftKings does" in owner.send.await_args.kwargs["embed"].footer.text
+    assert owner.send.await_args.kwargs["embed"].footer.text == (
+        "Same game parlay, odds multiplied x 0.90 legs 2 onward"  # the factor it was placed with
+    )
 
 
 # --- bet links (vezina-ojs.2) ---------------------------------------------------
@@ -2010,7 +2048,7 @@ async def test_refresh_shows_the_slip_the_page_saved(cmd):
     assert panel.version == version  # read, not saved again
     assert (await link_of(cmd, panel.link)).version == version
     assert cog_mod.CHANGED_IN_BROWSER in description(clicked)
-    assert "2-leg parlay" in edited(clicked)["embed"].title
+    assert "**2-leg parlay**" in edited(clicked)["embed"].description
     clicked = await press(panel, cog_mod.REFRESH)  # nothing new
     assert cog_mod.CHANGED_IN_BROWSER not in description(clicked)
 

@@ -9,17 +9,19 @@ same_game_error), whose odds are trimmed by its factor. An empty slip's
 first leg is a game (those not started that have odds, the earliest first,
 at most MENU_MAX), its bet type (Winner = the moneyline, Puck line, Total
 goals, and Player bets when props are offered at all), then a side or line
-with its odds. Adding to a one-leg slip first asks where (`BRANCH`, only
-when both are open): another game, making a parlay, or more bets on its
-game, making a same game parlay. A parlay's next leg is on a game it has
-no leg on (the game menu leaves its games out); a same game parlay's on
-its game (no game menu; only the bets its legs leave: `addable`). Taking
-legs off back to one opens both again. Player bets go team -> player ->
-bet: a team with more players than a menu holds is cut into shares by name,
-and a market menu comes between player and bet only for a player with more
-bets than a menu holds (a same game parlay's players with a leg aren't
-listed). The cog fetches a
-game's props when Player bets is picked (`needs_props`, then `load_props`):
+with its odds. Adding to a one-leg slip first asks the bet type (`BRANCH`,
+only when both are open): Add another game, making a parlay (game -> bet
+type -> side), or Add player bet, player bets on its game making a same
+game parlay (no bet type menu: straight to team -> player -> bet; its game
+bets aren't offered, as on the bet page: vezina-8qh). A parlay's next leg
+is on a game it has no leg on (the game menu leaves its games out); a same
+game parlay's is a player bet on its game (no game or bet type menu; only
+the bets its legs leave: `addable`). Taking legs off back to one opens
+both again. Player bets go team -> player -> bet: a team with more players
+than a menu holds is cut into shares by name, and a market menu comes
+between player and bet only for a player with more bets than a menu holds
+(a same game parlay's players with a leg aren't listed). The cog fetches a
+game's props when Player bets is reached (`needs_props`, then `load_props`):
 the first pick may call the odds source, a later one reads what that
 fetched (OddsService.fresh_props calls again only once they are stale), so
 the menus never show prices long gone.
@@ -38,7 +40,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from itertools import chain
 
 from vezina.contracts.players import normalize
@@ -65,11 +67,9 @@ from vezina.parlays.rules import (
 )
 from vezina.parlays.tree import KINDS, PROPS
 from vezina.parlays.view import (
-    TIMES,
     odds_text,
     pick_text,
     prop_pick_text,
-    slip_rules,
 )
 from vezina.services.text import clip
 
@@ -94,9 +94,9 @@ BET = "bet"  # one of the player's bets
 
 # the BRANCH menu's choices
 PARLAY = "parlay"  # another game: a parlay, one leg per game
-SAME_GAME = "same_game"  # more bets on the leg's game: a same game parlay
+SAME_GAME = "same_game"  # player bets on the leg's game: a same game parlay
 PLACEHOLDERS = {
-    BRANCH: "Add another game, or more bets on this game?",
+    BRANCH: "Bet type",
     GAME: "Pick a game",
     KIND: "Pick a bet type",
     SIDE: "Pick your bet",
@@ -108,6 +108,7 @@ PLACEHOLDERS = {
 REMOVE_PLACEHOLDER = "Take which leg off?"
 STEP_SEPARATOR = " \N{RIGHTWARDS ARROW} "  # between the picks of a leg being added
 NO_GAMES = "No other game has odds right now."
+NO_SAME_GAME_BET = "No other bet on this game fits your slip."  # as the bet page says
 PARLAY_KIND = "Parlay"  # where another game's leg takes a one-leg slip
 GONE_FROM_MENU = "That isn't on offer any more; pick again."
 
@@ -131,7 +132,7 @@ def option(label: str, value: str, description: str | None = None) -> Option:
 class Path:
     """How far adding a leg got: each menu's pick so far."""
 
-    # a one-leg slip's BRANCH: True = more bets on its game, False = another
+    # a one-leg slip's BRANCH: True = player bets on its game, False = another
     # game, None until picked
     same_game: bool | None = None
     game_id: int | None = None
@@ -170,28 +171,19 @@ def leg_title(offer: Offer) -> str:
 
 
 def branch_options(
-    leg: Offer, same_game_factor_milli: int, *, other_game: bool, same_game: bool
+    same_game_factor_milli: int, *, other_game: bool, same_game: bool
 ) -> list[Option]:
-    """A one-leg slip's BRANCH menu (`leg` its leg): another game
-    (`other_game`: one is on offer) and more bets on the leg's game
-    (`same_game`: one is left)."""
-    trim = f"{TIMES} {decimal_text(same_game_factor_milli)}"
+    """A one-leg slip's BRANCH menu, "Bet type": Add another game
+    (`other_game`: one is on offer) and Add player bet on the leg's game
+    (`same_game`), with the same game factor as the bet page writes it
+    ("0.85")."""
     found = []
     if other_game:
-        found.append(
-            option(
-                "Another game: makes it a parlay",
-                PARLAY,
-                "One leg per game: any bet on another game",
-            )
-        )
+        found.append(option("Add another game", PARLAY))
     if same_game:
+        factor = decimal_text(same_game_factor_milli)
         found.append(
-            option(
-                f"More bets on {leg.away} @ {leg.home}: makes it a same game parlay",
-                SAME_GAME,
-                f"One game bet and player bets, one per player; odds {trim} per extra leg",
-            )
+            option("Add player bet", SAME_GAME, f"Same-game parlay adds {factor} multiplier")
         )
     return found
 
@@ -213,8 +205,7 @@ def kind_options(offered: Iterable[Offer], game_id: int, props: bool) -> list[Op
     """The game's bet types: the markets it has odds in, and Player bets when
     `props` (props are offered at all; the game's are fetched when picked:
     tree.bet_types)."""
-    kinds = tree.bet_types(offered, game_id, props)
-    return [option(KINDS[kind][0], kind, KINDS[kind][1]) for kind in kinds]
+    return [option(KINDS[kind], kind) for kind in tree.bet_types(offered, game_id, props)]
 
 
 def bet_label(offer: Offer) -> str:
@@ -366,7 +357,7 @@ class BetSlip:
 
     def next_game_id(self) -> int | None:
         """The game the next leg must be on: a same game parlay's, or a one-leg
-        slip's once more bets on its game were picked (BRANCH); else None."""
+        slip's once Add player bet was picked (BRANCH); else None."""
         if (game_id := self.same_game_id()) is not None:
             return game_id
         if len(self.legs) == 1 and self.path.same_game:
@@ -401,14 +392,6 @@ class BetSlip:
         return tree.price(
             self.legs, self.stake, same_game_factor_milli=factor, max_payout=max_payout
         ).payout
-
-    def odds_age(self, now: datetime) -> timedelta | None:
-        """How old the legs' oldest price is (None without legs)."""
-        return tree.odds_age(self.legs, now)
-
-    def rules_text(self) -> str:
-        """How legs make a bet, for an empty slip (view.slip_rules)."""
-        return slip_rules(self.props_offered, self.same_game_factor_milli)
 
     def leg_lines(self) -> list[str]:
         """The legs as the panel lists them: "1. BOS @ TOR · Sat 7:00 PM ET:
@@ -518,36 +501,48 @@ class BetSlip:
 
     def start_adding(self) -> None:
         """Open the first menu of adding a leg, unless the slip is full: an
-        empty slip's or a parlay's game, a same game parlay's bet type (its
-        game is its legs'), a one-leg slip's BRANCH, or straight to the one
-        branch open (`branches`)."""
+        empty slip's or a parlay's game, a same game parlay's player bets
+        (on its legs' game: `needs_props`), a one-leg slip's BRANCH, or
+        straight to the one branch open (`branches`)."""
         if len(self.legs) >= self.max_legs:
             self.note(f"A slip can have at most {self.max_legs} legs.")
             return
-        self.mode, self.path = ADDING, Path(game_id=self.same_game_id())
-        if len(self.legs) == 1:
+        self.mode, self.path = ADDING, Path()
+        if (game_id := self.same_game_id()) is not None:
+            self.path = self.player_bets_path(game_id)
+        elif len(self.legs) == 1:
             other_game, same_game = self.branches()
             if not (other_game and same_game):  # one branch open (or none): no BRANCH menu
                 self.path = self.branch_path(same_game)
 
     def branches(self) -> tuple[bool, bool]:
         """A one-leg slip's branches: whether another game is on offer, and
-        whether its game has a bet left to add."""
-        return tree.branches(self.legs, self.offered, self.props_offered)
+        whether player bets are (on its game: those its leg leaves are known
+        once fetched)."""
+        other_game, same_game = tree.branches(self.legs, self.offered, self.props_offered)
+        return other_game, same_game and self.props_offered
 
     def adds(self) -> tuple[bool, bool]:
         """What Add leg can add now, as the slip panel says: another game, and
-        more bets on the slip's game (a one-leg slip's or a same game
+        player bets on the slip's game (a one-leg slip's or a same game
         parlay's); neither on a full slip."""
-        return tree.adds(
+        other_game, same_game = tree.adds(
             self.legs, self.offered, max_legs=self.max_legs, props_offered=self.props_offered
         )
+        return other_game, same_game and self.props_offered
 
     def branch_path(self, same_game: bool) -> Path:
-        """Where a one-leg slip's branch starts: its game's bet types, or the game menu."""
+        """Where a one-leg slip's branch starts: player bets on its game, or
+        the game menu."""
         if same_game:
-            return Path(same_game=True, game_id=self.legs[0].game_id)
+            return self.player_bets_path(self.legs[0].game_id, same_game=True)
         return Path(same_game=False)
+
+    def player_bets_path(self, game_id: int, same_game: bool | None = None) -> Path:
+        """Player bets on the slip's game, its bet type implied (vezina-8qh):
+        its props read again first (`needs_props`: they move)."""
+        self.props.pop(game_id, None)
+        return Path(same_game=same_game, game_id=game_id, kind=PROPS)
 
     def start_removing(self) -> None:
         if self.legs:
@@ -578,18 +573,18 @@ class BetSlip:
 
     def at_first_menu(self) -> bool:
         """Whether adding a leg is at its first menu, where Back is to the slip:
-        an empty slip's or a parlay's game, a same game parlay's bet type, a
+        an empty slip's or a parlay's game, a same game parlay's team, a
         one-leg slip's BRANCH (or, when it had one branch open, that
         branch's first menu)."""
         path = self.path
         if self.same_game_id() is not None:
-            return path.kind is None
+            return path.team is None
         if len(self.legs) == 1:
             if path.same_game is None:
                 return True
             if all(self.branches()):  # Back goes to the BRANCH menu
                 return False
-            return path.kind is None if path.same_game else path.game_id is None
+            return path.team is None if path.same_game else path.game_id is None
         return path.game_id is None
 
     def addable(self, offered: Iterable[Offer], game_id: int | None = None) -> list[Offer]:
@@ -634,7 +629,7 @@ class BetSlip:
         if step == BRANCH:
             other_game, same_game = self.branches()
             factor = self.same_game_factor_milli
-            return branch_options(self.legs[0], factor, other_game=other_game, same_game=same_game)
+            return branch_options(factor, other_game=other_game, same_game=same_game)
         if game_id is None:  # the GAME menu
             return game_options(self.offered, self.taken())
         if step == KIND:
@@ -705,20 +700,32 @@ class BetSlip:
             self.path = replace(path, player_id=None)
         elif path.team is not None:
             self.path = replace(path, team=None)
+        elif path.same_game:
+            self.path = Path()  # a one-leg slip's player bets: the BRANCH menu
         elif path.kind is not None:
             self.path = replace(path, kind=None)
-        elif path.game_id is not None and not path.same_game:
+        elif path.game_id is not None:
             self.path = replace(path, game_id=None)  # the game menu
         else:
             self.path = Path()  # a one-leg slip's BRANCH menu
 
     def tidy(self) -> None:
         """Back out of a menu left with nothing on it (its game's odds went
-        away, the last leg was taken off): a menu needs an option."""
+        away, the last leg was taken off, the slip's game has no player left
+        to bet on): a menu needs an option."""
         while self.mode != SLIP and not self.options():
             if self.mode == ADDING:
-                self.note(NO_GAMES if self.path.game_id is None else GONE_FROM_MENU)
+                self.note(self.empty_menu_note())
             self.back()
+
+    def empty_menu_note(self) -> str:
+        """Why the adding menu reached is empty: no game, no player bet on the
+        slip's game fits the slip (the bet page's words), or its offers went."""
+        if self.path.game_id is None:
+            return NO_GAMES
+        if self.step() == TEAM and self.path.game_id == self.next_game_id():
+            return NO_SAME_GAME_BET
+        return GONE_FROM_MENU
 
     def needs_props(self) -> int | None:
         """The game whose props a Player bets pick needs fetched first (each
@@ -732,14 +739,16 @@ class BetSlip:
         self, game_id: int, found: Sequence[Offer], teams: Mapping[int, str], problem: str | None
     ) -> None:
         """The game's props as fetched (`teams`: their players' teams), or why
-        there are none (`problem`, member-facing): then back to the bet types."""
+        there are none (`problem`, member-facing): then back a menu, to the
+        bet types (or, for player bets on the slip's game, BRANCH or the
+        slip)."""
         if found:
             self.props[game_id] = list(found)
             self.teams.update(teams)
             return
         self.note(problem or "No player bets on this game right now.")
-        if self.path.game_id == game_id:
-            self.path = replace(self.path, kind=None)
+        if self.mode == ADDING and self.path.game_id == game_id:
+            self.back()
 
     def adding_text(self) -> str | None:
         """Where adding a leg stands, its picks so far joined by arrows: "BOS @
@@ -760,7 +769,7 @@ class BetSlip:
         if game is not None:
             parts.append(game_title(game))
         if path.kind is not None:
-            parts.append(KINDS[path.kind][0])
+            parts.append(KINDS[path.kind])
         share = next((s for s in self.shares() if s.key == path.team), None)
         if share is not None:
             parts.append(share.label)

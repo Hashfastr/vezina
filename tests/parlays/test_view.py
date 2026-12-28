@@ -22,23 +22,23 @@ from vezina.parlays.rules import (
 from vezina.parlays.slip import BetSlip
 from vezina.parlays.store import Parlay, PlacedLeg
 from vezina.parlays.view import (
+    BET_PAGE_TITLE,
     FIELDS_MAX,
     PARLAY_ADDS,
     PARLAY_LINE,
-    PARLAY_RULE,
     PUSH_MARK,
     SAME_GAME_ADDS,
     TOO_SHORT,
+    TOTAL_PAYMENT,
     add_fields,
     bet_slip_embed,
     bets_embed,
     leg_line,
-    one_leg_text,
     outcome_text,
     parlay_field,
     pick_text,
     result_text,
-    same_game_rule,
+    same_game_note,
     settled_text,
     slip_embed,
     voided_text,
@@ -76,7 +76,12 @@ def test_each_leg_shows_its_mark():
 
 
 def test_results():
-    assert result_text(parlay()) == "Open: pays 16 points if it wins"
+    assert result_text(parlay()) == "Open - Pays 16 points"
+    # everywhere it shows (vezina-8qh): the receipt and public slip, /bets, a DM
+    fields = {f.name: f.value for f in slip_embed(parlay()).fields}
+    assert fields["Result"] == "Open - Pays 16 points"
+    assert parlay_field(parlay())[1].endswith("\nOpen - Pays 16 points")
+    assert voided_text(parlay(), 1, "bug").endswith("(bug). Open - Pays 16 points.")
     assert result_text(parlay(WON, 16)) == "Won: paid 16 points (+6)"
     assert result_text(parlay(LOST, 0)) == "Lost: 10 points"
     assert result_text(parlay(VOID, 10, reason="bug")) == "Void: 10 points refunded (bug)"
@@ -192,15 +197,17 @@ def moneylines() -> list[Offer]:
 def test_the_bet_slip_panel_lists_its_legs_their_odds_and_once_staked_the_payout():
     closes = NOW + timedelta(minutes=14)
     closing = f"This slip closes <t:{int(closes.timestamp())}:R>."
-    empty = bet_slip_embed(BetSlip(10, False, moneylines()), max_payout=0, now=NOW, closes=closes)
-    assert (empty.title, empty.description) == ("Your bet slip", f"No legs yet.\n\n{closing}")
-    assert empty.fields == [] and empty.footer.text and "parlay" in empty.footer.text
+    empty = bet_slip_embed(BetSlip(10, False, moneylines()), max_payout=0, closes=closes)
+    assert (empty.title, empty.description) == (BET_PAGE_TITLE, f"No legs yet.\n\n{closing}")
+    assert BET_PAGE_TITLE == "Hock(b)et(ting)"  # the bet page's title (vezina-8qh)
+    assert empty.fields == [] and empty.footer.text is None  # no rules footer (vezina-8qh)
     slip = BetSlip(10, False, moneylines(), legs=moneylines(), notes=["Added: ..."])
-    embed = bet_slip_embed(slip, max_payout=0, now=NOW, closes=closes)
-    assert embed.title == "Your bet slip: 2-leg parlay"
+    embed = bet_slip_embed(slip, max_payout=0, closes=closes)
+    assert embed.title == BET_PAGE_TITLE
     assert (embed.description or "").splitlines() == [
         "**Added: ...**",
         "",
+        "**2-leg parlay**",  # the kind heads the legs, as on the bet page
         "1. BOS @ TOR · Sat 7:00 PM ET: **TOR moneyline** -150 (1.666)",
         "2. COL @ MIN · Sat 7:00 PM ET: **COL moneyline** -125 (1.80)",
         "",
@@ -209,15 +216,13 @@ def test_the_bet_slip_panel_lists_its_legs_their_odds_and_once_staked_the_payout
         closing,
     ]
     assert {f.name: f.value for f in embed.fields} == {"Odds": "+200 (2.998)"}
-    assert embed.footer.text == (
-        "Odds age: 5 min. Place asks for your stake; a placed bet can't be cancelled."
-    )
+    assert embed.footer.text == "Place asks for your stake; a placed bet can't be cancelled."
     slip.stake = 10
-    fields = bet_slip_embed(slip, max_payout=0, now=NOW, closes=closes).fields
+    fields = bet_slip_embed(slip, max_payout=0, closes=closes).fields
     assert [(f.name, f.value) for f in fields] == [
         ("Odds", "+200 (2.998)"),
         ("Stake", "10 points"),
-        ("Pays if it wins", "29 points"),
+        ("Total Payment", "29 points"),
     ]
 
 
@@ -225,41 +230,30 @@ def test_the_bet_slip_panel_says_where_adding_a_leg_stands():
     slip = BetSlip(10, False, moneylines(), legs=moneylines()[:1])
     slip.start_adding()
     slip.choose("2")
-    lines = (bet_slip_embed(slip, max_payout=0, now=NOW, closes=NOW).description or "").splitlines()
+    lines = (bet_slip_embed(slip, max_payout=0, closes=NOW).description or "").splitlines()
     arrow = " \N{RIGHTWARDS ARROW} "
-    assert lines[1:5] == [
-        "",
-        "**Game bet**: place it as it is, or Add leg: another game makes it a parlay.",
-        "",
-        f"**Adding a leg**: Parlay{arrow}COL @ MIN · Sat 7:00 PM ET",
-    ]
+    assert lines[2:4] == ["", f"**Adding a leg**: Parlay{arrow}COL @ MIN · Sat 7:00 PM ET"]
 
 
 def test_the_bet_slip_panel_names_the_slips_kind_and_what_add_leg_does():
-    """vezina-l09: one leg says what Add leg can make of it; a parlay that it
-    adds another game. Only what Add leg can add now: none on a full slip."""
+    """vezina-l09: a parlay says it adds another game, only when Add leg can
+    add one now; one leg says nothing more than its kind, heading the legs (the
+    bet page dropped that hint: vezina-kv6, vezina-8qh)."""
 
     def lines(slip: BetSlip) -> list[str]:
-        embed = bet_slip_embed(slip, max_payout=0, now=NOW, closes=NOW)
+        embed = bet_slip_embed(slip, max_payout=0, closes=NOW)
         return (embed.description or "").splitlines()
 
     one = BetSlip(10, True, moneylines(), legs=moneylines()[:1])
-    assert (
-        "**Game bet**: place it as it is, or Add leg: another game makes it a parlay, "
-        "more bets on this game make it a same game parlay."
-    ) in lines(one)
-    assert one_leg_text("Game bet", other_game=True, same_game=True) in lines(one)
-    full = BetSlip(1, True, moneylines(), legs=moneylines()[:1])  # [parlays] max_legs = 1
-    assert "**Game bet**: place it as it is." in lines(full)
-    last = BetSlip(10, True, moneylines()[:1], legs=moneylines()[:1])  # no other game
-    assert (
-        "**Game bet**: place it as it is, or Add leg: more bets on this game make it a "
-        "same game parlay."
-    ) in lines(last)
+    assert bet_slip_embed(one, max_payout=0, closes=NOW).title == BET_PAGE_TITLE
+    assert lines(one)[:3] == [
+        "**Game bet**",
+        "1. BOS @ TOR · Sat 7:00 PM ET: **TOR moneyline** -150 (1.666)",
+        "",
+    ]
+    assert not any("Add leg" in line or "place it as it is" in line for line in lines(one))
     two = BetSlip(10, True, moneylines(), legs=moneylines()[:2])
-    assert bet_slip_embed(two, max_payout=0, now=NOW, closes=NOW).title == (
-        "Your bet slip: 2-leg parlay"
-    )
+    assert lines(two)[0] == "**2-leg parlay**"
     assert PARLAY_LINE in lines(two) and PARLAY_ADDS not in lines(two)  # no other game
     event = Event("nhl", "3", "NYR", "NJD", NOW, 3)
     third = offers([Quote(event, Price("3", MONEYLINE, "NYR", None, 1900, "dk"), NOW)])
@@ -271,10 +265,7 @@ def test_the_bet_slip_panel_names_the_slips_kind_and_what_add_leg_does():
 # ---- same game parlays (vezina-nna) -------------------------------------------
 
 MATTHEWS = Selection("points", OVER, 1.5, 8479318, "Auston Matthews")
-TRIM_LINE = (
-    "**Same game parlay**: the legs' odds multiplied, 3.415, \N{MULTIPLICATION SIGN} 0.85 for "
-    "each leg after the first = 2.903"
-)
+TRIM_LINE = "Odds multiplied 3.415, \N{MULTIPLICATION SIGN} 0.85 legs 2 onward = 2.903"
 
 
 def same_game_parlay(status: str = OPEN, payout: int | None = None) -> Parlay:
@@ -293,11 +284,8 @@ def same_game_offers(*odds: int) -> list[Offer]:
 def test_a_same_game_parlay_says_so_on_its_slip_in_lists_and_messages():
     embed = slip_embed(same_game_parlay())
     assert embed.title == "Same game parlay #7"
-    assert embed.footer.text == (
-        "Same game parlay: its legs' odds multiplied, \N{MULTIPLICATION SIGN} 0.85 for each leg "
-        "after the first. A void leg drops out and the rest are re-priced the same way, as "
-        "DraftKings does."
-    )
+    assert embed.footer.text == "Same game parlay, odds multiplied x 0.85 legs 2 onward"
+    assert same_game_note(900) == "Same game parlay, odds multiplied x 0.90 legs 2 onward"
     assert slip_embed(parlay()).footer.text is None  # one leg per game: nothing to say
     name, _ = parlay_field(same_game_parlay())
     assert name == "Same game parlay #7 · 10 points at +190 (2.903)"
@@ -320,12 +308,12 @@ def test_an_open_bet_with_a_void_or_push_leg_says_what_its_other_legs_pay():
         same_game_factor_milli=850,
         max_payout=0,
     )
-    assert result_text(sgp) == "Open: pays 500 points if it wins"  # 5.00 alone, no trim
+    assert result_text(sgp) == "Open - Pays 500 points"  # 5.00 alone, no trim
     two = (placed(tor, None), placed(Selection(TOTAL, OVER, 6.5), None, 2000))
     normal = replace(parlay(OPEN, None, *two), odds_milli=3332, potential_payout=33)
-    assert result_text(normal) == "Open: pays 33 points if it wins"
+    assert result_text(normal) == "Open - Pays 33 points"
     pushed = replace(normal, legs=(two[0], replace(two[1], grade=PUSH)))
-    assert result_text(pushed) == "Open: pays 16 points if it wins"  # 1.666 alone
+    assert result_text(pushed) == "Open - Pays 16 points"  # 1.666 alone
 
 
 def test_the_bet_slip_panel_shows_a_same_game_parlays_trim():
@@ -333,32 +321,26 @@ def test_the_bet_slip_panel_shows_a_same_game_parlays_trim():
         legs = same_game_offers(*odds)
         slip = BetSlip(10, True, moneylines(), legs=legs, stake=stake)
         slip.same_game_factor_milli = 850
-        return bet_slip_embed(slip, max_payout=0, now=NOW, closes=NOW)
+        return bet_slip_embed(slip, max_payout=0, closes=NOW)
 
     embed = panel(1666, 2050, stake=100)
-    assert embed.title == "Your bet slip: same game parlay"
+    assert embed.title == BET_PAGE_TITLE
     lines = (embed.description or "").splitlines()
+    assert lines[0] == "**Same game parlay**"
     assert lines[lines.index(TRIM_LINE) + 1] == SAME_GAME_ADDS
     full = BetSlip(2, True, moneylines(), legs=same_game_offers(1666, 2050))
     full.same_game_factor_milli = 850
-    full_lines = bet_slip_embed(full, max_payout=0, now=NOW, closes=NOW).description or ""
+    full_lines = bet_slip_embed(full, max_payout=0, closes=NOW).description or ""
     assert TRIM_LINE in full_lines and SAME_GAME_ADDS not in full_lines
     assert {f.name: f.value for f in embed.fields} == {
         "Odds": "+190 (2.903)",
         "Stake": "100 points",
-        "Pays if it wins": "290 points",
+        TOTAL_PAYMENT: "290 points",
     }
     single = panel(1666)
-    assert single.title == "Your bet slip: game bet"  # one leg alone: no trim
+    assert (single.description or "").startswith("**Game bet**\n")  # one leg alone: no trim
     assert TRIM_LINE not in (single.description or "")
     short = panel(1080, 1080, stake=100)  # 0.991 once trimmed
     assert {f.name: f.value for f in short.fields} == {"Odds": TOO_SHORT}
     empty = BetSlip(10, True, moneylines(), same_game_factor_milli=850)
-    footer = bet_slip_embed(empty, max_payout=0, now=NOW, closes=NOW).footer.text
-    assert footer == (
-        "One leg is a game bet or a player bet. Add another game to make a parlay, one leg per "
-        f"game, or more bets on the same game to make a same game parlay. {same_game_rule(850)}"
-    )
-    without = BetSlip(10, False, moneylines())
-    assert bet_slip_embed(without, max_payout=0, now=NOW, closes=NOW).footer.text == PARLAY_RULE
-    assert "\N{MULTIPLICATION SIGN} 0.85 for each leg after the first" in (footer or "")
+    assert bet_slip_embed(empty, max_payout=0, closes=NOW).footer.text is None

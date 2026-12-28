@@ -10,7 +10,15 @@ import pytest
 import respx
 
 from tests.data import FIXTURES
-from tests.fakes import fake_channel, fake_interaction
+from tests.fakes import (
+    fake_category,
+    fake_channel,
+    fake_guild,
+    fake_interaction,
+    fake_role,
+    http_error,
+)
+from vezina import names
 from vezina.cogs import feeds as cog_mod
 from vezina.config import Config
 from vezina.feeds import safe_http
@@ -279,7 +287,6 @@ async def test_cog_load_and_unload(make_cog):
 
 
 async def test_feed_follows_a_recreated_channel_after_archive(make_cog, db):
-    from vezina import names
     from vezina.feeds.store import list_feeds
 
     archived = fake_channel(channel_id=1)
@@ -296,7 +303,6 @@ async def test_feed_follows_a_recreated_channel_after_archive(make_cog, db):
 
 
 async def test_feed_repointed_onto_a_channel_already_subscribed_is_dropped(make_cog, db):
-    from vezina import names
 
     archived = fake_channel(channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
@@ -312,7 +318,6 @@ async def test_feed_repointed_onto_a_channel_already_subscribed_is_dropped(make_
 
 @respx.mock
 async def test_add_prefers_the_live_channel_over_an_archived_copy(make_cog, db):
-    from vezina import names
 
     respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
     archived = fake_channel("maple-leafs-feed", channel_id=1)
@@ -327,7 +332,6 @@ async def test_add_prefers_the_live_channel_over_an_archived_copy(make_cog, db):
 
 
 async def test_add_ignores_an_archived_only_channel(make_cog):
-    from vezina import names
 
     archived = fake_channel(names.NEWS_FEED, channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
@@ -690,3 +694,155 @@ async def test_backfill_posts_one_of_two_copies_and_polling_then_skips_the_other
     other = copy("d", "https://www.nhl.com/avalanche/news/recap-x6115")
     with patch.object(cog_mod, "poll_feed", AsyncMock(return_value=[other])):
         assert await cog_mod.post_feed(cog.bot, cog.http, feed(9, 5, "COL")) == 0
+
+
+# --- #news-feed team forwarding (vezina-30e) -------------------------------------
+
+
+@pytest.fixture
+def news_env(db):
+    """(cog, guild, #news-feed, {abbrev: team feed channel}) with TOR and BOS feeds."""
+    news = fake_channel(names.NEWS_FEED, fake_category(names.NEWS), channel_id=1)
+    feeds = {
+        "TOR": fake_channel("maple-leafs-feed", fake_category("Toronto Maple Leafs"), channel_id=2),
+        "BOS": fake_channel("bruins-feed", fake_category("Boston Bruins"), channel_id=3),
+    }
+    guild = fake_guild(channels=[news, *feeds.values()])
+    bot = SimpleNamespace(config=Config(), db=db, user=SimpleNamespace(id=BOT_ID))
+    return cog_mod.Feeds(cast(Any, bot)), guild, news, feeds
+
+
+def news_post(guild, channel, content="", *, roles=(), author_id=5, bot=False, webhook_id=None):
+    return SimpleNamespace(
+        id=77,
+        guild=guild,
+        channel=channel,
+        content=content,
+        role_mentions=[fake_role(n) for n in roles],
+        author=SimpleNamespace(id=author_id, bot=bot),
+        webhook_id=webhook_id,
+        type=discord.MessageType.default,
+        forward=AsyncMock(),
+    )
+
+
+TOR = "Toronto Maple Leafs"
+BOS = "Boston Bruins"
+
+
+async def test_a_team_role_mention_forwards_the_post_to_its_feed_channel(news_env):
+    cog, guild, news, feeds = news_env
+    post = news_post(guild, news, "Trade news", roles=[TOR])
+    await cog.on_clean_message(cast(Any, post))
+    post.forward.assert_awaited_once_with(feeds["TOR"])
+
+
+async def test_several_teams_get_one_forward_each(news_env):
+    cog, guild, news, feeds = news_env
+    post = news_post(guild, news, "Trade!", roles=[TOR, BOS, TOR])
+    assert await cog.forward_team_mentions(cast(Any, post)) == 2
+    assert [c.args[0] for c in post.forward.await_args_list] == [feeds["TOR"], feeds["BOS"]]
+
+
+async def test_no_team_role_mention_no_forward(news_env):
+    cog, guild, news, _ = news_env
+    post = news_post(guild, news, "Leafs win", roles=["News"])
+    await cog.on_clean_message(cast(Any, post))
+    post.forward.assert_not_awaited()
+
+
+@pytest.mark.parametrize("bot", [False, True])
+async def test_a_typed_team_name_is_not_a_mention(news_env, bot):
+    """Only the team role's own mention counts, not its name typed after `@`."""
+    cog, guild, news, _ = news_env
+    news.webhooks = AsyncMock(return_value=[])
+    post = news_post(
+        guild,
+        news,
+        "@Toronto Maple Leafs @MapleLeafs @Bruins",
+        bot=bot,
+        webhook_id=50 if bot else None,
+    )
+    await (cog.on_message if bot else cog.on_clean_message)(cast(Any, post))
+    post.forward.assert_not_awaited()
+
+
+async def test_only_news_feed_posts_are_forwarded(news_env):
+    cog, guild, _, _ = news_env
+    general = fake_channel("hockey-general", fake_category(names.COMMUNITY), channel_id=4)
+    archived = fake_channel(names.NEWS_FEED, fake_category(names.ARCHIVE), channel_id=6)
+    for channel in (general, archived):
+        post = news_post(guild, channel, roles=[TOR])
+        await cog.on_clean_message(cast(Any, post))
+        post.forward.assert_not_awaited()
+
+
+async def test_the_bots_own_posts_are_never_forwarded(news_env):
+    cog, guild, news, _ = news_env
+    post = news_post(guild, news, roles=[TOR], author_id=BOT_ID, bot=True)
+    await cog.on_message(cast(Any, post))
+    post.forward.assert_not_awaited()
+
+
+async def test_a_followed_channels_webhook_post_with_a_team_role_is_forwarded(news_env):
+    cog, guild, news, feeds = news_env
+    follower = SimpleNamespace(id=50, user=SimpleNamespace(id=1234))  # an admin followed it
+    news.webhooks = AsyncMock(return_value=[follower])
+    post = news_post(guild, news, "Leafs sign", roles=[TOR], bot=True, webhook_id=50)
+    await cog.on_message(cast(Any, post))
+    post.forward.assert_awaited_once_with(feeds["TOR"])
+    await cog.on_message(cast(Any, post))  # the owner is cached
+    news.webhooks.assert_awaited_once()
+
+
+async def test_a_webhook_post_without_a_team_role_is_not_forwarded(news_env):
+    """A followed channel's role mentions are another server's: none resolve here."""
+    cog, guild, news, _ = news_env
+    news.webhooks = AsyncMock(return_value=[])
+    post = news_post(guild, news, "<@&999> Leafs sign", bot=True, webhook_id=50)
+    await cog.on_message(cast(Any, post))
+    post.forward.assert_not_awaited()
+
+
+async def test_the_bots_own_webhook_posts_are_not_forwarded(news_env):
+    """The link fixer's repost of a moderator's post: the original was forwarded."""
+    cog, guild, news, _ = news_env
+    own = SimpleNamespace(id=60, user=SimpleNamespace(id=BOT_ID))
+    news.webhooks = AsyncMock(return_value=[own])
+    post = news_post(guild, news, roles=[TOR], bot=True, webhook_id=60)
+    await cog.on_message(cast(Any, post))
+    post.forward.assert_not_awaited()
+
+
+async def test_member_posts_wait_for_moderation(news_env):
+    """on_message leaves a member's post to on_clean_message (moderation left it up)."""
+    cog, guild, news, _ = news_env
+    post = news_post(guild, news, roles=[TOR])
+    await cog.on_message(cast(Any, post))
+    post.forward.assert_not_awaited()
+
+
+async def test_a_failed_forward_is_logged_and_the_others_still_go(news_env, caplog):
+    cog, guild, news, feeds = news_env
+    post = news_post(guild, news, roles=[TOR, BOS])
+    post.forward = AsyncMock(side_effect=[http_error(403, "Missing Access"), None])
+    with caplog.at_level(logging.WARNING):
+        assert await cog.forward_team_mentions(cast(Any, post)) == 1
+    assert "not forwarded to #maple-leafs-feed" in caplog.text
+    assert post.forward.await_args_list[1].args[0] is feeds["BOS"]
+
+
+async def test_a_team_without_a_feed_channel_is_skipped(news_env, caplog):
+    cog, guild, news, _ = news_env
+    post = news_post(guild, news, roles=["Seattle Kraken"])
+    with caplog.at_level(logging.WARNING):
+        assert await cog.forward_team_mentions(cast(Any, post)) == 0
+    assert "no #kraken" in caplog.text
+
+
+async def test_unreadable_webhooks_count_as_not_the_bots(news_env):
+    cog, guild, news, feeds = news_env
+    news.webhooks = AsyncMock(side_effect=http_error(403, "Missing Permissions"))
+    post = news_post(guild, news, roles=[BOS], bot=True, webhook_id=50)
+    await cog.on_message(cast(Any, post))
+    post.forward.assert_awaited_once_with(feeds["BOS"])

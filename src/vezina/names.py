@@ -61,7 +61,7 @@ PLANES = "planes"
 GAMING = "gaming"
 HOBBIES = "hobbies"
 WOMEN_IN_HOCKEY = "women-in-hockey"
-VOICE_CHANNELS = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")
+VOICE_CHANNELS = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2", "freaks-1", "freaks-2")
 
 # A renamed channel's former names: /setup renames a channel still under one of
 # them in place (layout.spec ChannelSpec.former_names), and until it has,

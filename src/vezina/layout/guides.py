@@ -106,7 +106,7 @@ def _betting(props: bool) -> str:
     props_line = "`/props`: a game's player props (pick them in `/bet`)\n" if props else ""
     # a same game parlay (vezina-nna) takes player bets: none without props
     same_game = (
-        " Or add more bets on the same game to make a same game parlay: one game bet plus "
+        " Or add player bets on the same game to make a same game parlay: one game bet plus "
         "player bets, one per player, its odds trimmed for each leg after the first."
         if props
         else ""
@@ -160,6 +160,9 @@ NEWS_FEED = Guide(
     "News feed: channel guide",
     """\
 NHL news headlines, posted by the bot.
+
+A post here that mentions a team's role (the role itself, not its name typed as text) is \
+forwarded to that team's feed channel too.
 
 `/newsfeed leave` hides this channel; `/newsfeed join` brings it back.""",
 )

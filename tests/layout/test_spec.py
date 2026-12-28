@@ -171,13 +171,23 @@ def test_role_select_sits_next_to_team_select_with_the_same_access():
 
 def test_voice_channels():
     kinds = {c.name: c.kind for c in category(SPEC, names.VOICE).channels}
-    voices = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2")
+    voices = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2", "freaks-1", "freaks-2")
     assert kinds == {
         **dict.fromkeys(voices, "voice"),
         **{f"{v}-text": "text" for v in voices},
     }
     assert can(SPEC, "gaming-1-text", set(), "send_messages")
     assert not can(SPEC, "gaming-1-text", {ROLES.unverified})
+    # vezina-30e: freaks-1/freaks-2, each with its text channel, open like the others
+    assert [c.name for c in category(SPEC, names.VOICE).channels][-4:] == [
+        "freaks-1",
+        "freaks-1-text",
+        "freaks-2",
+        "freaks-2-text",
+    ]
+    assert can(SPEC, "freaks-2", set(), "connect")
+    assert can(SPEC, "freaks-2-text", set(), "send_messages")
+    assert not can(SPEC, "freaks-1-text", {ROLES.unverified})
 
 
 def test_overwrites_translation():

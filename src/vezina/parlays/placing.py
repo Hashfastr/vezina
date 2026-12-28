@@ -34,9 +34,8 @@ config change applies at once.
   `panel_offers` leaves them out, and the front ends take a slip's legs on
   them off as they take those past the odds' start.
 
-The panel posts a public bet's slip in the channel /bet was used in; the
-bet page's are to be posted in #the-books (names.THE_BOOKS, where /bet's
-guide is), a missing channel being a failed post. Placing sends no DM:
+Both front ends post a public bet's slip in #the-books (names.THE_BOOKS,
+where /bet's guide is; vezina-8qh), a missing channel being a failed post. Placing sends no DM:
 a private bet's owner hears when it settles ([parlays] dm_results).
 """
 
@@ -49,6 +48,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
+from vezina import names
 from vezina.config import ParlaysConfig
 from vezina.db import Database
 from vezina.nhl.client import NHLClient
@@ -82,9 +82,9 @@ POSTED = "posted"
 UNRECORDED = "unrecorded"  # posted, but it won't show the result
 NOT_POSTED = "not_posted"
 POST_TEXTS = {
-    POSTED: "Its slip is posted in this channel.",
-    UNRECORDED: "Its slip is posted in this channel, but it won't show the result.",
-    NOT_POSTED: "It couldn't be posted here, so only you see it.",
+    POSTED: f"Its slip is posted in #{names.THE_BOOKS}.",
+    UNRECORDED: f"Its slip is posted in #{names.THE_BOOKS}, but it won't show the result.",
+    NOT_POSTED: f"It couldn't be posted in #{names.THE_BOOKS}, so only you see it.",
 }
 
 # Posts a public bet's slip for everyone: where it was posted, (channel id,

@@ -24,7 +24,7 @@ Endpoints (`BetApi.add_routes`; JSON shapes in `state_json`, `games_json`,
 - POST /<token>/api/place {version, public, odds}: places the link's draft at
   `version` at the odds the page showed (Betting.place, claiming the link:
   links.claim), a public bet's slip posted in #the-books (Parlays
-  page_poster). Nothing placed: 409 (the slip is out of date: changed, a leg
+  books_poster). Nothing placed: 409 (the slip is out of date: changed, a leg
   gone, odds moved, placed elsewhere) or 422 (refused: a rule, the cash, the
   cooldown...), each with the error and the state now.
 
@@ -63,14 +63,7 @@ from vezina.exile import store as exile_store
 from vezina.parlays import store, tree
 from vezina.parlays.draft import Draft
 from vezina.parlays.offers import PROP_TITLES, Offer, choice_order, offer_key, side_order
-from vezina.parlays.placing import (
-    NOT_PLACED,
-    NOT_POSTED,
-    ODDS_MOVED,
-    POSTED,
-    UNRECORDED,
-    Betting,
-)
+from vezina.parlays.placing import NOT_PLACED, ODDS_MOVED, POST_TEXTS, Betting
 from vezina.parlays.rules import (
     MILLI,
     MONEYLINE,
@@ -125,12 +118,6 @@ NO_STAKE = "Set your stake first."
 BAD_STAKE = "Type your stake as a whole number of points, like 25."
 NOT_ADDABLE = "That game can't take another leg on your slip."
 NO_PROPS_LEFT = "None of this game's player bets can join your slip."
-# a public bet placed on the page: where its slip went (placing POST_TEXTS' words)
-POST_TEXTS = {
-    POSTED: "Its slip is posted in #the-books.",
-    UNRECORDED: "Its slip is posted in #the-books, but it won't show the result.",
-    NOT_POSTED: "It couldn't be posted in #the-books, so only you see it.",
-}
 
 
 class ApiError(Exception):
@@ -297,8 +284,7 @@ def games_json(
     names, the panel's title); those a next leg may be on
     (tree.leg_games) with its `branch` ("first": an empty slip's, "parlay":
     another game, "same_game": more bets on the slip's game), bet types
-    (tree.KINDS' keys and names, not the panel's descriptions: vezina-8jl;
-    "props" fetched by the props endpoint) and each game
+    (tree.KINDS' keys and names; "props" fetched by the props endpoint) and each game
     market's sides (tree.leg_offers); the others with `branch` None."""
     addable = set(tree.leg_games(legs, offered, max_legs=max_legs, props_offered=props_offered))
     taken = tree.taken(legs)
@@ -324,7 +310,7 @@ def games_json(
             fitting = tree.leg_offers(legs, offered, game_id, max_legs)
             game["branch"] = "first" if not legs else "same_game" if game_id in taken else "parlay"
             game["bet_types"] = [
-                {"key": kind, "name": KINDS[kind][0]}
+                {"key": kind, "name": KINDS[kind]}
                 for kind in tree.bet_types(fitting, game_id, props_offered)
             ]
             game["sides"] = {
@@ -643,7 +629,7 @@ class BetApi:
             link.user_id,
             replace(draft, public=public),
             agreed,
-            poster=cog.page_poster(),
+            poster=cog.books_poster(),
             now=visit.now,
             claim=claim,
         )

@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from vezina.odds.cache import Event, Price, PropPrice, PropQuote, Quote
-from vezina.parlays import tree
+from vezina.parlays import tree, view
 from vezina.parlays.draft import Draft
 from vezina.parlays.offers import offer_key, offers, prop_offers
 from vezina.parlays.rules import MONEYLINE, OVER
@@ -70,7 +70,7 @@ def placed_state() -> dict[str, Any]:
         "status": "open",
         "payout_if_won": 16,
         "payout": None,
-        "result": "Open: pays 16 points if it wins",
+        "result": "Open - Pays 16 points",
         "placed_at": NOW.isoformat(),
         "settled_at": None,
         "legs": [
@@ -184,6 +184,15 @@ def test_a_placed_bets_link_is_a_report_with_nothing_to_edit(tmp_path):
     assert placed["ids"]["legs-title"]["text"] == "Legs"
 
 
+def test_a_placed_same_game_parlay_shows_its_note_as_discord_does(tmp_path):
+    """vezina-8qh: the note under a placed same game parlay, view.same_game_note's words."""
+    first = placed_state()
+    first["bet"] = {**first["bet"], "kind": "Same game parlay", "same_game_factor": "0.85"}
+    page = run(first, [["snap", "placed"]], tmp_path)["placed"]["ids"]["page"]["text"]
+    assert view.same_game_note(850) in page
+    assert "for each leg after the first" not in page
+
+
 def test_the_post_checkbox_is_the_drafts_public_flag(tmp_path):
     snaps = run(
         state(TOR_ML),
@@ -232,7 +241,7 @@ def test_the_page_drops_the_texts_members_dont_need(tmp_path):
     page = empty["ids"]["page"]["text"]
     for gone in ("Add a leg first", "Who sees the bet", "Everyone", "mentioning no one"):
         assert gone not in page
-    assert all(description not in page for _, description in tree.KINDS.values())
+    assert "Who wins" not in page  # no bet type descriptions
 
 
 def test_the_game_menu_takes_the_focus_once_the_games_load(tmp_path):

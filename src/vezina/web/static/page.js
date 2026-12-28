@@ -52,6 +52,8 @@
     updating: "Updating…",
     placing: "Placing…",
     post: "Post in #the-books", // checked: the draft's `public`
+    // a placed same game parlay's note (vezina.parlays.view same_game_note)
+    sameGameNote: (factor) => `Same game parlay, odds multiplied x ${factor} legs 2 onward`,
   };
   const STATUS = { open: "Open", won: "Won", lost: "Lost", push: "Push", void: "Void" };
 
@@ -1041,15 +1043,7 @@
             ? row(T.payout, `${pts(bet.payout_if_won)} points`)
             : row("Result", bet.result),
         ),
-        factor
-          ? el(
-              "p",
-              { class: "hint" },
-              "Same game parlay: its legs' odds multiplied, " +
-                `× ${factor} for each leg after the first. ` +
-                "A void leg drops out and the rest are re-priced the same way.",
-            )
-          : null,
+        factor ? el("p", { class: "hint", text: T.sameGameNote(factor) }) : null,
         el("p", { class: "hint", text: when.join(" ") }),
       ),
     );

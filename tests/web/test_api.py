@@ -319,7 +319,7 @@ async def test_a_same_game_parlay_shows_its_trim_and_trimmed_cashouts(world):
     slip = (await response.json())["slip"]
     assert slip["kind"] == "Same game parlay"
     assert slip["same_game"]["factor_milli"] == 850
-    assert slip["same_game"]["text"].startswith("Same game parlay: the legs' odds multiplied")
+    assert slip["same_game"]["text"].startswith("Odds multiplied ")
     assert [leg["cashout"] for leg in slip["legs"]] == [166, 290]
     assert slip["payout"] == 290  # what placing would store (test_placing)
 
@@ -600,10 +600,10 @@ async def test_placing_a_public_bet_posts_it_in_the_books_and_shows_the_bet(worl
     assert response.status == 200
     body = await response.json()
     [placed] = await bets(world)
-    assert body["message"] == f"Placed: game bet #{placed.id}. {api.POST_TEXTS['posted']}"
+    assert body["message"] == f"Placed: game bet #{placed.id}. Its slip is posted in #the-books."
     bet = body["state"]["bet"]
     assert bet["id"] == placed.id and bet["kind"] == "Game bet" and bet["status"] == "open"
-    assert bet["payout_if_won"] == 16 and bet["result"] == "Open: pays 16 points if it wins"
+    assert bet["payout_if_won"] == 16 and bet["result"] == "Open - Pays 16 points"
     assert [leg["status"] for leg in bet["legs"]] == ["open"]
     assert body["state"]["draft"] is None and body["state"]["slip"] is None
     assert (await link(world)).parlay_id == placed.id  # the same link shows the bet

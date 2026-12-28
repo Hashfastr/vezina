@@ -107,12 +107,12 @@ def test_stocks_guides_point_at_the_bet_slip_panel():
 
 def test_stocks_guides_say_how_legs_make_each_kind_of_bet():
     """vezina-l09: one leg is a game bet (or a player bet), another game makes a
-    parlay; with player bets offered, more bets on the same game make a same
+    parlay; with player bets offered, player bets on the same game make a same
     game parlay (vezina-nna: it takes player bets, so only that guide says so)."""
     assert (
         "One leg is a game bet (or a player bet); add another game to make a parlay (one leg "
         "per game), which pays all its legs' odds multiplied and loses if any leg does. Or add "
-        "more bets on the same game to make a same game parlay: one game bet plus player bets, "
+        "player bets on the same game to make a same game parlay: one game bet plus player bets, "
         "one per player, its odds trimmed for each leg after the first."
     ) in " ".join(THE_BOOKS.body.split())
     assert "One leg is a game bet; add another game to make a parlay" in " ".join(

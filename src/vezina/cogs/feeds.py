@@ -5,6 +5,10 @@ to #news-feed. Moderators manage subscriptions with `/feed add|remove|list`;
 /setup subscribes every team's feed channel to its NHL.com news.
 `/feed backfill` (or `/refresh backfill_days:`) posts the last few days of
 entries a channel is missing; polling and backfills take turns (one lock).
+A #news-feed post that mentions team roles (vezina.feeds.mentions) is forwarded
+(Discord's message forward) to each of those teams' feed channels once: new
+posts only (an edit isn't forwarded again), never the bot's own (its feed
+posts, its webhooks'), a member's only once moderation leaves it up.
 Fetching, dedupe and storage live in `vezina.feeds`; this module does the
 Discord I/O, plus the small /feed helpers (labels, choices, target channel).
 """
@@ -26,6 +30,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.feeds.fetch import FeedEntry, fetch_since, is_nhl_stories, nhl_news_url, parse_content
+from vezina.feeds.mentions import mentioned_teams
 from vezina.feeds.render import embed_key, entry_embed, entry_key, entry_title_key, title_key
 from vezina.feeds.safe_http import USER_AGENT, TooLarge, UnsafeURL, reuse_connections, safe_get
 from vezina.feeds.store import (
@@ -297,6 +302,16 @@ def feed_line(feed: Feed) -> str:
     return f"`{feed.id}` <#{feed.channel_id}>{team} {feed.url}"
 
 
+FORWARDED_TYPES = (discord.MessageType.default, discord.MessageType.reply)
+
+
+def is_news_feed(channel: Any) -> bool:
+    """The live #news-feed (not a parked namesake, nor a thread in it)."""
+    return getattr(channel, "name", None) == names.NEWS_FEED and not names.is_parked_category(
+        getattr(getattr(channel, "category", None), "name", None)
+    )
+
+
 class Feeds(commands.Cog):
     setup_steps = ((45, nhl_news_step),)  # run by /setup, see cogs.setup.collect_steps
     group = app_commands.Group(
@@ -310,6 +325,7 @@ class Feeds(commands.Cog):
         self.bot = bot
         self.http: httpx.AsyncClient | None = None
         self.lock = asyncio.Lock()  # a poll and a backfill must not both post an entry
+        self.own_webhooks: dict[int, bool] = {}  # webhook id -> the bot's own (own_webhook)
 
     async def cog_load(self) -> None:
         self.http = httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT)
@@ -379,6 +395,69 @@ class Feeds(commands.Cog):
     @poll_loop.before_loop
     async def _wait_ready(self) -> None:
         await self.bot.wait_until_ready()
+
+    @commands.Cog.listener()
+    async def on_clean_message(self, message: discord.Message, flagged: bool = False) -> None:
+        """A member's post moderation left up (in the read-only #news-feed: a moderator's)."""
+        await self.forward_team_mentions(message)
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """Posts moderation never hands on: webhooks' (a followed announcement
+        channel) and other bots', forwarded only with a team role of this
+        server mentioned."""
+        if message.author.bot:
+            await self.forward_team_mentions(message)
+
+    async def forward_team_mentions(self, message: discord.Message) -> int:
+        """Forward a #news-feed post to the feed channel of each team it mentions,
+        once each. Returns forwards sent; a failed one is logged and skipped."""
+        guild = message.guild
+        if guild is None or not is_news_feed(message.channel):
+            return 0
+        me = self.bot.user
+        if (me is not None and message.author.id == me.id) or message.type not in FORWARDED_TYPES:
+            return 0
+        found = mentioned_teams(r.name for r in message.role_mentions)
+        if not found or (message.webhook_id is not None and await self.own_webhook(message)):
+            return 0
+        sent = 0
+        for team in found:
+            channel = live_feed_channel(guild.text_channels, team)
+            if channel is None:
+                log.warning("news-feed post %s not forwarded: no #%s", message.id, team.slug)
+                continue
+            try:
+                await message.forward(channel)
+            except discord.HTTPException as exc:
+                log.warning(
+                    "news-feed post %s not forwarded to #%s: %s", message.id, channel.name, exc
+                )
+                continue
+            sent += 1
+        return sent
+
+    async def own_webhook(self, message: discord.Message) -> bool:
+        """Whether `message` came through one of the bot's own webhooks (the link
+        fixer reposting a moderator's post, already forwarded as the original).
+        Owners are cached per webhook; unreadable ones count as not the bot's."""
+        webhook_id = message.webhook_id
+        if webhook_id is None:
+            return False
+        if webhook_id not in self.own_webhooks:
+            channel: Any = message.channel
+            try:
+                hooks = await channel.webhooks()
+            except discord.HTTPException as exc:
+                log.warning("can't read #%s's webhooks: %s", channel, exc)
+                return False
+            me = self.bot.user
+            for hook in hooks:
+                self.own_webhooks[hook.id] = (
+                    me is not None and hook.user is not None and hook.user.id == me.id
+                )
+            self.own_webhooks.setdefault(webhook_id, False)
+        return self.own_webhooks[webhook_id]
 
     @group.command(name="add", description="Subscribe a channel to an RSS/Atom feed")
     @app_commands.autocomplete(team=team_autocomplete)

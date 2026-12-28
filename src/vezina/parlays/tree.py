@@ -55,12 +55,13 @@ from vezina.parlays.rules import (
 )
 
 PROPS = "props"  # the bet type of player props
-# bet type -> (its name, what it backs), in menu order
+# bet type -> its name, in menu order (no descriptions: members know what a
+# winner is, vezina-8jl and vezina-8qh)
 KINDS = {
-    MONEYLINE: ("Winner", "Who wins: overtime and the shootout count"),
-    PUCKLINE: ("Puck line", "A team's goals plus its line, against the other's"),
-    TOTAL: ("Total goals", "Both teams' goals, over or under the line"),
-    PROPS: ("Player bets", "A player's goals, points, shots, saves..."),
+    MONEYLINE: "Winner",
+    PUCKLINE: "Puck line",
+    TOTAL: "Total goals",
+    PROPS: "Player bets",
 }
 # why placing found a leg gone for good (`refusals`, placing.Prepared.gone):
 # the panel takes it off
