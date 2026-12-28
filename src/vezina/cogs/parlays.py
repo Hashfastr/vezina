@@ -60,12 +60,18 @@ bets wait in the database and the first sweep once it is back on settles them
   is graded from the NHL's result (vezina.parlays.settlement) and every bet
   touched is settled (vezina.parlays.store; idempotent: a bet pays once).
   A public slip (parlays.message) is edited with each leg's mark and the
-  result; a private bet's owner gets a DM when it settles ([parlays]
-  dm_results). Discord failures are logged, never raised. Payouts and
+  result, and once it settles gets a reply saying how it went
+  (`post_outcome`, vezina-b4q: once per bet, parlay_outcome_posts); a private
+  bet's owner gets a DM when it settles ([parlays] dm_results). Discord
+  failures are logged, never raised. Payouts and
   automatic voids are journaled (vezina.modlog.record, no #mod-log line).
+- The daily Three Stars (vezina-6bg, vezina.parlays.stars): after each sweep,
+  `post_three_stars` posts yesterday's biggest winners in #the-books once
+  they are due, mentioning no one; three_stars_days keeps the days done, so
+  a restart never posts one again.
 - [bot] debug (vezina-vx5): `self.odds` is vezina.parlays.example's
-  ExampleOdds, so the example game is on offer everywhere; its legs are
-  never graded from the NHL (settle_game skips its id, debug or not), only
+  ExampleOdds, so the example games are on offer everywhere; their legs are
+  never graded from the NHL (settle_game skips their ids, debug or not), only
   by /debug settle-example (cogs.debug, through `grade_legs`).
 """
 
@@ -77,6 +83,7 @@ import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import chain
 from typing import TYPE_CHECKING, Any
 
 import discord
@@ -92,7 +99,7 @@ from vezina.nhl.teams import find_team
 from vezina.odds.providers import NHLGame
 from vezina.odds.service import OddsService, status_lines
 from vezina.onboarding.store import onboarding_error
-from vezina.parlays import example, offers, settlement, store
+from vezina.parlays import example, offers, settlement, stars, store
 from vezina.parlays.draft import Draft
 from vezina.parlays.example import ExampleOdds
 from vezina.parlays.offers import Offer
@@ -107,6 +114,7 @@ from vezina.parlays.view import (
     age_text,
     bet_slip_embed,
     bets_embed,
+    outcome_text,
     record_text,
     result_text,
     settled_text,
@@ -119,7 +127,7 @@ from vezina.services.cogs import loaded_cog
 from vezina.services.cooldowns import COOLDOWN_SECONDS, Cooldown, per_member
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
-from vezina.services.refs import parse_ref
+from vezina.services.refs import format_ref, parse_ref
 from vezina.services.replies import answer, refuse, reply
 from vezina.services.text import EMBED_FIELD_MAX, NO_PINGS
 from vezina.stocks import market
@@ -134,6 +142,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 ODDS_MINUTES = 5
 SWEEP_MINUTES = 5
+# a public bet's outcome post: sent as it settles, then tried again by each
+# sweep after a failed send, this many sends in all (about an hour)
+OUTCOME_TRIES = 12
 ODDS_WINDOW = timedelta(hours=36)  # /odds shows the games starting this soon
 COLOUR = discord.Colour.blurple()
 PUBLIC = "Post it in the channel for everyone (default: only you)"
@@ -380,7 +391,7 @@ class BetPanel(discord.ui.View):
         self, interaction: discord.Interaction, change: Callable[[datetime], Any]
     ) -> None:
         """Answer a click at once, then (under the lock) read the link's slip
-        again (`sync`), take the games that started off the slip, apply
+        again (`sync`), take the games that started (`started_games`) off the slip, apply
         `change` (it may be awaitable; not when the slip's legs changed on
         the page) and redraw."""
         await interaction.response.defer()
@@ -392,10 +403,17 @@ class BetPanel(discord.ui.View):
             applies = await self.sync(interaction, now)
             if self.finished:  # placed on the page: the panel shows it
                 return
-            self.state.prune(now)
+            self.state.prune(now, await self.started_games(now))
             if applies:
                 await discord.utils.maybe_coroutine(change, now)
             await self.show(interaction, now)
+
+    async def started_games(self, now: datetime) -> set[int]:
+        """The slip's and menus' games the NHL lists as started by `now`
+        (Betting.nhl_started: its cached schedule)."""
+        state = self.state
+        held = list(chain(state.legs, state.offered, *state.props.values()))
+        return await self.cog.betting().nhl_started(held, now)
 
     async def show(self, interaction: discord.Interaction, now: datetime) -> None:
         if not await self.save(interaction, now):  # placed on the page: the panel shows it
@@ -667,7 +685,7 @@ class Parlays(commands.Cog):
         if odds is None:
             if bot.odds_db is None:  # bot.setup_hook opens it with [parlays] enabled
                 raise RuntimeError("the odds cache isn't open: is [parlays] enabled?")
-            # [bot] debug: the example game on offer too (vezina.parlays.example)
+            # [bot] debug: the example games on offer too (vezina.parlays.example)
             service = ExampleOdds if bot.config.bot.debug else OddsService
             odds = service(bot.config, bot.db, bot.odds_db, rosters=bot.nhl.roster)
         self.odds = odds
@@ -698,6 +716,7 @@ class Parlays(commands.Cog):
     @survive
     async def settle_loop(self) -> None:
         await self.sweep()
+        await self.post_three_stars(datetime.now(UTC))
 
     @odds_loop.before_loop
     @settle_loop.before_loop
@@ -716,10 +735,14 @@ class Parlays(commands.Cog):
     # ---- settlement --------------------------------------------------------
 
     async def sweep(self, now: datetime | None = None) -> None:
-        """Grade every started game's pending legs, then settle any bet left
-        decided but open (a restart between grading and settling)."""
+        """Post the outcomes still due (a failed send, or a restart right after
+        settling), then grade every started game's pending legs, then settle
+        any bet left decided but open (a restart between grading and settling)."""
         now = now or datetime.now(UTC)
         async with self.settle_lock:
+            for parlay_id in await store.outcome_posts_due(self.bot.db, OUTCOME_TRIES):
+                if (parlay := await store.get(self.bot.db, parlay_id)) is not None:
+                    await self.post_outcome(parlay, now)
             for game_id in await store.pending_games(self.bot.db, now):
                 try:
                     await self.settle_game(game_id, now)
@@ -774,7 +797,7 @@ class Parlays(commands.Cog):
     async def settle_game(self, game_id: int, now: datetime) -> None:
         """Grade the game's pending legs, then settle and show each bet touched.
         The boxscore is read only when a player prop is ready to grade. The
-        debug example game is never graded here (/debug settle-example)."""
+        debug example games are never graded here (/debug settle-example)."""
         db = self.bot.db
         if example.is_example(game_id):
             return
@@ -837,7 +860,9 @@ class Parlays(commands.Cog):
 
     async def settle(self, parlay_id: int, now: datetime) -> None:
         """Settle the bet if its legs decide it (paid once), then show it: the
-        public slip edited, or the owner DM'd when a private bet settles."""
+        public slip edited and, once settled, its outcome posted
+        (`post_outcome`), or the owner DM'd when a private bet settles.
+        Callers hold settle_lock."""
         settled = await store.settle(self.bot.db, parlay_id, at=now)
         parlay = settled or await store.get(self.bot.db, parlay_id)
         if parlay is None:
@@ -855,8 +880,45 @@ class Parlays(commands.Cog):
             )
         if parlay.message:
             await self.edit_slip(parlay)
+            if settled is not None:
+                await self.post_outcome(parlay, now)
         elif settled is not None and self.bot.config.parlays.dm_results:
             await self.dm(parlay, settled_text(parlay))
+
+    # ---- the daily Three Stars (vezina.parlays.stars) -----------------------
+
+    async def post_three_stars(self, now: datetime) -> None:
+        """Post yesterday's Three Stars in #the-books once they are due
+        (stars.ready), mentioning no one; the day is marked done only once
+        posted, or when it has no star (nobody won, or the winners left), so
+        it is never posted twice. A missing channel or a failed send is tried
+        again next sweep, while the day is still yesterday."""
+        db = self.bot.db
+        day = stars.due_day(now)
+        if await store.three_stars_done(db, day):
+            return
+        found = await store.last_leg_between(db, *stars.day_bounds(day))
+        bets = stars.of_day(found, day, debug=self.bot.config.bot.debug)
+        if not stars.ready(day, now, bets):
+            return
+        guild = main_guild(self.bot)
+        if guild is None:
+            return
+        top = stars.three_stars(bets, lambda user_id: guild.get_member(user_id) is not None)
+        if not top:
+            await store.mark_three_stars(db, day, now)
+            return
+        channel = live_text_channel(guild, names.THE_BOOKS)
+        if channel is None:
+            log.info("no #%s for the Three Stars of %s", names.THE_BOOKS, day)
+            return
+        text = stars.stars_text(day, top, stars.still_open(bets))
+        try:
+            message = await channel.send(text, allowed_mentions=NO_PINGS)
+        except discord.HTTPException as exc:
+            log.warning("couldn't post the Three Stars of %s: %r", day, exc)
+            return
+        await store.mark_three_stars(db, day, now, format_ref(channel.id, message.id))
 
     async def edit_slip(self, parlay: Parlay) -> None:
         """Redraw a public slip; a deleted message or channel is skipped."""
@@ -869,6 +931,52 @@ class Parlays(commands.Cog):
             await channel.get_partial_message(message_id).edit(embed=slip_embed(parlay))
         except Exception as exc:  # a Discord or network failure: settlement goes on
             log.info("couldn't update the slip of bet %s: %r", parlay.id, exc)
+
+    async def post_outcome(self, parlay: Parlay, now: datetime) -> None:
+        """Post a settled public bet's outcome (view.outcome_text) as a reply
+        to its slip, mentioning no one; the one way every settling path
+        (sweep, GAME_FINAL, /debug settle-example, /bet-void) posts it. Only
+        while it is due (store.outcome_post_due: queued as the bet settled,
+        not yet posted, fewer than OUTCOME_TRIES failed sends) and marked
+        posted only once sent, so it goes out once; a failed send is tried
+        again by the next sweeps. Failures are logged, never raised. Callers
+        hold settle_lock (no two tasks send it at once)."""
+        db = self.bot.db
+        if not await store.outcome_post_due(db, parlay.id, OUTCOME_TRIES):
+            return
+        ref = parse_ref(parlay.message)
+        try:
+            if ref is None:
+                raise ValueError(f"no slip message: {parlay.message!r}")
+            message = await self.send_outcome(parlay, *ref)
+        except Exception as exc:  # a Discord or network failure: settlement goes on
+            tries = await store.outcome_post_failed(db, parlay.id)
+            if tries >= OUTCOME_TRIES:
+                log.warning("gave up posting the outcome of bet %s: %r", parlay.id, exc)
+            else:
+                log.info("couldn't post the outcome of bet %s: %r", parlay.id, exc)
+            return
+        await store.mark_outcome_posted(db, parlay.id, now, ref[0], message.id)
+
+    async def send_outcome(
+        self, parlay: Parlay, channel_id: int, message_id: int
+    ) -> discord.Message:
+        """Send the outcome post in the slip's channel, replying to the slip
+        (a deleted slip: Discord posts it plainly, fail_if_not_exists off);
+        a reply Discord refuses (say, no Read Message History) is sent as a
+        plain message instead. Returns the message sent; raises on failure."""
+        channel = self.bot.get_partial_messageable(channel_id)
+        text = outcome_text(parlay)
+        slip = discord.MessageReference(
+            message_id=message_id, channel_id=channel_id, fail_if_not_exists=False
+        )
+        try:
+            return await channel.send(
+                text, reference=slip, mention_author=False, allowed_mentions=NO_PINGS
+            )
+        except discord.HTTPException as exc:
+            log.info("couldn't reply to the slip of bet %s: %r", parlay.id, exc)
+        return await channel.send(text, allowed_mentions=NO_PINGS)
 
     async def dm(self, parlay: Parlay, text: str) -> None:
         """DM the bet's owner `text` and its slip; closed DMs (any failure) are
@@ -895,10 +1003,10 @@ class Parlays(commands.Cog):
 
     def page_poster(self) -> SlipPoster | None:
         """Where a public bet placed on the bet page posts its slip (vezina-ojs.3):
-        #stocks-chat, where /bet's guide is (`slip_poster`); None when the
+        #the-books, where /bet's guide is (`slip_poster`); None when the
         channel is missing (the bet is placed, its slip not posted)."""
         guild = main_guild(self.bot)
-        channel = live_text_channel(guild, names.STOCKS_CHAT) if guild is not None else None
+        channel = live_text_channel(guild, names.THE_BOOKS) if guild is not None else None
         return slip_poster(channel)
 
     # ---- bet links (vezina.web.links) ----------------------------------------
@@ -1244,6 +1352,8 @@ class Parlays(commands.Cog):
         )
         if after.message:
             await self.edit_slip(after)
+            async with self.settle_lock:  # posted when the void settled the bet
+                await self.post_outcome(after, now)
         elif self.bot.config.parlays.dm_results:
             await self.dm(after, voided_text(after, leg, reason))
         await interaction.followup.send(f"Done. {result_text(after)}.", ephemeral=True)

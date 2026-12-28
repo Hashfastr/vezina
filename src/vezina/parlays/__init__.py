@@ -15,12 +15,13 @@ A leg backs a game market (moneyline, puck line, total) or a player prop
   grading from a final score and the slip's result from its legs' grades.
 - `store`: the main database's parlays and parlay_legs tables: placing
   (debits the wallet), grading legs, settling (pays the wallet, once),
-  moderator voids, and the members' queries (lists, record, profits).
+  moderator voids, the members' queries (lists, record, profits), and the
+  queue of public bets' outcome posts (parlay_outcome_posts, vezina-b4q).
 - `settlement` (pure): a game's result from the NHL landing and each leg's
   grade (final, postponed, or void after void_after_hours); a prop's from the
   official player stats (boxscore and scoring summary).
-- `view`: the slip embed (leg marks, result), the settlement DM's text and
-  the /bet panel's embed.
+- `view`: the slip embed (leg marks, result), the settlement DM's text, a
+  public bet's outcome post and the /bet panel's embed.
 - `offers` (pure): the cached odds as what a member can bet on, the leg
   options' autocomplete and their compact keys, the odds board's lines.
 - `slip` (pure): the /bet panel's bet slip (vezina-90e): its menus (where
@@ -34,11 +35,14 @@ A leg backs a game market (moneyline, puck line, total) or a player prop
 - `placing`: placing a slip (cooldown, onboarding, re-pricing, every rule,
   store.place, journal, a public bet's slip posted through a callback) and
   what the slip's menus list, for the panel and the page alike.
-- `example`: the debug example game (vezina-vx5, [bot] debug only): its
-  fixed odds offered through ExampleOdds (an OddsService), and its result
-  and player stats for /debug settle-example.
+- `example`: the debug example games (vezina-vx5, vezina-8jl, [bot] debug
+  only): their fixed odds offered through ExampleOdds (an OddsService), and
+  their results and player stats for /debug settle-example.
+- `stars` (pure): the daily Three Stars in #the-books (vezina-6bg): which
+  betting day a bet belongs to, when a day is due, its stars and the post.
 
-cogs.parlays runs the odds refreshes, settles bets when games end and has
+cogs.parlays runs the odds refreshes, settles bets when games end, posts
+the Three Stars and has
 the betting commands (/bet, /bets, /odds, /props, /bet-history, /bet-void,
 /bet-status) and /balance; /leaderboard is the stocks cog's.
 

@@ -1,8 +1,9 @@
 """How a bet looks in Discord: the slip embed (posted for a public bet,
-edited as its legs are graded, sent by DM when a private bet settles), the
-/bet panel, and the members' bet lists and record. Each names the bet's
-kind (rules.slip_kind: game bet, player bet, parlay, same game parlay); a
-same game parlay (vezina-nna) shows how its odds are trimmed."""
+edited as its legs are graded, sent by DM when a private bet settles), a
+public bet's outcome post (`outcome_text`), the /bet panel, and the
+members' bet lists and record. Each names the bet's kind (rules.slip_kind:
+game bet, player bet, parlay, same game parlay); a same game parlay
+(vezina-nna) shows how its odds are trimmed."""
 
 from __future__ import annotations
 
@@ -201,6 +202,20 @@ def slip_embed(parlay: Parlay) -> discord.Embed:
 def settled_text(parlay: Parlay) -> str:
     """The DM's line when a bet settles."""
     return f"Your {parlay.kind.lower()} #{parlay.id} has settled. {result_text(parlay)}."
+
+
+def outcome_text(parlay: Parlay) -> str:
+    """A settled public bet's outcome post, its reply to the slip (vezina-b4q):
+    "<@1> won: 3-leg parlay #12 paid 640 points (+540).", "<@1> lost: game bet
+    #13 (25 points).", "<@1>'s game bet #14 was refunded (25 points)." The
+    slip above it has the legs, and a moderator's reason."""
+    who, bet = f"<@{parlay.user_id}>", f"{parlay.kind.lower()} #{parlay.id}"
+    if parlay.status == WON:
+        paid = parlay.payout or 0
+        return f"{who} won: {bet} paid {paid} points (+{paid - parlay.stake})."
+    if parlay.status == LOST:
+        return f"{who} lost: {bet} ({parlay.stake} points)."
+    return f"{who}'s {bet} was refunded ({parlay.stake} points)."
 
 
 def voided_text(parlay: Parlay, leg_no: int | None, reason: str) -> str:

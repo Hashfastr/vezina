@@ -19,17 +19,23 @@ config change applies at once.
   also keeps two front ends from placing one slip twice at once), onboarding,
   `prepare` (the legs priced again from the odds of the moment, refreshed
   when stale and allowed; every rule: rules.slip_error), then a price that
-  moved since is refused (ODDS_MOVED, `Placement.repriced`); else `storing`
+  moved since is refused (ODDS_MOVED, `Placement.repriced`), then the
+  `clock` is read again: a leg whose game started meanwhile (by the NHL's
+  start `prepare` priced it with) places nothing (GONE_STARTED); else `storing`
   (the front end marks its slip placed: whatever fails once the bet is
   stored, it can't place it a second time) and `commit` (store.place
   checks the cash and open-bet limit again; the front end's `claim`, in the
   same transaction: a bet link's draft placed once, vezina.web.links claim;
-  the journal; a public bet's slip posted). A refusal the member fixes or
-  confirms by placing again at once (a leg gone, a rule, a moved price,
-  store.place's, a claim refused) gives the cooldown back.
+  the journal; a public bet's slip posted), the bet placed at that clock
+  reading. A refusal the member fixes or confirms by placing again at once
+  (a leg gone, a rule, a moved price, store.place's, a claim refused) gives
+  the cooldown back.
+- The menus never list a game the NHL lists as started (`nhl_started`):
+  `panel_offers` leaves them out, and the front ends take a slip's legs on
+  them off as they take those past the odds' start.
 
 The panel posts a public bet's slip in the channel /bet was used in; the
-bet page's are to be posted in #stocks-chat (names.STOCKS_CHAT, where /bet's
+bet page's are to be posted in #the-books (names.THE_BOOKS, where /bet's
 guide is), a missing channel being a failed post. Placing sends no DM:
 a private bet's owner hears when it settles ([parlays] dm_results).
 """
@@ -39,20 +45,28 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
 from vezina.config import ParlaysConfig
 from vezina.db import Database
 from vezina.nhl.client import NHLClient
-from vezina.nhl.models import ScheduledGame
+from vezina.nhl.models import PRE_GAME_STATES, ScheduledGame
 from vezina.odds.service import PROPS_UNAVAILABLE, OddsService
 from vezina.onboarding.store import onboarding_error
 from vezina.parlays import example, offers, store, tree
 from vezina.parlays.draft import Draft
 from vezina.parlays.offers import Offer
-from vezina.parlays.rules import Limits, Selection, Slip, factor_milli, has_started, slip_error
+from vezina.parlays.rules import (
+    Limits,
+    Selection,
+    Slip,
+    factor_milli,
+    has_started,
+    slip_error,
+    started_error,
+)
 from vezina.parlays.store import BetError, Parlay
 from vezina.parlays.tree import GONE_OFF_OFFER, GONE_STARTED
 from vezina.services.cooldowns import Cooldown, wait_text
@@ -124,6 +138,8 @@ class Betting:
     config: ParlaysConfig
     cooldown: Cooldown  # a placing attempt per member every 15 s, from any front end
     journal: Callable[..., object]  # vezina.modlog.record, the bot given
+    # read again just before a bet is stored: its placed_at, and puck drop's last check
+    clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
 
     def limits(self) -> Limits:
         return Limits.of(self.config)
@@ -138,12 +154,14 @@ class Betting:
     async def panel_offers(self, now: datetime) -> tuple[list[Offer], str | None]:
         """What the slip's menus list: the games' odds (refreshed first
         when stale and allowed, as for /odds) and the player props
-        already fetched; and why the odds couldn't be refreshed, if so."""
+        already fetched, but for the games the NHL lists as started
+        (`nhl_started`); and why the odds couldn't be refreshed, if so."""
         board = await self.odds.fresh_quotes(now)
         offered = offers.offers(board.quotes)
         if self.odds.props_offered():
             offered += offers.prop_offers(await self.odds.prop_quotes(now))
-        return offered, board.problem
+        started = await self.nhl_started(offered, now)
+        return [o for o in offered if o.game_id not in started], board.problem
 
     async def game_props(
         self, game_id: int, now: datetime
@@ -172,9 +190,9 @@ class Betting:
     async def nhl_games(self, offered: Sequence[Offer]) -> dict[int, ScheduledGame]:
         """The NHL's schedule entries of the offers' games (their state and
         start): this week's schedule, plus the day of any game it misses. The
-        debug example game's is its own (no NHL call for it)."""
+        debug example games' are their own (no NHL call for them)."""
         found = {
-            o.game_id: example.scheduled_game(o.start)
+            o.game_id: example.scheduled_game(o.game_id, o.start)
             for o in offered
             if example.is_example(o.game_id)
         }
@@ -187,6 +205,25 @@ class Betting:
         for day in sorted(missing):
             found.update({g.id: g for g in await self.nhl.schedule(day)})
         return found
+
+    async def nhl_started(self, offered: Sequence[Offer], now: datetime) -> set[int]:
+        """The games of `offered` the NHL's schedule (`nhl_games`, its cached
+        requests) lists as started by `now`: no longer pre-game, or past the
+        NHL's start (earlier than the odds' at times), as placing checks
+        them. A game it doesn't list isn't among them (placing refuses it);
+        the NHL unreachable, none is (logged: placing refuses then too)."""
+        if not offered:
+            return set()
+        try:
+            games = await self.nhl_games(offered)
+        except httpx.HTTPError as exc:
+            log.warning("the NHL schedule for the bet menus failed: %r", exc)
+            return set()
+        return {
+            game.id
+            for game in games.values()
+            if now >= game.start_utc or game.state not in PRE_GAME_STATES
+        } & {o.game_id for o in offered}
 
     async def offered_now(
         self, picks: Sequence[tuple[int, Selection]], now: datetime
@@ -311,9 +348,16 @@ class Betting:
         if tree.locked(prepared.slip.legs) != tuple(agreed):
             self.cooldown.forget(user_id)
             return Placement(None, ODDS_MOVED, repriced=prepared.slip)
+        at = self.clock()  # refreshing the odds and the NHL's schedule took time
+        legs = prepared.slip.legs
+        started = {n: GONE_STARTED for n, leg in enumerate(legs) if at >= leg.start}
+        if started:
+            self.cooldown.forget(user_id)
+            text = f"{NOT_PLACED} {started_error(legs[min(started)])}"
+            return Placement(None, text, gone=started)
         if storing is not None:
             storing()
-        return await self.commit(user_id, prepared.slip, draft.public, poster, now, claim)
+        return await self.commit(user_id, prepared.slip, draft.public, poster, at, claim)
 
     async def commit(
         self,
@@ -321,13 +365,13 @@ class Betting:
         slip: Slip,
         public: bool,
         poster: SlipPoster | None,
-        now: datetime,
+        at: datetime,
         claim: Claim | None = None,
     ) -> Placement:
-        """Place a slip `prepare` priced: debit and record it (store.place
-        checks again what another task could change: the cash, the open-bet
-        limit) and `claim` it in the same transaction, journal it and post a
-        public bet's slip. Refused by store.place (BetError) or the claim:
+        """Place a slip `prepare` priced, `at` (its placed_at): debit and
+        record it (store.place checks again what another task could change:
+        the cash, the open-bet limit) and `claim` it in the same transaction,
+        journal it and post a public bet's slip. Refused by store.place (BetError) or the claim:
         nothing stored, the cooldown given back."""
         try:
             async with self.db.transaction():
@@ -337,7 +381,7 @@ class Betting:
                     slip,
                     max_open=self.config.max_open,
                     max_payout=self.config.max_payout,
-                    at=now,
+                    at=at,
                 )
                 if claim is not None and not await claim(placed.id):
                     raise _Refused

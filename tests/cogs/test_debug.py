@@ -21,7 +21,17 @@ from vezina.onboarding import store as profiles
 from vezina.onboarding.flow import Profile
 from vezina.parlays import example
 from vezina.parlays import store as parlays_store
-from vezina.parlays.rules import ANYTIME_GOAL, LOST, MONEYLINE, WON, YES, Leg, Selection, Slip
+from vezina.parlays.rules import (
+    ANYTIME_GOAL,
+    LOST,
+    MONEYLINE,
+    OPEN,
+    WON,
+    YES,
+    Leg,
+    Selection,
+    Slip,
+)
 from vezina.parlays.store import PlacedLeg
 from vezina.stocks import market
 from vezina.stocks import store as stocks
@@ -225,21 +235,23 @@ async def test_give_points_refuses_bots(env):
 # ---- /debug settle-example --------------------------------------------------
 
 NOW = datetime.now(UTC)
+FIRST = example.example_game(example.EXAMPLE_GAME_ID)
 ASHBY = 999_905  # DEBUG's star (vezina.parlays.example)
 
 
-def example_leg(selection: Selection, odds_milli: int = 2000) -> Leg:
+def example_leg(selection: Selection, odds_milli: int = 2000, game=None) -> Leg:
+    game = game or FIRST
     return Leg(
-        game_id=example.EXAMPLE_GAME_ID,
-        away=example.AWAY,
-        home=example.HOME,
-        start=example.start(NOW),
+        game_id=game.game_id,
+        away=game.away,
+        home=game.home,
+        start=example.start(game, NOW),
         selection=selection,
         odds_milli=odds_milli,
         bookmaker=example.BOOKMAKER,
         priced_at=NOW,
         provider=example.PROVIDER,
-        event_id=example.EVENT_ID,
+        event_id=game.event_id,
     )
 
 
@@ -251,14 +263,17 @@ ASHBY_SCORES = Selection(ANYTIME_GOAL, YES, None, ASHBY, "Connor Ashby")
 def betting_env(env):
     """env with betting on: the Parlays cog (its NHL and odds never used)."""
     slip_message = SimpleNamespace(edit=AsyncMock())
-    channel = SimpleNamespace(get_partial_message=lambda _: slip_message)
+    channel = SimpleNamespace(
+        get_partial_message=lambda _: slip_message,
+        send=AsyncMock(return_value=SimpleNamespace(id=5000)),  # a public bet's outcome
+    )
     owner = SimpleNamespace(send=AsyncMock())
     env.bot.nhl = SimpleNamespace(landing=AsyncMock(side_effect=AssertionError("no NHL call")))
     env.bot.get_partial_messageable = lambda _: channel
     env.bot.get_user = lambda _: owner
     parlays_cog = parlays_mod.Parlays(env.bot, odds=cast(Any, SimpleNamespace(close=AsyncMock())))
     env.bot.get_cog = lambda name: parlays_cog if name == "Parlays" else None
-    env.slip_message, env.owner = slip_message, owner
+    env.slip_message, env.owner, env.slip_channel = slip_message, owner, channel
     return env
 
 
@@ -270,9 +285,11 @@ async def place(db, *legs: Leg, user_id: int = 42, stake: int = 10, public: bool
     return placed
 
 
-async def settle_example(env, away: int, home: int, props: str = "random") -> str:
+async def settle_example(
+    env, away: int, home: int, props: str = "random", game: str = debug.ALL_GAMES
+) -> str:
     inter = fake_interaction(user=env.moderator, guild=env.guild, client=env.bot)
-    await invoke(env.cog.settle_example, env.cog, inter, away, home, props)
+    await invoke(env.cog.settle_example, env.cog, inter, away, home, props, game)
     return inter.sent[-1][0]
 
 
@@ -292,21 +309,69 @@ async def test_settle_example_pays_through_the_normal_settlement(betting_env):
     sgp = await place(db, example_leg(HOME_ML), example_leg(ASHBY_SCORES, 3000), user_id=43)
     reply = await settle_example(betting_env, 2, 3, "all")
     assert reply == (
-        f"Example game final: EXAMPLE 2 @ DEBUG 3. 4 legs graded (4 won) on bets "
+        f"Final: EXAMPLE 2 @ DEBUG 3. 4 legs graded (4 won) on bets "
         f"#{single.id}, #{prop.id}, #{sgp.id}."
     )
     paid = [await parlays_store.get(db, p.id) for p in (single, prop, sgp)]
     assert [(p.status, p.payout) for p in paid if p] == [(WON, 20), (WON, 30), (WON, 60)]
     betting_env.slip_message.edit.assert_awaited_once()  # the public slip shows the result
+    posted = betting_env.slip_channel.send.await_args  # and gets its outcome as a reply
+    betting_env.slip_channel.send.assert_awaited_once()
+    assert posted.args == (f"<@42> won: game bet #{single.id} paid 20 points (+10).",)
+    assert posted.kwargs["reference"].message_id == 900
+    assert posted.kwargs["mention_author"] is False
     assert betting_env.owner.send.await_count == 2  # the private bets' DMs
     betting_env.bot.nhl.landing.assert_not_awaited()
     kinds = [c.args[0] for c in betting_env.bot.journal.write.call_args_list]
     assert kinds.count("parlay_settled") == 3 and kinds[-1] == "debug_settle_example"
     logged = betting_env.bot.journal.write.call_args.kwargs
     assert (logged["away_score"], logged["home_score"], logged["props"]) == (2, 3, "all")
-    assert "settled the example game (EXAMPLE 2 @ DEBUG 3" in logged["line"]
+    assert "settled the example games (EXAMPLE 2 @ DEBUG 3, player" in logged["line"]
     # graded once: nothing is left open
     assert await settle_example(betting_env, 0, 0, "none") == debug.NOTHING_OPEN
+
+
+SAMPLE, MOCK = example.EXAMPLE_GAMES[1:]
+SAMPLE_ML = Selection(MONEYLINE, "DEMO")
+MOCK_ML = Selection(MONEYLINE, "DRILL")
+
+
+async def test_settle_example_settles_every_example_game_by_default(betting_env):
+    db = betting_env.bot.db
+    parlay = await place(
+        db,
+        example_leg(HOME_ML),
+        example_leg(SAMPLE_ML, game=SAMPLE),
+        example_leg(MOCK_ML, game=MOCK),
+    )
+    reply = await settle_example(betting_env, 1, 4, "all")
+    assert reply == (
+        "Final: EXAMPLE 1 @ DEBUG 4, SAMPLE 1 @ DEMO 4, MOCK 1 @ DRILL 4. "
+        f"3 legs graded (3 won) on bets #{parlay.id}."
+    )
+    won = await parlays_store.get(db, parlay.id)
+    assert won and won.status == WON and won.payout == 80
+    logged = betting_env.bot.journal.write.call_args.kwargs
+    assert logged["game_ids"] == [g.game_id for g in example.EXAMPLE_GAMES]
+
+
+async def test_settle_example_settles_only_the_game_picked(betting_env):
+    db = betting_env.bot.db
+    first = await place(db, example_leg(HOME_ML))
+    sample = await place(db, example_leg(SAMPLE_ML, game=SAMPLE))
+    reply = await settle_example(betting_env, 4, 1, "all", str(SAMPLE.game_id))
+    assert reply == f"Final: SAMPLE 4 @ DEMO 1. 1 legs graded (1 lost) on bets #{sample.id}."
+    still = await parlays_store.get(db, first.id)
+    assert still and still.status == OPEN
+    assert [c.value for c in debug.GAME_CHOICES] == [
+        debug.ALL_GAMES,
+        *(str(g.game_id) for g in example.EXAMPLE_GAMES),
+    ]
+    assert [c.name for c in debug.GAME_CHOICES[1:]] == [
+        "EXAMPLE @ DEBUG",
+        "SAMPLE @ DEMO",
+        "MOCK @ DRILL",
+    ]
 
 
 async def test_settle_example_with_no_prop_hitting(betting_env):
@@ -326,6 +391,6 @@ def test_random_props_hit_each_at_random():
         PlacedLeg(2, 1, example_leg(ASHBY_SCORES), None, None, None),
         PlacedLeg(3, 1, example_leg(HOME_ML), None, None, None),
     ]
-    found = debug.example_verdicts(legs, 1, 0, "random", NOW, timedelta(hours=48), rng)
+    found = debug.example_verdicts(FIRST, legs, 1, 0, "random", NOW, timedelta(hours=48), rng)
     assert [grade for _, (grade, _) in found] == [WON, LOST, LOST]
     assert rng.random.call_count == 2  # one draw per player bet

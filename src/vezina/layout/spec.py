@@ -86,6 +86,9 @@ class ChannelSpec:
     kind: ChannelKind = "text"
     topic: str = ""
     access: Access | None = None  # None = same as the category
+    # names the channel had before: /setup renames one in its category in place
+    # (layout.reconcile.RenameChannel) rather than creating the channel anew
+    former_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -343,7 +346,8 @@ def build_spec(config: Config) -> ServerSpec:
             names.STOCKS,
             (
                 ChannelSpec(
-                    names.STOCKS_CHAT,
+                    names.THE_BOOKS,
+                    former_names=names.FORMER_NAMES[names.THE_BOOKS],
                     # betting's commands exist only with [parlays] enabled (cogs.parlays)
                     topic=(
                         "Trade fake points on team stocks, bet them on games (/bet, "

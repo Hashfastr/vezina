@@ -285,6 +285,19 @@ def test_legs_come_off_one_at_a_time_or_all_at_once():
     assert state.mode == SLIP  # nothing to take off
 
 
+def test_a_game_the_nhl_has_started_comes_off_before_the_odds_start():
+    state = slip(TOR_ML)
+    state.start_adding()
+    state.choose(str(B))
+    state.prune(START - timedelta(hours=1), nhl_started={B})  # the NHL lists COL @ MIN live
+    assert [leg.game_id for leg in state.legs] == [A]
+    assert {o.game_id for o in state.offered} == {A} and state.path.game_id is None
+    assert state.notes == ["That game has started: pick another."]
+    state.prune(START - timedelta(hours=1), nhl_started={A})
+    assert state.legs == [] and state.offered == []
+    assert state.notes[-1] == "BOS @ TOR: TOR moneyline is off your slip: its game has started."
+
+
 def test_a_full_slip_opens_no_game_menu():
     state = slip(TOR_ML, COL_ML, max_legs=2)
     state.start_adding()

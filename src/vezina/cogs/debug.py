@@ -19,13 +19,14 @@ the exile list's cache and the link bans' are refreshed after. Logged to
 them away, never below 0: vezina.stocks.store adjust_cash), to test betting
 and the stocks game; logged to #mod-log.
 
-/debug settle-example (vezina-vx5) settles the open legs on the example game
-betting has with debug on (vezina.parlays.example: never graded from the
-NHL), with the final score given and its player bets all won, all lost or
-each at random (`props`), graded by vezina.parlays.settlement as any game's;
-the bets then settle as usual (cogs.parlays grade_legs: payouts, public
-slips, DMs). It needs [parlays] enabled (else it says betting is off) and is
-logged to #mod-log.
+/debug settle-example (vezina-vx5, vezina-8jl) settles the open legs on the
+example games betting has with debug on (vezina.parlays.example: never graded
+from the NHL): all of them (`game`'s default) or the one picked, each with the
+final score given and its player bets all won, all lost or each at random
+(`props`), graded by vezina.parlays.settlement as any game's; the bets then
+settle as usual (cogs.parlays grade_legs: payouts, public slips, DMs). It
+needs [parlays] enabled (else it says betting is off) and is logged to
+#mod-log.
 """
 
 from __future__ import annotations
@@ -74,8 +75,13 @@ MAX_POINTS = 1_000_000_000  # /debug give-points' amount, either way
 MAX_SCORE = 20  # /debug settle-example's scores
 # /debug settle-example's `props`: its player bets all won, all lost, or each at random
 PropsHit = Literal["all", "none", "random"]
-BETTING_OFF = "Betting is off ([parlays] enabled = false): there is no example game."
-NOTHING_OPEN = "No open legs on the example game: place a bet on it with `/bet` first."
+BETTING_OFF = "Betting is off ([parlays] enabled = false): there are no example games."
+NOTHING_OPEN = "No open legs on the example games: place a bet on one with `/bet` first."
+ALL_GAMES = "all"  # /debug settle-example's `game`: every example game
+GAME_CHOICES = [
+    app_commands.Choice(name="All example games", value=ALL_GAMES),
+    *(app_commands.Choice(name=g.title, value=str(g.game_id)) for g in example.EXAMPLE_GAMES),
+]
 
 
 def managed_roles(roles: RolesConfig) -> set[str]:
@@ -161,6 +167,7 @@ def prop_hit(props: PropsHit, rng: random.Random) -> bool:
 
 
 def example_verdicts(
+    game: example.ExampleGame,
     legs: list[PlacedLeg],
     away_goals: int,
     home_goals: int,
@@ -169,10 +176,10 @@ def example_verdicts(
     void_after: timedelta,
     rng: random.Random,
 ) -> list[tuple[PlacedLeg, Verdict]]:
-    """Each example leg's verdict (settlement.leg_verdict) on its final
-    result with this score; a player bet's on stats making it win or lose
-    (`props`, example.prop_stats)."""
-    result = example.final_result(away_goals, home_goals)
+    """Each leg's verdict (settlement.leg_verdict) on the example game's
+    final result with this score; a player bet's on stats making it win or
+    lose (`props`, example.prop_stats)."""
+    result = example.final_result(game, away_goals, home_goals)
     verdicts = []
     for placed in legs:
         selection = placed.leg.selection
@@ -275,13 +282,15 @@ class Debug(commands.Cog):
 
     @group.command(
         name="settle-example",
-        description="Settle the open bets on the example game with this score",
+        description="Settle the open bets on the example games with this score",
     )
     @app_commands.describe(
-        away_score=f"{example.AWAY}'s goals",
-        home_score=f"{example.HOME}'s goals",
+        away_score="The away team's goals",
+        home_score="The home team's goals",
         props="Player bets: all win, none win, or each at random (default)",
+        game="The example game to settle (default: all of them, each with this score)",
     )
+    @app_commands.choices(game=GAME_CHOICES)
     @moderator_only()
     async def settle_example(
         self,
@@ -289,40 +298,58 @@ class Debug(commands.Cog):
         away_score: app_commands.Range[int, 0, MAX_SCORE],
         home_score: app_commands.Range[int, 0, MAX_SCORE],
         props: PropsHit = "random",
+        game: str = ALL_GAMES,
     ) -> None:
-        game: Parlays | None = loaded_cog(self.bot, "Parlays")
-        if game is None:
+        betting: Parlays | None = loaded_cog(self.bot, "Parlays")
+        if betting is None:
             await interaction.response.send_message(BETTING_OFF, ephemeral=True)
             return
-        # slips are edited and DMs sent as the bets settle
+        games = example.EXAMPLE_GAMES if game == ALL_GAMES else (example.example_game(int(game)),)
+        # slips are edited, outcomes posted and DMs sent as the bets settle
         await interaction.response.defer(ephemeral=True, thinking=True)
         now = datetime.now(UTC)
-        async with game.settle_lock:  # not beside a settlement pass or /bet-void
-            legs = await parlays_store.pending_legs(self.bot.db, example.EXAMPLE_GAME_ID)
-            verdicts = example_verdicts(
-                legs, away_score, home_score, props, now, game.void_after(), random.Random()
-            )
-            bets = await game.grade_legs(example.EXAMPLE_GAME_ID, verdicts, now)
+        verdicts: list[tuple[PlacedLeg, Verdict]] = []
+        bets: list[int] = []
+        scores: list[str] = []
+        async with betting.settle_lock:  # not beside a settlement pass or /bet-void
+            for settled in games:
+                legs = await parlays_store.pending_legs(self.bot.db, settled.game_id)
+                found = example_verdicts(
+                    settled,
+                    legs,
+                    away_score,
+                    home_score,
+                    props,
+                    now,
+                    betting.void_after(),
+                    random.Random(),
+                )
+                bets += await betting.grade_legs(settled.game_id, found, now)
+                if found:
+                    verdicts += found
+                    scores.append(f"{settled.away} {away_score} @ {settled.home} {home_score}")
         if not verdicts:
             await interaction.followup.send(NOTHING_OPEN, ephemeral=True)
             return
-        score = f"{example.AWAY} {away_score} @ {example.HOME} {home_score}"
+        bets = list(dict.fromkeys(bets))  # a parlay across example games once
+        score = ", ".join(scores)
         grades = grade_counts(verdicts)
         record(
             self.bot,
             "debug_settle_example",
-            f"🧪 {interaction.user.mention} settled the example game ({score}, player bets: "
-            f"{props}) with /debug settle-example: {grades}",
+            f"🧪 {interaction.user.mention} settled the example games ({score}, player "
+            f"bets: {props}) with /debug settle-example: {grades}",
             by=interaction.user.id,
             away_score=away_score,
             home_score=home_score,
             props=props,
+            game_ids=[g.game_id for g in games],
             legs=len(verdicts),
             parlay_ids=bets,
         )
         ids = ", ".join(f"#{n}" for n in bets)
         await interaction.followup.send(
-            f"Example game final: {score}. {len(verdicts)} legs graded ({grades}) on bets {ids}.",
+            f"Final: {score}. {len(verdicts)} legs graded ({grades}) on bets {ids}.",
             ephemeral=True,
         )
 

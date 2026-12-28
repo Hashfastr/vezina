@@ -1,5 +1,7 @@
+import contextlib
 import json
 import logging
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -8,17 +10,20 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from tests.fakes import FakeChannel, member
+from tests.fakes import FakeChannel, frozen_datetime, member
 from vezina.cogs import parlays as cog_mod
-from vezina.config import Config, ParlaysConfig, WebConfig
+from vezina.config import Config, OddsConfig, ParlaysConfig, WebConfig
 from vezina.exile import store as exile_store
+from vezina.games import store as games_store
 from vezina.nhl.models import ScheduledGame
-from vezina.odds.cache import Event, Price, PropPrice, PropQuote, Quote
-from vezina.odds.providers import NHLGame
-from vezina.odds.service import PROPS_NONE, OddsBoard, PropBoard
+from vezina.odds import cache as odds_cache
+from vezina.odds.cache import Event, Price, PropPrice, PropQuote, Quote, Usage
+from vezina.odds.providers import NHL_FEED, THE_ODDS_API, Fetched, NHLGame
+from vezina.odds.service import PROPS_NONE, OddsBoard, OddsService, PropBoard
 from vezina.onboarding import store as profiles
-from vezina.parlays import store, tree
+from vezina.parlays import placing, store, tree
 from vezina.parlays.draft import Draft
+from vezina.parlays.example import EXAMPLE_GAMES, ExampleOdds
 from vezina.parlays.offers import offer_key, offers, prop_offers
 from vezina.parlays.placing import ODDS_MOVED, SLIP_TAKEN
 from vezina.parlays.rules import MONEYLINE, OVER, TOTAL, WON, leg_count_error
@@ -86,7 +91,7 @@ async def world(db):
         ScheduledGame(A, "BOS", "TOR", start, "FUT"),
         ScheduledGame(B, "COL", "MIN", start, "FUT"),
     ]
-    channel = FakeChannel("stocks-chat", cid=77, no_pings=True)
+    channel = FakeChannel("the-books", cid=77, no_pings=True)
     members = {1: member(1)}
     guild = SimpleNamespace(get_member=members.get, text_channels=[channel])
     cogs: dict[str, Any] = {}
@@ -123,6 +128,7 @@ async def world(db):
             prop_key=offer_key(A, prop_offers([prop])[0].selection),
             offered=offers(quotes),
             start=start,
+            schedule=schedule,
         )
 
 
@@ -290,7 +296,7 @@ async def test_a_saved_draft_is_priced_leg_by_leg(world):
     assert [leg["cashout"] for leg in slip["legs"]] == [16, 29]  # the running cashout
     assert [leg["refusal"] for leg in slip["legs"]] == [None, None]
     assert slip["payout"] == 29 and slip["odds_milli"] == 2998
-    assert 0 <= slip["odds_age_seconds"] <= 400 and slip["odds_age_text"] == "5 min"
+    assert "odds_age_seconds" not in slip and "odds_age_text" not in slip  # vezina-kv6
     found = await link(world)
     assert found.draft == Draft((TOR_ML, COL_ML), 10) and found.version == 1
     assert (await (await get(world)).json()) == state  # GET state says the same
@@ -376,6 +382,7 @@ async def test_an_empty_slips_games_are_all_first_legs(world):
     assert names == ("Boston Bruins", "Toronto Maple Leafs")
     assert [t["key"] for t in games[A]["bet_types"]] == [MONEYLINE, TOTAL, tree.PROPS]
     assert [t["name"] for t in games[A]["bet_types"]] == ["Winner", "Total goals", "Player bets"]
+    assert all(set(t) == {"key", "name"} for t in games[A]["bet_types"])  # no description
     assert [s["key"] for s in games[A]["sides"][MONEYLINE]] == [BOS_ML, TOR_ML]
     assert games[A]["sides"][MONEYLINE][1]["label"] == "TOR moneyline -150 (1.666)"
     assert list(games[B]["sides"]) == [MONEYLINE]
@@ -397,6 +404,139 @@ async def test_a_parlay_on_every_game_can_take_no_leg(world):
     body = await (await get(world, "games")).json()
     assert body["adds"] == {"other_game": False, "same_game": False}
     assert all(game["branch"] is None and game["bet_types"] == [] for game in body["games"])
+
+
+# ---- a parlay across games over the real odds service (vezina-8jl) --------------------
+
+
+@dataclass
+class ScriptedSource:
+    """An odds source answering `events` priced (moneylines), its calls counted."""
+
+    name: str
+    metered: bool
+    events: tuple[Event, ...]
+    cost: int = 0
+    calls: list[list[NHLGame]] = field(default_factory=list)
+
+    def available(self) -> str | None:
+        return None
+
+    async def fetch(self, games) -> Fetched:
+        self.calls.append(list(games))
+        prices = tuple(
+            Price(e.event_id, MONEYLINE, team, None, 1900, "book")
+            for e in self.events
+            for team in (e.away, e.home)
+        )
+        return Fetched(self.name, "/odds", Usage(self.cost, None, None), self.events, prices)
+
+    async def close(self) -> None:
+        pass
+
+
+@contextlib.asynccontextmanager
+async def page_over(db, odds_db, odds: OddsService):
+    """The page's client for member 1's live link, the Parlays cog over `odds`;
+    `odds_db` closed after, a failure too (its thread would keep pytest from
+    exiting)."""
+    try:
+        async with _page_client(db, odds) as page:
+            yield page
+    finally:
+        await odds_db.close()
+
+
+@contextlib.asynccontextmanager
+async def _page_client(db, odds: OddsService):
+    members = {1: member(1)}
+    guild = SimpleNamespace(get_member=members.get, text_channels=[])
+    cogs: dict[str, Any] = {}
+    bot: Any = SimpleNamespace(
+        db=db,
+        config=Config(
+            parlays=ParlaysConfig(enabled=True),
+            web=WebConfig(enabled=True, public_url="https://bets.example.com"),
+        ),
+        nhl=SimpleNamespace(schedule=AsyncMock(return_value=[])),
+        journal=MagicMock(),
+        guilds=[guild],
+        get_guild=lambda gid: guild,
+        get_cog=cogs.get,
+    )
+    cogs["Parlays"] = cog_mod.Parlays(bot, odds=odds)
+    await profiles.assume_defaults(db, 1)
+    await profiles.complete_onboarding(db, 1)
+    token = await links.create(db, 1, datetime.now(UTC), 24)
+    async with TestClient(TestServer(make_app(bot))) as client:
+        yield SimpleNamespace(client=client, db=db, token=token)
+
+
+def first_moneyline(game: dict) -> str:
+    return game["sides"][MONEYLINE][0]["key"]
+
+
+async def test_a_one_leg_slip_on_an_example_game_adds_a_leg_on_another(db):
+    odds_db = await odds_cache.open_cache(":memory:")
+    config = Config(parlays=ParlaysConfig(enabled=True))
+    odds = ExampleOdds(config, db, odds_db, {NHL_FEED: ScriptedSource(NHL_FEED, False, ())})
+    async with page_over(db, odds_db, odds) as page:
+        body = await (await get(page, "games")).json()
+        examples = [g.game_id for g in EXAMPLE_GAMES]
+        assert [game["id"] for game in body["games"]] == examples
+        first = body["games"][0]
+        await saved(page, first_moneyline(first))
+        body = await (await get(page, "games")).json()
+        assert body["adds"] == {"other_game": True, "same_game": True}
+        branches = [game["branch"] for game in body["games"]]
+        assert branches == ["same_game", "parlay", "parlay"]
+        state = await saved(page, first_moneyline(first), first_moneyline(body["games"][1]))
+        assert state["slip"]["kind"] == "2-leg parlay"
+        assert [leg["refusal"] for leg in state["slip"]["legs"]] == [None, None]
+
+
+async def test_todays_games_are_offered_when_the_feed_lists_only_started_ones(db):
+    """The NHL feed's morning (vezina-8jl): its fresh prices are the day
+    before's games', all started; today's were priced hours ago by the
+    fallback, which the page's request calls again."""
+    now = datetime.now(UTC)
+    start, yesterday = now + timedelta(hours=2), now - timedelta(hours=20)
+    for game_id, away, home, at in ((A, "BOS", "TOR", start), (B, "COL", "MIN", start)):
+        await games_store.upsert(db, ScheduledGame(game_id, away, home, at, "FUT"))
+    started = Event(NHL_FEED, "y", "NYR", "STL", yesterday, A - 9)
+    await games_store.upsert(db, ScheduledGame(A - 9, "NYR", "STL", yesterday, "OFF"))
+    today = (
+        Event(THE_ODDS_API, "a", "BOS", "TOR", start, A),
+        Event(THE_ODDS_API, "b", "COL", "MIN", start, B),
+    )
+    feed = ScriptedSource(NHL_FEED, False, (started,))
+    paid = ScriptedSource(THE_ODDS_API, True, today, cost=3)
+    odds_db = await odds_cache.open_cache(":memory:")
+    for source, at in ((paid, now - timedelta(hours=7)), (feed, now - timedelta(minutes=5))):
+        fetched = await source.fetch([])
+        await odds_cache.save_fetch(
+            odds_db,
+            source.name,
+            at=at,
+            endpoint="/odds",
+            markets=fetched.markets,
+            usage=fetched.usage,
+            events=fetched.events,
+            prices=fetched.prices,
+        )
+    config = Config(
+        odds=OddsConfig(fallback=THE_ODDS_API, api_key="k"),
+        parlays=ParlaysConfig(enabled=True, bet_max_age_minutes=60),
+    )
+    odds = OddsService(config, db, odds_db, {NHL_FEED: feed, THE_ODDS_API: paid})
+    async with page_over(db, odds_db, odds) as page:
+        body = await (await get(page, "games")).json()
+        assert [game["id"] for game in body["games"]] == [A, B] and body["problem"] is None
+        assert (len(feed.calls), len(paid.calls)) == (1, 2)  # the fallback, on demand
+        await saved(page, first_moneyline(body["games"][0]))
+        body = await (await get(page, "games")).json()
+        assert by_id(body["games"])[B]["branch"] == "parlay"
+        assert len(paid.calls) == 2  # fresh now: no other call
 
 
 async def test_props_are_fetched_through_fresh_props_for_a_game_the_slip_can_take(world):
@@ -454,7 +594,7 @@ async def test_no_props_are_fetched_for_a_game_the_slip_cant_take(world):
 # ---- placing ------------------------------------------------------------------------
 
 
-async def test_placing_a_public_bet_posts_it_in_stocks_chat_and_shows_the_bet(world):
+async def test_placing_a_public_bet_posts_it_in_the_books_and_shows_the_bet(world):
     await saved(world, TOR_ML)
     response = await place(world, 1, [1666], public=True)
     assert response.status == 200
@@ -513,7 +653,7 @@ async def test_a_stale_version_places_nothing(world):
     assert await bets(world) == []
 
 
-async def test_a_leg_whose_game_started_places_nothing(world):
+async def test_a_leg_off_the_offer_places_nothing(world):
     await saved(world, TOR_ML)
     world.odds.fresh_quotes.return_value = OddsBoard((), None, False, None)  # off the offer
     response = await place(world, 1, [1666])
@@ -522,6 +662,47 @@ async def test_a_leg_whose_game_started_places_nothing(world):
     assert body["error"] == f"Not placed: TOR moneyline: {tree.GONE_OFF_OFFER}"
     assert body["state"]["slip"]["legs"][0]["refusal"] == tree.GONE_OFF_OFFER
     assert await bets(world) == []
+
+
+async def test_a_leg_whose_game_the_nhl_lists_as_started_places_nothing(world):
+    await saved(world, TOR_ML)
+    world.schedule[0] = ScheduledGame(A, "BOS", "TOR", world.start, "LIVE")  # before the odds'
+    response = await place(world, 1, [1666])
+    assert response.status == 409
+    body = await response.json()
+    assert body["error"] == f"Not placed: TOR moneyline: {tree.GONE_OFF_OFFER}"
+    assert body["state"]["slip"]["legs"][0]["refusal"] == tree.GONE_OFF_OFFER
+    assert await bets(world) == [] and await cash(world) == market.STARTING
+
+
+async def test_a_game_that_starts_while_placing_places_nothing(world, monkeypatch):
+    """The page's checks pass before puck drop; placing's clock, read again
+    just before storing, is past it (placing.Betting.clock)."""
+    await saved(world, TOR_ML)
+    monkeypatch.setattr(placing, "datetime", frozen_datetime(world.start))
+    response = await place(world, 1, [1666])
+    assert response.status == 409
+    body = await response.json()
+    assert body["error"] == "Not placed: BOS @ TOR has already started: bets close at puck drop."
+    assert await bets(world) == [] and await cash(world) == market.STARTING
+    assert (await link(world)).parlay_id is None
+
+
+async def test_the_games_and_the_draft_leave_out_a_game_the_nhl_has_started(world):
+    world.schedule[1] = ScheduledGame(B, "COL", "MIN", datetime.now(UTC), "FUT")  # its puck drop
+    body = await (await get(world, "games")).json()
+    assert [game["id"] for game in body["games"]] == [A]
+    state = await saved(world, TOR_ML, COL_ML)
+    refusals = [leg["refusal"] for leg in state["slip"]["legs"]]
+    assert refusals == [None, tree.GONE_OFF_OFFER]
+
+
+async def test_a_player_bet_on_a_game_the_nhl_has_started_isnt_kept(world):
+    await get(world, f"games/{A}/props")
+    world.schedule[0] = ScheduledGame(A, "BOS", "TOR", world.start, "LIVE")
+    state = await saved(world, world.prop_key)  # its props refreshed as placing does
+    assert [leg["refusal"] for leg in state["slip"]["legs"]] == [tree.GONE_OFF_OFFER]
+    world.odds.fresh_props.assert_awaited()
 
 
 async def test_a_stake_the_rules_refuse_is_a_422_with_placings_text(world):

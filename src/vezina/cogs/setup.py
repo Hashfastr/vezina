@@ -35,6 +35,7 @@ from vezina.layout.reconcile import (
     CreateRole,
     GuildSnapshot,
     MoveChannel,
+    RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
     SyncRolePermissions,
@@ -202,6 +203,12 @@ class Applier:
                     overwrites=self._merged(channel, ow)[1],
                     reason=REASON,
                 )
+            case RenameChannel(former_name, name, ow):
+                channel = self.channels.pop(former_name)
+                await channel.edit(
+                    name=name, overwrites=self._merged(channel, ow)[1], reason=REASON
+                )
+                self.channels[name] = channel
             case SyncOverwrites(name, is_category, ow):
                 target = (self.categories if is_category else self.channels)[name]
                 changed, merged = self._merged(target, ow)
@@ -325,6 +332,17 @@ async def settle_roles(guild: Any, expected: dict[int, str]) -> bool:
     return await cache_shows(renamed)
 
 
+async def settle_channels(guild: Any, renamed: list[str]) -> bool:
+    """Wait until the guild cache shows the renamed channels (cache_shows): the
+    topic and guide steps find channels in the cache by their new names."""
+
+    def shown() -> bool:
+        live = {c.name for c in live_channels(guild)}
+        return all(name in live for name in renamed)
+
+    return await cache_shows(shown)
+
+
 async def adopt_team_roles(bot: Any, guild: discord.Guild) -> tuple[list[str], bool]:
     """Rename the server's own team roles to Vezina's names, keeping their
     members, and strip their permissions (team roles hold none: access comes
@@ -384,6 +402,12 @@ async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | Non
         log.exception("/setup stopped")
         stop = f"⚠️ Setup stopped at {exc}. Fix that, then rerun /setup."
         return summarize(exc.counts, [*extra, stop])
+    renamed = [a.name for a in actions if isinstance(a, RenameChannel)]
+    if renamed and not await settle_channels(guild, renamed):
+        extra.append(
+            "⚠️ Discord is slow to show the renamed channels: rerun /setup for their "
+            "topics and guides."
+        )
     for step in steps:  # one failing step must not skip the rest (e.g. mute restores)
         try:
             line = await step(bot, guild)

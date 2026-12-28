@@ -347,7 +347,7 @@ def test_setup_step_and_layout():
     assert (40, cog_mod.tickers_step) in cog_mod.Stocks.setup_steps
     spec = build_spec(Config())
     stocks_category = next(c for c in spec.categories if c.name == names.STOCKS)
-    assert [c.name for c in stocks_category.channels] == [names.STOCKS_CHAT, names.TICKERS]
+    assert [c.name for c in stocks_category.channels] == [names.THE_BOOKS, names.TICKERS]
 
 
 async def test_backfill_loads_two_weeks_once(env):

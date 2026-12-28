@@ -231,8 +231,9 @@ class FakeMessage:
 
 class FakeChannel:
     """A text channel keeping the messages it sent (``messages`` by id, ``sent``
-    their contents). Message ids count up from ``first_id``; with ``no_pings``
-    every send must pass ``AllowedMentions.none()``."""
+    their contents, ``replies`` each send's (reference, mention_author)).
+    Message ids count up from ``first_id``; with ``no_pings`` every send must
+    pass ``AllowedMentions.none()``."""
 
     def __init__(
         self,
@@ -248,12 +249,21 @@ class FakeChannel:
         self.mention = f"#{name}"
         self.messages = {m.id: m for m in messages}
         self.sent: list = []
+        self.replies: list = []
         self.guild: Any = None
         self.next_id = first_id
         self.no_pings = no_pings
 
     async def send(
-        self, content=None, *, embed=None, view=None, file=None, allowed_mentions=None
+        self,
+        content=None,
+        *,
+        embed=None,
+        view=None,
+        file=None,
+        allowed_mentions=None,
+        reference=None,
+        mention_author=None,
     ) -> FakeMessage:
         if self.no_pings:
             assert allowed_mentions is not None
@@ -262,6 +272,7 @@ class FakeChannel:
         self.next_id += 1
         self.messages[msg.id] = msg
         self.sent.append(content)
+        self.replies.append((reference, mention_author))
         return msg
 
     async def fetch_message(self, message_id: int) -> FakeMessage:

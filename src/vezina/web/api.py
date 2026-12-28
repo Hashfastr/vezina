@@ -23,7 +23,7 @@ Endpoints (`BetApi.add_routes`; JSON shapes in `state_json`, `games_json`,
   link's state now (changed on Discord or in another tab, or placed).
 - POST /<token>/api/place {version, public, odds}: places the link's draft at
   `version` at the odds the page showed (Betting.place, claiming the link:
-  links.claim), a public bet's slip posted in #stocks-chat (Parlays
+  links.claim), a public bet's slip posted in #the-books (Parlays
   page_poster). Nothing placed: 409 (the slip is out of date: changed, a leg
   gone, odds moved, placed elsewhere) or 422 (refused: a rule, the cash, the
   cooldown...), each with the error and the state now.
@@ -53,7 +53,7 @@ import math
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
@@ -85,7 +85,6 @@ from vezina.parlays.store import Parlay
 from vezina.parlays.tree import KINDS, DraftPrice, LegPrice
 from vezina.parlays.view import (
     TOO_SHORT,
-    age_text,
     odds_text,
     pick_text,
     prop_pick_text,
@@ -128,9 +127,9 @@ NOT_ADDABLE = "That game can't take another leg on your slip."
 NO_PROPS_LEFT = "None of this game's player bets can join your slip."
 # a public bet placed on the page: where its slip went (placing POST_TEXTS' words)
 POST_TEXTS = {
-    POSTED: "Its slip is posted in #stocks-chat.",
-    UNRECORDED: "Its slip is posted in #stocks-chat, but it won't show the result.",
-    NOT_POSTED: "It couldn't be posted in #stocks-chat, so only you see it.",
+    POSTED: "Its slip is posted in #the-books.",
+    UNRECORDED: "Its slip is posted in #the-books, but it won't show the result.",
+    NOT_POSTED: "It couldn't be posted in #the-books, so only you see it.",
 }
 
 
@@ -172,10 +171,6 @@ def _iso(at: datetime | None) -> str | None:
     return at.astimezone(UTC).isoformat() if at is not None else None
 
 
-def _seconds(age: timedelta | None) -> int | None:
-    return None if age is None else max(0, int(age.total_seconds()))
-
-
 def draft_json(draft: Draft) -> dict[str, Any]:
     return {"legs": list(draft.legs), "stake": draft.stake, "public": draft.public}
 
@@ -207,7 +202,7 @@ def slip_json(draft: Draft, priced: DraftPrice) -> dict[str, Any]:
     """The draft priced now (tree.price_draft): per leg its title and odds,
     the combined odds and running cashout up to it (a refused leg has none,
     and `refusal` says why placing refuses it), the kind, a same game
-    parlay's trim, the total odds, what a win pays and the odds' age."""
+    parlay's trim, the total odds and what a win pays."""
     pricing = priced.pricing
     prices = iter(pricing.legs)  # the legs not refused, in order
     legs = [
@@ -241,8 +236,6 @@ def slip_json(draft: Draft, priced: DraftPrice) -> dict[str, Any]:
         "odds_text": odds_text(pricing.odds_milli) if priced_legs else None,
         "too_short": TOO_SHORT if priced_legs and pricing.odds_milli <= MILLI else None,
         "payout": pricing.payout,
-        "odds_age_seconds": _seconds(priced.age),
-        "odds_age_text": age_text(priced.age) if priced.age is not None else None,
     }
 
 
@@ -304,7 +297,8 @@ def games_json(
     names, the panel's title); those a next leg may be on
     (tree.leg_games) with its `branch` ("first": an empty slip's, "parlay":
     another game, "same_game": more bets on the slip's game), bet types
-    (tree.KINDS' keys, "props" fetched by the props endpoint) and each game
+    (tree.KINDS' keys and names, not the panel's descriptions: vezina-8jl;
+    "props" fetched by the props endpoint) and each game
     market's sides (tree.leg_offers); the others with `branch` None."""
     addable = set(tree.leg_games(legs, offered, max_legs=max_legs, props_offered=props_offered))
     taken = tree.taken(legs)
@@ -330,7 +324,7 @@ def games_json(
             fitting = tree.leg_offers(legs, offered, game_id, max_legs)
             game["branch"] = "first" if not legs else "same_game" if game_id in taken else "parlay"
             game["bet_types"] = [
-                {"key": kind, "name": KINDS[kind][0], "description": KINDS[kind][1]}
+                {"key": kind, "name": KINDS[kind][0]}
                 for kind in tree.bet_types(fitting, game_id, props_offered)
             ]
             game["sides"] = {
@@ -671,12 +665,15 @@ async def draft_offers(
     props from the cache only) after the draft's player bets' games' props
     refreshed as placing refreshes them (Betting.offered_now: fresh_props,
     its window, budget and pacing), so a player-bet leg stays on offer past
-    the cache's age and is shown at the price placing takes (found first)."""
+    the cache's age and is shown at the price placing takes (found first).
+    Neither lists a game the NHL lists as started (Betting.nhl_started)."""
     offered, problem = await betting.panel_offers(now)
     props = [pick for pick in draft.picks() if pick is not None and pick[1].is_prop]
     if not props:
         return offered, problem
     fresh, props_problem, _ = await betting.offered_now(props, now)
+    started = await betting.nhl_started(fresh, now)
+    fresh = [o for o in fresh if o.game_id not in started]
     problems = [text for text in (problem, props_problem) if text]
     return fresh + offered, " ".join(dict.fromkeys(problems)) or None
 

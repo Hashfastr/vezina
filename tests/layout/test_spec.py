@@ -256,6 +256,18 @@ def test_unique_channel_names_and_discord_limits():
     assert len(SPEC.roles) < 250
 
 
+def test_former_names_belong_to_spec_channels_and_name_none_of_them():
+    """Every names.FORMER_NAMES entry is on its spec channel, and no former name
+    is a channel the spec still has (/setup would rename it away)."""
+    specs = {ch.name: ch for c in SPEC.categories for ch in c.channels}
+    assert {n: specs[n].former_names for n in names.FORMER_NAMES} == names.FORMER_NAMES
+    assert {n: ch.former_names for n, ch in specs.items() if ch.former_names} == (
+        names.FORMER_NAMES
+    )
+    former = {f for formers in names.FORMER_NAMES.values() for f in formers}
+    assert not former & set(specs)
+
+
 def test_channel_overwrites_are_the_channels_own():
     rules = channel_overwrites(SPEC, names.RULES)
     memes = channel_overwrites(SPEC, names.FREAKY_MEMES)

@@ -8,6 +8,7 @@ import discord
 
 from tests.fakes import fake_category, fake_channel, fake_guild, fake_interaction, fake_role
 from tests.layout.spec_lookup import channel_overwrites
+from vezina import names
 from vezina.cogs import setup as setup_cog
 from vezina.config import Config, RolesConfig
 from vezina.cutover import store as cutover_store
@@ -17,6 +18,7 @@ from vezina.layout.reconcile import (
     CreateChannel,
     CreateRole,
     MoveChannel,
+    RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
     SyncRolePermissions,
@@ -665,3 +667,57 @@ async def test_refused_layout_action_is_named_and_stops_setup(db):
     summary = await setup_cog.run_setup(SimpleNamespace(db=db, config=Config()), guild, [step])
     assert "Setup stopped at CreateCategory Information: Missing Permissions" in summary
     step.assert_not_awaited()
+
+
+def formerly_named_books() -> tuple[MagicMock, MagicMock]:
+    """(the Stocks category, its channel still under #the-books' former name)."""
+    stocks = fake_category(names.STOCKS)
+    [former] = names.FORMER_NAMES[names.THE_BOOKS]
+    return stocks, fake_channel(former, stocks, channel_id=77)
+
+
+async def test_apply_rename_edits_name_and_overwrites_in_one_edit():
+    stocks, books = formerly_named_books()
+    guild = fake_guild(categories=[stocks], channels=[books])
+    deny_all = {EVERYONE: (frozenset(), frozenset({"view_channel"}))}
+    counts = await setup_cog.apply_actions(
+        guild,
+        [
+            RenameChannel(books.name, names.THE_BOOKS, deny_all),
+            SyncOverwrites(names.THE_BOOKS, False, deny_all),  # tracked by its new name
+        ],
+        CFG,
+    )
+    assert counts == {"RenameChannel": 1, "SyncOverwrites": 1}
+    first = books.edit.await_args_list[0].kwargs
+    assert first["name"] == names.THE_BOOKS
+    assert first["overwrites"][guild.default_role].view_channel is False
+
+
+async def test_setup_renames_the_old_channel_in_place(db):
+    """vezina-ftg: #the-books is the old channel renamed (same id, history and
+    pins), never a second channel; the steps run once the cache shows it."""
+    stocks, books = formerly_named_books()
+    books.edit.side_effect = lambda **kw: setattr(books, "name", kw.get("name", books.name))
+    guild = fake_guild(categories=[stocks], channels=[books])
+    seen: list[str] = []
+
+    async def step(bot, guild):
+        seen.extend(c.name for c in guild.text_channels)
+
+    summary = await setup_cog.run_setup(SimpleNamespace(db=db, config=Config()), guild, [step])
+    assert "RenameChannel: 1" in summary
+    created = [c.args[0] for c in guild.create_text_channel.await_args_list]
+    assert names.THE_BOOKS not in created and books.name not in created
+    assert books.name == names.THE_BOOKS and books.id == 77
+    assert seen == [names.THE_BOOKS]
+
+
+async def test_setup_notes_a_rename_the_cache_never_shows(db, monkeypatch):
+    stocks, books = formerly_named_books()  # edit accepted; the cache keeps the old name
+    guild = fake_guild(categories=[stocks], channels=[books])
+    monkeypatch.setattr(guild_service.asyncio, "sleep", AsyncMock())
+    step = AsyncMock(return_value="step ran")
+    summary = await setup_cog.run_setup(SimpleNamespace(db=db, config=Config()), guild, [step])
+    assert "slow to show the renamed channels: rerun /setup" in summary
+    assert "step ran" in summary  # the other channels' steps still run

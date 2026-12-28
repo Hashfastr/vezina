@@ -459,6 +459,11 @@ def has_started(leg: Leg, now: datetime, game_states: Mapping[int, str]) -> bool
     return now >= leg.start or game_states.get(leg.game_id) not in PRE_GAME_STATES
 
 
+def started_error(leg: Leg) -> str:
+    """The refusal of a leg whose game `has_started`."""
+    return f"{leg.away} @ {leg.home} has already started: bets close at puck drop."
+
+
 def repeat_error(leg: Leg, first: Selection) -> str:
     """The refusal of a second leg on a game (`first` its first pick) in a
     slip that isn't a same game parlay."""
@@ -479,7 +484,7 @@ def leg_error(
     if (error := selection_error(leg)) is not None:
         return error
     if has_started(leg, now, game_states):
-        return f"{game} has already started: bets close at puck drop."
+        return started_error(leg)
     if now - leg.priced_at > max_odds_age:
         minutes = int((now - leg.priced_at).total_seconds() // 60)
         return f"The odds for {game} are {minutes} minutes old; get fresh odds and try again."

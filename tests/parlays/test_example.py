@@ -13,7 +13,7 @@ from vezina.odds.service import PROPS_OFF, OddsService
 from vezina.onboarding import store as profiles
 from vezina.parlays import example, settlement
 from vezina.parlays.draft import Draft
-from vezina.parlays.example import AWAY, EXAMPLE_GAME_ID, HOME, ExampleOdds
+from vezina.parlays.example import AWAY, EXAMPLE_GAME_ID, EXAMPLE_GAMES, HOME, ExampleOdds
 from vezina.parlays.offers import offers, prop_offers
 from vezina.parlays.placing import ODDS_MOVED, Betting
 from vezina.parlays.rules import (
@@ -87,24 +87,39 @@ def example_odds(db, odds_db, feed: CountingFeed | None = None, **odds: Any) -> 
 # ---- the game ---------------------------------------------------------------
 
 
+FIRST = example.example_game(EXAMPLE_GAME_ID)
+
+
 @pytest.mark.parametrize("minute", [0, 1, 30, 59])
-def test_the_example_starts_2_to_3_hours_ahead_all_the_hour(minute):
+def test_the_examples_start_staggered_2_to_5_hours_ahead_all_the_hour(minute):
     now = NOW.replace(minute=minute)
-    start = example.start(now)
-    assert timedelta(hours=2) < start - now <= timedelta(hours=3)
-    assert start == datetime(2026, 12, 27, 20, tzinfo=UTC)
+    starts = [example.start(game, now) for game in EXAMPLE_GAMES]
+    assert timedelta(hours=2) < starts[0] - now <= timedelta(hours=3)
+    assert starts == [datetime(2026, 12, 27, hour, tzinfo=UTC) for hour in (20, 21, 22)]
 
 
-def test_the_example_game_id_is_no_nhl_games():
-    assert example.is_example(EXAMPLE_GAME_ID) and not example.is_example(GAME)
-    assert len(str(EXAMPLE_GAME_ID)) < len(str(GAME))
+def test_the_example_games_are_distinct_and_no_nhl_games():
+    ids = [game.game_id for game in EXAMPLE_GAMES]
+    assert ids == [EXAMPLE_GAME_ID, 999_998, 999_997]
+    assert all(example.is_example(i) and len(str(i)) < len(str(GAME)) for i in ids)
+    assert not example.is_example(GAME)
+    teams = [team for game in EXAMPLE_GAMES for team in (game.away, game.home)]
+    assert teams == ["EXAMPLE", "DEBUG", "SAMPLE", "DEMO", "MOCK", "DRILL"]
+    players = [player for game in EXAMPLE_GAMES for player in example.players(game)]
+    assert len({p.nhl_id for p in players}) == len({p.name for p in players}) == 24
+    for game in EXAMPLE_GAMES:  # four a team
+        assert sorted(p.team for p in example.players(game)) == sorted([game.away, game.home] * 4)
 
 
 async def test_the_example_is_on_offer_at_fixed_odds_without_calls_or_rows(db, odds_db):
     feed = CountingFeed()
     odds = example_odds(db, odds_db, feed)
     board = await odds.fresh_quotes(NOW)
-    found = {(o.selection.market, o.selection.side): o for o in offers(board.quotes)}
+    offered = offers(board.quotes)
+    assert {o.game_id for o in offered} == {game.game_id for game in EXAMPLE_GAMES}
+    found = {
+        (o.selection.market, o.selection.side): o for o in offered if o.game_id == EXAMPLE_GAME_ID
+    }
     assert {(m, s): (o.selection.point, o.odds_milli) for (m, s), o in found.items()} == {
         (MONEYLINE, AWAY): (None, 2300),
         (MONEYLINE, HOME): (None, 1667),
@@ -115,12 +130,22 @@ async def test_the_example_is_on_offer_at_fixed_odds_without_calls_or_rows(db, o
     }
     first = found[(MONEYLINE, AWAY)]
     assert (first.game_id, first.away, first.home) == (EXAMPLE_GAME_ID, "EXAMPLE", "DEBUG")
-    assert first.priced_at == NOW and first.start == example.start(NOW)
+    assert first.priced_at == NOW and first.start == example.start(FIRST, NOW)
     assert board.fetched_at == NOW
     assert feed.calls == []  # no NHL game: no odds call, for the example neither
     assert await cache.newest_fetch(odds_db, ok_only=False) is None  # nothing stored
     assert await odds.nhl_games(NOW) == []  # the refreshes never see it
-    assert await odds.bet_games(NOW) == [NHLGame(EXAMPLE_GAME_ID, AWAY, HOME, example.start(NOW))]
+    assert await odds.bet_games(NOW) == [example.nhl_game(game, NOW) for game in EXAMPLE_GAMES]
+    assert (await odds.bet_games(NOW))[0] == NHLGame(
+        EXAMPLE_GAME_ID, AWAY, HOME, example.start(FIRST, NOW)
+    )
+
+
+async def test_the_examples_prices_never_make_the_odds_fresh(db, odds_db):
+    """vezina-8jl: with only the examples priced, the NHL's games are still
+    refreshed on demand (their prices aren't the cache's)."""
+    odds = example_odds(db, odds_db)
+    assert await odds.quotes(NOW) and not await odds.is_fresh(NOW)
 
 
 async def test_without_debug_there_is_no_example(db, odds_db):
@@ -134,23 +159,29 @@ async def test_without_debug_there_is_no_example(db, odds_db):
 async def test_the_examples_props_follow_prop_markets(db, odds_db):
     odds = example_odds(db, odds_db)  # the default markets: no key needed for the example
     assert odds.props_offered() is True
-    board = await odds.fresh_props(example.nhl_game(NOW), NOW)
+    board = await odds.fresh_props(example.nhl_game(FIRST, NOW), NOW)
     found = prop_offers(board.quotes)
     assert board.problem is None and board.fetched_at == NOW
     assert {o.selection.market for o in found} == {ANYTIME_GOAL, POINTS, ASSISTS, SHOTS, SAVES}
-    goalies = {p.nhl_id for p in example.players() if p.position == "G"}
+    assert {o.game_id for o in found} == {EXAMPLE_GAME_ID}  # the game's only
+    goalies = {p.nhl_id for p in example.players(FIRST) if p.position == "G"}
     assert {o.selection.player_id for o in found if o.selection.market == SAVES} == goalies
     assert all(o.selection.player_id not in goalies for o in found if o.selection.market != SAVES)
-    assert prop_offers(await odds.prop_quotes(NOW)) == found  # every game's, cached or not
+    every = prop_offers(await odds.prop_quotes(NOW))  # every game's, cached or not
+    assert {o.game_id for o in every} == {game.game_id for game in EXAMPLE_GAMES}
+    assert [o for o in every if o.game_id == EXAMPLE_GAME_ID] == found
+    assert prop_offers(await odds.prop_quotes(NOW, 999_998)) == [
+        o for o in every if o.game_id == 999_998
+    ]
     assert await odds.prop_quotes(NOW, GAME) == []  # a real game's: the cache's only
-    players = await odds.game_players(example.nhl_game(NOW), NOW)
+    players = await odds.game_players(example.nhl_game(FIRST, NOW), NOW)
     assert players is not None and {p.team for p in players} == {AWAY, HOME}
 
 
 async def test_no_prop_markets_no_example_props(db, odds_db):
     odds = example_odds(db, odds_db, prop_markets=())
     assert odds.props_offered() is False
-    board = await odds.fresh_props(example.nhl_game(NOW), NOW)
+    board = await odds.fresh_props(example.nhl_game(FIRST, NOW), NOW)
     assert (board.quotes, board.problem) == ((), PROPS_OFF)
     alternates = example_odds(db, odds_db, prop_markets=("player_goals", "player_goals_alternate"))
     assert example.prop_markets(alternates.config.prop_markets) == (GOALS,)
@@ -171,6 +202,7 @@ async def betting(db, odds_db):
         config=ParlaysConfig(),
         cooldown=Cooldown(timedelta(0)),
         journal=MagicMock(),
+        clock=lambda: NOW,
     )
 
 
@@ -187,10 +219,26 @@ async def test_a_same_game_parlay_on_the_example_is_placed_end_to_end(betting, d
     parlay = placement.parlay
     assert parlay is not None and parlay.kind == SAME_GAME_PARLAY
     assert [leg.leg.game_id for leg in parlay.legs] == [EXAMPLE_GAME_ID] * 2
-    assert parlay.legs[0].leg.start == example.start(NOW)
+    assert parlay.legs[0].leg.start == example.start(FIRST, NOW)
     assert parlay.legs[0].leg.provider == example.PROVIDER
     betting.nhl.schedule.assert_not_awaited()  # its schedule entry is its own
     assert (await stocks.account(db, 1)).cash == market.STARTING - 10
+
+
+async def test_a_parlay_across_the_example_games_is_placed(betting):
+    offered, _ = await betting.panel_offers(NOW)
+    picked = [
+        next(o for o in offered if o.game_id == game.game_id and o.selection.market == TOTAL)
+        for game in EXAMPLE_GAMES
+    ]
+    placement = await betting.place(
+        1, Draft.of(picked, 10, False), locked(picked), poster=None, now=NOW
+    )
+    parlay = placement.parlay
+    assert parlay is not None and parlay.kind == "3-leg parlay"
+    assert [leg.leg.game_id for leg in parlay.legs] == [g.game_id for g in EXAMPLE_GAMES]
+    assert [leg.leg.start for leg in parlay.legs] == [example.start(g, NOW) for g in EXAMPLE_GAMES]
+    betting.nhl.schedule.assert_not_awaited()
 
 
 async def test_placing_on_the_example_reprices_and_refuses_as_usual(betting):
@@ -211,12 +259,12 @@ async def test_placing_on_the_example_reprices_and_refuses_as_usual(betting):
 
 def example_leg(selection: Selection) -> Leg:
     return Leg(
-        EXAMPLE_GAME_ID, AWAY, HOME, NOW, selection, 2000, "example", NOW, "example", "example"
+        EXAMPLE_GAME_ID, AWAY, HOME, NOW, selection, 2000, "example", NOW, "example", FIRST.event_id
     )
 
 
 def verdict(selection: Selection, hit: bool, away: int = 2, home: int = 3) -> str | None:
-    result = example.final_result(away, home)
+    result = example.final_result(FIRST, away, home)
     stats = example.prop_stats(selection, hit) if selection.is_prop else None
     found = settlement.leg_verdict(example_leg(selection), result, NOW, timedelta(hours=48), stats)
     return found[0] if found else None

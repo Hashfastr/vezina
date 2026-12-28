@@ -6,11 +6,14 @@ vezina.odds.providers) and calls them:
 - `scheduled_refresh(now)`: the parlays cog's loop, every few minutes; calls
   a source only when vezina.odds.schedule says a refresh is due (game days
   only) and, for a metered source, the month's budget less the reserve allows.
-- `fresh_quotes(now)`: for /odds and placing (vezina-dp1.7): when the
-  newest prices are older than [parlays] bet_max_age_minutes, refresh first
-  if allowed (the reserve may be used; a metered source only when a game
-  starts within ON_DEMAND_METERED), then return the cached prices no older
-  than that, how old they are and, if they couldn't be refreshed, why.
+- `fresh_quotes(now)`: for /odds and placing (vezina-dp1.7): when no game
+  not started has prices at most [parlays] bet_max_age_minutes old (a call
+  that priced only started games doesn't count: the NHL feed lists the day
+  before's games until late morning, vezina-8jl), refresh first if allowed
+  (the reserve may be used; a metered source only when a game starts within
+  ON_DEMAND_METERED; the fallback even when the provider was called moments
+  ago), then return the cached prices no older than that, how old they are
+  and, if they couldn't be refreshed, why.
 - `status(now)`: what moderators see (`status_lines`): the source, its last
   and next call, the credits used and left this month.
 
@@ -74,6 +77,7 @@ LOOKAHEAD = timedelta(days=8)  # NHL games to match events against (the schedule
 KEEP_EVENTS = timedelta(days=1)  # cached events are pruned this long after their start
 UNAVAILABLE = "Odds are unavailable right now."
 NO_PRICES = "The odds source has no prices right now; try again later."
+CHECKED_RECENTLY = "The odds were checked moments ago."
 MONTH_SPENT = "This month's odds budget is spent."
 # a metered source is called on demand only when a game starts this soon (owner
 # decision, 2026-12-25): off days and breaks spend no credits on requests
@@ -347,7 +351,7 @@ class OddsService:
             return UNAVAILABLE
         last = await self.last_call(provider)
         if last is not None and now - last < self.min_gap:
-            return "The odds were checked moments ago."
+            return CHECKED_RECENTLY
         if not on_demand:
             cfg = self.config
             if provider.metered:
@@ -475,7 +479,13 @@ class OddsService:
                     return None
                 why = NO_PRICES
             elif self.problem(self.primary, now) is None:
-                return why  # not due, or asked moments ago: the fallback waits too
+                if not on_demand:
+                    return why  # not due, or asked moments ago: the fallback waits too
+                # on demand no game to come has fresh prices (`is_fresh`): the
+                # provider's last call failed or priced none (the NHL feed lists
+                # the day before's games until late morning), so the fallback is asked
+                if why == CHECKED_RECENTLY and await self.last_call_ok(self.primary):
+                    why = NO_PRICES
             fallback = self.fallback
             if (
                 fallback is not None
@@ -492,9 +502,19 @@ class OddsService:
         fetched = await self.call(provider, games, now)
         return fetched is not None and self.priced(fetched, now)
 
+    async def last_call_ok(self, provider: Provider) -> bool:
+        """Whether `provider`'s last call succeeded (false before the first)."""
+        last = await self.last_call(provider)
+        ok = await cache.newest_fetch(self.odds_db, provider=provider.name)
+        return last is not None and ok == last
+
     async def is_fresh(self, now: datetime) -> bool:
-        newest = await cache.newest_fetch(self.odds_db)
-        return newest is not None and now - newest <= self.max_age
+        """Whether a game not started has cached prices at most
+        bet_max_age_minutes old. A recent call that priced only started games
+        (the NHL feed's morning listing of the day before's) doesn't count,
+        nor do ExampleOdds' example prices (not in the cache)."""
+        since = now - self.max_age
+        return any(q.fetched_at >= since for q in await cache.upcoming_quotes(self.odds_db, now))
 
     async def scheduled_refresh(self, now: datetime | None = None) -> str | None:
         """The loop's tick: a refresh when one is due (see `refresh`)."""
@@ -507,8 +527,8 @@ class OddsService:
         return best_quotes(quotes, self.primary.name, fresh_since=now - self.max_age)
 
     async def fresh_quotes(self, now: datetime | None = None) -> OddsBoard:
-        """The cached prices of games not started, refreshed first when older
-        than bet_max_age_minutes and a call is allowed."""
+        """The cached prices of games not started, refreshed first when none
+        is at most bet_max_age_minutes old (`is_fresh`) and a call is allowed."""
         now = now or datetime.now(UTC)
         problem: str | None = None
         refreshed = False

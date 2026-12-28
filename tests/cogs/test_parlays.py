@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -16,12 +16,15 @@ from tests.fakes import (
     FakeMessage,
     fake_interaction,
     fake_member,
+    forbidden,
     frozen_datetime,
+    http_error,
     invoke,
     invoke_checked,
     not_found,
 )
 from tests.fakes import member as guild_member
+from vezina import names
 from vezina.cogs import parlays as cog_mod
 from vezina.config import Config, ParlaysConfig, WebConfig
 from vezina.contracts.players import Player
@@ -123,7 +126,7 @@ def env(db):
             raise httpx.ConnectError("no result")
         return found
 
-    channel = FakeChannel("stocks-chat", cid=77)
+    channel = FakeChannel("the-books", cid=77)
     user = SimpleNamespace(send=AsyncMock())
     bot = SimpleNamespace(
         db=db,
@@ -347,6 +350,127 @@ async def test_network_errors_on_slips_and_dms_never_block_settlement(env, db):
     env.user.send.assert_awaited_once()
 
 
+# ---- outcome posts (vezina-b4q) ----------------------------------------------
+
+
+def replied_to(channel: FakeChannel, n: int = 0) -> tuple[int, int, bool] | None:
+    """The (message, channel, fail_if_not_exists) the channel's n-th send
+    replied to, None for a plain message; mention_author off for a reply."""
+    reference, mention_author = channel.replies[n]
+    if reference is None:
+        return None
+    assert mention_author is False
+    return reference.message_id, reference.channel_id, reference.fail_if_not_exists
+
+
+async def outcome_rows(db) -> list[tuple]:
+    rows = await db.fetchall(
+        "SELECT parlay_id, tries, posted_at IS NOT NULL AS posted, message "
+        "FROM parlay_outcome_posts ORDER BY parlay_id"
+    )
+    return [tuple(r) for r in rows]
+
+
+async def test_a_won_public_bet_replies_to_its_slip_once_across_restarts(env, db):
+    env.channel.no_pings = True  # every send mentions no one
+    placed = await bet(db, leg(A, Selection(MONEYLINE, "TOR")), public=True)
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    assert env.channel.sent == [f"<@1> won: game bet #{placed.id} paid 20 points (+10)."]
+    assert replied_to(env.channel) == (900 + placed.id, 77, False)  # a deleted slip: plain
+    assert await outcome_rows(db) == [(placed.id, 0, 1, "77:5000")]
+    await env.cog.sweep(NOW)
+    await env.cog.on_game_final(A)
+    restarted = cog_mod.Parlays(cast(Any, env.bot), odds=cast(Any, env.cog.odds))
+    await restarted.sweep(NOW)
+    await restarted.settle(placed.id, NOW)
+    assert len(env.channel.sent) == 1
+    env.user.send.assert_not_awaited()  # a public bet isn't DM'd
+
+
+async def test_lost_and_refunded_public_bets_post_their_outcome(env, db):
+    lost = await bet(
+        db, leg(A, Selection(MONEYLINE, "BOS")), leg(B, Selection(MONEYLINE, "COL")), public=True
+    )
+    refunded = await bet(db, leg(B, Selection(MONEYLINE, "MIN")), stake=25, public=True)
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.on_game_final(A)  # its first leg lost: settled at once
+    env.results[B] = landing(B, state="FUT", schedule="PPD")
+    await env.cog.sweep(NOW)  # postponed: refunded
+    assert env.channel.sent == [
+        f"<@1> lost: 2-leg parlay #{lost.id} (10 points).",
+        f"<@1>'s game bet #{refunded.id} was refunded (25 points).",
+    ]
+    assert replied_to(env.channel, 1) == (900 + refunded.id, 77, False)
+
+
+async def test_a_private_bet_posts_no_outcome(env, db):
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")))
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    assert env.channel.sent == [] and await outcome_rows(db) == []
+    env.user.send.assert_awaited_once()  # its DM, as before
+
+
+async def test_a_refused_reply_posts_the_outcome_as_a_plain_message(env, db):
+    placed = await bet(db, leg(A, Selection(MONEYLINE, "TOR")), public=True)
+    send = env.channel.send
+
+    async def no_replies(content=None, **kwargs):
+        if kwargs.get("reference") is not None:
+            raise forbidden("Missing Permissions")  # no Read Message History
+        return await send(content, **kwargs)
+
+    env.channel.send = no_replies
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    assert env.channel.sent == [f"<@1> won: game bet #{placed.id} paid 20 points (+10)."]
+    assert replied_to(env.channel) is None
+    assert await outcome_rows(db) == [(placed.id, 0, 1, "77:5000")]
+
+
+async def test_a_failed_outcome_post_is_tried_again_by_the_next_sweep(env, db):
+    placed = await bet(db, leg(A, Selection(MONEYLINE, "TOR")), public=True)
+    send = env.channel.send
+    env.channel.send = AsyncMock(side_effect=http_error(503))
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.on_game_final(A)  # the reply, then the plain message: both fail
+    assert env.channel.send.await_count == 2
+    assert (await parlays.get(db, placed.id)).status == WON  # type: ignore[union-attr]
+    assert await outcome_rows(db) == [(placed.id, 1, 0, None)]
+    env.channel.send = send  # Discord is back
+    await env.cog.sweep(NOW)
+    await env.cog.sweep(NOW)
+    assert env.channel.sent == [f"<@1> won: game bet #{placed.id} paid 20 points (+10)."]
+    assert await outcome_rows(db) == [(placed.id, 1, 1, "77:5000")]
+
+
+async def test_an_outcome_post_failing_every_time_is_given_up(env, db, monkeypatch, caplog):
+    monkeypatch.setattr(cog_mod, "OUTCOME_TRIES", 3)
+    placed = await bet(db, leg(A, Selection(MONEYLINE, "TOR")), public=True)
+    env.bot.get_partial_messageable = lambda cid: SimpleNamespace(
+        send=AsyncMock(side_effect=OSError("connection reset")),
+        get_partial_message=lambda mid: FakeMessage(mid),
+    )
+    env.results[A] = landing(A, 2, 3)
+    with caplog.at_level("INFO"):
+        for _ in range(5):
+            await env.cog.sweep(NOW)  # the settling send, then two more: given up
+    assert await outcome_rows(db) == [(placed.id, 3, 0, None)]
+    assert caplog.text.count(f"couldn't post the outcome of bet {placed.id}") == 2
+    assert f"gave up posting the outcome of bet {placed.id}" in caplog.text
+
+
+async def test_a_bet_settled_before_outcome_posts_is_never_posted(env, db):
+    """No row, no post: bets settled before migration 067 stay quiet."""
+    placed = await bet(db, leg(A, Selection(MONEYLINE, "TOR")), public=True)
+    await parlays.grade_leg(db, placed.id, 1, WON, at=NOW)
+    await parlays.settle(db, placed.id, at=NOW)
+    await db.execute("DELETE FROM parlay_outcome_posts")
+    await env.cog.sweep(NOW)
+    assert env.channel.sent == []
+
+
 async def test_a_landing_of_another_game_grades_nothing(env, db):
     placed = await bet(db, leg(A, Selection(MONEYLINE, "TOR")))
     env.results[A] = landing(B, 2, 3)  # the NHL answered with another game
@@ -395,12 +519,12 @@ async def test_debug_puts_the_example_game_in_the_odds_service(db, debug, servic
         await odds_db.close()
 
 
-async def test_odds_and_props_show_the_example_game_with_debug(db):
+async def test_odds_and_props_show_the_example_games_with_debug(db):
     odds_db = await odds_cache.open_cache(":memory:")
     odds = ExampleOdds(Config(), db, odds_db)  # no NHL game stored: no odds call
     bot = SimpleNamespace(db=db, config=Config(), journal=MagicMock(), get_cog=lambda name: None)
     cog = cog_mod.Parlays(cast(Any, bot), odds=odds)
-    channel = FakeChannel("stocks-chat", cid=77)
+    channel = FakeChannel("the-books", cid=77)
 
     def ask():
         return fake_interaction(
@@ -411,8 +535,10 @@ async def test_odds_and_props_show_the_example_game_with_debug(db):
         lines = ask()
         await invoke(cog.odds_command, cog, lines)
         embed = lines.followup.send.await_args.kwargs["embed"]
-        [game] = embed.fields
+        game, second, third = embed.fields  # the three examples, the earliest first
         assert game.name.startswith("EXAMPLE @ DEBUG · ")
+        assert second.name.startswith("SAMPLE @ DEMO · ")
+        assert third.name.startswith("MOCK @ DRILL · ")
         assert "Moneyline: EXAMPLE +130 (2.30) · DEBUG -150 (1.667)" in game.value
         assert "Puck line: EXAMPLE +1.5" in game.value and "*example*" in game.value
         assert "`/props`" in embed.description
@@ -481,7 +607,7 @@ def cmd(db):
         ScheduledGame(A, "BOS", "TOR", start, "FUT"),
         ScheduledGame(B, "COL", "MIN", start, "PRE"),
     ]
-    channel = FakeChannel("stocks-chat", cid=77, no_pings=True)
+    channel = FakeChannel("the-books", cid=77, no_pings=True)
     stocks_cog = SimpleNamespace(current_prices=AsyncMock(return_value={"TOR": 30}))
     bot = SimpleNamespace(
         db=db,
@@ -703,6 +829,38 @@ async def test_void_of_a_decided_bet_settles_it_the_usual_way(cmd):
     assert journaled(cmd, "parlay_settled")[0]["status"] == LOST
     assert owner.send.await_args.args[0].startswith(f"Your game bet #{placed.id} has settled")
     assert journaled(cmd, "parlay_void") == []
+
+
+async def test_void_of_a_public_bet_posts_its_outcome_when_it_settles_it(cmd):
+    """cmd's channel refuses pings: every outcome post mentions no one."""
+    tor, col = leg(A, Selection(MONEYLINE, "TOR")), leg(B, Selection(MONEYLINE, "COL"))
+    whole = await bet(cmd.db, tor, stake=25, public=True)
+    one_leg = await bet(cmd.db, tor, col, public=True)
+    decided = await bet(cmd.db, tor, col, public=True)
+    await parlays.grade_leg(cmd.db, decided.id, 2, WON)
+
+    async def void(*args) -> None:
+        mod = fake_interaction(user=fake_member(9), client=cmd.bot)
+        await cmd.cog.void.callback(cmd.cog, mod, *args)
+
+    await void(whole.id, "bug")
+    assert cmd.channel.sent == [f"<@1>'s game bet #{whole.id} was refunded (25 points)."]
+    assert replied_to(cmd.channel) == (900 + whole.id, 77, False)
+    await void(one_leg.id, "bad line", 1)
+    assert len(cmd.channel.sent) == 1  # still open: nothing posted
+    await void(decided.id, "bad line", 1)
+    assert cmd.channel.sent[1:] == [f"<@1> won: 2-leg parlay #{decided.id} paid 20 points (+10)."]
+    await cmd.cog.sweep()  # posted already: never again
+    assert len(cmd.channel.sent) == 2
+
+
+async def test_void_of_a_decided_public_bet_posts_its_outcome_once(cmd):
+    placed = await bet(cmd.db, leg(A, Selection(MONEYLINE, "TOR")), public=True)
+    await parlays.grade_leg(cmd.db, placed.id, 1, LOST)  # a restart before it settled
+    mod = fake_interaction(user=fake_member(9), client=cmd.bot)
+    await cmd.cog.void.callback(cmd.cog, mod, placed.id, "too late")
+    assert "already settled (lost)" in mod.followup.send.await_args.args[0]
+    assert cmd.channel.sent == [f"<@1> lost: game bet #{placed.id} (10 points)."]
 
 
 async def test_status_renders_the_odds_service_summary(cmd):
@@ -1248,6 +1406,23 @@ async def test_a_leg_comes_off_at_puck_drop_with_the_next_click(cmd, monkeypatch
     assert "**BOS @ TOR: TOR moneyline is off your slip: its game has started.**" in text
     assert "No legs yet." in text and "No other game has odds right now." in text
     assert buttons(panel)["Add leg"] and not buttons(panel)["Place"]
+
+
+async def test_a_game_the_nhl_lists_as_started_comes_off_with_the_next_click(cmd):
+    _, panel = await with_legs(cmd, TOR_ML)
+    cmd.schedule[0] = ScheduledGame(A, "BOS", "TOR", cmd.start, "LIVE")  # before the odds' start
+    clicked = await press(panel, "Add leg")
+    text = description(clicked)
+    assert "**BOS @ TOR: TOR moneyline is off your slip: its game has started.**" in text
+    assert [o.value for o in menu(panel).options] == [str(B)]  # nor offered again
+
+
+async def test_bet_leaves_out_a_game_the_nhl_starts_before_the_odds_say(cmd):
+    await onboard(cmd.db)
+    earlier = datetime.now(UTC) - timedelta(minutes=1)
+    cmd.schedule[1] = ScheduledGame(B, "COL", "MIN", earlier, "PRE")
+    _, panel = await open_panel(cmd)
+    assert [o.value for o in menu(panel).options] == [str(A)]
 
 
 async def test_a_moved_line_takes_its_leg_off(cmd):
@@ -2019,3 +2194,175 @@ async def test_a_slip_the_page_changed_while_placing_is_not_placed(cmd):
     assert SLIP_TAKEN in text and cog_mod.CHANGED_IN_BROWSER in text
     assert panel.state.draft() == Draft((COL_ML,), 5) and not panel.finished
     assert (await link_of(cmd, token)).parlay_id is None
+
+
+# ---- the daily Three Stars (vezina-6bg) ----------------------------------------
+
+STARS_DAY = date(2026, 12, 26)  # START, Sat 9 PM Eastern; NOW is 1 AM Sunday
+NOON = datetime(2026, 12, 27, 17, tzinfo=UTC)  # Sunday noon Eastern
+
+
+def stars_guild(env, members=(1, 2, 3, 4), name=names.THE_BOOKS):
+    """#the-books (sends checked for no pings) in a guild of `members`."""
+    channel = FakeChannel(name, cid=78, no_pings=True)
+    present = {m: guild_member(m) for m in members}
+    env.bot.guilds = [SimpleNamespace(get_member=present.get, text_channels=[channel])]
+    return channel
+
+
+async def stars_rows(db) -> list[tuple[str, str | None]]:
+    rows = await db.fetchall("SELECT day, message FROM three_stars_days")
+    return [(r["day"], r["message"]) for r in rows]
+
+
+async def test_the_days_three_stars_are_posted_once_settled_without_pings(env, db):
+    channel = stars_guild(env)
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")), user_id=1, stake=10)  # +10
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR"), 3000), user_id=2, stake=20)  # +40
+    await bet(db, leg(A, Selection(MONEYLINE, "BOS")), user_id=3)  # lost
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    await env.cog.post_three_stars(NOW)
+    assert channel.sent == [
+        "**Three Stars: Sat Dec 26**\n"
+        "The day's biggest betting winners, by profit:\n"
+        "⭐⭐⭐ <@2>: +40 points · best bet: game bet, paid 60\n"
+        "⭐⭐ <@1>: +10 points · best bet: game bet, paid 20"
+    ]
+    assert await stars_rows(db) == [("2026-12-26", "78:5000")]
+    await env.cog.post_three_stars(NOW + timedelta(minutes=5))
+    restarted = cog_mod.Parlays(cast(Any, env.bot), odds=cast(Any, SimpleNamespace()))
+    await restarted.post_three_stars(NOW + timedelta(minutes=10))
+    assert len(channel.sent) == 1
+
+
+async def test_the_three_stars_go_to_the_books_under_its_former_name(env, db):
+    """vezina-ftg: until /setup renames the channel, the Three Stars are posted
+    in it under its former name."""
+    [former] = names.FORMER_NAMES[names.THE_BOOKS]
+    channel = stars_guild(env, name=former)
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")), user_id=1, stake=10)
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    await env.cog.post_three_stars(NOW)
+    assert len(channel.sent) == 1
+    assert await stars_rows(db) == [("2026-12-26", "78:5000")]
+
+
+async def test_the_three_stars_wait_for_the_day_to_end(env, db):
+    channel = stars_guild(env)
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")))
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    await env.cog.post_three_stars(datetime(2026, 12, 27, 4, 59, tzinfo=UTC))  # 11:59 PM Sat
+    assert channel.sent == []
+    assert await stars_rows(db) == [("2026-12-25", None)]  # Friday: no bets, no post
+    await env.cog.post_three_stars(datetime(2026, 12, 27, 5, tzinfo=UTC))
+    assert len(channel.sent) == 1
+
+
+async def test_open_bets_hold_the_three_stars_until_noon_then_say_so(env, db):
+    channel = stars_guild(env)
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")))
+    await bet(db, leg(B, Selection(MONEYLINE, "COL")), user_id=2)  # B not final yet
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    await env.cog.post_three_stars(NOON - timedelta(seconds=1))
+    assert channel.sent == []
+    await env.cog.post_three_stars(NOON)
+    assert channel.sent == [
+        "**Three Stars: Sat Dec 26**\n"
+        "The day's biggest betting winners, by profit:\n"
+        "⭐⭐⭐ <@1>: +10 points · best bet: game bet, paid 20\n"
+        "1 bet of the day is still open and isn't counted."
+    ]
+
+
+async def test_a_failed_three_stars_post_is_tried_again_until_the_next_day_ends(env, db, caplog):
+    channel = stars_guild(env)
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")))
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    original = channel.send
+    channel.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "down"))
+    await env.cog.post_three_stars(NOW)
+    assert await stars_rows(db) == [] and "couldn't post the Three Stars" in caplog.text
+    channel.send = original
+    await env.cog.post_three_stars(NOW + timedelta(minutes=5))
+    assert len(channel.sent) == 1 and len(await stars_rows(db)) == 1
+
+
+async def test_a_day_not_posted_by_the_next_days_end_is_dropped(env, db):
+    channel = stars_guild(env)
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")))
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    await env.cog.post_three_stars(datetime(2026, 12, 28, 5, tzinfo=UTC))  # Monday: too late
+    assert channel.sent == []
+    assert await stars_rows(db) == [("2026-12-27", None)]  # Sunday, without bets
+
+
+async def test_no_three_stars_when_nobody_won_and_the_day_is_done(env, db):
+    channel = stars_guild(env)
+    await bet(db, leg(A, Selection(MONEYLINE, "BOS")))
+    await bet(db, leg(B, Selection(MONEYLINE, "COL")), user_id=2)
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    await env.cog.post_three_stars(NOON)  # the winner-to-be's bet still open
+    assert channel.sent == []
+    assert await stars_rows(db) == [("2026-12-26", None)]
+    env.results[B] = landing(B, 4, 3)
+    await env.cog.sweep(NOON)
+    await env.cog.post_three_stars(NOON + timedelta(minutes=5))
+    assert channel.sent == []  # decided at noon: never posted later
+
+
+async def test_no_three_stars_without_bets(env, db):
+    channel = stars_guild(env)
+    await env.cog.post_three_stars(NOW)
+    assert channel.sent == []
+
+
+async def test_members_who_left_are_no_star(env, db):
+    channel = stars_guild(env, members=(2,))
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR"), 3000), user_id=1)
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")), user_id=2)
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    await env.cog.post_three_stars(NOW)
+    assert channel.sent[0].splitlines()[2:] == [
+        "⭐⭐⭐ <@2>: +10 points · best bet: game bet, paid 20"
+    ]
+
+
+@pytest.mark.parametrize("debug", [False, True])
+async def test_example_game_bets_count_for_the_three_stars_only_with_debug(env, db, debug):
+    env.bot.config = replace(env.bot.config, bot=replace(env.bot.config.bot, debug=debug))
+    channel = stars_guild(env)
+    example_leg = replace(
+        leg(A, Selection(MONEYLINE, example.HOME)),
+        game_id=example.EXAMPLE_GAME_ID,
+        away=example.AWAY,
+        home=example.HOME,
+    )
+    on_example = await bet(db, example_leg, user_id=2)
+    await parlays.grade_leg(db, on_example.id, 1, WON, at=NOW)
+    await parlays.settle(db, on_example.id, at=NOW)
+    await bet(db, example_leg, user_id=3)  # open: holds the day back only with debug
+    await env.cog.post_three_stars(NOW)
+    if debug:
+        assert channel.sent == []
+        await env.cog.post_three_stars(NOON)
+        assert "<@2>" in channel.sent[0]
+    else:
+        assert await stars_rows(db) == [("2026-12-26", None)]
+
+
+async def test_the_settlement_loop_posts_the_three_stars_after_its_sweep(env, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(env.cog, "sweep", AsyncMock(side_effect=lambda: calls.append("sweep")))
+    monkeypatch.setattr(
+        env.cog, "post_three_stars", AsyncMock(side_effect=lambda now: calls.append("stars"))
+    )
+    await env.cog.settle_loop.coro(env.cog)
+    assert calls == ["sweep", "stars"]

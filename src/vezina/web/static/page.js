@@ -2,8 +2,9 @@
 
    Before placing: the link's slip, built leg by leg as on /bet's panel (a
    game, its bet type, then a side; or Player bets: a team, a player, then
-   a bet), each leg's odds and the running cashout beside it, the stake on
-   top, and Place. Afterwards: the bet placed from it, its legs' status,
+   a bet; on a slip with legs, "Player bets" in the game menu adds them on
+   the slip's game, vezina-kv6), each leg's odds and the running cashout
+   beside it, the stake on top, and Place. Afterwards: the bet placed from it, its legs' status,
    read again every minute until it settles.
 
    The rules and prices are all the bot's (the link's JSON API,
@@ -19,17 +20,18 @@
   const SAVE_DELAY = 600; // ms after the last change to the stake
   const MINUTE = 60000; // an open bet is read again this often; older odds on return
   const PROPS = "props"; // the Player bets bet type (vezina.parlays.tree PROPS)
+  const SEPARATOR = "────────"; // a disabled entry after "Player bets" in the game menu
 
   // what the page says (the bot's wording where it has one)
   const T = {
-    title: "Your bet slip",
+    title: "Hock(b)et(ting)",
     stakeFormat: "Type your stake as a whole number of points, like 25.",
     stakeCash: (cash) => `You have ${pts(cash)} points in cash; stake at most that.`,
     stakeMax: (max) => `The most you can stake is ${pts(max)} points.`,
-    stakeHint: (cash, max) =>
-      `You have ${pts(cash)} points in cash${max ? `, at most ${pts(max)} a bet` : ""}.`,
+    // the cash is on the member's line above; only a [parlays] max_stake is news
+    stakeHint: (max) => (max ? `At most ${pts(max)} points a bet.` : ""),
+    legs: "Legs", // the legs' heading while there is no kind (the empty slip says why)
     noStake: "Set your stake first.",
-    emptySlip: "Add a leg first.",
     noLegs: "No legs yet: add one to start.",
     refused: "Take off the legs marked above to place.",
     tooShort: "Trimmed, these odds are too short to place.",
@@ -37,13 +39,10 @@
     noGame: "No game has odds right now.",
     noOtherGame: "No other game has odds right now.",
     noSameGame: "No other bet on this game fits your slip.",
-    oneLeg: (adds) => `Add leg: ${adds.join("; ")}.`,
-    anotherGame: "another game makes it a parlay",
-    sameGame: "more bets on this game make it a same game parlay",
     parlay: "Parlay: one leg per game. Add leg adds another game.",
     sameGameParlay: "Add leg adds more bets on this game.",
-    otherGroup: "Another game: makes it a parlay",
-    sameGroup: (game) => `More bets on ${game.away} @ ${game.home}: makes it a same game parlay`,
+    playerBets: "Player bets", // tree.KINDS[PROPS]'s name
+    payout: "Total Payment",
     changed: "Your slip changed elsewhere (on Discord or in another tab); here it is.",
     changedLegs: "Your slip changed before it was placed; check it and place again.",
     moved: (titles) => `Odds changed: ${titles.join(", ")}.`,
@@ -52,9 +51,7 @@
     failed: "Something went wrong. Reload the page and try again.",
     updating: "Updating…",
     placing: "Placing…",
-    public: "Everyone in #stocks-chat",
-    publicHint: "Your slip is posted there, mentioning no one.",
-    private: "Only me",
+    post: "Post in #the-books", // checked: the draft's `public`
   };
   const STATUS = { open: "Open", won: "Won", lost: "Lost", push: "Push", void: "Void" };
 
@@ -101,7 +98,7 @@
   }
 
   function memberText() {
-    return `${state.member.name} · ${pts(state.member.cash)} points in cash`;
+    return `${state.member.name} · ${pts(state.member.cash)} points`;
   }
 
   function legsKey(legs) {
@@ -116,14 +113,6 @@
   function splitTitle(title) {
     const at = title.indexOf(": ");
     return at < 0 ? ["", title] : [title.slice(0, at), title.slice(at + 2)];
-  }
-
-  /** How old the odds are, as vezina.parlays.view age_text says it. */
-  function ageText(seconds) {
-    const minutes = Math.max(0, Math.floor(seconds / 60));
-    if (minutes < 1) return "less than a minute";
-    if (minutes < 60) return `${minutes} min`;
-    return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
   }
 
   function timeText(iso) {
@@ -207,7 +196,7 @@
       if (adopt || document.activeElement !== ui.stake) {
         ui.stake.value = draft.stake === null ? "" : String(draft.stake);
       }
-      ui.audience[draft.public ? "public" : "private"].checked = true;
+      ui.post.checked = draft.public;
       if (legsChanged && adding) adding = newAdding(); // its menus were for the old legs
     }
     for (const key of Object.keys(pending)) {
@@ -319,28 +308,6 @@
 
   function buildSlip() {
     document.title = T.title;
-    const radio = (value, label, hint) =>
-      el(
-        "div",
-        { class: "choice" },
-        (ui.audience[value] = el("input", {
-          type: "radio",
-          name: "audience",
-          id: `audience-${value}`,
-          value,
-          onchange: () => {
-            draft.public = value === "public";
-            saveSoon(0);
-          },
-        })),
-        el(
-          "label",
-          { for: `audience-${value}` },
-          label,
-          hint ? el("span", { class: "hint" }, hint) : null,
-        ),
-      );
-    ui.audience = {};
     main.replaceChildren(
       el(
         "header",
@@ -351,7 +318,6 @@
           el("h1", { text: T.title }),
           (ui.member = el("p", { class: "muted" })),
         ),
-        (ui.kind = el("p", { class: "kind" })),
         el(
           "div",
           { class: "stake" },
@@ -371,7 +337,7 @@
       el(
         "section",
         { class: "card", "aria-labelledby": "legs-title" },
-        el("h2", { id: "legs-title", text: "Legs" }),
+        (ui.kind = el("h2", { id: "legs-title" })), // the slip's kind heads its legs
         (ui.legs = el("ol", { class: "legs" })),
         el(
           "div",
@@ -392,19 +358,19 @@
         { class: "card summary", "aria-label": "Your bet" },
         (ui.totals = el("dl", { class: "totals" })),
         (ui.trim = el("p", { class: "hint" })),
-        el(
-          "p",
-          { class: "age" },
-          (ui.age = el("span")),
-          el("button", { type: "button", class: "link", text: "Refresh odds", onclick: refresh }),
-        ),
         (ui.problem = el("p", { class: "hint" })),
         el(
-          "fieldset",
-          { class: "audience" },
-          el("legend", { text: "Who sees the bet" }),
-          radio("private", T.private),
-          radio("public", T.public, T.publicHint),
+          "div",
+          { class: "choice audience" },
+          (ui.post = el("input", {
+            type: "checkbox",
+            id: "post-public",
+            onchange: () => {
+              draft.public = ui.post.checked;
+              saveSoon(0);
+            },
+          })),
+          el("label", { for: "post-public", text: T.post }),
         ),
         (ui.error = el("p", { class: "error", role: "alert" })),
         (ui.status = el("p", { class: "status", role: "status" })),
@@ -437,7 +403,7 @@
     const slip = state.slip;
     const current = sameLegs();
     ui.member.textContent = memberText();
-    ui.kind.textContent = current ? slip.kind || "No legs yet" : T.updating;
+    ui.kind.textContent = current ? slip.kind || T.legs : T.updating;
     drawStakeNote();
     drawLegs();
     drawAdd();
@@ -451,7 +417,7 @@
 
   function drawStakeNote() {
     const problem = stakeProblem();
-    ui.stakeNote.textContent = problem || T.stakeHint(state.member.cash, state.limits.max_stake);
+    ui.stakeNote.textContent = problem || T.stakeHint(state.limits.max_stake);
     ui.stakeNote.classList.toggle("error", Boolean(problem));
     ui.stake.setAttribute("aria-invalid", problem ? "true" : "false");
   }
@@ -514,21 +480,18 @@
 
   // ---- adding a leg ---------------------------------------------------------------
 
-  function step(id, label, control, hint) {
-    return el(
-      "div",
-      { class: "step" },
-      el("label", { for: id, text: label }),
-      control,
-      hint ? el("p", { class: "hint", id: `${id}-hint`, text: hint }) : null,
-    );
+  function step(id, label, control) {
+    return el("div", { class: "step" }, el("label", { for: id, text: label }), control);
   }
 
   /** A menu: `items` are {value, label} or {label, options: [...]} (a group). */
-  function menu(id, placeholder, items, value, onChange, described) {
-    const node = el("select", { id, "aria-describedby": described ? `${id}-hint` : null });
+  function menu(id, placeholder, items, value, onChange) {
+    const node = el("select", { id });
     node.append(el("option", { value: "", disabled: true, text: placeholder }));
-    const option = (item) => el("option", { value: item.value, text: item.label });
+    const option = (item) =>
+      item.separator
+        ? el("option", { value: "", disabled: true, text: SEPARATOR })
+        : el("option", { value: item.value, text: item.label });
     for (const item of items) {
       const group = item.options && el("optgroup", { label: item.label }, item.options.map(option));
       node.append(group || option(item));
@@ -550,23 +513,36 @@
     return gamesReady() ? games.games.filter((g) => g.branch !== null) : [];
   }
 
-  function pickOnlyGame() {
-    const found = addableGames();
-    if (found.length === 1) adding.gameId = found[0].id;
+  /** The slip's game when more bets on it may be player bets: the game
+      menu's "Player bets" (a same game parlay; its game bets aren't offered
+      here, vezina-kv6), or null. */
+  function playerBetsGame() {
+    const found = addableGames().find((g) => g.branch === "same_game");
+    return found && found.bet_types.some((t) => t.key === PROPS) ? found : null;
   }
 
+  /** The game menu: "Player bets" on the slip's game, a separator, then the
+      other games. */
   function gameItems() {
-    const option = (g) => ({ value: g.id, label: g.title });
-    const found = addableGames();
-    const same = found.filter((g) => g.branch === "same_game");
-    const other = found.filter((g) => g.branch === "parlay");
-    if (same.length && other.length) {
-      return [
-        { label: T.sameGroup(same[0]), options: same.map(option) },
-        { label: T.otherGroup, options: other.map(option) },
-      ];
+    const items = addableGames()
+      .filter((g) => g.branch !== "same_game")
+      .map((g) => ({ value: g.id, label: g.title }));
+    if (playerBetsGame()) {
+      if (items.length) items.unshift({ separator: true });
+      items.unshift({ value: PROPS, label: T.playerBets });
     }
-    return found.map(option);
+    return items;
+  }
+
+  /** The one game the menu offers, picked for the member; not "Player bets"
+      (picking it reads the game's props). */
+  function onlyGame() {
+    const items = gameItems();
+    return items.length === 1 && items[0].value !== PROPS ? items[0].value : null;
+  }
+
+  function pickOnlyGame() {
+    adding.gameId = onlyGame();
   }
 
   function addingRow() {
@@ -580,28 +556,13 @@
       if (gamesError) note = el("p", { class: "note refusal", text: gamesError });
     } else {
       const items = gameItems();
-      steps.append(
-        step("add-game", "Game", menu("add-game", "Pick a game", items, adding.gameId, pickGame)),
-      );
-      if (!items.length) note = el("p", { class: "note refusal", text: addAnswer().text });
       const picked = adding.gameId === null ? null : game(adding.gameId);
-      if (picked) {
-        const types = picked.bet_types.map((t) => ({ value: t.key, label: t.name }));
-        const chosen = picked.bet_types.find((t) => t.key === adding.type);
-        const typeMenu = menu("add-type", "Pick a bet type", types, adding.type, pickType, chosen);
-        steps.append(step("add-type", "Bet type", typeMenu, chosen ? chosen.description : ""));
-        if (adding.type === PROPS) note = propSteps(steps, picked);
-        else if (adding.type) {
-          const sides = (picked.sides[adding.type] || []).map((s) => ({
-            value: s.key,
-            label: s.label,
-          }));
-          const pick = (key) => pickBet(key, picked);
-          steps.append(
-            step("add-bet", "Bet", menu("add-bet", "Pick your bet", sides, adding.key, pick)),
-          );
-        }
-      }
+      // the slip's game is picked as "Player bets": its bet type goes with it
+      const playerBets = picked !== null && picked.branch === "same_game";
+      const gameMenu = menu("add-game", "Pick a game", items, playerBets ? PROPS : adding.gameId, pickGame);
+      steps.append(step("add-game", "Game", gameMenu));
+      if (!items.length) note = el("p", { class: "note refusal", text: addAnswer().text });
+      if (picked) note = gameSteps(steps, picked, playerBets) || note;
       if (adding.key) odds = adding.odds;
     }
     steps.append(
@@ -643,11 +604,85 @@
     );
   }
 
+  /** The picked game's steps: its bet type (none for "Player bets" on the
+      slip's game: the only one), then a side or the player bets' steps; the
+      refusal to show, or null. */
+  function gameSteps(steps, picked, playerBets) {
+    if (!playerBets && adding.type === PROPS) steps.append(chosenType());
+    else if (!playerBets) {
+      const types = picked.bet_types.map((t) => ({ value: t.key, label: t.name }));
+      const typeMenu = menu("add-type", "Pick a bet type", types, adding.type, pickType);
+      steps.append(step("add-type", "Bet type", typeMenu));
+    }
+    if (adding.type === PROPS) return propSteps(steps, picked);
+    if (adding.type) {
+      const sides = (picked.sides[adding.type] || []).map((s) => ({
+        value: s.key,
+        label: s.label,
+      }));
+      const pick = (key) => pickBet(key, picked);
+      steps.append(
+        step("add-bet", "Bet", menu("add-bet", "Pick your bet", sides, adding.key, pick)),
+      );
+    }
+    return null;
+  }
+
+  /** The bet type Player bets, picked: what replaces its menu, and the way
+      back to it. */
+  function chosenType() {
+    return el(
+      "div",
+      { class: "step" },
+      el("span", { class: "step-label", text: "Bet type" }),
+      el(
+        "p",
+        { class: "chosen" },
+        el("span", { text: T.playerBets }),
+        el("button", {
+          type: "button",
+          id: "add-type-change",
+          class: "link",
+          "aria-label": "Change the bet type",
+          text: "Change",
+          onclick: changeType,
+        }),
+      ),
+    );
+  }
+
+  function teamRadioId(team) {
+    return `add-team-${team === "-" ? "other" : team}`;
+  }
+
+  /** The Team step: a radio per team (`order`), or `waitingText` while the
+      props load. */
+  function teamChoice(order, label, waitingText) {
+    const radios = order.map((team) => {
+      const id = teamRadioId(team);
+      const radio = el("input", {
+        type: "radio",
+        name: "add-team",
+        id,
+        value: team,
+        onchange: () => pickTeam(team),
+      });
+      radio.checked = adding.team === team;
+      return el("div", { class: "choice" }, radio, el("label", { for: id, text: label(team) }));
+    });
+    return el(
+      "fieldset",
+      { class: "step team", id: "add-team", "aria-busy": waitingText ? "true" : null },
+      el("legend", { text: "Team" }),
+      waitingText ? el("p", { class: "hint", text: waitingText }) : el("div", { class: "choices" }, radios),
+    );
+  }
+
   /** Player bets' steps: a team, a player, then a bet; or why there are none. */
   function propSteps(steps, picked) {
     const props = adding.props;
     if (!props || props.loading) {
-      steps.append(step("add-team", "Team", waiting("add-team", "Loading player bets…")));
+      steps.append(teamChoice([], null, "Loading player bets…"));
       return null;
     }
     if (props.error || !props.list.length) {
@@ -662,14 +697,10 @@
     }
     const rank = (t) => (t === picked.away ? 0 : t === picked.home ? 1 : t === "-" ? 3 : 2);
     const order = [...teams.keys()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-    const teamLabel = (t) => {
-      if (t === "-") return teams.size === 1 ? "Every player" : "Other players";
-      const names = { [picked.away]: picked.away_name, [picked.home]: picked.home_name };
-      return names[t] && names[t] !== t ? `${t}: ${names[t]}` : t;
-    };
-    const teamItems = order.map((t) => ({ value: t, label: teamLabel(t) }));
-    const teamMenu = menu("add-team", "Pick a team", teamItems, adding.team, pickTeam);
-    steps.append(step("add-team", "Team", teamMenu));
+    // the abbreviation only (side by side, owner): "TOR", not "TOR: Toronto Maple Leafs"
+    const others = teams.size === 1 ? "Every player" : "Other players";
+    const teamLabel = (t) => (t === "-" ? others : t);
+    steps.append(teamChoice(order, teamLabel, ""));
     if (!adding.team || !teams.has(adding.team)) return null;
     const players = new Map();
     for (const prop of teams.get(adding.team)) players.set(prop.player_id, prop.player);
@@ -705,10 +736,7 @@
     // the picks so far; `key`, `odds` and `title`: the bet picked, ready to add
     const fresh = { gameId: null, type: null, team: null, playerId: null, props: null };
     Object.assign(fresh, { key: null, odds: "", title: "" });
-    if (gamesReady()) {
-      const found = addableGames();
-      if (found.length === 1) fresh.gameId = found[0].id;
-    }
+    fresh.gameId = onlyGame();
     return fresh;
   }
 
@@ -724,24 +752,36 @@
     drawSlip();
   }
 
+  /** A game, or PROPS: "Player bets" on the slip's game. */
   function pickGame(value) {
-    Object.assign(adding, { gameId: Number(value), type: null, team: null, playerId: null });
+    const same = value === PROPS ? playerBetsGame() : null;
+    const gameId = same ? same.id : Number(value);
+    Object.assign(adding, { gameId, type: same ? PROPS : null, team: null, playerId: null });
     Object.assign(adding, { key: null, props: null });
     focusId = "add-game";
+    if (same) loadProps(adding);
     drawSlip();
   }
 
   function pickType(value) {
     Object.assign(adding, { type: value, team: null, playerId: null, key: null, props: null });
-    focusId = "add-type";
+    // Player bets replaces the menu (chosenType): its Change button keeps the focus
+    focusId = value === PROPS ? "add-type-change" : "add-type";
     if (value === PROPS) loadProps(adding);
     drawSlip();
   }
 
+  function changeType() {
+    Object.assign(adding, { type: null, team: null, playerId: null, key: null, props: null });
+    focusId = "add-type";
+    drawSlip();
+  }
+
   async function loadProps(asked) {
-    asked.props = { loading: true };
+    const loading = { loading: true };
+    asked.props = loading;
     const answer = await send("GET", `games/${asked.gameId}/props`);
-    if (adding !== asked || asked.type !== PROPS) return; // picked something else meanwhile
+    if (adding !== asked || asked.props !== loading) return; // picked something else meanwhile
     if (answer.ok) asked.props = { list: answer.body.props, problem: answer.body.problem };
     else if (answer.body.state) {
       adoptRefused(answer.body);
@@ -752,7 +792,7 @@
 
   function pickTeam(value) {
     Object.assign(adding, { team: value, playerId: null, key: null });
-    focusId = "add-team";
+    focusId = teamRadioId(value);
     drawSlip();
   }
 
@@ -804,16 +844,11 @@
     const max = state.limits.max_legs;
     if (draft.legs.length >= max) return { ok: false, text: T.full(max) };
     if (!gamesReady() || !sameLegs()) return { ok: true, text: "" };
-    const { other_game: otherGame, same_game: sameGame } = games.adds;
     const legs = state.slip.legs.filter((leg) => !leg.refusal);
-    if (!otherGame && !sameGame) {
+    if (!gameItems().length) {
       let text = legs.length === 0 ? T.noGame : state.slip.same_game ? T.noSameGame : T.noOtherGame;
       if (games.problem) text = `${text} ${games.problem}`;
       return { ok: false, text };
-    }
-    if (legs.length === 1) {
-      const adds = [otherGame ? T.anotherGame : null, sameGame ? T.sameGame : null].filter(Boolean);
-      return { ok: true, text: T.oneLeg(adds) };
     }
     if (legs.length > 1) {
       return { ok: true, text: state.slip.same_game ? T.sameGameParlay : T.parlay };
@@ -840,38 +875,28 @@
     ui.totals.setAttribute("aria-busy", current ? "false" : "true");
     ui.totals.replaceChildren(
       row("Total odds", slip.odds_text || "—"),
-      row("Pays if it wins", slip.payout !== null ? `${pts(slip.payout)} points` : "—"),
+      row(T.payout, slip.payout !== null ? `${pts(slip.payout)} points` : "—"),
     );
     ui.trim.textContent = slip.same_game ? slip.same_game.text : "";
     ui.problem.textContent = state.problem || "";
-    drawAge();
     const blocked = placeBlock();
     const kind = current && slip.kind ? slip.kind.toLowerCase() : "bet";
     ui.place.textContent = placing ? T.placing : `Place ${kind}`;
-    ui.place.disabled = placing || Boolean(blocked);
-    ui.placeNote.textContent = placing ? "" : blocked;
+    ui.place.disabled = placing || blocked !== null;
+    ui.placeNote.textContent = placing || blocked === null ? "" : blocked;
   }
 
-  function drawAge() {
-    const seconds = state.slip && state.slip.odds_age_seconds;
-    if (seconds === null || seconds === undefined) {
-      ui.age.textContent = "";
-      return;
-    }
-    const age = seconds + Math.floor((Date.now() - receivedAt) / 1000);
-    ui.age.textContent = `Odds from ${ageText(age)} ago.`;
-  }
-
-  /** Why Place can't be pressed now, or "". */
+  /** Why Place can't be pressed now, or null: it can. An empty slip's is ""
+      (its legs say "No legs yet"). */
   function placeBlock() {
-    if (!draft.legs.length) return T.emptySlip;
+    if (!draft.legs.length) return "";
     if (!sameLegs()) return T.updating; // a leg added or removed here: not priced yet
     if (state.slip.legs.some((leg) => leg.refusal)) return T.refused;
     const stake = stakeProblem();
     if (stake) return stake;
     if (parseStake(ui.stake.value).stake === null) return T.noStake;
     if (state.slip.too_short) return T.tooShort;
-    return "";
+    return null;
   }
 
   function onStake() {
@@ -885,7 +910,7 @@
   }
 
   async function place() {
-    if (placing || placeBlock()) return;
+    if (placing || placeBlock() !== null) return;
     const shown = state.slip.legs.map((leg) => [leg.key, leg.odds_milli]);
     placing = true;
     clearMessages();
@@ -1013,7 +1038,7 @@
           row("Stake", `${pts(bet.stake)} points`),
           row("Odds", bet.odds_text),
           open
-            ? row("Pays if it wins", `${pts(bet.payout_if_won)} points`)
+            ? row(T.payout, `${pts(bet.payout_if_won)} points`)
             : row("Result", bet.result),
         ),
         factor
@@ -1074,9 +1099,6 @@
     }
     applyState(data.state, true);
     if (!state.bet && !draft.legs.length) openAdding();
-    setInterval(() => {
-      if (ui.age) drawAge();
-    }, 30000);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden || state.bet || !ui.stake) return;
       if (Date.now() - receivedAt > MINUTE) refresh();

@@ -13,13 +13,22 @@ grade) -> `pending_legs` of a game -> `grade_leg` each -> `settle` each bet
 touched; `ready_to_settle` catches bets left fully graded by a restart. A
 same game parlay (vezina-nna) keeps the factor and the max_payout it was
 placed with: `settle` re-prices the legs a void leaves with them.
+
+The daily Three Stars (vezina-6bg): `last_leg_between` reads a betting day's
+bets, and three_stars_days the days already posted (`three_stars_done`,
+`mark_three_stars`).
+
+Outcome posts (vezina-b4q): a public bet (its slip posted: `message`)
+settling, by `settle` or `void`, adds its parlay_outcome_posts row in the same
+transaction; the cog replies to the slip (`outcome_post_due`,
+`outcome_posts_due`), then `mark_outcome_posted`, or `outcome_post_failed`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from vezina.db import Database, Row, utcnow
 from vezina.parlays import rules
@@ -347,6 +356,7 @@ async def settle(db: Database, parlay_id: int, *, at: datetime | None = None) ->
             return None
         if paid:
             await _credit(db, parlay.user_id, paid)
+        await _queue_outcome_post(db, parlay_id)
         return await get(db, parlay_id)
 
 
@@ -390,6 +400,7 @@ async def _void_open(
             (VOID, _iso(at), reason, parlay_id, OPEN),
         )
         await _credit(db, parlay.user_id, parlay.stake)
+        await _queue_outcome_post(db, parlay_id)
     else:
         leg = next((p for p in parlay.legs if p.leg_no == leg_no), None)
         if leg is None:
@@ -458,6 +469,38 @@ async def profits(db: Database) -> dict[int, int]:
     return {r["user_id"]: r["profit"] for r in rows}
 
 
+# ---- the daily Three Stars (vezina.parlays.stars) -------------------------
+
+
+async def last_leg_between(db: Database, start: datetime, end: datetime) -> list[Parlay]:
+    """Every bet (open or settled) whose last leg's game starts in [start,
+    end): a betting day's bets (stars.day_bounds), oldest first."""
+    return await _parlays(
+        db,
+        "id IN (SELECT parlay_id FROM parlay_legs GROUP BY parlay_id "
+        "HAVING MAX(start_utc) >= ? AND MAX(start_utc) < ?) ORDER BY id",
+        (_iso(start), _iso(end)),
+    )
+
+
+async def three_stars_done(db: Database, day: date) -> bool:
+    """Whether the day's Three Stars were posted (or found nothing to post)."""
+    row = await db.fetchone("SELECT 1 FROM three_stars_days WHERE day = ?", (day.isoformat(),))
+    return row is not None
+
+
+async def mark_three_stars(
+    db: Database, day: date, at: datetime, message: str | None = None
+) -> None:
+    """Record the day's Three Stars as done: `message` is the post's
+    "channel_id:message_id", None when there was nothing to post."""
+    await db.execute(
+        "INSERT INTO three_stars_days (day, posted_at, message) VALUES (?, ?, ?) "
+        "ON CONFLICT (day) DO NOTHING",
+        (day.isoformat(), _iso(at), message),
+    )
+
+
 async def open_stakes(db: Database, user_id: int) -> int:
     """Points the member has staked on bets still open."""
     row = await db.fetchone(
@@ -474,3 +517,59 @@ async def open_stakes_by_user(db: Database) -> dict[int, int]:
         (OPEN,),
     )
     return {r["user_id"]: r["staked"] for r in rows}
+
+
+# ---- outcome posts (vezina-b4q) ----------------------------------------------
+
+
+async def _queue_outcome_post(db: Database, parlay_id: int) -> None:
+    """A bet just settled: its outcome is to be posted if its slip was
+    (inside the settling transaction, so it is queued exactly once)."""
+    await db.execute(
+        "INSERT INTO parlay_outcome_posts (parlay_id) "
+        "SELECT id FROM parlays WHERE id = ? AND message IS NOT NULL "
+        "ON CONFLICT (parlay_id) DO NOTHING",
+        (parlay_id,),
+    )
+
+
+async def outcome_post_due(db: Database, parlay_id: int, max_tries: int) -> bool:
+    """Whether the bet's outcome is still to post: queued, not posted, and
+    fewer than `max_tries` failed sends."""
+    row = await db.fetchone(
+        "SELECT 1 FROM parlay_outcome_posts WHERE parlay_id = ? AND posted_at IS NULL "
+        "AND tries < ?",
+        (parlay_id, max_tries),
+    )
+    return row is not None
+
+
+async def outcome_posts_due(db: Database, max_tries: int) -> list[int]:
+    """The bets whose outcome is still to post (`outcome_post_due`), oldest first."""
+    rows = await db.fetchall(
+        "SELECT parlay_id FROM parlay_outcome_posts WHERE posted_at IS NULL AND tries < ? "
+        "ORDER BY parlay_id",
+        (max_tries,),
+    )
+    return [r["parlay_id"] for r in rows]
+
+
+async def mark_outcome_posted(
+    db: Database, parlay_id: int, at: datetime, channel_id: int, message_id: int
+) -> None:
+    """Record the bet's outcome as posted (never posted again)."""
+    await db.execute(
+        "UPDATE parlay_outcome_posts SET posted_at = ?, message = ? WHERE parlay_id = ?",
+        (_iso(at), format_ref(channel_id, message_id), parlay_id),
+    )
+
+
+async def outcome_post_failed(db: Database, parlay_id: int) -> int:
+    """Count a failed send of the bet's outcome; returns the failures so far."""
+    await db.execute(
+        "UPDATE parlay_outcome_posts SET tries = tries + 1 WHERE parlay_id = ?", (parlay_id,)
+    )
+    row = await db.fetchone(
+        "SELECT tries FROM parlay_outcome_posts WHERE parlay_id = ?", (parlay_id,)
+    )
+    return row["tries"] if row else 0

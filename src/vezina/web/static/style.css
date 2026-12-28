@@ -138,7 +138,7 @@ p {
   background: var(--card);
 }
 
-/* the top: who, the kind, the stake */
+/* the top: who, the stake (the placed bet: its status as the kind) */
 .top {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -166,7 +166,8 @@ p {
 }
 
 label,
-legend {
+legend,
+.step-label {
   display: block;
   font-weight: 600;
   margin-bottom: 0.25rem;
@@ -357,6 +358,48 @@ button:disabled {
   align-self: end;
 }
 
+/* Player bets picked as the bet type: shown with the way back to the menu */
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  min-height: 2.75rem;
+  margin: 0;
+  color: var(--text);
+}
+
+/* the team radios: abbreviations, side by side on one line */
+.team {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.team legend {
+  padding: 0;
+}
+
+.team .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+}
+
+.team .choice {
+  display: inline-flex;
+  min-height: 2.75rem;
+}
+
+.team .hint {
+  margin: 0;
+  min-height: 2.75rem;
+  display: flex;
+  align-items: center;
+}
+
 .add {
   margin-top: 0.75rem;
   padding-top: 0.75rem;
@@ -390,23 +433,14 @@ button:disabled {
   font-variant-numeric: tabular-nums;
 }
 
-.age {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  font-size: 0.875rem;
-}
-
 .audience {
   margin: 1rem 0;
-  padding: 0;
-  border: 0;
 }
 
 .choice {
   display: flex;
   gap: 0.5rem;
-  align-items: baseline;
+  align-items: center;
   padding: 0.25rem 0;
 }
 
@@ -418,10 +452,6 @@ button:disabled {
 .choice label {
   font-weight: 400;
   margin: 0;
-}
-
-.choice .hint {
-  display: block;
 }
 
 #place {

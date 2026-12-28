@@ -9,8 +9,9 @@ their topics.
 Guides (vezina.layout.guides) are bot embeds, one per channel, pinned. The
 message id is kept in kv (`guide:<channel>`); later runs edit it in place when
 the text changed, pin it again if it was unpinned, and post a new one if it was
-deleted. With the id lost, the bot's guide already pinned in the channel is
-adopted rather than posted twice. The "pinned a message" notice Discord adds is
+deleted. With the id lost (also when /setup renamed the channel: the key
+follows the name), the bot's guide already pinned in the channel is adopted
+rather than posted twice. The "pinned a message" notice Discord adds is
 deleted as housekeeping.
 A channel the bot can't post in is reported and skipped.
 """
@@ -29,9 +30,9 @@ from discord.ext import commands
 
 from vezina.layout.guides import (
     COLOUR,
-    STOCKS_CHAT,
-    STOCKS_CHAT_NO_BETTING,
-    STOCKS_CHAT_NO_PROPS,
+    THE_BOOKS,
+    THE_BOOKS_NO_BETTING,
+    THE_BOOKS_NO_PROPS,
     Guide,
     all_guides,
 )
@@ -170,12 +171,10 @@ async def guides_step(bot: Any, guild: discord.Guild) -> str | None:
     counts: Counter[str] = Counter()
     failed: list[str] = []
     for guide in all_guides():
-        if guide is STOCKS_CHAT and not bot.config.parlays.enabled:
-            guide = STOCKS_CHAT_NO_BETTING  # no betting commands to point at
-        elif guide is STOCKS_CHAT and not (
-            bot.config.odds.prop_markets and bot.config.odds.api_key
-        ):
-            guide = STOCKS_CHAT_NO_PROPS  # /props would say they aren't offered
+        if guide is THE_BOOKS and not bot.config.parlays.enabled:
+            guide = THE_BOOKS_NO_BETTING  # no betting commands to point at
+        elif guide is THE_BOOKS and not (bot.config.odds.prop_markets and bot.config.odds.api_key):
+            guide = THE_BOOKS_NO_PROPS  # /props would say they aren't offered
         channel = layout_channel(guild, guide.category, guide.channel)
         if channel is None:
             continue

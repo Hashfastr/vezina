@@ -13,7 +13,7 @@ log_level = "INFO"        # DEBUG, INFO, WARNING, ERROR or CRITICAL (any case); 
 debug = false             # true registers /debug wipe-user (moderators): deletes all the bot stores about a user
                           # and sends them back to onboarding, to test it; /debug give-points (adds to or takes
                           # from a member's cash); /gamesim (replays a game into #game-sim); and with [parlays]
-                          # enabled an example game to bet on (EXAMPLE @ DEBUG, no odds calls), settled by
+                          # enabled three example games to bet on (EXAMPLE @ DEBUG and two more, no odds calls), settled by
                           # /debug settle-example. For a test server only; leave it off.
 setup = false             # true registers /cutover (map, plan, run, swears, ...): enable it for a server migration
                           # or a swear jar backfill, then turn it off again (restart the bot after changing it)

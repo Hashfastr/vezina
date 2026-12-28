@@ -45,8 +45,14 @@ def live_text_channels(guild: Any) -> list[Any]:
 
 
 def live_text_channel(guild: Any, name: str) -> Any | None:
-    """The text channel called `name`, never a parked namesake; None if missing."""
-    return next((c for c in live_text_channels(guild) if c.name == name), None)
+    """The text channel called `name`, never a parked namesake; None if missing.
+    A renamed channel /setup hasn't renamed yet is found under its former name
+    (names.FORMER_NAMES)."""
+    by_name = {c.name: c for c in reversed(live_text_channels(guild))}  # first wins
+    for candidate in (name, *names.FORMER_NAMES.get(name, ())):
+        if candidate in by_name:
+            return by_name[candidate]
+    return None
 
 
 def approvals_channel(guild: Any) -> Any | None:

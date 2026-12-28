@@ -50,6 +50,8 @@ class FakeProvider:
     unusable: bool = False  # props that cost credits, but none survived parsing
     calls: list[list[NHLGame]] = field(default_factory=list)
     used: int = 0
+    game_id: int = GAME  # the game it prices, starting at `start`
+    start: datetime = D
 
     def available(self) -> str | None:
         return None if self.key else "no key"
@@ -62,7 +64,7 @@ class FakeProvider:
         usage = Usage(self.cost, self.used if self.metered else None, None)
         if self.empty:
             return Fetched(self.name, "/odds", usage)
-        event = Event(self.name, f"{self.name}-1", "BOS", "TOR", D, GAME)
+        event = Event(self.name, f"{self.name}-1", "BOS", "TOR", self.start, self.game_id)
         prices = (
             Price(event.event_id, MONEYLINE, "BOS", None, 2300, "book"),
             Price(event.event_id, MONEYLINE, "TOR", None, 1666, "book"),
@@ -289,6 +291,43 @@ async def test_fallback_when_the_feed_fails_or_is_empty_at_targets_only(db, odds
     # both sources priced the game: one source per market, the newest
     quotes = await odds.quotes(m(-20))
     assert {q.event.provider for q in quotes} == {THE_ODDS_API}
+
+
+YESTERDAY = GAME - 7  # a game of the day before, started 20 hours before GAME
+
+
+def mornings_feed() -> FakeProvider:
+    """The NHL feed in the morning (vezina-8jl): it still lists the day
+    before's games, all started."""
+    return nhl(game_id=YESTERDAY, start=m(-20 * 60))
+
+
+async def test_a_call_pricing_only_started_games_leaves_the_odds_stale(db, odds_db):
+    await add_game(db, YESTERDAY, m(-20 * 60))
+    await add_game(db)
+    feed, api = mornings_feed(), paid()
+    odds = service(db, odds_db, feed, api, fallback="the-odds-api", api_key="k")
+    await odds.scheduled_refresh(m(-600))  # the feed prices no game to come: the fallback
+    assert (len(feed.calls), len(api.calls)) == (1, 1)
+    await odds.scheduled_refresh(m(-305))  # the feed again; the fallback isn't due
+    assert (len(feed.calls), len(api.calls)) == (2, 1)
+    assert not await odds.is_fresh(m(-300))  # the feed's call priced only a started game
+    # on demand: the fallback, though the feed was called moments ago
+    board = await odds.fresh_quotes(m(-300))
+    assert board.refreshed and board.problem is None
+    assert (len(feed.calls), len(api.calls)) == (2, 2)
+    assert {q.event.nhl_game_id for q in board.quotes} == {GAME}
+
+
+async def test_a_feed_pricing_only_started_games_says_there_are_no_prices(db, odds_db):
+    await add_game(db, YESTERDAY, m(-20 * 60))
+    await add_game(db)
+    feed = mornings_feed()
+    odds = service(db, odds_db, feed)
+    first = await odds.fresh_quotes(m(-300))
+    assert len(feed.calls) == 1 and (first.quotes, first.problem) == ((), NO_PRICES)
+    again = await odds.fresh_quotes(m(-295))  # called moments ago: still why, not "fresh"
+    assert len(feed.calls) == 1 and (again.quotes, again.problem) == ((), NO_PRICES)
 
 
 async def test_fallback_without_a_key_is_never_called(db, odds_db):

@@ -18,7 +18,7 @@ admin:
   debug:  # moderators; only registered when [bot] debug = true
     wipe-user: "Delete all the bot stores about a user and send them back to onboarding"
     give-points: "Add points to a member's cash (negative takes away, never below 0)"
-    settle-example: "Settle the open bets on the example game with this score"
+    settle-example: "Settle the open bets on the example games with this score"
   exile:  # moderators
     add: "Exile a member (or a user ID) to #exile"
     list: "Who is exiled"

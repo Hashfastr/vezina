@@ -8,7 +8,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 
 | Area | What it does | Commands |
 |---|---|---|
-| Layout | Creates/repairs every category, channel, role and permission from `layout/spec.py`. Never deletes. | `/setup` (admin) |
+| Layout | Creates/repairs every category, channel, role and permission from `layout/spec.py`. Never deletes. A renamed channel (`names.FORMER_NAMES`) is renamed in place, keeping its history and pins; until then the bot finds it under its former name. | `/setup` (admin) |
 | Archive | A finished game's channels go to a mods-only Archive (its voice channel is deleted), pruned after `[archive] retain_days`. To archive a channel by hand, drag it into the Archive category and sync its permissions (mods only; not pruned). | — |
 | Teams | 32 logo emojis; react on the two `#team-select` messages to pick one team, unlocking its category. | — |
 | Opt-in roles | `#role-select` (Roles, read-only, reactions allowed) holds one bot message listing the opt-in roles, any number of which a member may hold: react with a role's emoji to get it, remove the reaction to drop it. For now one: 🤬 for `[roles] swear_jar` ("Swear Jar", sees `#swear-jar`). `/setup` posts the message if missing and repairs its text and reactions (adds missing ones, clears others). Only members who finished onboarding and aren't exiled get a role; any other reaction is taken back, as is a pick past 5 a minute. A role that grants any permission is never handed out (the reaction is taken back, with a `#mod-log` warning) nor taken off by a removed reaction. Members already holding a role keep it without reacting. | — |
@@ -22,7 +22,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Skrum | Moves up to 5 members' last 5 min of messages from a channel into `#skrum` (webhook as each member, no pings), mutes them in the source channel for N min, pings them in `#skrum`. Messages whose links or files are still being checked on VirusTotal stay behind (the moderator is told how many); in a busy channel the newest 500 are read. Server mods. | `/skrum` |
 | Team mods | Fans nominate; the poll closes at midnight (`[teammods] poll_timezone`, Eastern) ending the day after it opens and counts only established fans of that team (see `[teammods]`). Votes are Approve/Reject buttons stored by the bot, so a team mod can't remove votes, and a deleted poll is reposted with its votes intact. Team mods can mute/purge in their category and propose or reset their team's GIFs, which server mods approve with ✅/❌ in `#mod-approvals`; `/teamgif set` and `/teamgif reset` share one per-member cooldown of 60 s, spent only when the command goes through (a refused one doesn't count); server mods have none. A GIF is an uploaded file or a direct link to one (.gif, .mp4, .webp or .png; GIF pages such as klipy.com/gifs/... are refused). The whole file is decoded to check it, and MP4/WebP are converted to GIF so the live posts show them. Limitation: team mods get Discord's own Manage Messages in their category, so they can still delete anyone's message there by hand, server mods' included (only `/team purge` spares server mods); server mods can review deletions in the audit log and `/teammod remove` the mod. Server mods can `/teammod appoint` a fan without a vote. Team roles are one per member, so a team mod is bound to their fan role (dropping it revokes them), except that server mods can `/teammod appoint member team:` for a team whose role the member doesn't hold: such a cross-team mod (marked in `/teammod list`) keeps that team through team-role changes, so one member can moderate several teams. Every team mod is still revoked on leaving the server, exile, or `/teammod remove`. | `/nominate`, `/team`, `/teamgif`, `/gifs`, `/teammod` (server mods) |
 | Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`; /setup subscribes every team to its NHL.com news. `/feed backfill` posts the last 1-7 days a channel is missing. A channel skips a headline it already showed in the last 48 h, so a story NHL.com publishes twice (on the team's site and league-wide, under different links) posts once. | `/feed add/remove/list/backfill` |
-| Stocks and betting | `Stocks` category with `#stocks-chat` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; a member who holds no shares and has under 100 cash (sold out at a loss) is topped back up to 100; shares held are never covered. A team can't be traded from puck drop until the standings count the result (intermissions included); while the lowest-priced team (price 1) plays, no team trades, since its result moves every price. Only regular-season games close trading (the standings never count preseason or playoff games), and while the standings can't be fetched a finished game's teams stay closed rather than reopen at a price without its result. With `[parlays] enabled = true`, members also bet the same points on NHL games (game bets, player bets, parlays): see [Betting](#betting). One `/leaderboard` ranks everyone by net worth (with each member's betting profit while betting is on). | `/stocks buy/sell/portfolio/chart` (chart: just for you), `/leaderboard`, `/odds`, `/props`, `/bet`, `/bets`, `/bet-history`, `/balance` |
+| Stocks and betting | `Stocks` category with `#the-books` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; a member who holds no shares and has under 100 cash (sold out at a loss) is topped back up to 100; shares held are never covered. A team can't be traded from puck drop until the standings count the result (intermissions included); while the lowest-priced team (price 1) plays, no team trades, since its result moves every price. Only regular-season games close trading (the standings never count preseason or playoff games), and while the standings can't be fetched a finished game's teams stay closed rather than reopen at a price without its result. With `[parlays] enabled = true`, members also bet the same points on NHL games (game bets, player bets, parlays): see [Betting](#betting). One `/leaderboard` ranks everyone by net worth (with each member's betting profit while betting is on). | `/stocks buy/sell/portfolio/chart` (chart: just for you), `/leaderboard`, `/odds`, `/props`, `/bet`, `/bets`, `/bet-history`, `/balance` |
 | Schedule | Upcoming games, visible only to the caller: in a team's channel (or a thread there) that team's next 5 games, anywhere else every game in the next 2 days. Live games marked, times in each reader's time zone; a game with a Discord event links to it. | `/schedule` |
 | Contracts | An NHL player's contract, posted in the channel: cap hit, term and total, how it ends (UFA/RFA), clauses, a year-by-year table (cap hit, salary, signing bonus, clause) and any signed extension. Names come from every NHL roster (rebuilt daily, kept in the database), so suggestions appear as you type and typed names are matched forgivingly: case, accents, dots (`jt miller`), last name alone (`mcdavid`), initials (`q hughes`), short first names (`zach bolduc`), typos (`quin hughs`). When several players fit (`hughes`), only the caller sees the list. A name on no roster is looked up as typed. Data from [CapWages](https://capwages.com) (its JSON API; PuckPedia and Spotrac block bots), cached for an hour. | `/contract <player>` |
 | Cutover | Moves an existing server onto the layout. Map old channels onto new ones to keep their history (old `#general` → `#hockey-general`). Every other old channel is left where it is, as it is, for you to manage by hand; only one whose name the layout uses is renamed in place to `old-<name>` (else `/setup`, which finds channels by name, would take it over). Old categories are kept, renamed to `old-<name>` (even ones the mapping empties), then `/setup` runs. The server's own team roles are kept, members and all: `/setup` renames a role named a team's abbreviation or nickname ("TOR", "Maple Leafs") to the team's full name; `/cutover map-role` names any other ("Leafs"). Rerunnable. `/cutover` is registered only with `[bot] setup = true`: turn it on for the migration (or a swear jar backfill), then off. `/setup` hides old channels from Unverified and Exiled either way. | `/cutover plan/unmap-role/swears` (server mods), `/cutover map/unmap/map-role/run` (admins); `[bot] setup = true` only |
@@ -30,7 +30,7 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Feedback | Anyone sends an anonymous note to the mods-only `#feedback` (a modal; 5-minute cooldown kept in memory only; the activity log skips it). When auto-moderation mutes or deletes, the member gets a DM saying why (never the matched word) and pointing to `/feedback`. | `/feedback` |
 | Exile | Listed users hold only the `Exiled` role and see only `#exile`: applied on join (before onboarding), at startup and by `/setup`; a role they gain is taken off again at once. A role the bot can't take off (Server Booster, ...) that still shows them a channel is reported. List them in `config.toml` `[exile] user_ids` (taking an ID out lets them back in at the next start or `/setup`), or with `/exile add` (a user ID works for someone not in the server). `#exile` shows `content/exile.md`, which `/setup` posts and updates. They may only run `/feedback`. A moderator lets someone out by taking the `Exiled` role off them by hand: they leave the list, get their roles back (or onboarding), noted in `#mod-log` (taken off while the bot was offline: let out at startup if the audit log shows a moderator did it, else `Exiled` goes back on with a `#mod-log` line, and the moderator takes it off again); someone `/exile add`ed who isn't in the server stays listed until they join, then take `Exiled` off them; one listed in `[exile] user_ids` gets `Exiled` straight back instead, with a `#mod-log` line saying to take their ID out of the config. At startup and on `/setup` the bot lets out anyone holding `Exiled` who isn't on the exile list (a release cut short by a restart), noted in `#mod-log`: exile with `/exile add`, not by giving the role by hand. | `/exile add/list` (server mods, optional) |
 | Posts | `content/announcement.md` → `#announcements`, `content/rules.md` → `#rules`, `content/exile.md` → `#exile` (also posted by `/setup`). Edit the file, deploy, rerun: posted messages are edited in place. A line of `---` starts a new message; `{#channel}` becomes a link; `<!-- -->` comments aren't posted. | `/post announcement\|rules\|exile` (server mods) |
-| Channel guides | `/setup` gives every layout text channel a one-line topic (`layout/spec.py`) and pins a short guide of the commands that fit its scope (`layout/guides.py`): each team's general channel (team moderators, team commands), `#hockey-general` (league-wide commands), `#stocks-chat`, `#news-feed`, `#women-in-hockey` and the staff `#moderators` reference. Changed guides are edited in place; deleted ones reposted. | — |
+| Channel guides | `/setup` gives every layout text channel a one-line topic (`layout/spec.py`) and pins a short guide of the commands that fit its scope (`layout/guides.py`): each team's general channel (team moderators, team commands), `#hockey-general` (league-wide commands), `#the-books`, `#news-feed`, `#women-in-hockey` and the staff `#moderators` reference. Changed guides are edited in place; deleted ones reposted. | — |
 | Boarding | `#boarding` (Community, read-only, reactions allowed) is the starboard. A post's score is its unique reactors: each member once however many emojis; the author, bots and new accounts (reactors whose Discord account is under `[boarding] min_account_days` (7) old, or who joined the server under `min_member_days` (3) ago) not counted. Posts by bots and webhooks are never boarded (link-fixer reposts are, as their member's). When it beats the server average by more than one standard deviation (average over every reacted post from the last 30 days not yet boarded, itself left out; at least `[boarding] min_reactors` (3), and only after `min_history` (20) reacted posts), the bot re-counts from Discord, then its webhook posts a Vezina line (how many reacted, with which emojis, who, where, when, a jump link) followed by a copy of the post as its author, named "Name (boarded)" (no pings). The original is never touched; if it is deleted, its #boarding posts go too. Only posts every member, minors included, can see are boarded (no team, staff, restricted, NSFW or private-thread channels), and only within `max_age_days` (7), after which who reacted is forgotten. | — |
 | Swear jar | Counts each member's swearing per word, with the same matcher as auto-moderation's excess-cussing check (`datasets/profanity.txt` less `/wordlist remove`, so leetspeak, spacing and repeated letters count; mild words like "damn" and "wtf" too; slurs and NSFW words are removals, never counted). Only messages moderation leaves up count (not removed ones, not edits), in every channel except the Staff, Archive and Exile categories, `#exile` and `#swear-jar`; bots, webhooks and app replies don't count. Every member is counted, whether or not they joined the channel. The opt-in, read-only `#swear-jar` (Community; only the `[roles] swear_jar` role, "Swear Jar", sees it: members pick it with 🤬 in `#role-select`) gets one line per swearing message: who (an @mention that never pings), in which channel ("a private channel" for one not every member, minors included, can see, like those `#boarding` never reposts from), when, and their total, never the word, a quote or a link (no pings; batched every 5 s; dropped while the channel is missing). `/swearers [word]` answers publicly (no pings) with the top 10, overall or for one word, which covers its listed spellings and longer forms ("fuck" also counts fucks, fucking, fucker...; "prick" and "pr1ck" are one word). A counted message that is deleted later (by its author, a moderator, auto-moderation or a purge) has its counts taken back, without a line. `/cutover swears` (moderators) counts earlier messages: the history of every counted channel and thread the bot can read (archived public threads and forum posts too), same rules, current members only, in the background; each message counts once, so rerunning it or overlapping live counting never counts twice, and nothing is posted to `#swear-jar`. The reply (and a `#mod-log` line) gives the messages read, the swearing messages newly counted and the channels skipped for lack of access. No cooldown on `/swearers`. Counts are all-time; a member who leaves has theirs deleted with their profile after `[privacy] retain_departed_days` (90) and is left off the boards meanwhile. | `/swearers [word]` |
 | Passive praise | Thanks or an insult aimed at the bot gets a reaction, `[praise] praise_emoji` (❤️) or `insult_emoji` (😢), and `#mod-log` an entry. Aimed at it: naming it ("thanks Vezina", "Vezina, you rock", "thanks for the stats, Vezina", "god I hate Vezina"; `[praise] aliases`, its server nickname and its or its role's @mention count as its name), or a bare "thanks", "ty", "good bot" or "fuck off" in a reply to one of its own messages (not its webhooks' posts, nor in `#feedback`, `#mod-reports` or `#mod-log`, where its posts carry members' words) or in a message opening with its @mention ("@Vezina can you post the lineup? ty"). The phrases are `datasets/praise.txt` and `insults.txt` ([datasets/README.md](datasets/README.md#praisetxt-and-insultstxt)), read sentence by sentence and clause by clause like the word lists (leetspeak, repeated letters, spacing); an insult beats praise ("thanks for nothing, Vezina"). Left out: the Vezina Trophy ("the Vezina", "Hellebuyck's Vezina", "won the Vezina", "Vezina voting", "Vezina-calibre", a message about awards), the name in another clause ("thanks, Vezina is down", "Hellebuyck for Vezina, thank you"), an echo question ("Vezina? Thanks"), thanks or insults aimed at anyone else, quoted lines, quotes and code; a missed heart is preferred to a heart on trophy talk. Only messages moderation leaves up count; bots, webhooks and DMs never. The entry: who, where and a jump link, the `[praise] context_messages` (5, at most 10) messages before it, oldest first (the bot's own too: often what is thanked; a webhook's post by the name it shows), and the message itself, one quoted line each (clipped, links defanged, "+N files", no pings, the date when over 12 hours older), journaled as `vezina_praise` / `vezina_insult`; at most one entry per member every `log_cooldown_minutes` (10, kept in memory; the reaction is still added). Needs Add Reactions and Read Message History: a reaction or history read Discord refuses is logged, never an error, and the entry then says the earlier messages couldn't be read. `[praise] enabled = false` turns it off. | — |
@@ -44,7 +44,7 @@ Off unless `[parlays] enabled = true`. Off, there is no betting at all: no
 betting command (`/bet`, `/bets`, `/odds`, `/props`, `/bet-history`,
 `/bet-void`, `/bet-status`) and no `/balance`, no odds calls, no odds cache
 file, no settlement; `/leaderboard` shows net worth alone, and the
-`#stocks-chat` topic and guide leave betting out (`/setup` updates them). Bets placed while it was on stay open, untouched (their stakes
+`#the-books` topic and guide leave betting out (`/setup` updates them). Bets placed while it was on stay open, untouched (their stakes
 still count in net worth); once it is back on, the first sweep settles them
 from the NHL's results, or voids them if their game never became final within
 `void_after_hours`. Until then their stakes are frozen: there is no
@@ -130,15 +130,43 @@ never past `requests_per_month` less `reserve`; the reserve is for bets on
 stale odds, refreshed on demand only when a game starts within 24 hours. A
 spent quota stops calls until next month, a bad key until a restart; a rate
 limit pauses them an hour. Odds older than `[parlays] bet_max_age_minutes` (60)
-are refreshed before a bet, else not offered. Every price is cached in
+are refreshed before a bet, else not offered. They count as fresh only while a
+game not started has prices that new: until late morning the NHL's feed still
+lists the day before's games (started), so then a bet, `/odds` or the bet page
+asks the fallback on demand for the day's games, even right after the feed. Every price is cached in
 `var/odds.sqlite3` (`[odds] cache_path`), a disposable file apart from the
 database: a bet keeps its own copy of its odds.
 
 **Settlement**: when a game ends (and in a sweep every 5 minutes: restarts,
 postponements), its legs are graded from the NHL's final score and each bet
 they decide is paid into cash, once. A public bet's slip in the channel is
-edited as its legs are graded; a private bet's owner gets a DM when it settles
-(`[parlays] dm_results`).
+edited as its legs are graded, and once the bet settles (won, lost, or
+refunded, `/bet-void` and `/debug settle-example` included) the bot replies
+to the slip with how it went, mentioning no one: "@member won: 3-leg parlay
+#12 paid 640 points (+540).", "@member lost: game bet #13 (25 points).",
+"@member's game bet #14 was refunded (25 points)." (a plain message in the
+slip's channel when the slip was deleted or the reply is refused). A voided
+leg that doesn't settle the bet posts nothing. Each bet's outcome is posted
+once (`parlay_outcome_posts`, so a restart never repeats it); a failed post
+is tried again by each sweep, 12 tries in all (about an hour), then given
+up. A private bet's owner gets a DM when it settles (`[parlays]
+dm_results`).
+
+**Three Stars**: after each betting day, `#the-books` gets one post with
+the day's three biggest winners (`vezina.parlays.stars`), mentioning no one.
+A betting day is an Eastern date, and a bet belongs to the day of its last
+leg's game (a parlay across two nights counts on the second). The post comes
+once the day is over and all its bets are settled, or at the latest the next
+day at noon Eastern with what has settled (it says how many bets are still
+open). Stars are the members with the biggest profit on the day's settled bets
+(payout minus stake, summed: a loss counts against them, a refund counts
+nothing), profit above 0 only, members who left skipped; ties go to the bigger
+single payout, then to the one whose best bet settled first. Each line has the
+member, their profit and their best bet (the day's won bet paying the most),
+the 1st star (⭐⭐⭐) first. No winner, no post. A day is posted once
+(`three_stars_days`, so a restart never repeats it); a failed post is tried
+again each sweep until the next day ends, then that day is skipped. The debug
+example games' bets count only with `[bot] debug` on.
 
 ### Player props
 
@@ -778,7 +806,7 @@ Work is tracked with `bd` (beads); see `AGENTS.md`.
 
 `[bot] debug = true` in `config.toml` registers `/debug wipe-user`,
 `/debug give-points`, `/debug settle-example` and `/gamesim` (moderators), and
-with `[parlays] enabled = true` puts an example game on offer; off (the
+with `[parlays] enabled = true` puts three example games on offer; off (the
 default), none of it exists at all.
 `/debug wipe-user user` (a member, or a pasted user ID) deletes every row the database holds about that
 user, as if they had never joined: profile (minor status, gender, team),
@@ -802,19 +830,23 @@ amount takes them away, never below 0; an account holding no shares and no
 open bet is still topped back up to 100 at its next use, as always). The reply
 is private; `#mod-log` gets a line.
 
-The example game (debug and betting on) is **EXAMPLE @ DEBUG** (made-up teams,
-so every title and pick says it's the example), always starting 2 to 3 hours
-from now, so it never starts on its own. It has a moneyline, puck line, total
-and player props (the bets of `[odds] prop_markets`, for four made-up players
-a team) at fixed odds, and goes through the normal path: `/odds`, `/props`,
-`/bet`, the bet page and placing (re-pricing and every rule) all see it, with
-no odds API call, credit or cached row. The NHL settlement never touches its
-bets (debug off, they stay open until `/bet-void`). `/debug settle-example
-away_score home_score [props]` settles its open legs with that final score,
-and its player bets all won (`all`), all lost (`none`) or each at random
-(`random`, the default); the bets then settle as usual (payouts, public slips
-edited, DMs) and `#mod-log` gets a line. A bet placed on it after that waits
-for the next `/debug settle-example`.
+The example games (debug and betting on) are **EXAMPLE @ DEBUG**, **SAMPLE @
+DEMO** and **MOCK @ DRILL** (made-up teams, so every title and pick says it's
+an example), always starting 2 to 3, 3 to 4 and 4 to 5 hours from now, so
+they never start on their own, and a parlay across games can always be built.
+Each has a moneyline, puck line, total and player props (the bets of `[odds]
+prop_markets`, for four made-up players a team) at fixed odds, and goes
+through the normal path: `/odds`, `/props`, `/bet`, the bet page and placing
+(re-pricing and every rule) all see them, with no odds API call, credit or
+cached row (nor do they make the real games' odds count as fresh). The NHL
+settlement never touches their bets (debug off, they stay open until
+`/bet-void`). `/debug settle-example away_score home_score [props] [game]`
+settles the open legs of every example game (the default) or of the `game`
+picked, each with that final score, and their player bets all won (`all`),
+all lost (`none`) or each at random (`random`, the default); the bets then
+settle as usual (payouts, public slips edited, DMs) and `#mod-log` gets a
+line. A bet placed on them after that waits for the next `/debug
+settle-example`.
 
 ## Dev-guild verification checklist
 

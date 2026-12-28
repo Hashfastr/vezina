@@ -12,8 +12,8 @@ from vezina.cogs import channel_guides as cog_mod
 from vezina.config import Config, OddsConfig, ParlaysConfig
 from vezina.layout.guides import (
     HOCKEY_GENERAL,
-    STOCKS_CHAT,
-    STOCKS_CHAT_NO_BETTING,
+    THE_BOOKS,
+    THE_BOOKS_NO_BETTING,
 )
 from vezina.services.quiet_deletes import QuietDeletes
 
@@ -80,7 +80,7 @@ class GuideChannel(FakeChannel):
 @pytest.fixture
 def env(db):
     general = GuideChannel(names.GENERAL, 1, HOCKEY)
-    stocks = GuideChannel(names.STOCKS_CHAT, 2, STOCKS)
+    stocks = GuideChannel(names.THE_BOOKS, 2, STOCKS)
     team_select = GuideChannel(names.TEAM_SELECT, 3, SimpleNamespace(name=names.ROLES))
     guild: Any = SimpleNamespace(text_channels=[general, stocks, team_select])
     bot = SimpleNamespace(db=db, config=Config(), quiet_deletes=QuietDeletes(), user=BOT_USER)
@@ -132,23 +132,23 @@ async def test_changed_text_is_edited_in_place(env):
     message.embeds[0].description = "old text"
     assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
     message.edit.assert_awaited_once()
-    assert message.embeds[0].title == STOCKS_CHAT_NO_BETTING.title  # [parlays] off by default
+    assert message.embeds[0].title == THE_BOOKS_NO_BETTING.title  # [parlays] off by default
     assert message.embeds[0].description != "old text"
-    assert await stored(env, names.STOCKS_CHAT) == {"channel": 2, "message": message.id}
+    assert await stored(env, names.THE_BOOKS) == {"channel": 2, "message": message.id}
 
 
 async def test_stocks_guide_points_at_betting_only_while_parlays_are_enabled(env):
     """vezina-cdq: with [parlays] enabled = false no /bet or /balance exists,
-    so #stocks-chat's guide leaves betting out; turning it on edits it in place."""
+    so #the-books guide leaves betting out; turning it on edits it in place."""
     await cog_mod.guides_step(env.bot, env.guild)
     message = guide_message(env.stocks)
     off = message.embeds[0].description
-    assert message.embeds[0].title == STOCKS_CHAT_NO_BETTING.title
+    assert message.embeds[0].title == THE_BOOKS_NO_BETTING.title
     assert "/bet" not in off and "/balance" not in off and "/stocks buy" in off
     env.bot.config = Config(parlays=ParlaysConfig(enabled=True))
     assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
     assert guide_message(env.stocks) is message  # the same pinned message, edited
-    assert message.embeds[0].title == STOCKS_CHAT.title
+    assert message.embeds[0].title == THE_BOOKS.title
     assert "`/bet`" in message.embeds[0].description
 
 
@@ -169,6 +169,21 @@ async def test_stocks_guide_points_at_player_props_only_while_they_are_offered(e
     env.bot.config = Config(parlays=ParlaysConfig(enabled=True), odds=no_markets)
     assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
     assert message.embeds[0].description == off
+
+
+async def test_renamed_channel_keeps_its_pinned_guide(env):
+    """vezina-ftg: the guide pinned while #the-books had its former name is
+    stored under that name's key; after /setup renames the channel, the pinned
+    guide is adopted (same title) and kept up to date, never posted twice."""
+    await cog_mod.guides_step(env.bot, env.guild)
+    message = guide_message(env.stocks)
+    [former] = names.FORMER_NAMES[names.THE_BOOKS]
+    await env.bot.db.kv_set(cog_mod.kv_key(former), json.dumps(await stored(env, names.THE_BOOKS)))
+    await env.bot.db.kv_delete(cog_mod.kv_key(names.THE_BOOKS))
+    message.embeds[0].description = "old text"
+    assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
+    assert [m for m in env.stocks.messages.values() if m.embeds] == [message]
+    assert await stored(env, names.THE_BOOKS) == {"channel": 2, "message": message.id}
 
 
 async def test_deleted_guide_is_posted_again(env):

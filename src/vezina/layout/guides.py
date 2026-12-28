@@ -3,7 +3,7 @@
 `/setup` posts each guide as an embed in its channel and pins it
 (cogs.channel_guides). A guide lists only the commands of its channel's scope:
 team commands in a team's general channel, league-wide ones in #hockey-general,
-trading in #stocks-chat. Bodies may name channels as `{#name}`, which the cog
+trading in #the-books. Bodies may name channels as `{#name}`, which the cog
 turns into links (vezina.posts.link_channels). Channels without commands of
 their own (chat, read-only boards, logs) get no guide: their topic says it all.
 """
@@ -69,7 +69,7 @@ League-wide hockey talk. Your team's own channels open once you pick it in {#tea
 `/feedback`: an anonymous note to the moderators
 
 Game channels open before puck drop; `/period` there shows the clock and score. \
-Stock trading lives in {#stocks-chat}.""",
+Stock trading lives in {#the-books}.""",
 )
 
 
@@ -121,31 +121,35 @@ loses if any leg does.{same_game} {counted}
 {props_line}`/bet`: fill a bet slip from menus (games, bets, odds), then place it
 `/bets` · `/bet-history`: your bets and your record
 `/balance`: your cash, shares and open bets in one place
-Add `public: True` to show everyone the answer (or your bet slip)."""
+Add `public: True` to show everyone the answer (or your bet slip). A bet slip \
+everyone sees gets a reply with the result when the bet settles (no pings).
+
+After each day of games the bot posts its **Three Stars** here: the day's three \
+biggest betting winners, by profit (no pings)."""
 
 
-STOCKS_CHAT = Guide(
+THE_BOOKS = Guide(
     names.STOCKS,
-    names.STOCKS_CHAT,
+    names.THE_BOOKS,
     "Stocks and betting: channel guide",
     _stocks(betting=True) + _betting(props=True),
 )
 
-# #stocks-chat's guide while betting is on but player props can't be offered
+# #the-books guide while betting is on but player props can't be offered
 # (no [odds] prop_markets or no Odds API key; cogs.channel_guides pins it
-# instead of STOCKS_CHAT): /props would only say they aren't offered
-STOCKS_CHAT_NO_PROPS = Guide(
+# instead of THE_BOOKS): /props would only say they aren't offered
+THE_BOOKS_NO_PROPS = Guide(
     names.STOCKS,
-    names.STOCKS_CHAT,
-    STOCKS_CHAT.title,
+    names.THE_BOOKS,
+    THE_BOOKS.title,
     _stocks(betting=True) + _betting(props=False),
 )
 
-# #stocks-chat's guide while [parlays] enabled is false: no betting commands
-# exist to point at (cogs.channel_guides pins it instead of STOCKS_CHAT)
-STOCKS_CHAT_NO_BETTING = Guide(
+# #the-books guide while [parlays] enabled is false: no betting commands
+# exist to point at (cogs.channel_guides pins it instead of THE_BOOKS)
+THE_BOOKS_NO_BETTING = Guide(
     names.STOCKS,
-    names.STOCKS_CHAT,
+    names.THE_BOOKS,
     "Stocks: channel guide",
     _stocks(betting=False) + "\nAdd `public: True` to show everyone the answer.",
 )
@@ -216,7 +220,7 @@ def all_guides() -> tuple[Guide, ...]:
     """Every guide /setup pins, one per channel."""
     return (
         HOCKEY_GENERAL,
-        STOCKS_CHAT,
+        THE_BOOKS,
         NEWS_FEED,
         SWEAR_JAR,
         WOMEN_IN_HOCKEY,

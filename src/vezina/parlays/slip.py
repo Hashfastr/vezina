@@ -441,13 +441,15 @@ class BetSlip:
         self.to_slip()
         self.note("Your slip is empty.")
 
-    def prune(self, now: datetime) -> None:
-        """Take the games started by `now` off the menus, and their legs off
-        the slip (with a note): bets close at puck drop."""
+    def prune(self, now: datetime, nhl_started: Collection[int] = ()) -> None:
+        """Take the games started by `now` (past their odds' start, or among
+        `nhl_started`: those the NHL lists as started, placing.Betting.nhl_started)
+        off the menus, and their legs off the slip (with a note): bets close
+        at puck drop."""
         started = {
             o.game_id
             for o in chain(self.legs, self.offered, *self.props.values())
-            if o.start <= now
+            if o.start <= now or o.game_id in nhl_started
         }
         if not started:
             return

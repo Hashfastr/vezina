@@ -5,12 +5,14 @@
 //
 // The scenario is {state, steps}: `state` is embedded as the page's first
 // state (#bet-state); each step is one of
-//   ["click", id]  ["choose", id, value]  ["type", id, text]
+//   ["click", id]  ["choose", id, value]  ["type", id, text]  ["check", id, on]
 //   ["respond", "METHOD path", status, body]  (answers the oldest such request)
 //   ["snap", label]
-// Prints the snapshots as JSON: {label, active (the focused element's id, or
-// "body"), requests (those not answered yet), ids ({id: {text, disabled,
-// hidden}}), alerts (role=alert texts), banner (the placed bet's)}.
+// Prints the snapshots as JSON: {label, title (the document's), active (the
+// focused element's id, or "body"), requests (those not answered yet), ids
+// ({id: {text, disabled, hidden}}, a checkbox's or radio's with `checked`
+// too), selects ({id: [[value, text], ...]}: each menu's options), labels
+// ({for: text}), alerts (role=alert texts), banner (the placed bet's)}.
 import { readFileSync } from "node:fs";
 
 const [script, scenarioPath] = process.argv.slice(2);
@@ -186,14 +188,26 @@ function element(id) {
 function snapshot(label) {
   const ids = {};
   const alerts = [];
+  const labels = {};
+  const selects = {};
   let banner = null;
+  const controls = []; // every interactive element: a placed bet's page has none
   walk(doc.body, (node) => {
-    if (node.id) ids[node.id] = { text: node.textContent, disabled: node.disabled, hidden: node.hidden };
+    if (["BUTTON", "INPUT", "SELECT", "TEXTAREA", "A"].includes(node.tagName)) controls.push(node.tagName);
+    if (node.id) {
+      ids[node.id] = { text: node.textContent, disabled: node.disabled, hidden: node.hidden };
+      if (["checkbox", "radio"].includes(node.getAttribute("type"))) ids[node.id].checked = Boolean(node.checked);
+      if (node.tagName === "SELECT") {
+        selects[node.id] = node.options().map((o) => [o.getAttribute("value") ?? "", o.textContent]);
+      }
+    }
+    if (node.tagName === "LABEL" && node.getAttribute("for")) labels[node.getAttribute("for")] = node.textContent;
     if (node.getAttribute("role") === "alert") alerts.push(node.textContent);
     if (node.className.split(" ").includes("banner")) banner = node.textContent;
   });
   const active = doc.activeElement === doc.body ? "body" : doc.activeElement.id || doc.activeElement.tagName;
-  return { label, active, requests: pending.map((r) => r.name), ids, alerts, banner };
+  const requests = pending.map((r) => r.name);
+  return { label, title: doc.title, active, requests, ids, selects, labels, alerts, banner, controls };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -212,6 +226,10 @@ for (const [what, ...args] of scenario.steps) {
     const menu = element(args[0]);
     menu.value = args[1];
     menu.dispatch("change");
+  } else if (what === "check") {
+    const box = element(args[0]);
+    box.checked = Boolean(args[1]);
+    box.dispatch("change");
   } else if (what === "type") {
     const input = element(args[0]);
     input.focus();

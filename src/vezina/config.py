@@ -56,7 +56,7 @@ class BotConfig:
     db_path: str = "vezina.sqlite3"
     log_level: str = "INFO"
     # registers /debug and /gamesim (cogs.debug, cogs.game_sim) and, with betting
-    # on, the example game (vezina.parlays.example); off in production
+    # on, the example games (vezina.parlays.example); off in production
     debug: bool = False
     setup: bool = False  # registers /cutover (cogs.cutover): on for a server migration only
 

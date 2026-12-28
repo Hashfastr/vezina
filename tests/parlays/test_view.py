@@ -34,6 +34,7 @@ from vezina.parlays.view import (
     bets_embed,
     leg_line,
     one_leg_text,
+    outcome_text,
     parlay_field,
     pick_text,
     result_text,
@@ -81,6 +82,23 @@ def test_results():
     assert result_text(parlay(VOID, 10, reason="bug")) == "Void: 10 points refunded (bug)"
     won = "Your game bet #7 has settled. Won: paid 16 points (+6)."
     assert settled_text(parlay(WON, 16)) == won
+
+
+def test_outcome_text_of_each_result():
+    three = parlay(
+        WON,
+        640,
+        placed(Selection(MONEYLINE, "TOR"), WON),
+        placed(Selection(TOTAL, OVER, 6.5), WON),
+        placed(Selection(MONEYLINE, "BOS"), WON),
+    )
+    assert outcome_text(replace(three, stake=100)) == (
+        "<@42> won: 3-leg parlay #7 paid 640 points (+540)."
+    )
+    assert outcome_text(parlay(LOST, 0)) == "<@42> lost: game bet #7 (10 points)."
+    refunded = "<@42>'s game bet #7 was refunded (10 points)."
+    assert outcome_text(parlay(VOID, 10)) == refunded
+    assert outcome_text(parlay(VOID, 10, reason="bug")) == refunded  # the slip shows why
 
 
 def test_slip_embed():

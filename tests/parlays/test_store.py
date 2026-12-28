@@ -1,5 +1,6 @@
 import asyncio
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -564,8 +565,9 @@ async def test_bets_placed_before_same_game_parlays_stay_as_they_were(tmp_path, 
             "placed_at) VALUES (1, 7, 10, 3818, 38, 'open', ?)",
             (NOW.isoformat(),),
         )
-        monkeypatch.undo()
-        assert await db.migrate() == real[-1][0]
+        # up to 067: 068 locks a placed bet's terms, so these UPDATEs would stop there
+        monkeypatch.setattr(dbmod, "_migrations", lambda files=None: [m for m in real if m[0] < 68])
+        assert await db.migrate() == 67
         got = await parlays.get(db, 1)
         assert got is not None
         assert (got.same_game_factor_milli, got.max_payout, got.payout_cap) == (None, None, 38)
@@ -579,3 +581,140 @@ async def test_bets_placed_before_same_game_parlays_stay_as_they_were(tmp_path, 
         await db.execute("UPDATE parlays SET same_game_factor_milli = 1, max_payout = 0")
     finally:
         await db.close()
+
+
+# ---- the daily Three Stars ----------------------------------------------------
+
+
+async def test_last_leg_between_finds_a_days_bets_by_their_last_leg(db):
+    day_start = datetime(2026, 12, 26, 5, tzinfo=UTC)  # Dec 26 00:00 Eastern
+    day_end = day_start + timedelta(days=1)
+    evening = leg(1)  # Dec 26, 3 PM Eastern
+    next_day = replace(leg(2), start=day_end + timedelta(hours=19))
+    the_day = await place(db, 1, 10, evening)
+    two_nights = await place(db, 1, 10, leg(3), next_day)
+    at_end = await place(db, 2, 10, replace(leg(4), start=day_end))
+    late = await place(db, 2, 10, replace(leg(5), start=day_end - timedelta(seconds=1)))
+    await grade_all(db, the_day.id, WON)
+    await parlays.settle(db, the_day.id, at=NOW)
+    found = await parlays.last_leg_between(db, day_start, day_end)
+    assert [(b.id, b.status) for b in found] == [(the_day.id, WON), (late.id, OPEN)]
+    found = await parlays.last_leg_between(db, day_end, day_end + timedelta(days=1))
+    assert [b.id for b in found] == [two_nights.id, at_end.id]
+
+
+async def test_a_three_stars_day_is_marked_done_once(db):
+    day = date(2026, 12, 26)
+    assert not await parlays.three_stars_done(db, day)
+    await parlays.mark_three_stars(db, day, NOW, "77:900")
+    await parlays.mark_three_stars(db, day, NOW + timedelta(hours=1))  # a second mark: kept
+    assert await parlays.three_stars_done(db, day)
+    assert not await parlays.three_stars_done(db, date(2026, 12, 27))
+    rows = await db.fetchall("SELECT day, message FROM three_stars_days")
+    assert [(r["day"], r["message"]) for r in rows] == [("2026-12-26", "77:900")]
+
+
+# ---- outcome posts (vezina-b4q) --------------------------------------------
+
+
+async def test_a_public_bet_settling_queues_its_outcome_post_once(db):
+    public = await place(db, 1, 10)
+    await parlays.set_message(db, public.id, 77, 900)
+    private = await place(db, 2, 10)
+    for placed in public, private:
+        await grade_all(db, placed.id, WON)
+        await parlays.settle(db, placed.id, at=NOW)
+        await parlays.settle(db, placed.id, at=NOW)  # settled already: nothing queued
+    assert await parlays.outcome_posts_due(db, 3) == [public.id]
+    assert await parlays.outcome_post_due(db, public.id, 3)
+    assert not await parlays.outcome_post_due(db, private.id, 3)  # private: never posted
+    rows = await db.fetchall("SELECT parlay_id, tries, posted_at FROM parlay_outcome_posts")
+    assert [tuple(r) for r in rows] == [(public.id, 0, None)]
+
+
+async def test_an_open_public_bet_isnt_queued(db):
+    still = await place(db, 1, 10, leg(1), leg(2))
+    await parlays.set_message(db, still.id, 77, 900)
+    await grade_all(db, still.id, WON)
+    assert await parlays.settle(db, still.id, at=NOW) is None
+    assert await parlays.outcome_posts_due(db, 3) == []  # still open
+
+
+async def test_voids_queue_the_outcome_post_when_they_settle_the_bet(db):
+    whole = await place(db, 1, 10)
+    one_leg = await place(db, 1, 10, leg(1), leg(2))
+    settling = await place(db, 1, 10, leg(3), leg(4))
+    for placed in whole, one_leg, settling:
+        await parlays.set_message(db, placed.id, 77, 900 + placed.id)
+    await parlays.void(db, whole.id, "bug", at=NOW)
+    await parlays.void(db, one_leg.id, "bad line", leg_no=1, at=NOW)  # still open
+    await grade_all(db, settling.id, None, WON)
+    await parlays.void(db, settling.id, "bad line", leg_no=1, at=NOW)  # decides it: won
+    assert await parlays.outcome_posts_due(db, 3) == [whole.id, settling.id]
+
+
+async def test_an_outcome_post_is_due_until_posted_or_out_of_tries(db):
+    first, second = await place(db, 1, 10), await place(db, 2, 10)
+    for placed in first, second:
+        await parlays.set_message(db, placed.id, 77, 900 + placed.id)
+        await grade_all(db, placed.id, LOST)
+        await parlays.settle(db, placed.id, at=NOW)
+    await parlays.mark_outcome_posted(db, first.id, NOW, 77, 5000)
+    assert not await parlays.outcome_post_due(db, first.id, 3)
+    row = await db.fetchone(
+        "SELECT posted_at, message FROM parlay_outcome_posts WHERE parlay_id = ?", (first.id,)
+    )
+    assert row and (row["posted_at"], row["message"]) == (NOW.isoformat(), "77:5000")
+    assert await parlays.outcome_post_failed(db, second.id) == 1
+    assert await parlays.outcome_post_failed(db, second.id) == 2
+    assert await parlays.outcome_posts_due(db, 3) == [second.id]
+    assert await parlays.outcome_post_failed(db, second.id) == 3
+    assert await parlays.outcome_posts_due(db, 3) == []  # given up
+    assert not await parlays.outcome_post_due(db, second.id, 3)
+    assert await parlays.outcome_post_failed(db, 999) == 0  # no such post
+
+
+# ---- 068: a placed bet's terms are locked ---------------------------------------
+
+
+async def test_a_placed_bets_odds_and_terms_can_never_be_changed(db):
+    """The odds (and every other term) are locked at placement: the database
+    refuses to change them, while settlement's own writes still work."""
+    import sqlite3
+
+    await db.execute(
+        "INSERT INTO parlays (id, user_id, stake, odds_milli, potential_payout, status, "
+        "placed_at) VALUES (1, 7, 10, 3818, 38, 'open', ?)",
+        (NOW.isoformat(),),
+    )
+    await db.execute(
+        "INSERT INTO parlay_legs (parlay_id, leg_no, nhl_game_id, away, home, provider, "
+        "event_id, market, side, point, odds_milli, bookmaker, priced_at, start_utc) "
+        "VALUES (1, 1, 2026020001, 'BOS', 'TOR', 'nhl', 'e1', 'total', 'over', 5.5, "
+        "1909, 'dk', ?, ?)",
+        (NOW.isoformat(), NOW.isoformat()),
+    )
+    for sql in (
+        "UPDATE parlays SET odds_milli = 9999 WHERE id = 1",
+        "UPDATE parlays SET stake = 1 WHERE id = 1",
+        "UPDATE parlays SET potential_payout = 1 WHERE id = 1",
+        "UPDATE parlays SET same_game_factor_milli = 1000 WHERE id = 1",
+        "UPDATE parlays SET max_payout = 1 WHERE id = 1",
+        "UPDATE parlay_legs SET odds_milli = 9999 WHERE parlay_id = 1",
+        "UPDATE parlay_legs SET point = 6.5 WHERE parlay_id = 1",
+        "UPDATE parlay_legs SET side = 'under' WHERE parlay_id = 1",
+        "UPDATE parlay_legs SET market = 'moneyline' WHERE parlay_id = 1",
+    ):
+        with pytest.raises(sqlite3.IntegrityError, match="terms are locked"):
+            await db.execute(sql)
+    # settlement's writes are allowed
+    await db.execute(
+        "UPDATE parlay_legs SET grade = 'won', graded_at = ? WHERE parlay_id = 1",
+        (NOW.isoformat(),),
+    )
+    await db.execute(
+        "UPDATE parlays SET status = 'won', payout = 38, settled_at = ? WHERE id = 1",
+        (NOW.isoformat(),),
+    )
+    row = await db.fetchone("SELECT odds_milli, payout FROM parlays WHERE id = 1")
+    assert tuple(row) == (3818, 38)

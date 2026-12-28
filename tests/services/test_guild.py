@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from vezina import names
 from vezina.services import guild as guild_service
 from vezina.services.guild import (
     approvals_channel,
@@ -44,6 +45,21 @@ def test_live_text_channel_skips_parked_namesakes():
     assert live_text_channel(guild, "help") is None
     assert live_text_channels(guild) == [live, loose]
     assert live_text_channel(SimpleNamespace(text_channels=[archived]), "rules") is None
+
+
+def test_live_text_channel_finds_a_renamed_channel_under_its_former_name():
+    """Until /setup renames it, #the-books is found under its former name;
+    once renamed (or both exist), the new name wins."""
+    stocks, archive = SimpleNamespace(name=names.STOCKS), SimpleNamespace(name="Archive")
+    [former] = names.FORMER_NAMES[names.THE_BOOKS]
+    old = SimpleNamespace(name=former, category=stocks)
+    parked_old = SimpleNamespace(name=former, category=archive)
+    new = SimpleNamespace(name=names.THE_BOOKS, category=stocks)
+    assert live_text_channel(SimpleNamespace(text_channels=[old]), names.THE_BOOKS) is old
+    assert live_text_channel(SimpleNamespace(text_channels=[old, new]), names.THE_BOOKS) is new
+    assert live_text_channel(SimpleNamespace(text_channels=[parked_old]), names.THE_BOOKS) is None
+    # the former name itself is no alias of anything
+    assert live_text_channel(SimpleNamespace(text_channels=[new]), former) is None
 
 
 def test_approvals_channel_is_the_live_mod_approvals():

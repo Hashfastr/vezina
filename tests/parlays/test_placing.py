@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from vezina.config import ParlaysConfig
@@ -26,7 +27,7 @@ from vezina.parlays.placing import (
     Betting,
 )
 from vezina.parlays.rules import MONEYLINE, Selection
-from vezina.parlays.tree import GONE_OFF_OFFER, locked, price
+from vezina.parlays.tree import GONE_OFF_OFFER, GONE_STARTED, locked, price
 from vezina.services.cooldowns import Cooldown
 from vezina.stocks import market
 from vezina.stocks import store as stocks
@@ -84,6 +85,7 @@ async def betting(db):
         config=ParlaysConfig(),
         cooldown=Cooldown(timedelta(seconds=15)),
         journal=MagicMock(),
+        clock=lambda: NOW,
     )
 
 
@@ -208,6 +210,75 @@ async def test_a_leg_off_the_offer_is_gone(betting):
     assert placement.text.startswith("Not placed: Leg 1 isn't on offer any more")
 
 
+STARTED = "Not placed: BOS @ TOR has already started: bets close at puck drop."
+
+
+@pytest.mark.parametrize(
+    "nhl_game",
+    [
+        ScheduledGame(A, "BOS", "TOR", START, "LIVE"),  # dropped before its listed start
+        ScheduledGame(A, "BOS", "TOR", NOW - timedelta(seconds=1), "FUT"),  # earlier than the odds'
+        ScheduledGame(A, "BOS", "TOR", NOW, "FUT"),  # puck drop is now
+        None,  # missing from the NHL's schedule
+    ],
+    ids=["live", "nhl_start_earlier", "nhl_start_now", "not_scheduled"],
+)
+async def test_a_leg_whose_game_the_nhl_has_started_places_nothing(betting, db, nhl_game):
+    others = [g for g in betting.nhl.schedule.return_value if g.id != A]
+    betting.nhl.schedule.return_value = others + ([nhl_game] if nhl_game else [])
+    picked = legs((A, "TOR"), (B, "COL"))
+    stored = []
+    placement = await betting.place(
+        1,
+        Draft.of(picked, 10, False),
+        locked(picked),
+        poster=None,
+        now=NOW,
+        storing=lambda: stored.append(True),
+    )
+    assert (placement.parlay, placement.gone, stored) == (None, {0: GONE_STARTED}, [])
+    assert placement.text == STARTED
+    assert await store.open_for(db, 1) == []
+    assert (await stocks.account(db, 1)).cash == market.STARTING
+    rest = legs((B, "COL"))  # the cooldown given back: the rest places at once
+    again = await betting.place(1, Draft.of(rest, 10, False), locked(rest), poster=None, now=NOW)
+    assert again.parlay is not None
+
+
+async def test_a_game_that_starts_while_placing_places_nothing(betting, db):
+    """Placing reads its clock again once the odds and the NHL's schedule are
+    refreshed: puck drop (the NHL's start) passed meanwhile, nothing is stored."""
+    betting = replace(betting, clock=lambda: START)
+    picked = legs((A, "TOR"), (B, "COL"))
+    stored = []
+    claim = AsyncMock(return_value=True)
+    placement = await betting.place(
+        1,
+        Draft.of(picked, 10, False),
+        locked(picked),
+        poster=None,
+        now=NOW,
+        storing=lambda: stored.append(True),
+        claim=claim,
+    )
+    assert placement.parlay is None and placement.gone == {0: GONE_STARTED, 1: GONE_STARTED}
+    assert placement.text == STARTED and stored == []
+    claim.assert_not_awaited()
+    assert await store.open_for(db, 1) == []
+    betting.journal.assert_not_called()
+    assert betting.cooldown.wait(1, NOW) is None  # given back
+
+
+async def test_a_bet_is_placed_at_the_clock_read_before_storing_it(betting):
+    stored_at = NOW + timedelta(seconds=20)  # the odds and the schedule took 20 s
+    betting = replace(betting, clock=lambda: stored_at)
+    picked = legs((A, "TOR"))
+    placement = await betting.place(
+        1, Draft.of(picked, 10, False), locked(picked), poster=None, now=NOW
+    )
+    assert placement.parlay is not None and placement.parlay.placed_at == stored_at
+
+
 async def test_a_rule_refuses_and_gives_the_cooldown_back(betting):
     picked = legs((A, "TOR"))
     refused = await betting.place(
@@ -292,3 +363,34 @@ async def test_the_menus_list_the_games_and_the_props_fetched(betting):
     assert offered == menu_offers() and problem is None
     found, teams, problem = await betting.game_props(A, NOW)
     assert found == prop_offers([matthews_points()]) and teams == {} and problem is None
+
+
+@pytest.mark.parametrize(
+    "nhl_game",
+    [
+        ScheduledGame(A, "BOS", "TOR", START, "LIVE"),
+        ScheduledGame(A, "BOS", "TOR", NOW - timedelta(seconds=1), "FUT"),
+        ScheduledGame(A, "BOS", "TOR", NOW, "PRE"),
+    ],
+    ids=["live", "nhl_start_earlier", "nhl_start_now"],
+)
+async def test_the_menus_leave_out_a_game_the_nhl_has_started(betting, nhl_game):
+    betting.nhl.schedule.return_value[0] = nhl_game
+    assert await betting.nhl_started(menu_offers(), NOW) == {A}
+    offered, _ = await betting.panel_offers(NOW)
+    assert offered == [o for o in menu_offers() if o.game_id == B]
+
+
+async def test_the_menus_keep_the_odds_starts_when_the_nhl_cant_say(betting):
+    """A game the NHL doesn't list stays (placing refuses it), and so does
+    every game while the NHL is unreachable (placing refuses then too)."""
+    betting.nhl.schedule.return_value = betting.nhl.schedule.return_value[1:]
+    assert await betting.nhl_started(menu_offers(), NOW) == set()
+    betting.nhl.schedule.side_effect = httpx.ConnectError("down")
+    offered, _ = await betting.panel_offers(NOW)
+    assert offered == menu_offers()
+
+
+async def test_no_offers_ask_the_nhl_nothing(betting):
+    assert await betting.nhl_started([], NOW) == set()
+    betting.nhl.schedule.assert_not_awaited()

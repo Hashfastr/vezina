@@ -294,7 +294,9 @@ def test_shipped_migrations_leave_transactions_to_the_runner():
     import re
 
     pattern = re.compile(r"^\s*(BEGIN|COMMIT|END|ROLLBACK|PRAGMA)\b", re.I | re.M)
-    offenders = [v for v, sql in _migrations() if pattern.search(sql)]
+    # a trigger's own BEGIN ... END; body is not a transaction
+    trigger = re.compile(r"CREATE\s+TRIGGER\b.*?^\s*END\s*;", re.I | re.M | re.S)
+    offenders = [v for v, sql in _migrations() if pattern.search(trigger.sub("", sql))]
     assert offenders == []
 
 
@@ -346,6 +348,9 @@ MIGRATION_SHA256 = {
         "063_same_game_parlays.sql": "f1ba1845e2f9bf6a",
         "064_bet_links.sql": "0070ba54c46d5974",
         "065_bet_link_versions.sql": "12417a2e387a2b88",
+        "066_three_stars.sql": "6f2ebdd2a2f6431a",
+        "067_parlay_outcome_posts.sql": "6bc664fbb1a44378",
+        "068_lock_placed_bets.sql": "65542ab581d86f2f",
     },
     "vezina.odds.migrations": {
         "001_odds_cache.sql": "4c21e0f9f6e85d21",

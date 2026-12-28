@@ -2,6 +2,7 @@ import json
 import re
 
 from vezina.web import shell
+from vezina.web.app import STATIC_DIR
 
 
 def state_of(page: str) -> object:
@@ -35,3 +36,12 @@ def test_the_page_runs_nothing_inline():
 
 def test_the_page_says_it_needs_javascript():
     assert "<noscript>" in shell.html({"error": "x"})
+
+
+def test_the_page_is_titled_hockbeting():
+    """vezina-kv6: the shell's <title>; page.js heads the slip with the same."""
+    assert "<title>Hock(b)et(ting)</title>" in shell.html({"error": "x"})
+    assert shell.TITLE == "Hock(b)et(ting)"
+    script = (STATIC_DIR / "page.js").read_text()
+    assert f'title: "{shell.TITLE}"' in script
+    assert "Your bet slip" not in script

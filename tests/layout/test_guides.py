@@ -9,9 +9,9 @@ from vezina import names
 from vezina.config import Config, ParlaysConfig
 from vezina.layout.guides import (
     HOCKEY_GENERAL,
-    STOCKS_CHAT,
-    STOCKS_CHAT_NO_BETTING,
-    STOCKS_CHAT_NO_PROPS,
+    THE_BOOKS,
+    THE_BOOKS_NO_BETTING,
+    THE_BOOKS_NO_PROPS,
     all_guides,
     team_guide,
 )
@@ -67,17 +67,17 @@ BETTING = {"odds", "props", "bet", "bets", "bet-history", "balance"}
 
 
 def test_stocks_guide_is_about_stocks_and_betting():
-    used = {name for name, _ in mentioned(STOCKS_CHAT.body)}
+    used = {name for name, _ in mentioned(THE_BOOKS.body)}
     assert used == {"stocks", "leaderboard"} | BETTING
     assert "`/leaderboard`: the top members by net worth, with their betting profit" in (
-        STOCKS_CHAT.body.splitlines()
+        THE_BOOKS.body.splitlines()
     )
 
 
 def test_stocks_guide_without_betting_names_no_betting_command():
     """vezina-cdq: pinned while [parlays] enabled = false (no /bet, no /balance)."""
-    guide = STOCKS_CHAT_NO_BETTING
-    assert (guide.category, guide.channel) == (STOCKS_CHAT.category, STOCKS_CHAT.channel)
+    guide = THE_BOOKS_NO_BETTING
+    assert (guide.category, guide.channel) == (THE_BOOKS.category, THE_BOOKS.channel)
     assert {name for name, _ in mentioned(guide.body)} == {"stocks", "leaderboard"}
     assert "bet" not in guide.body.lower() and guide.body == guide.body.strip()
     assert "`/leaderboard`: the top members by net worth" in guide.body.splitlines()
@@ -85,11 +85,11 @@ def test_stocks_guide_without_betting_names_no_betting_command():
 
 def test_stocks_guide_without_props_names_every_other_betting_command():
     """Pinned while betting is on but player props can't be offered."""
-    guide = STOCKS_CHAT_NO_PROPS
+    guide = THE_BOOKS_NO_PROPS
     assert (guide.category, guide.channel, guide.title) == (
-        STOCKS_CHAT.category,
-        STOCKS_CHAT.channel,
-        STOCKS_CHAT.title,
+        THE_BOOKS.category,
+        THE_BOOKS.channel,
+        THE_BOOKS.title,
     )
     used = {name for name, _ in mentioned(guide.body)}
     assert used == {"stocks", "leaderboard"} | BETTING - {"props"}
@@ -100,9 +100,9 @@ def test_stocks_guides_point_at_the_bet_slip_panel():
     """vezina-90e: /bet, with or without player props; with them, the props
     line says they can be picked there too."""
     line = "`/bet`: fill a bet slip from menus (games, bets, odds), then place it"
-    for guide in (STOCKS_CHAT, STOCKS_CHAT_NO_PROPS):
+    for guide in (THE_BOOKS, THE_BOOKS_NO_PROPS):
         assert line in guide.body.splitlines()
-    assert "player props (pick them in `/bet`" in STOCKS_CHAT.body
+    assert "player props (pick them in `/bet`" in THE_BOOKS.body
 
 
 def test_stocks_guides_say_how_legs_make_each_kind_of_bet():
@@ -114,20 +114,20 @@ def test_stocks_guides_say_how_legs_make_each_kind_of_bet():
         "per game), which pays all its legs' odds multiplied and loses if any leg does. Or add "
         "more bets on the same game to make a same game parlay: one game bet plus player bets, "
         "one per player, its odds trimmed for each leg after the first."
-    ) in " ".join(STOCKS_CHAT.body.split())
+    ) in " ".join(THE_BOOKS.body.split())
     assert "One leg is a game bet; add another game to make a parlay" in " ".join(
-        STOCKS_CHAT_NO_PROPS.body.split()
+        THE_BOOKS_NO_PROPS.body.split()
     )
-    assert "same game" not in STOCKS_CHAT_NO_PROPS.body
+    assert "same game" not in THE_BOOKS_NO_PROPS.body
 
 
 def test_stocks_topic_names_betting_only_while_parlays_are_enabled():
     def topic(config: Config) -> str:
         for category in build_spec(config).categories:
             for channel in category.channels:
-                if channel.name == names.STOCKS_CHAT:
+                if channel.name == names.THE_BOOKS:
                     return channel.topic
-        raise AssertionError("no #stocks-chat")
+        raise AssertionError("no #the-books")
 
     assert "/bet" not in topic(Config()) and "/balance" not in topic(Config())
     on = topic(Config(parlays=ParlaysConfig(enabled=True)))

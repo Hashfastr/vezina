@@ -4,7 +4,10 @@ Pure: no Discord calls. The result is a list of small frozen action dataclasses,
 ordered roles -> categories -> channels, which the setup cog applies.
 
 Guarantees:
-- Never deletes or renames anything; unknown roles/channels are left alone.
+- Never deletes anything; unknown roles/channels are left alone. The one rename
+  is a spec channel's (RenameChannel): missing under its name, it takes over a
+  channel in its category under one of its former names (ChannelSpec.former_names),
+  keeping its id, history and pins, instead of a second channel being created.
 - Spec role permissions are only ever added (SyncRolePermissions), never removed.
 - Roles the spec gives a colour are recoloured to it (SyncRoleColour); a role
   without a spec colour keeps the server's.
@@ -87,6 +90,16 @@ class MoveChannel:
 
 
 @dataclass(frozen=True)
+class RenameChannel:
+    """Rename a channel still under a former name and set its role overwrites in
+    the same edit."""
+
+    former_name: str
+    name: str
+    overwrites: Overwrites
+
+
+@dataclass(frozen=True)
 class SyncOverwrites:
     """Set the overwrites of an existing category (is_category) or channel."""
 
@@ -102,6 +115,7 @@ Action = (
     | CreateCategory
     | CreateChannel
     | MoveChannel
+    | RenameChannel
     | SyncOverwrites
 )
 
@@ -152,7 +166,12 @@ def _channel_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
         for ch in cat.channels:
             ow = overwrites(cat.channel_access(ch), spec.role_names)
             if ch.name not in snapshot.locations:
-                actions.append(CreateChannel(ch.name, ch.kind, cat.name, ch.topic, ow))
+                in_category = snapshot.categories.get(cat.name, {})
+                former = next((n for n in ch.former_names if n in in_category), None)
+                if former is not None:
+                    actions.append(RenameChannel(former, ch.name, ow))
+                else:
+                    actions.append(CreateChannel(ch.name, ch.kind, cat.name, ch.topic, ow))
                 continue
             if snapshot.locations[ch.name] != cat.name:
                 actions.append(MoveChannel(ch.name, cat.name, ow))

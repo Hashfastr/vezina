@@ -6,12 +6,13 @@ from vezina.layout.reconcile import (
     CreateRole,
     GuildSnapshot,
     MoveChannel,
+    RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
     SyncRolePermissions,
     reconcile,
 )
-from vezina.layout.spec import ChannelKind, build_spec
+from vezina.layout.spec import ChannelKind, build_spec, overwrites
 
 SPEC = build_spec(Config())
 
@@ -129,3 +130,45 @@ def test_role_colours_synced_only_for_roles_the_spec_colours():
     snap.role_colours[plain.name] = 0x123456  # no spec colour: left alone
     recolours = [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRoleColour)]
     assert recolours == [SyncRoleColour(tor.name, tor.color)]
+
+
+def stocks_snapshot_under(former: str, category: str = names.STOCKS) -> GuildSnapshot:
+    """A full snapshot whose #the-books still has a former name, in `category`."""
+    snap = full_snapshot()
+    del snap.categories[names.STOCKS][names.THE_BOOKS]
+    del snap.locations[names.THE_BOOKS]
+    snap.categories.setdefault(category, {})[former] = "text"
+    snap.locations[former] = category
+    return snap
+
+
+def test_channel_under_a_former_name_in_its_category_is_renamed_in_place():
+    """vezina-ftg: the old #the-books is renamed, never created a second time."""
+    [former] = names.FORMER_NAMES[names.THE_BOOKS]
+    actions = reconcile(SPEC, stocks_snapshot_under(former))
+    [rename] = [a for a in actions if not isinstance(a, SyncOverwrites)]
+    assert isinstance(rename, RenameChannel)
+    assert (rename.former_name, rename.name) == (former, names.THE_BOOKS)
+    stocks = next(c for c in SPEC.categories if c.name == names.STOCKS)
+    [spec] = [ch for ch in stocks.channels if ch.name == names.THE_BOOKS]
+    assert rename.overwrites == overwrites(stocks.channel_access(spec), SPEC.role_names)
+
+
+def test_former_name_outside_the_category_is_not_renamed():
+    """A namesake elsewhere (say, a team's own old channel) isn't taken over:
+    the channel is created."""
+    [former] = names.FORMER_NAMES[names.THE_BOOKS]
+    actions = reconcile(SPEC, stocks_snapshot_under(former, names.COMMUNITY))
+    assert not [a for a in actions if isinstance(a, RenameChannel)]
+    [create] = [a for a in actions if isinstance(a, CreateChannel)]
+    assert (create.name, create.category) == (names.THE_BOOKS, names.STOCKS)
+
+
+def test_former_name_is_left_alone_once_the_channel_has_its_name():
+    [former] = names.FORMER_NAMES[names.THE_BOOKS]
+    snap = full_snapshot()
+    snap.categories[names.STOCKS][former] = "text"
+    snap.locations[former] = names.STOCKS
+    actions = reconcile(SPEC, snap)
+    assert all(isinstance(a, SyncOverwrites) for a in actions)
+    assert former not in {a.name for a in actions}
