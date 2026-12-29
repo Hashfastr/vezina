@@ -12,19 +12,19 @@ of its own.
   parlay); a parlay's on a game it has no leg on; a same game parlay's on its
   game. A leg on the slip's game clashes with none of its legs
   (rules.same_game_clash: one game bet, one bet per player). Never past
-  max_legs. `adds` says which of the two ways is open, `leg_games` lists the
-  games one more leg may be on, `leg_offers` its bets on one of them and
-  `bet_types` their bet types.
-- `resolve`: legs picked (a draft's: `draft_legs`) as on offer now, and
-  those a placing refuses and why, in the panel's words: off the offer
-  (moved, `GONE_OFF_OFFER`), their game started (`GONE_STARTED`) or
-  clashing with the legs before them (the words of rules.slip_error).
-- `price`: the slip's price leg by leg: each leg's odds, the combined odds
-  and the running cashout up to it (what the legs so far pay at the stake,
-  a same game parlay's trimmed as placing it with that many legs would:
-  rules.payout), the total odds and what a win pays; `odds_age` how old the
-  oldest price is; `price_draft` all of that for a draft (draft.Draft, the
-  slip's lasting state) from the odds of the moment.
+  max_legs. `adds` says which of the two ways is open (more bets on the
+  slip's game are player bets: open while props are offered at all),
+  `leg_games` lists the games one more leg may be on, `leg_offers` its bets
+  on one of them and `bet_types` their bet types.
+- `draft_legs`: a draft's legs as on offer now, and those a placing refuses
+  and why, in the panel's words: off the offer (moved, `GONE_OFF_OFFER`),
+  their game started (`GONE_STARTED`) or clashing with the legs before them
+  (the words of rules.slip_error); `kept` the others.
+- `price`: the slip's price leg by leg: each leg's odds and the running
+  cashout up to it (what the legs so far pay at the stake, a same game
+  parlay's trimmed as placing it with that many legs would: rules.payout),
+  the total odds and what a win pays; `price_draft` all of that for a draft
+  (draft.Draft, the slip's lasting state) from the odds of the moment.
 - `locked`: what a member agrees to place; placing (vezina.parlays.placing)
   refuses legs whose price moved since.
 
@@ -36,11 +36,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from itertools import chain
+from datetime import datetime
 
 from vezina.parlays.draft import Draft
-from vezina.parlays.offers import Offer, find
+from vezina.parlays.offers import Offer, find, game_firsts
 from vezina.parlays.rules import (
     MONEYLINE,
     PUCKLINE,
@@ -126,35 +125,30 @@ def bet_types(offered: Iterable[Offer], game_id: int, props_offered: bool) -> li
 def other_games(legs: Sequence[Offer | Leg], offered: Iterable[Offer]) -> list[int]:
     """The games on offer that have no leg on the slip, the earliest first."""
     games = taken(legs)
-    firsts: dict[int, Offer] = {}
-    for offer in sorted(offered, key=lambda o: (o.start, o.game_id)):
-        if offer.game_id not in games:
-            firsts.setdefault(offer.game_id, offer)
-    return list(firsts)
+    return [game_id for game_id in game_firsts(offered) if game_id not in games]
 
 
 def branches(
     legs: Sequence[Offer | Leg], offered: Sequence[Offer], props_offered: bool
 ) -> tuple[bool, bool]:
     """A one-leg slip's ways to add a leg: whether another game is on offer
-    (making a parlay), and whether its game has a bet left (making a same game
-    parlay)."""
-    game_id = legs[0].game_id
-    other_game = bool(other_games(legs, offered))
-    same_game = bool(bet_types(addable(legs, offered, game_id), game_id, props_offered))
-    return other_game, same_game
+    (making a parlay), and whether player bets are offered at all (more bets
+    on its game, making a same game parlay, are player bets: a game's props
+    are fetched when picked)."""
+    return bool(other_games(legs, offered)), props_offered
 
 
 def adds(
     legs: Sequence[Offer | Leg], offered: Sequence[Offer], *, max_legs: int, props_offered: bool
 ) -> tuple[bool, bool]:
     """What one more leg can be now: on another game (an empty slip's first,
-    a one-leg slip's or a parlay's next), and more bets on the slip's game (a
-    one-leg slip's or a same game parlay's); neither on a full slip."""
+    a one-leg slip's or a parlay's next), and player bets on the slip's game
+    (a one-leg slip's or a same game parlay's: `branches`); neither on a full
+    slip."""
     if len(legs) >= max_legs:
         return False, False
-    if (game_id := same_game_id(legs)) is not None:
-        return False, bool(bet_types(addable(legs, offered, game_id), game_id, props_offered))
+    if same_game_id(legs) is not None:
+        return False, props_offered
     if len(legs) == 1:
         return branches(legs, offered, props_offered)
     return bool(other_games(legs, offered)), False
@@ -174,16 +168,13 @@ def fits(legs: Sequence[Offer | Leg], offer: Offer, max_legs: int) -> bool:
 
 def leg_games(
     legs: Sequence[Offer | Leg], offered: Sequence[Offer], *, max_legs: int, props_offered: bool
-) -> list[int]:
-    """The games one more leg may be on (`adds`), the earliest first."""
+) -> set[int]:
+    """The games one more leg may be on (`adds`)."""
     other_game, same_game = adds(legs, offered, max_legs=max_legs, props_offered=props_offered)
     games = set(other_games(legs, offered)) if other_game else set()
     if same_game:
         games.add(legs[0].game_id)
-    order: dict[int, None] = {}
-    for leg in sorted(chain(offered, legs), key=lambda o: (o.start, o.game_id)):
-        order.setdefault(leg.game_id)
-    return [game_id for game_id in order if game_id in games]
+    return games
 
 
 def leg_offers(
@@ -193,17 +184,17 @@ def leg_offers(
     return [o for o in offered if o.game_id == game_id and fits(legs, o, max_legs)]
 
 
-def resolve(
-    picks: Sequence[tuple[int, Selection] | None], offered: Sequence[Offer], now: datetime
+def draft_legs(
+    draft: Draft, offered: Sequence[Offer], now: datetime
 ) -> tuple[list[Offer | None], dict[int, str]]:
-    """The picks ((game, pick), in leg order; None: no pick, an unreadable
-    key) as on offer now (None: not on offer), and those a placing refuses,
-    {index: why} (member-facing): not on offer any more (`GONE_OFF_OFFER`),
-    their game started (`GONE_STARTED`), or clashing with a leg before them,
-    as rules.slip_error says it: a same game parlay's clash
+    """The draft's legs, in order, as on offer now (None: not on offer, or an
+    unreadable key), and those a placing refuses, {index: why}
+    (member-facing): not on offer any more (`GONE_OFF_OFFER`), their game
+    started (`GONE_STARTED`), or clashing with a leg before them, as
+    rules.slip_error says it: a same game parlay's clash
     (rules.same_game_clash), else a second leg on a game
     (rules.repeat_error)."""
-    found = [None if pick is None else find(offered, *pick) for pick in picks]
+    found = [None if pick is None else find(offered, *pick) for pick in draft.picks()]
     refused: dict[int, str] = {}
     kept: list[tuple[int, Offer]] = []
     for n, offer in enumerate(found):
@@ -228,11 +219,10 @@ def resolve(
     return found, dict(sorted(refused.items()))
 
 
-def draft_legs(
-    draft: Draft, offered: Sequence[Offer], now: datetime
-) -> tuple[list[Offer | None], dict[int, str]]:
-    """The draft's legs as on offer now, and those a placing refuses (`resolve`)."""
-    return resolve(draft.picks(), offered, now)
+def kept(found: Sequence[Offer | None], refused: Iterable[int]) -> list[Offer]:
+    """The legs `draft_legs` found that a placing doesn't refuse, in order:
+    what the slip's price and its next leg go by."""
+    return [offer for n, offer in enumerate(found) if offer is not None and n not in refused]
 
 
 # ---- the price ----------------------------------------------------------------
@@ -243,7 +233,6 @@ class LegPrice:
     """One leg of a priced slip, and the slip up to it."""
 
     odds_milli: int  # the leg's own odds
-    odds_so_far: int  # the legs up to it combined (trimmed: rules.combined_odds)
     cashout: int | None  # what they pay at the stake (rules.payout); None without one
 
 
@@ -283,7 +272,6 @@ def price(
     priced = tuple(
         LegPrice(
             odds_milli=leg_odds,
-            odds_so_far=combined_odds(odds[:n], factor),
             cashout=None if stake is None else payout(stake, odds[:n], max_payout, factor),
         )
         for n, leg_odds in enumerate(odds, 1)
@@ -297,20 +285,13 @@ def price(
     )
 
 
-def odds_age(legs: Iterable[Offer | Leg], now: datetime) -> timedelta | None:
-    """How old the legs' oldest price is, or None without legs."""
-    oldest = min((leg.priced_at for leg in legs), default=None)
-    return None if oldest is None else now - oldest
-
-
 @dataclass(frozen=True)
 class DraftPrice:
     """A draft priced from the odds of the moment (`price_draft`)."""
 
     offers: tuple[Offer | None, ...]  # each leg as on offer now; None: it isn't
-    refusals: dict[int, str]  # the legs a placing refuses, {index: why} (`resolve`)
+    refusals: dict[int, str]  # the legs a placing refuses, {index: why} (`draft_legs`)
     pricing: Pricing  # the other legs, in order, at the draft's stake
-    age: timedelta | None  # how old their oldest price is
 
 
 def price_draft(
@@ -324,8 +305,10 @@ def price_draft(
     """The draft's legs as on offer now, the refused ones and the price of
     the rest (`price`), as placing would price them now."""
     found, refused = draft_legs(draft, offered, now)
-    legs = [offer for n, offer in enumerate(found) if offer is not None and n not in refused]
     pricing = price(
-        legs, draft.stake, same_game_factor_milli=same_game_factor_milli, max_payout=max_payout
+        kept(found, refused),
+        draft.stake,
+        same_game_factor_milli=same_game_factor_milli,
+        max_payout=max_payout,
     )
-    return DraftPrice(tuple(found), refused, pricing, odds_age(legs, now))
+    return DraftPrice(tuple(found), refused, pricing)

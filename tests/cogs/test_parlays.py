@@ -11,6 +11,7 @@ import httpx
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from tests.betting import cash, onboard
 from tests.fakes import (
     FakeChannel,
     FakeMessage,
@@ -39,7 +40,6 @@ from vezina.odds.service import (
     OddsStatus,
     PropBoard,
 )
-from vezina.onboarding import store as profiles
 from vezina.parlays import example
 from vezina.parlays import store as parlays
 from vezina.parlays.draft import Draft
@@ -107,11 +107,6 @@ async def bet(db, *legs: Leg, user_id: int = 1, stake: int = 10, public: bool = 
     if public:
         await parlays.set_message(db, placed.id, 77, 900 + placed.id)
     return placed
-
-
-async def cash(db, user_id: int = 1) -> int:
-    row = await db.fetchone("SELECT cash FROM stock_accounts WHERE user_id = ?", (user_id,))
-    return row["cash"]
 
 
 @pytest.fixture
@@ -196,7 +191,7 @@ async def test_push_and_void_legs_drop_out_and_all_void_refunds(env, db, nhl_fix
     env.results[B] = {**nhl_fixture("landing_shootout"), "id": B}
     await env.cog.sweep(NOW)
     single = await parlays.get(db, reduced.id)
-    assert single and (single.status, single.payout) == (WON, 25)  # pays as a straight bet
+    assert single and (single.status, single.payout) == (WON, 25)  # pays as a game or player bet
     lost = await parlays.get(db, refund.id)
     assert lost and lost.status == LOST
     voided = await bet(db, leg(A, Selection(MONEYLINE, "TOR")), user_id=3)
@@ -429,6 +424,20 @@ async def test_a_refused_reply_posts_the_outcome_as_a_plain_message(env, db):
     assert await outcome_rows(db) == [(placed.id, 0, 1, "77:5000")]
 
 
+async def test_a_restart_before_the_slip_edit_redraws_the_slip_with_its_outcome(env, db):
+    """Settled, then the bot stopped before editing the slip: the sweep
+    posting the outcome still due redraws the slip first (vezina-gcm.4, V-X3)."""
+    placed = await bet(db, leg(A, Selection(MONEYLINE, "TOR")), public=True)
+    slip = env.channel.messages[900 + placed.id] = FakeMessage(900 + placed.id)
+    await parlays.grade_leg(db, placed.id, 1, WON, at=NOW)
+    await parlays.settle(db, placed.id, at=NOW)  # committed; then the process died
+    await env.cog.sweep(NOW)
+    assert env.channel.sent == [f"<@1> won: game bet #{placed.id} paid 20 points (+10)."]
+    assert slip.embed is not None  # redrawn
+    fields = {f.name: f.value for f in slip.embed.fields}
+    assert fields["Result"] == "Won: paid 20 points (+10)"
+
+
 async def test_a_failed_outcome_post_is_tried_again_by_the_next_sweep(env, db):
     placed = await bet(db, leg(A, Selection(MONEYLINE, "TOR")), public=True)
     send = env.channel.send
@@ -487,15 +496,16 @@ async def test_the_journal_says_why_a_leg_was_voided(env, db):
     assert void["reason"] == "the game's teams don't match the leg"
 
 
+def on_first_example(placed: Leg) -> Leg:
+    """`placed` moved onto the first example game (vezina.parlays.example)."""
+    game = example.EXAMPLE_GAMES[0]
+    return replace(placed, game_id=game.game_id, away=game.away, home=game.home)
+
+
 async def test_the_example_game_is_never_settled_or_voided_from_the_nhl(env, db):
-    example_leg = replace(
-        leg(A, Selection(MONEYLINE, example.HOME)),
-        game_id=example.EXAMPLE_GAME_ID,
-        away=example.AWAY,
-        home=example.HOME,
-    )
+    example_leg = on_first_example(leg(A, Selection(MONEYLINE, "DEBUG")))
     placed = await bet(db, example_leg)
-    await env.cog.on_game_final(example.EXAMPLE_GAME_ID)
+    await env.cog.on_game_final(example_leg.game_id)
     await env.cog.sweep(START + timedelta(hours=1000))  # long past void_after_hours
     after = await parlays.get(db, placed.id)
     assert after and after.status == OPEN and after.legs[0].grade is None
@@ -543,7 +553,7 @@ async def test_odds_and_props_show_the_example_games_with_debug(db):
         assert "Puck line: EXAMPLE +1.5" in game.value and "*example*" in game.value
         assert "`/props`" in embed.description
         props = ask()
-        await invoke(cog.props_command, cog, props, str(example.EXAMPLE_GAME_ID))
+        await invoke(cog.props_command, cog, props, str(example.EXAMPLE_GAMES[0].game_id))
         embed = props.followup.send.await_args.kwargs["embed"]
         assert embed.title.startswith("Player props: EXAMPLE @ DEBUG")
         assert {f.name for f in embed.fields} == {
@@ -587,7 +597,7 @@ def cmd(db):
 
     def board(*args, **kwargs):
         shown = quotes(*args, **kwargs)
-        return OddsBoard(shown, min(q.fetched_at for q in shown), False, None)
+        return OddsBoard(shown, min(q.fetched_at for q in shown), None)
 
     odds = SimpleNamespace(
         close=AsyncMock(),
@@ -649,11 +659,6 @@ def asker(cmd, user_id: int = 1, **kw):
         client=cmd.bot,
         created_at=datetime.now(UTC),
     )
-
-
-async def onboard(db, user_id: int = 1):
-    await profiles.assume_defaults(db, user_id)
-    await profiles.complete_onboarding(db, user_id)
 
 
 TOR_ML = f"{A}:ml:TOR:"
@@ -902,7 +907,7 @@ async def test_odds_command_stays_within_discords_embed_limits(cmd):
         ):
             price = Price(event.event_id, kind, side, point, 1909, "draftkings")
             quotes.append(Quote(event, price, at))
-    cmd.odds.fresh_quotes.return_value = OddsBoard(tuple(quotes), at, False, None)
+    cmd.odds.fresh_quotes.return_value = OddsBoard(tuple(quotes), at, None)
     inter = asker(cmd)
     await cmd.cog.odds_command.callback(cmd.cog, inter)
     embed = inter.followup.send.await_args.kwargs["embed"]
@@ -1269,7 +1274,7 @@ async def test_bet_needs_onboarding_and_something_to_bet_on(cmd):
     assert panel is None and "Finish onboarding" in inter.followup.send.await_args.args[0]
     await onboard(cmd.db)
     unavailable = "Odds are unavailable right now."
-    cmd.odds.fresh_quotes.return_value = OddsBoard((), None, False, unavailable)
+    cmd.odds.fresh_quotes.return_value = OddsBoard((), None, unavailable)
     inter, panel = await open_panel(cmd)
     assert panel is None
     assert inter.followup.send.await_args.args[0] == f"{cog_mod.NOTHING_TO_BET} {unavailable}"
@@ -1638,10 +1643,11 @@ async def test_a_failing_click_is_logged_and_the_member_told(cmd, caplog):
     assert inter.sent == [(cog_mod.PANEL_FAILED, {"ephemeral": True})]
 
 
-async def test_a_failure_once_the_bet_is_stored_never_places_it_twice(cmd):
+async def test_a_failure_once_the_bet_is_stored_never_places_it_twice(cmd, monkeypatch):
     _, panel = await with_legs(cmd, TOR_ML)
     second = (await press(panel, "Place")).response.send_modal.await_args.args[0]
-    cmd.bot.journal.write.side_effect = RuntimeError("disk full")  # after store.place
+    # after store.place: the receipt
+    monkeypatch.setattr(cog_mod, "slip_embed", MagicMock(side_effect=RuntimeError("boom")))
     with pytest.raises(RuntimeError):
         await place_from(panel, "10")
     assert len(await parlays.open_for(cmd.db, 1)) == 1
@@ -1653,6 +1659,18 @@ async def test_a_failure_once_the_bet_is_stored_never_places_it_twice(cmd):
     again = await press(panel, "Place")
     assert again.sent == [(cog_mod.PANEL_CLOSED, {"ephemeral": True})]
     assert len(await parlays.open_for(cmd.db, 1)) == 1
+
+
+async def test_a_failed_journal_still_places_the_bet(cmd, caplog):
+    """Betting.place raises only with nothing stored: a journal failing once
+    the bet is stored is logged (vezina-gcm.4, V-30)."""
+    _, panel = await with_legs(cmd, TOR_ML)
+    cmd.bot.journal.write.side_effect = RuntimeError("disk full")
+    with caplog.at_level("ERROR"):
+        _, sent = await place_from(panel, "10")
+    [placed] = await parlays.open_for(cmd.db, 1)
+    assert edited(sent)["content"] == f"Placed: game bet #{placed.id}."
+    assert panel.finished and "journaling bet" in caplog.text
 
 
 async def test_a_slip_that_fails_to_post_still_says_the_bet_is_placed(cmd, caplog, monkeypatch):
@@ -1733,10 +1751,54 @@ async def test_a_bet_store_place_refuses_gives_the_placing_cooldown_back(cmd, mo
     assert len(await parlays.open_for(cmd.db, 1)) == 1
 
 
+async def test_the_nhl_unreachable_gives_the_placing_cooldown_back(cmd):
+    """Nothing placed, the cooldown given back (vezina-gcm.4, V-29)."""
+    cmd.cog.placing = Cooldown(timedelta(seconds=15))
+    _, panel = await with_legs(cmd, TOR_ML)
+    cmd.bot.nhl.schedule.side_effect = httpx.ConnectError("down")
+    _, sent = await place_from(panel, "10")
+    assert cog_mod.NHL_DOWN in description(sent)
+    cmd.bot.nhl.schedule.side_effect = None  # back at once
+    await place_from(panel, "10")
+    assert len(await parlays.open_for(cmd.db, 1)) == 1
+
+
+async def test_a_failure_storing_the_bet_leaves_the_panel_working(cmd, monkeypatch):
+    """store.place raising (not BetError) rolls everything back: the panel
+    isn't left finished and dead, and the cooldown is given back
+    (vezina-gcm.4, V-30)."""
+    cmd.cog.placing = Cooldown(timedelta(seconds=15))
+    _, panel = await with_legs(cmd, TOR_ML)
+    real_place = parlays.place
+    monkeypatch.setattr(parlays, "place", AsyncMock(side_effect=OverflowError("too large")))
+    with pytest.raises(OverflowError):  # discord.py hands it to on_error: PANEL_FAILED
+        await place_from(panel, "10")
+    assert not panel.finished and await cash(cmd.db) == market.STARTING
+    clicked = await press(panel, "Add leg")
+    assert clicked.edit_original_response.await_count == 1  # the click is answered
+    await press(panel, "Back to slip")
+    monkeypatch.setattr(parlays, "place", real_place)
+    await place_from(panel, "10")
+    assert len(await parlays.open_for(cmd.db, 1)) == 1
+
+
+async def test_a_bet_cancelled_once_stored_leaves_the_panel_finished(cmd):
+    """Cancelled (a shutdown) while posting a placed bet's slip: the panel
+    isn't opened again, so it can't place the slip a second time, and the
+    placing cooldown stays charged (rc8 review P4-3)."""
+    cmd.cog.placing = Cooldown(timedelta(seconds=15))
+    _, panel = await with_legs(cmd, TOR_ML)
+    cmd.cog.books_poster = lambda: AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        await place_from(panel, "10", public=True)
+    assert panel.finished and len(await parlays.open_for(cmd.db, 1)) == 1
+    assert cmd.cog.placing.wait(1, datetime.now(UTC)) is not None
+
+
 async def test_odds_that_cant_be_refreshed_keep_the_slips_legs(cmd):
     _, panel = await with_legs(cmd, TOR_ML, COL_ML)
     unavailable = "Odds are unavailable right now."
-    cmd.odds.fresh_quotes.return_value = OddsBoard((), None, False, unavailable)
+    cmd.odds.fresh_quotes.return_value = OddsBoard((), None, unavailable)
     _, sent = await place_from(panel, "10")
     assert await parlays.open_for(cmd.db, 1) == []
     assert description(sent).startswith("**Not placed: Leg 1 isn't on offer any more")
@@ -2081,9 +2143,45 @@ async def test_a_leg_the_page_saved_that_isnt_on_offer_comes_off(cmd):
     await page_saves(cmd, panel.link, Draft((TOR_ML, gone)))
     clicked = await press(panel, cog_mod.REFRESH)
     assert panel.state.draft() == Draft((TOR_ML,))
-    assert f"Leg 2 is off your slip: {GONE_OFF_OFFER}" in description(clicked)
-    link = await link_of(cmd, panel.link)  # the slip shown is the link's again
-    assert (link.draft, link.version) == (Draft((TOR_ML,)), panel.version)
+    # named by its pick, as the page names it (slip.key_title)
+    assert f"TOR -1.5 puck line is off your slip: {GONE_OFF_OFFER}" in description(clicked)
+    link = await link_of(cmd, panel.link)  # the page's legs kept (V-05)
+    assert (link.draft, link.version) == (Draft((TOR_ML, gone)), panel.version)
+    await press(panel, "Clear")  # a change made on the panel saves its slip
+    assert (await link_of(cmd, panel.link)).draft == Draft()
+
+
+async def test_legs_unpriced_for_now_stay_on_the_pages_slip(cmd):
+    """Odds that can't be refreshed for a while take the page's legs off
+    the panel's slip, not off the link's: the page keeps them (vezina-gcm.4,
+    V-05: a click on the panel used to save the emptied slip over them)."""
+    links_on(cmd)
+    _, panel = await with_legs(cmd, TOR_ML)
+    version = await page_saves(cmd, panel.link, Draft((TOR_ML, COL_ML), 25))
+    cmd.odds.fresh_quotes.return_value = OddsBoard((), None, "Odds are down.")
+    await press(panel, cog_mod.REFRESH)
+    assert panel.state.draft() == Draft((), 25)
+    cmd.odds.fresh_quotes.return_value = cmd.board()
+    await press(panel, cog_mod.REFRESH)
+    link = await link_of(cmd, panel.link)
+    assert (link.draft, link.version) == (Draft((TOR_ML, COL_ML), 25), version)
+
+
+async def test_a_player_bet_the_page_prices_stays_on_the_panels_slip(cmd):
+    """The panel prices the page's draft as the page does (Betting.draft_offers):
+    a player bet past the props cache's age is refreshed, not taken off and
+    saved away (vezina-gcm.4, V-05)."""
+    links_on(cmd)
+    with_props(cmd)  # fresh_props hands back fresh props
+    _, panel = await with_legs(cmd, TOR_ML)
+    page_draft = Draft((TOR_ML, MATTHEWS_OVER), 25)
+    version = await page_saves(cmd, panel.link, page_draft)
+    cmd.odds.prop_quotes.return_value = []  # the cache's copy is too old
+    clicked = await press(panel, cog_mod.REFRESH)
+    assert panel.state.draft() == page_draft
+    assert GONE_OFF_OFFER not in description(clicked)
+    link = await link_of(cmd, panel.link)
+    assert (link.draft, link.version) == (page_draft, version)
 
 
 async def test_a_save_on_an_old_version_shows_the_pages_slip(cmd):
@@ -2240,11 +2338,12 @@ STARS_DAY = date(2026, 12, 26)  # START, Sat 9 PM Eastern; NOW is 1 AM Sunday
 NOON = datetime(2026, 12, 27, 17, tzinfo=UTC)  # Sunday noon Eastern
 
 
-def stars_guild(env, members=(1, 2, 3, 4), name=names.THE_BOOKS):
+def stars_guild(env, members=(1, 2, 3, 4), name=names.THE_BOOKS, chunked=True):
     """#the-books (sends checked for no pings) in a guild of `members`."""
     channel = FakeChannel(name, cid=78, no_pings=True)
     present = {m: guild_member(m) for m in members}
-    env.bot.guilds = [SimpleNamespace(get_member=present.get, text_channels=[channel])]
+    guild = SimpleNamespace(get_member=present.get, text_channels=[channel], chunked=chunked)
+    env.bot.guilds = [guild]
     return channel
 
 
@@ -2272,6 +2371,21 @@ async def test_the_days_three_stars_are_posted_once_settled_without_pings(env, d
     restarted = cog_mod.Parlays(cast(Any, env.bot), odds=cast(Any, SimpleNamespace()))
     await restarted.post_three_stars(NOW + timedelta(minutes=10))
     assert len(channel.sent) == 1
+
+
+async def test_the_three_stars_wait_for_the_members_to_be_cached(env, db):
+    """A guild still chunking its members: the day isn't ranked (nor marked
+    done for want of a winner) until every member is cached (vezina-gcm.4,
+    V-X2)."""
+    channel = stars_guild(env, members=(), chunked=False)
+    await bet(db, leg(A, Selection(MONEYLINE, "TOR")), user_id=1, stake=10)
+    env.results[A] = landing(A, 2, 3)
+    await env.cog.sweep(NOW)
+    await env.cog.post_three_stars(NOW)
+    assert channel.sent == [] and await stars_rows(db) == []
+    channel = stars_guild(env)  # chunked: every member cached
+    await env.cog.post_three_stars(NOW + timedelta(minutes=5))
+    assert len(channel.sent) == 1 and "<@1>: +10 points" in channel.sent[0]
 
 
 async def test_the_three_stars_go_to_the_books_under_its_former_name(env, db):
@@ -2355,7 +2469,7 @@ async def test_no_three_stars_when_nobody_won_and_the_day_is_done(env, db):
     assert channel.sent == []  # decided at noon: never posted later
 
 
-async def test_no_three_stars_without_bets(env, db):
+async def test_no_three_stars_without_bets(env):
     channel = stars_guild(env)
     await env.cog.post_three_stars(NOW)
     assert channel.sent == []
@@ -2377,12 +2491,7 @@ async def test_members_who_left_are_no_star(env, db):
 async def test_example_game_bets_count_for_the_three_stars_only_with_debug(env, db, debug):
     env.bot.config = replace(env.bot.config, bot=replace(env.bot.config.bot, debug=debug))
     channel = stars_guild(env)
-    example_leg = replace(
-        leg(A, Selection(MONEYLINE, example.HOME)),
-        game_id=example.EXAMPLE_GAME_ID,
-        away=example.AWAY,
-        home=example.HOME,
-    )
+    example_leg = on_first_example(leg(A, Selection(MONEYLINE, "DEBUG")))
     on_example = await bet(db, example_leg, user_id=2)
     await parlays.grade_leg(db, on_example.id, 1, WON, at=NOW)
     await parlays.settle(db, on_example.id, at=NOW)

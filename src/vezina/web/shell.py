@@ -15,6 +15,9 @@ import json
 from typing import Any
 
 STATE_ID = "bet-state"  # the embedded state's element (page.js reads it)
+# the live region page.js says things through: outside #page, which it draws
+# anew, so a screen reader has it before its text changes
+ANNOUNCE_ID = "announce"
 TITLE = "Hock(b)et(ting)"  # the page's title (page.js T.title, vezina-kv6)
 
 SHELL = """<!doctype html>
@@ -32,6 +35,7 @@ SHELL = """<!doctype html>
 <main id="page" class="page">
 <noscript><p>The bet page needs JavaScript. Use <code>/bet</code> on Discord instead.</p></noscript>
 </main>
+<p id="{announce_id}" class="visually-hidden" role="status"></p>
 </body>
 </html>
 """
@@ -49,4 +53,6 @@ def embedded_json(data: Any) -> str:
 def html(data: dict[str, Any]) -> str:
     """The page with `data` embedded: {"state": the link's state (api
     state_json)} or {"error": why there is none, member-facing}."""
-    return SHELL.format(title=TITLE, state_id=STATE_ID, data=embedded_json(data))
+    return SHELL.format(
+        title=TITLE, state_id=STATE_ID, announce_id=ANNOUNCE_ID, data=embedded_json(data)
+    )

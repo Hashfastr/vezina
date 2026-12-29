@@ -130,6 +130,8 @@ bd prime                # Refresh Beads context
 ## Build & Test
 
 uv is on PATH (`/usr/sbin/uv`; Python 3.12 is pinned in `.python-version`).
+`node` runs the bet page's script tests (`tests/web/test_page_script.py`); without
+it they skip, so set `VEZINA_REQUIRE_NODE=1` where a skip must fail instead.
 
 ```bash
 uv sync                      # install deps (+ --extra logos to regenerate logo PNGs)
@@ -193,7 +195,11 @@ every command, who may run it, and the config flag some need.
   go in a plain module like those).
 - Persistent buttons use `DynamicItem`/`View(timeout=None)` registered in `cog_load`.
 - Schema changes: add a new numbered migration (and its line in `tests/test_db.py`
-  `MIGRATION_SHA256`); never edit an applied one.
+  `MIGRATION_SHA256`); never edit an applied one. A migration rebuilding `parlays`
+  or `parlay_legs` (copy, drop, rename) must recreate 068's `*_terms_locked`
+  triggers (`test_placed_bets_terms_locked_triggers_exist`); and foreign keys are
+  on during migrations, so dropping `parlays` cascade-deletes its legs, outcome
+  posts and bet links: never DROP it in a migration.
 - Log moderator-relevant actions with `vezina.modlog.record(bot, kind, line, **data)`
   (#mod-log line + JSON journal); mark housekeeping deletions with
   `services.quiet_deletes.mark` so #mod-log skips them.

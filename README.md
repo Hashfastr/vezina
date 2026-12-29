@@ -18,10 +18,10 @@ channels from the public NHL API, and gives moderators light-touch tooling.
 | Game sim | Replays a finished game (default: the latest) into the mods-only `#game-sim`: pre-game, every live post with GIFs, summary. No real channels touched; `/gamesim clear` wipes the channel. Registered only with `[bot] debug = true`. | `/gamesim start/stop/clear` (debug) |
 | Moderation | Auto-mute + delete + @Moderators for severe slurs, hacked-account bursts, spam (programs, archives, unsafe links and channel-hopping: see Quarantine). Removed with a warning (and a quiet report): slurs and language beyond PG-13 ([datasets/README.md](datasets/README.md)), a pile of swearing in one message (`[moderation] excess_cussing`, default 4), piracy links (`datasets/piracy_domains.txt`: domains, or host/path like `reddit.com/r/piracy`) and vertical spam (`[moderation] vertical_blank_lines` extra blank lines, a single blank between paragraphs not counted, or `vertical_short_lines` lines of 1-5 words; code blocks ignored, and list lines don't count: lineups `Hyman - McDavid - Draisaitl`, `Nurse / Bouchard`, stats `GP: 30`, numbered `1. McDavid`). Quiet reports for milder issues. Scanned: message text, forwarded messages, poll questions and answers; a user-installed app's public reply counts as the message of the member whose app it is (who ran the command, or whose app's message was clicked); when that member isn't known, the clicker is only reported. File names and alt text get the word lists. Thread titles (a new one as the creator's, a rename as the renamer's, from the audit log; renamer unknown: renamed back and reported, no one muted) and the names members show (nickname, else global display name) get the content checks: a flagged one is renamed back, reset or hidden behind the nickname "renamed by moderation" (a worse one also mutes) and reported. A timeout never shortens a longer one (a quarantine). Report clicks are answered at once. Report buttons: unmute / keep / ban (ban: administrators only). | `/wordlist add/remove/check`, `/links add/remove/list` (server mods) |
 | Quarantine | Security alerts mute a member until a moderator acts (Discord's 28-day timeout, renewed hourly and on rejoin): posting in `[moderation] hop_channels` (3) channels with `hop_messages` (3) messages within `hop_window_seconds` (10) (game channels and their threads don't count, so a goal posted everywhere at once doesn't trip it; `hop_ignore_game_channels = false` counts them), any program or archive attachment (by name, or by its real type: the bot reads each file's first 64 KiB, so `cat.png` that is a program counts; Office/OpenDocument files only under their own names), or a link whose path ends in one (`.exe`, `.zip`, ...; not `.js`/`.com`/`.app`/`.url`, common in web paths), a link to a known phishing domain (`datasets/phishing_domains.txt`), a link pretending to be Discord (see [Fake Discord links](#fake-discord-links)), or, with a `[virustotal] api_key` (see [VirusTotal](#virustotal-link-checks)), a link VirusTotal flags. A link quarantine's DM is a friendly note: the link was flagged as unsafe, chatting is paused until a moderator looks, what to do if the account was hacked. The messages are deleted, the moderator role is always pinged ("Security alert"), and before deleting, every attached file goes into a ZIP with password `infected` (open it in a sandbox only), posted after the report with each file's SHA-256 and every link defanged (`.` → `[.]`); only files up to the server's upload limit, at most 10 MiB, are downloaded (for at most 10 s, then the messages go); bigger ones are listed by name and size, without a hash. The ZIP is also saved in `evidence/` beside the database. Unmute or Ban on the report (or removing the timeout by hand) ends it; Keep muted keeps it. | — |
-| Link fixing | Off unless `[links] enabled = true`. Links members post get embed proxies (x.com → fxtwitter.com or `[links] twitter_proxy`, instagram.com → kkinstagram.com, tiktok.com → tnktok.com, bsky.app → bskx.app) and lose tracking parameters (`utm_*`, `si`, `fbclid`, Amazon `ref` paths, ...). `[links] mode = "repost"` deletes the message and re-sends it fixed through a webhook as the member, marked "(fixed link)", no pings (falls back to reply for replies, thread starters, stickers/polls, big attachments); `"reply"` answers with just the fixed links. Messages moderation deletes are never fixed; ones it only flags (a quiet #mod-reports report) are fixed by reply even in repost mode, so the report still jumps to the original. Moderation deleting an original deletes its fixed copy; edits aren't fixed. | "Delete fixed link" (message menu: the poster or anyone with Manage Messages there) |
+| Link fixing | Off unless `[links] enabled = true`. Links members post get embed proxies (x.com → fxtwitter.com or `[links] twitter_proxy`, instagram.com → kkinstagram.com, tiktok.com → tnktok.com, bsky.app → bskx.app) and lose tracking parameters (`utm_*`, `si`, `fbclid`, Amazon `ref` paths, ...). `[links] mode = "repost"` deletes the message and re-sends it fixed through a webhook as the member, marked "(fixed link)", no pings (falls back to reply for replies, thread starters, stickers/polls, big attachments, and always in `#news-feed`, whose posts are forwarded); `"reply"` answers with just the fixed links. Messages moderation deletes are never fixed; ones it only flags (a quiet #mod-reports report) are fixed by reply even in repost mode, so the report still jumps to the original. Moderation deleting an original deletes its fixed copy; edits aren't fixed. | "Delete fixed link" (message menu: the poster or anyone with Manage Messages there) |
 | Skrum | Moves up to 5 members' last 5 min of messages from a channel into `#skrum` (webhook as each member, no pings), mutes them in the source channel for N min, pings them in `#skrum`. Messages whose links or files are still being checked on VirusTotal stay behind (the moderator is told how many); in a busy channel the newest 500 are read. Server mods. | `/skrum` |
 | Team mods | Fans nominate; the poll closes at midnight (`[teammods] poll_timezone`, Eastern) ending the day after it opens and counts only established fans of that team (see `[teammods]`). Votes are Approve/Reject buttons stored by the bot, so a team mod can't remove votes, and a deleted poll is reposted with its votes intact. Team mods can mute/purge in their category and propose or reset their team's GIFs, which server mods approve with ✅/❌ in `#mod-approvals`; `/teamgif set` and `/teamgif reset` share one per-member cooldown of 60 s, spent only when the command goes through (a refused one doesn't count); server mods have none. A GIF is an uploaded file or a direct link to one (.gif, .mp4, .webp or .png; GIF pages such as klipy.com/gifs/... are refused). The whole file is decoded to check it, and MP4/WebP are converted to GIF so the live posts show them. Limitation: team mods get Discord's own Manage Messages in their category, so they can still delete anyone's message there by hand, server mods' included (only `/team purge` spares server mods); server mods can review deletions in the audit log and `/teammod remove` the mod. Server mods can `/teammod appoint` a fan without a vote. Team roles are one per member, so a team mod is bound to their fan role (dropping it revokes them), except that server mods can `/teammod appoint member team:` for a team whose role the member doesn't hold: such a cross-team mod (marked in `/teammod list`) keeps that team through team-role changes, so one member can moderate several teams. Every team mod is still revoked on leaving the server, exile, or `/teammod remove`. | `/nominate`, `/team`, `/teamgif`, `/gifs`, `/teammod` (server mods) |
-| Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`; /setup subscribes every team to its NHL.com news. `/feed backfill` posts the last 1-7 days a channel is missing. A channel skips a headline it already showed in the last 48 h, so a story NHL.com publishes twice (on the team's site and league-wide, under different links) posts once. A `#news-feed` post that mentions a team's role (a real role mention; the team's name typed as text, such as `@Maple Leafs`, doesn't count) is forwarded (Discord's Forward) to that team's `-feed` channel, once per team however often it is mentioned. Webhook and other bots' posts are forwarded the same way, only with a team role of this server mentioned (a followed announcement channel's role mentions are another server's, so its posts usually aren't); the bot's own (its feed posts, its webhooks' such as link-fixer reposts) never are, a moderator's only once moderation leaves it up. New posts only: an edit isn't forwarded again. A forward Discord refuses (or a team without a feed channel) is logged and skipped. | `/feed add/remove/list/backfill` |
+| Feeds | RSS/Atom (X via any RSS bridge) into each team's `-feed` channel or the opt-in `#news-feed`; /setup subscribes every team to its NHL.com news. `/feed backfill` posts the last 1-7 days a channel is missing. A channel skips a headline it already showed in the last 48 h, so a story NHL.com publishes twice (on the team's site and league-wide, under different links) posts once. A `#news-feed` post that mentions a team's role (a real role mention; the team's name typed as text, such as `@Maple Leafs`, doesn't count) is forwarded (Discord's Forward) to that team's `-feed` channel, once per team however often it is mentioned. Team roles are mentionable (anyone may @mention one; `/setup` turns it on for existing team roles), so a moderator picks the role from Discord's @ list; only moderators and the bot can post in `#news-feed` (threads included). Webhook and other bots' posts are forwarded the same way, only with a team role of this server mentioned (a followed announcement channel's role mentions are another server's, so its posts usually aren't); the bot's own (its feed posts, its webhooks') never are, a moderator's only once moderation leaves it up. New posts only: an edit isn't forwarded again. Deleting the post (or moderation removing it) deletes its forwards, for posts up to 30 days old. A forward Discord refuses (or a team without a feed channel) is logged and skipped. | `/feed add/remove/list/backfill` |
 | Stocks and betting | `Stocks` category with `#the-books` and a read-only `#tickers` board (one price chart per team, redrawn on every standings refresh; the first refresh loads the past 2 weeks of prices). A team's price is its points over the league average, shifted so the lowest team is 1 (= points − lowest points + 1), following every standings refresh. Members (after onboarding) start with 100 points, buy and sell shares, and compete on net worth; a member who holds no shares and has under 100 cash (sold out at a loss) is topped back up to 100; shares held are never covered. A team can't be traded from puck drop until the standings count the result (intermissions included); while the lowest-priced team (price 1) plays, no team trades, since its result moves every price. Only regular-season games close trading (the standings never count preseason or playoff games), and while the standings can't be fetched a finished game's teams stay closed rather than reopen at a price without its result. With `[parlays] enabled = true`, members also bet the same points on NHL games (game bets, player bets, parlays): see [Betting](#betting). One `/leaderboard` ranks everyone by net worth (with each member's betting profit while betting is on). | `/stocks buy/sell/portfolio/chart` (chart: just for you), `/leaderboard`, `/odds`, `/props`, `/bet`, `/bets`, `/bet-history`, `/balance` |
 | Schedule | Upcoming games, visible only to the caller: in a team's channel (or a thread there) that team's next 5 games, anywhere else every game in the next 2 days. Live games marked, times in each reader's time zone; a game with a Discord event links to it. | `/schedule` |
 | Contracts | An NHL player's contract, posted in the channel: cap hit, term and total, how it ends (UFA/RFA), clauses, a year-by-year table (cap hit, salary, signing bonus, clause) and any signed extension. Names come from every NHL roster (rebuilt daily, kept in the database), so suggestions appear as you type and typed names are matched forgivingly: case, accents, dots (`jt miller`), last name alone (`mcdavid`), initials (`q hughes`), short first names (`zach bolduc`), typos (`quin hughs`). When several players fit (`hughes`), only the caller sees the list. A name on no roster is looked up as typed. Data from [CapWages](https://capwages.com) (its JSON API; PuckPedia and Spotrac block bots), cached for an hour. | `/contract <player>` |
@@ -87,16 +87,18 @@ Betting needs a finished onboarding, like trading.
 - A leg that lands exactly on a whole-number line pushes; a game postponed or
   cancelled, or not final `[parlays] void_after_hours` (48) after its start,
   voids its legs. Push and void legs drop out at 1.00 (a parlay left with one
-  leg pays as that leg alone); a bet whose every leg pushed or was voided is refunded.
+  leg pays as that leg alone); a bet whose every leg pushed or was voided is
+  refunded, and so is a win that pays back no more than the stake (a same
+  game parlay re-priced below 1.00 after a void, or `max_payout` at or below the
+  stake).
 - Bets close at puck drop: a slip with any game started is refused. A bet is
   placed with `/bet` only. Odds are locked when the bet is placed: its
   slip shows the legs, the combined odds and what a win pays as it is built,
   and sending its Place form places the bet, unless a price moved since the
   slip showed it (the slip then shows the new prices: Place again) or a leg's
   game started or its line moved (that leg comes off the slip). A member gets
-  one try every 15 seconds, whichever of their slips they use (a try the slip
-  stopped for a moved price or a leg it took off doesn't count). A placed bet
-  can't be cancelled.
+  one try every 15 seconds, whichever of their slips they use (a try that
+  places nothing doesn't count). A placed bet can't be cancelled.
 - Limits (`[parlays]`): `max_legs` (10, at most 10), `max_open` bets per member
   (10), `max_stake` and `max_payout` (0 = none); `same_game_factor` (0.85,
   above 0 and at most 1, in thousandths) trims a same game parlay's odds. The
@@ -134,7 +136,10 @@ limit pauses them an hour. Odds older than `[parlays] bet_max_age_minutes` (60)
 are refreshed before a bet, else not offered. They count as fresh only while a
 game not started has prices that new: until late morning the NHL's feed still
 lists the day before's games (started), so then a bet, `/odds` or the bet page
-asks the fallback on demand for the day's games, even right after the feed. Every price is cached in
+asks the fallback on demand for the day's games, even right after the feed.
+Those on-demand calls to a metered source spend at most
+`on_demand_credits_per_day` (6: two calls) in any 24 hours; 0 = only on
+schedule. Every price is cached in
 `var/odds.sqlite3` (`[odds] cache_path`), a disposable file apart from the
 database: a bet keeps its own copy of its odds.
 
@@ -225,7 +230,9 @@ need `ODDS_API_KEY`; `[odds] prop_markets = []` turns them off.
 A small web page served by the bot itself (`vezina.web`, `cogs.web`; no
 second process), where a member builds and follows a bet in the browser
 through a private link. Off by default: `[web] enabled = false` opens no port,
-shows no link and changes nothing else. It needs `[parlays] enabled = true`
+shows no link and changes nothing else (but turns off, at startup, every link
+left from when it was on: nothing would turn off one posted meanwhile, so
+members open `/bet` again for a new one once it is back on). It needs `[parlays] enabled = true`
 and `[web] public_url` too; the bot refuses to start otherwise, naming the
 setting.
 
@@ -254,13 +261,17 @@ It is only ever sent to the member (ephemeral replies), never in public
 posts or in the bot's logs (they name a link by its hash's first characters).
 A member has one live slip link: opening `/bet` turns off their older ones
 (an older panel carries on without its link). A link posted in the server
-(new or edited message) is turned off at once, the message removed (it
-doesn't show in #mod-log) and its author told by DM.
+(new or edited message, even one moderation removes) is turned off at once;
+a member's message showing it is removed (it doesn't show in #mod-log) and
+its author told by DM. Moderation reports, #mod-log and the logs show such a
+link with `hidden-bet-link` in place of its secret part, and VirusTotal is
+never asked about it (moderation still checks a message as it was written).
 
 The page listens on `[web] host`:`port` (`127.0.0.1:8080`), never meant to be
 reached directly: put a reverse proxy with TLS in front of it, on your
 domain, proxying to `localhost:8080`, and set `public_url` to that domain
-(`"https://bets.example.com"`, no trailing slash): links start with it.
+(`"https://bets.example.com"`, a whole host: no path, no trailing slash;
+the page loads its files from the host's `/static/`): links start with it.
 With Caddy:
 
 ```text
@@ -271,7 +282,14 @@ bets.example.com {
 
 Keep the proxy's access log off, or keep it from recording paths: a link's
 path is its secret. Caddy logs no requests unless a `log` directive asks; with
-nginx, put `access_log off;` in the page's `location`.
+nginx, put `access_log off;` in the page's `location`. The proxy's *error*
+log records the path too, each time it can't reach the bot (every restart):
+Caddy's `http.log.error` entries carry `request>uri` (delete it with a
+`filter` log format), and nginx's `error_log` lines carry `request: "GET
+/<link>..."` (raise that server's `error_log` level to `crit`); else treat the
+proxy's logs as secret. The page's own per-IP limit sees only the proxy's
+address, so give the proxy a per-client rate limit too (nginx `limit_req`, a
+rate-limit module for Caddy).
 
 The page trusts no `X-Forwarded-*` header for anything security-relevant.
 It answers `GET /healthz` with `ok`, serves its static files (`page.js` and
@@ -279,13 +297,19 @@ It answers `GET /healthz` with `ok`, serves its static files (`page.js` and
 `/static/`, and every other address with one plain 404 page. Writes must be
 JSON with the page's own header (another site can't send them), bodies over
 16 KB are refused, and a link is limited to about one request a second (a
-burst of 60); addresses that find no link are limited per client IP. Every
-response carries a strict Content-Security-Policy (only its own files, no
-frames), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`
-and `Cache-Control: no-store` (static files: `no-cache`). aiohttp's access log
-is off: a link's path is a secret. A port already in use is logged ("the bet
-page could not listen on ...") and the bot runs on without the page; once it
-listens it logs "bet page listening on http://...".
+burst of 60); addresses that find no link are limited per client IP. Its
+responses carry a strict Content-Security-Policy (only its own files, no
+frames), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`Cache-Control: no-store` (static files: `no-cache`) and a blank `Server`
+(no versions); a request aiohttp can't parse at all gets aiohttp's own bare
+400 without them. A connection that sends no complete request is closed after
+75 seconds. While the bot is starting (or reconnecting to Discord) and hasn't
+loaded the server's members yet, a live link answers "The bot is starting: try
+again in a moment." rather than "Not found", and keeps working after.
+aiohttp's access log is off: a link's path is a secret (the error aiohttp logs
+for a request it can't parse shows it as `/hidden-bet-link`). A port already in
+use is logged ("the bet page could not listen on ...") and the bot runs on
+without the page; once it listens it logs "bet page listening on http://...".
 
 Under podman the page listens on the container's own interface (compose sets
 `VEZINA_WEB_HOST=0.0.0.0`, which wins over `[web] host`), and `compose.yaml`
@@ -569,6 +593,9 @@ rolling back above.
    other moderator roles in `moderator_ids` (e.g. `moderator_ids =
    [123456789012345678]`): each gets the same access and permissions.
 3. Add feeds with `/feed add url:<rss> team:<ABBR>`.
+4. Turn on Discord's AutoMod **Block Mention Spam** rule (Server Settings →
+   AutoMod): team roles are mentionable, so anyone can ping a team's fans,
+   `/setup` keeps them so, and the bot itself doesn't limit role mentions.
 
 ### Cutover (existing server)
 
@@ -855,6 +882,7 @@ settle-example`.
 - [ ] Alt account joins, sees only `#welcome`, `#announcements`, `#rules`; completes onboarding, lands in `#team-select`.
 - [ ] Before onboarding, the alt runs a user-installed app's command in `#rules`; after it, in `#standings`: both replies say "Only you can see this".
 - [ ] React with a team emoji: role granted, team category visible; switching teams swaps it.
+- [ ] Server Settings → AutoMod: **Block Mention Spam** is on (team roles are mentionable).
 - [ ] Post a known phishing domain from the alt: timed out, message deleted, `@Moderator` ping in `#mod-reports`; "Unmute" works.
 - [ ] Post a mild report-list word: report without ping.
 - [ ] From the alt, attach a `.zip` (or a renamed program as `cat.png`): timed out 28 days, deleted, "Security alert" ping, then an evidence ZIP that opens with `infected`; Unmute on the report ends the quarantine.
@@ -865,7 +893,7 @@ settle-example`.
 - [ ] `/teamgif set goal <url>` → ✅ in `#mod-approvals` → next goal uses that GIF.
 - [ ] As a plain member, only the Everyone commands show; as a team mod, `/team` and `/teamgif` show only in their category.
 - [ ] `/feed add` a team feed; new entries appear in that team's `-feed` channel.
-- [ ] As a moderator, post in `#news-feed` mentioning the `@Toronto Maple Leafs` role, with `@Bruins` typed as text: forwarded once to `#maple-leafs-feed`, not to `#bruins-feed`; editing it forwards nothing more.
+- [ ] As a moderator, post in `#news-feed` mentioning the `@Toronto Maple Leafs` role, with `@Bruins` typed as text: forwarded once to `#maple-leafs-feed`, not to `#bruins-feed`; editing it forwards nothing more; deleting it deletes the forward.
 - [ ] `/setup-og` twice: the first gives `OG Blackjack` to every member (bots and exiled skipped), the second says everyone already had it; `#mod-log` has a line for each.
 - [ ] `/cutover plan` then `run confirm:True` on a copy of the old server: mapped channels keep history in place, the rest stay where they were (clashing names as `#old-<name>`), `/setup` second run is a no-op.
 - [ ] Delete a message, time someone out by hand: both show in `#mod-log` within seconds and in `modlog.jsonl`.

@@ -5,7 +5,10 @@ Admins only. Creates the role if missing (no permissions, not hoisted, not
 mentionable), then gives it one member at a time (discord.py waits out rate
 limits), skipping bots, members who already hold it and the exiled; the reply
 shows progress, then a summary, and #mod-log gets a line. Safe to rerun.
-Remove this module (and its README and commands.yml lines) once it has run.
+Remove it once it has run: this module, roles/og_blackjack.py, their tests
+(tests/cogs/test_setup_og.py, tests/roles/test_og_blackjack.py), its TIERS
+entry in tests/test_command_tiers.py, its README lines (the feature row, the
+Administrator tier, the release checklist) and its commands.yml line.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ log = logging.getLogger(__name__)
 REASON = "Vezina /setup-og"
 PROGRESS_EVERY = 50  # members given the role between progress edits
 OG_RUNNING = "/setup-og is already running."
+UNKNOWN_ROLE = 10011  # Discord's error code: the role was deleted
 
 
 async def og_role(guild: discord.Guild) -> tuple[discord.Role | None, bool, str | None]:
@@ -74,12 +78,18 @@ async def give_og_role(bot: Any, guild: discord.Guild, report: Any = None) -> Og
     role, created, refusal = await og_role(guild)
     if role is None:
         return f"⚠️ Not run: {refusal}"
+    if not guild.chunked:  # right after a start a big server's members aren't all cached
+        await guild.chunk()
     targets = og_targets(guild.members, role.id, await exile_store.exiled_ids(bot.db))
     run = OgRun(created, 0, targets.holding, targets.exiled)
     for done, member in enumerate(targets.give, 1):
         try:
             await member.add_roles(role, reason=REASON)
-        except discord.NotFound:
+        except discord.NotFound as exc:
+            if exc.code == UNKNOWN_ROLE:  # deleted meanwhile: every other add would fail
+                log.warning("/setup-og: %s deleted mid-run", OG_BLACKJACK)
+                run.stopped = f"The {OG_BLACKJACK} role was deleted meanwhile: rerun to make it."
+                break
             run.left += 1
         except discord.Forbidden as exc:  # every other member would be refused too
             log.warning("/setup-og: can't give %s: %s", OG_BLACKJACK, exc)

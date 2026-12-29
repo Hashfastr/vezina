@@ -135,6 +135,16 @@ async def test_only_reported_deletions_are_quiet_in_mod_log(env):
     assert not env.bot.quiet_deletes.consume(second.id)  # #mod-log must show it
 
 
+async def test_a_refused_delete_is_not_left_quiet_in_mod_log(env):
+    env.bot.quiet_deletes = QuietDeletes()
+    env.general.get_partial_message.return_value.delete.side_effect = fakes.forbidden()
+    first = fake_message(env.author, env.guild, env.general, "badword")
+    await env.cog.on_message(first)
+    env.reports.send.assert_awaited_once()  # reported, but the message stays up
+    # a moderator's later delete of it must show in #mod-log
+    assert not env.bot.quiet_deletes.consume(first.id)
+
+
 async def test_deletes_across_channels_using_index(env):
     other = fake_channel(channel_id=11)
     env.guild.get_channel_or_thread.side_effect = {10: env.general, 11: other, 900: env.reports}.get

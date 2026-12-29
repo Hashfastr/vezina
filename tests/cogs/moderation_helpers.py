@@ -89,6 +89,7 @@ def clicked(clicker_id: int, app_user_id: int | None) -> Any:
 # --- VirusTotal on (the vt_env fixture) ---
 
 EVIL = "https://evil.example/login"
+BET_PAGE = "https://bets.example.com"  # vt_env's [web] public_url
 
 
 STATS = {"malicious": 25, "suspicious": 6, "harmless": 50, "undetected": 13}  # 31/94

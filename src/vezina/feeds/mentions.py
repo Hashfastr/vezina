@@ -11,17 +11,29 @@ here.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
 
-from vezina.nhl.teams import TEAMS, Team
+import discord
 
-TEAMS_BY_ROLE_NAME = {t.name: t for t in TEAMS}
+from vezina import names
+from vezina.nhl.teams import BY_NAME, Team
+
+
+def is_news_feed(channel: Any) -> bool:
+    """The live #news-feed text channel: not a parked namesake, nor a thread (a
+    thread titled news-feed anywhere is no #news-feed)."""
+    return (
+        isinstance(channel, discord.TextChannel)
+        and channel.name == names.NEWS_FEED
+        and not names.is_parked_category(getattr(channel.category, "name", None))
+    )
 
 
 def mentioned_teams(role_names: Iterable[str]) -> list[Team]:
     """Teams whose role a post mentions (`role_names`: the names of the roles
     it mentions), in order, each once."""
     found: list[Team] = []
-    for team in (TEAMS_BY_ROLE_NAME.get(n) for n in role_names):
+    for team in (BY_NAME.get(n) for n in role_names):
         if team is not None and team not in found:
             found.append(team)
     return found

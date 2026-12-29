@@ -4,7 +4,8 @@ Lines are batched every FLUSH_SECONDS into as few plain messages as fit (no
 embeds, no webhooks, no pings), and once more when the cog unloads (a
 shutdown or reload), so the last batch isn't lost. Everything shown, plus message edits, bulk
 deletes with their text and every audit-log entry, also goes to the journal
-(vezina.modlog.journal) for later lookback.
+(vezina.modlog.journal) for later lookback. A message's bet link tokens are
+hidden in both (vezina.web.links mask_tokens).
 
 Moderator actions come from Discord's audit log (on_audit_log_entry_create:
 needs the bot's View Audit Log permission; /setup says when it is missing),
@@ -37,6 +38,7 @@ from vezina.privacy import private_roles
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.text import NO_PINGS
+from vezina.web import links
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -69,13 +71,14 @@ def audit_info(entry: Any) -> AuditInfo:
     )
 
 
-def message_data(message: Any) -> dict[str, Any]:
+def message_data(message: Any, public_url: str) -> dict[str, Any]:
+    """A message for the journal, bet link tokens hidden (`public_url`: [web]'s)."""
     return {
         "message_id": message.id,
         "channel_id": message.channel.id,
         "author_id": message.author.id,
         "author": str(message.author),
-        "content": message.content,
+        "content": links.mask_tokens(message.content, public_url),
         "attachments": [a.url for a in message.attachments],
         "created_at": message.created_at,
     }
@@ -173,17 +176,19 @@ class ModLog(commands.Cog, name=COG_NAME):
             return
         if message.author.bot:  # the bot's own posts, webhooks (fixed links, skrum)
             return
-        self.journal("delete", **message_data(message), quiet=quiet)
+        data = message_data(message, self.bot.config.web.public_url)
+        self.journal("delete", **data, quiet=quiet)
         if not quiet:
             files = len(message.attachments)
-            self.queue(delete_line(message.author.id, message.channel.id, message.content, files))
+            self.queue(delete_line(message.author.id, message.channel.id, data["content"], files))
 
     @commands.Cog.listener()
     async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
         """Journal only: the audit log's purge entry is the #mod-log line."""
         if payload.guild_id is None:
             return
-        cached = [message_data(m) for m in payload.cached_messages if not m.author.bot]
+        public_url = self.bot.config.web.public_url
+        cached = [message_data(m, public_url) for m in payload.cached_messages if not m.author.bot]
         self.journal(
             "bulk_delete",
             channel_id=payload.channel_id,
@@ -200,14 +205,15 @@ class ModLog(commands.Cog, name=COG_NAME):
         before = payload.cached_message
         if before is not None and before.content == after.content:
             return  # an embed or pin update, not an edit
+        public_url = self.bot.config.web.public_url  # bet link tokens hidden
         self.journal(
             "edit",
             message_id=after.id,
             channel_id=after.channel.id,
             author_id=after.author.id,
             author=str(after.author),
-            before=before.content if before is not None else None,
-            after=after.content,
+            before=links.mask_tokens(before.content, public_url) if before is not None else None,
+            after=links.mask_tokens(after.content, public_url),
         )
 
     # --- Audit log ---------------------------------------------------------------

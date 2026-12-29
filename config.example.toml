@@ -145,6 +145,7 @@ prop_markets = ["player_goal_scorer_anytime", "player_points", "player_assists",
                           # and *_alternate of the over/under ones (more lines); [] = no player props
 props_hours_before = 8    # a game's props are fetched only this close to puck drop; 1 to 48
 props_credits_per_day = 100  # props spend at most this in 24 h, never more than the month's credits left (less reserve) / days left; >= the number of prop_markets
+on_demand_credits_per_day = 6  # game odds refreshed on a member's request from a metered source spend at most this in 24 h (The Odds API: 3 a call); 0 = only on schedule
 
 [parlays]                 # bets (game bets, player bets, parlays) with the stocks game's points
 enabled = false           # true turns betting on: /bet, /bets, /odds, /props, /bet-history, /bet-void, /bet-status and /balance, odds calls and their cache, settlement. Off: none of it
@@ -172,7 +173,8 @@ enabled = false           # true serves the page (needs [parlays] enabled = true
 host = "127.0.0.1"        # the address it listens on: keep it local, a reverse proxy (TLS) in front. Env VEZINA_WEB_HOST wins:
                           # compose.yaml sets 0.0.0.0 (the container's own interface; publish it to the host's 127.0.0.1 only)
 port = 8080               # 1 to 65535; under podman keep 8080 (the container side) and pick the host port in compose.override.yaml
-public_url = ""           # where members reach the page through the proxy, e.g. "https://bets.example.com" (http(s), no trailing slash); bet links start with it,
+public_url = ""           # where members reach the page through the proxy, e.g. "https://bets.example.com" (http(s), a whole host: no path, no trailing slash); bet links start with it,
                           # and a message showing one (this address or its host, then a link) is removed and the link turned off.
                           # A link's path is its secret: keep the proxy's access log off (nginx: access_log off; Caddy logs none by default)
+                          # and its error log from recording it (README "Bet page"), and give the proxy a per-client rate limit
 link_hours = 24           # a link to a slip not yet placed works this long (1 to 168); a member's newest /bet turns their older ones off

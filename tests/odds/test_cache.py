@@ -12,13 +12,6 @@ NOW = datetime(2026, 12, 26, 15, tzinfo=UTC)
 MARKETS = (MONEYLINE, PUCKLINE, TOTAL)
 
 
-@pytest.fixture
-async def odds_db():
-    database = await cache.open_cache(":memory:")
-    yield database
-    await database.close()
-
-
 def event(event_id: str = "e1", hours: float = 4, game_id: int | None = 2026020500) -> Event:
     return Event("theoddsapi", event_id, "BOS", "TOR", NOW + timedelta(hours=hours), game_id)
 
@@ -74,10 +67,10 @@ async def test_opens_its_own_file_with_its_own_migrations(tmp_path):
         assert "parlays" not in tables and "kv" not in tables  # no main migrations
         assert [
             r["version"] for r in await odds.fetchall("SELECT version FROM schema_version")
-        ] == [1, 2]
+        ] == [1, 2, 3]
         main_tables = {r["name"] for r in await main.fetchall("SELECT name FROM sqlite_master")}
         assert "odds_events" not in main_tables and "parlays" in main_tables
-        assert await odds.migrate() == 2  # idempotent
+        assert await odds.migrate() == 3  # idempotent
     finally:
         await odds.close()
         await main.close()

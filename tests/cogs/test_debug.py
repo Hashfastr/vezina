@@ -235,7 +235,7 @@ async def test_give_points_refuses_bots(env):
 # ---- /debug settle-example --------------------------------------------------
 
 NOW = datetime.now(UTC)
-FIRST = example.example_game(example.EXAMPLE_GAME_ID)
+FIRST = example.EXAMPLE_GAMES[0]
 ASHBY = 999_905  # DEBUG's star (vezina.parlays.example)
 
 
@@ -255,7 +255,7 @@ def example_leg(selection: Selection, odds_milli: int = 2000, game=None) -> Leg:
     )
 
 
-HOME_ML = Selection(MONEYLINE, example.HOME)
+HOME_ML = Selection(MONEYLINE, FIRST.home)
 ASHBY_SCORES = Selection(ANYTIME_GOAL, YES, None, ASHBY, "Connor Ashby")
 
 

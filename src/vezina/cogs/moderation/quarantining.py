@@ -86,7 +86,9 @@ class Quarantines(ModerationBase):
         try:
             messages = await self._messages(message, ids)
             files = [(a.filename, a.url, a.size) for m in messages for a in message_files(m)]
-            links = [u for m in messages for u in unmask.extract_urls(to_message_info(m).content)]
+            # bet link tokens hidden: the evidence is shown to staff
+            urls = [u for m in messages for u in unmask.extract_urls(to_message_info(m).content)]
+            links = [self.hide_tokens(u) for u in urls]
             limit = zip_limit(message.guild.filesize_limit)  # nothing bigger is downloaded
             return Gathered(await self.fetcher.download_all(files, keep=limit), limit, links)
         except Exception:

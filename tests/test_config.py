@@ -588,7 +588,7 @@ def test_web_needs_betting_on(tmp_path):
 
 @pytest.mark.parametrize(
     "url",
-    ["https://bets.example.com", "http://localhost:8080", "https://example.com/bets"],
+    ["https://bets.example.com", "http://localhost:8080"],
 )
 def test_web_public_urls_taken(tmp_path, url):
     p = tmp_path / "c.toml"
@@ -601,6 +601,8 @@ def test_web_public_urls_taken(tmp_path, url):
     [
         (WEB_ON.replace('public_url = "https://bets.example.com"\n', ""), "public_url: required"),
         ('[web]\npublic_url = "https://bets.example.com/"\n', "public_url: an http"),
+        # the page loads /static/... from the host's root: a path would leave it blank
+        ('[web]\npublic_url = "https://example.com/bets"\n', "public_url: an http"),
         ('[web]\npublic_url = "bets.example.com"\n', "public_url: an http"),
         ('[web]\npublic_url = "ftp://bets.example.com"\n', "public_url: an http"),
         ('[web]\npublic_url = "https://"\n', "public_url: an http"),

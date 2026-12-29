@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 from vezina.odds.cache import Event, Price, Quote
 from vezina.parlays.offers import (
+    KEY_MAX,
     find,
     game_lines,
     offer_key,
@@ -11,7 +12,6 @@ from vezina.parlays.offers import (
     start_text,
 )
 from vezina.parlays.rules import MONEYLINE, OVER, PUCKLINE, TOTAL, UNDER, Selection
-from vezina.services.choices import CHOICE_NAME_MAX
 
 START = datetime(2026, 12, 27, 0, tzinfo=UTC)  # Sat 7:00 PM ET
 FETCHED = START - timedelta(hours=2)
@@ -60,7 +60,7 @@ def test_keys_round_trip_and_refuse_anything_else():
         Selection(TOTAL, OVER, 6.5),
     ):
         key = offer_key(A, selection)
-        assert len(key) <= CHOICE_NAME_MAX and parse_key(key) == (A, selection)
+        assert len(key) <= KEY_MAX and parse_key(key) == (A, selection)
     assert offer_key(A, Selection(MONEYLINE, "TOR")) == f"{A}:ml:TOR:"
     for text in (
         "TOR",

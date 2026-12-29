@@ -196,7 +196,10 @@ def _roles(r: RolesConfig) -> tuple[RoleSpec, ...]:
         RoleSpec(r.team_moderator, color=0x95A5A6),  # cosmetic badge for team mods
         RoleSpec(r.exiled),  # hidden: not hoisted, not mentionable
     )
-    return base + tuple(RoleSpec(t.name, color=t.color) for t in TEAMS)
+    # team roles are mentionable: a post in #news-feed mentioning one is forwarded
+    # to the team's feed (cogs.feeds), and Discord only offers a role nobody may
+    # mention to members who may mention @everyone
+    return base + tuple(RoleSpec(t.name, color=t.color, mentionable=True) for t in TEAMS)
 
 
 def _team_category(team: Team) -> CategorySpec:

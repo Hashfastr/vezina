@@ -47,6 +47,8 @@ class ModerationBase:
 
         def active_detectors(self) -> list[Detector]: ...
 
+        def hide_tokens(self, text: str) -> str: ...
+
         def log_unchecked(
             self,
             message: discord.Message,

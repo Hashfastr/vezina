@@ -26,6 +26,7 @@ from vezina.parlays.slip import (
     BetSlip,
     bet_options,
     game_options,
+    key_title,
     kind_options,
     leg_title,
     market_options,
@@ -647,7 +648,7 @@ def test_a_parlay_cut_to_one_leg_while_adding_keeps_adding_another_game():
 def test_a_draft_with_the_same_legs_gives_its_stake_and_keeps_the_menu():
     state = slip(TOR_ML)
     state.start_adding()
-    assert not state.load_draft(Draft((TOR_ML,), 25, True), FETCHED)
+    assert state.load_draft(Draft((TOR_ML,), 25, True), FETCHED) is None
     assert (state.stake, state.public, state.mode) == (25, True, ADDING)
     assert state.notes == []
 
@@ -657,24 +658,31 @@ def test_a_draft_with_other_legs_rebuilds_the_slip_and_closes_the_menu():
     state.start_adding()
     tor_line = key(A, Selection(PUCKLINE, "TOR", -1.5))
     gone = key(B, Selection(PUCKLINE, "MIN", -1.5))  # not on offer
-    assert state.load_draft(Draft((COL_ML, gone, tor_line), 5), FETCHED)
+    assert state.load_draft(Draft((COL_ML, gone, tor_line), 5), FETCHED) == {1: GONE_OFF_OFFER}
     assert state.mode == SLIP and state.draft() == Draft((COL_ML, tor_line), 5)
     assert [leg.odds_milli for leg in state.legs] == [1800, 2700]  # as on offer
-    assert state.notes == [f"Leg 2 is off your slip: {GONE_OFF_OFFER}"]
+    # named by its key's pick, as the bet page names it (api.leg_json), not "Leg 2"
+    assert state.notes == [f"MIN -1.5 puck line is off your slip: {GONE_OFF_OFFER}"]
+
+
+def test_a_leg_known_only_by_its_key_is_named_by_its_pick_else_by_its_number():
+    assert key_title(TOR_ML, 0) == "TOR moneyline"
+    assert key_title("not a key", 2) == "Leg 3"
 
 
 def test_a_draft_leg_gone_from_the_offer_is_named_as_the_slip_had_it():
     state = slip(TOR_ML, COL_ML)
     [tor] = [leg for leg in state.legs if leg.game_id == A]
     state.offered = [o for o in state.offered if o.game_id != A]
-    assert state.load_draft(Draft((COL_ML, TOR_ML)), FETCHED)
+    assert state.load_draft(Draft((COL_ML, TOR_ML)), FETCHED) == {1: GONE_OFF_OFFER}
     assert state.draft() == Draft((COL_ML,))
     assert state.notes == [f"{leg_title(tor)} is off your slip: {GONE_OFF_OFFER}"]
 
 
 def test_a_draft_leg_whose_game_started_comes_off():
     state = slip()
-    assert state.load_draft(Draft((TOR_ML, COL_ML)), START)  # A starts at START, B later
+    # A starts at START, B later
+    assert state.load_draft(Draft((TOR_ML, COL_ML)), START) == {0: GONE_STARTED}
     assert state.draft() == Draft((COL_ML,))
     assert state.notes == [
         f"BOS @ TOR: {pick_text(Selection(MONEYLINE, 'TOR'))} is off your slip: {GONE_STARTED}"

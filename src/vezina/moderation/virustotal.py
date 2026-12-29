@@ -33,7 +33,9 @@ too (vezina.moderation.nested: an open redirect's destination,
 `google.com/url?q=https://evil.com`). It skips the sites members link all
 day (vezina.moderation.vt_skip: GitHub's pages but not the files uploaded
 there, Discord CDN files but programs, archives, documents and web pages),
-and links a ban covers (vezina.moderation.linkbans: known bad, acted on
+links to the bot's own pages (`own_hosts`: the bet page, whose links are
+members' secrets; another site's link merely carrying one is checked as it
+is), and links a ban covers (vezina.moderation.linkbans: known bad, acted on
 without VirusTotal),
 answers every link of a message from the `link_scans` cache (a
 clean result for `clean_cache_days`, a malicious one for good), and dedupes
@@ -751,6 +753,7 @@ class LinkScanner[T]:
         on_over_budget: Callable[[T, UncheckedLinks], Awaitable[None]] | None = None,
         on_given_up: Callable[[dict[str, list[PostedLink]], str], None] | None = None,
         skip_domains: Iterable[str] = (),
+        own_hosts: Iterable[str] = (),
         describe: Callable[[T], str] = str,
         link_bans: Callable[[], LinkBans | None] = lambda: None,
         poll_delays: Iterable[float] = POLL_DELAYS,
@@ -771,6 +774,7 @@ class LinkScanner[T]:
         )
         self.on_over_budget = on_over_budget
         self.skip_domains = frozenset(skip_domains)
+        self.own_hosts = frozenset(own_hosts)
         self.describe = describe
         self.link_bans = link_bans
         self.poll_delays = tuple(poll_delays)
@@ -820,7 +824,13 @@ class LinkScanner[T]:
                 candidates.update(dict.fromkeys(nested))
         carried.update(signed or {})  # a link posted as itself, not nested, wins
         for url in candidates:
-            if is_skipped(url, self.skip_domains):
+            if host_of(url) in self.own_hosts:
+                log.info(
+                    "VirusTotal: not checking %s (%s): the bot's own page",
+                    defang_url(url),
+                    self.describe(item),
+                )
+            elif is_skipped(url, self.skip_domains):
                 log.info(
                     "VirusTotal: not checking %s (%s): skip-listed domain",
                     defang_url(url),
@@ -1695,10 +1705,12 @@ def build_link_scanner[T](
     on_given_up: Callable[[dict[str, list[PostedLink]], str], None] | None = None,
     on_quota_spent: Callable[[SpentQuota], None] | None = None,
     on_key_refused: Callable[[int], None] | None = None,
+    own_hosts: Iterable[str] = (),
     describe: Callable[[T], str] = str,
     link_bans: Callable[[], LinkBans | None] = lambda: None,
 ) -> LinkScanner[T]:
-    """The scanner `[virustotal]` describes (its api_key set)."""
+    """The scanner `[virustotal]` describes (its api_key set); `own_hosts`:
+    the bot's own pages, never looked up."""
     budget = RequestBudget(
         config.requests_per_minute,
         config.requests_per_day,
@@ -1721,6 +1733,7 @@ def build_link_scanner[T](
         on_over_budget=on_over_budget,
         on_given_up=on_given_up,
         skip_domains=config.skip_domains,
+        own_hosts=own_hosts,
         describe=describe,
         link_bans=link_bans,
     )

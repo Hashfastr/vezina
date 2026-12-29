@@ -9,7 +9,7 @@ import pytest
 
 from tests.fakes import LONG_AGO, fake_channel, fake_guild
 from vezina.cogs import modlog as cog_mod
-from vezina.config import Config
+from vezina.config import Config, ParlaysConfig, WebConfig
 from vezina.modlog.journal import Journal
 from vezina.services.quiet_deletes import QuietDeletes
 
@@ -103,6 +103,28 @@ async def test_edit_journals_before_and_after(env):
     (row,) = journal(env)
     assert (row["kind"], row["before"], row["after"]) == ("edit", "old", "new")
     assert env.cog.pending == []
+
+
+async def test_bet_link_tokens_are_hidden_in_the_line_and_the_journal(env):
+    env.bot.config = Config(
+        parlays=ParlaysConfig(enabled=True),
+        web=WebConfig(enabled=True, public_url="https://bets.example.com"),
+    )
+    token = "AbC-_0123456789abcdefg"
+    shown = f"mine: https://bets.example.com/{token}"
+    await env.cog.on_raw_message_delete(delete_payload(message(shown)))
+    await env.cog.on_raw_message_edit(
+        SimpleNamespace(guild_id=1, message=message(shown), cached_message=message("old"))
+    )
+    bulk = SimpleNamespace(
+        guild_id=1, channel_id=10, message_ids={5}, cached_messages=[message(shown)]
+    )
+    await env.cog.on_raw_bulk_message_delete(bulk)
+    assert "bets[.]example[.]com/hidden-bet-link" in env.cog.pending[0]
+    rows = journal(env)
+    assert [r["kind"] for r in rows] == ["delete", "edit", "bulk_delete"]
+    assert token not in env.cog.pending[0] and token not in json.dumps(rows)
+    assert rows[0]["content"] == "mine: https://bets.example.com/hidden-bet-link"
 
 
 async def test_bulk_delete_journal_only(env):

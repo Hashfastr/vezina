@@ -330,8 +330,7 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
 def held_team(member: discord.Member) -> str | None:
     """The abbreviation of the team role `member` holds; of several, the highest
     (member.roles runs from lowest to highest)."""
-    by_name = {t.name: t.abbrev for t in teams.TEAMS}
-    held = [by_name[r.name] for r in member.roles if r.name in by_name]
+    held = [teams.BY_NAME[r.name].abbrev for r in member.roles if r.name in teams.BY_NAME]
     return held[-1] if held else None
 
 

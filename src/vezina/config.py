@@ -371,6 +371,11 @@ class OddsConfig:
     # props spend at most this many credits in 24 hours, and never more than the
     # month's credits left (less the reserve) shared evenly over its days left
     props_credits_per_day: int = 100
+    # game markets refreshed on a member's request (/odds, /bet, the bet page,
+    # placing) from a metered source spend at most this many credits in 24
+    # hours (The Odds API: 3 a call, so 6 = two calls); 0 = never on request,
+    # only on schedule
+    on_demand_credits_per_day: int = 6
 
     def __post_init__(self) -> None:
         if self.provider not in ODDS_PROVIDERS:
@@ -464,20 +469,22 @@ class ParlaysConfig:
 
 def _public_url(url: str) -> None:
     """[web] public_url: an http(s) base URL the bet links start with, like
-    "https://bets.example.com": no trailing slash, query or fragment."""
+    "https://bets.example.com": no path (the page loads /static/... from the
+    host's root), trailing slash, query or fragment."""
     parts = urlsplit(url)
     if (
         parts.scheme not in ("http", "https")
         or not parts.hostname
         or parts.username is not None
+        or parts.path
         or parts.query
         or parts.fragment
         or url.endswith("/")
         or len(url.split()) != 1
     ):
         raise ValueError(
-            "[web] public_url: an http(s) URL without a trailing slash, "
-            f'like "https://bets.example.com", got {url!r}'
+            "[web] public_url: an http(s) URL of a whole host, without a path or "
+            f'trailing slash, like "https://bets.example.com", got {url!r}'
         )
 
 
@@ -492,7 +499,8 @@ class WebConfig:
     host: str = "127.0.0.1"
     port: int = 8080
     # where members reach the page, e.g. "https://bets.example.com" (the reverse
-    # proxy in front of host:port): bet links start with it. Required when enabled
+    # proxy in front of host:port; a whole host, no path): bet links start with
+    # it. Required when enabled
     public_url: str = ""
     link_hours: int = 24  # a link to a slip not yet placed works this long
 

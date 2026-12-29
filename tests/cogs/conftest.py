@@ -10,7 +10,17 @@ import httpx
 import pytest
 
 from tests import fakes
-from tests.cogs.moderation_helpers import CLEAN, EVIL, STATS, T0, WORDS, Now, fan, vt_answer
+from tests.cogs.moderation_helpers import (
+    BET_PAGE,
+    CLEAN,
+    EVIL,
+    STATS,
+    T0,
+    WORDS,
+    Now,
+    fan,
+    vt_answer,
+)
 from tests.fakes import fake_channel, fake_role
 from vezina.cogs import moderation as mod
 from vezina.config import Config
@@ -46,7 +56,8 @@ def moderation_env(db):
 @pytest.fixture
 def vt_env(moderation_env, tmp_path):
     """`moderation_env` with VirusTotal on, answered by an httpx mock: EVIL
-    flagged, anything else clean (`down`: HTTP 500)."""
+    flagged, anything else clean (`down`: HTTP 500); the bet page at
+    BET_PAGE ([web] public_url, whose links VirusTotal never gets)."""
     env = moderation_env
     config = Config()
     env.bot.config = dataclasses.replace(
@@ -55,6 +66,7 @@ def vt_env(moderation_env, tmp_path):
         virustotal=dataclasses.replace(
             config.virustotal, api_key="secret", member_lookups_per_hour=3
         ),
+        web=dataclasses.replace(config.web, public_url=BET_PAGE),
     )
     env.bot.quiet_deletes = QuietDeletes()
     # discord.py's message cache: what `post` posts (edited in place); a message

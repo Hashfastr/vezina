@@ -7,6 +7,7 @@ import discord
 import pytest
 
 from tests.fakes import fake_interaction
+from vezina import names
 from vezina.cogs import links as cog_mod
 from vezina.config import Config, LinksConfig
 from vezina.linkfix import store
@@ -82,6 +83,19 @@ def test_can_repost_rules():
     assert not cog_mod.can_repost(starter, FULL, "x")
     big = make_message("x", attachments=[SimpleNamespace(size=50 * 1024 * 1024)])
     assert not cog_mod.can_repost(big, FULL, "x")
+
+
+async def test_a_news_feed_post_is_fixed_by_reply_never_reposted(db, sent):
+    """vezina-gcm.5 (V-02): cogs.feeds forwards a #news-feed post to each team it
+    mentions, one at a time; reposting would delete it under the later forwards."""
+    news = make_channel()
+    news.name, news.category = names.NEWS_FEED, SimpleNamespace(name=names.NEWS)
+    m = make_message("@Leafs trade https://x.com/a/status/1", news)
+    assert not cog_mod.can_repost(m, FULL, m.content)
+    await cog_mod.Links(make_bot(db)).on_clean_message(m)
+    assert sent.calls == []
+    m.delete.assert_not_awaited()
+    m.reply.assert_awaited_once()
 
 
 async def test_repost_mode(db, sent):

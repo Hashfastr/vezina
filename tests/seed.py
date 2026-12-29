@@ -39,11 +39,27 @@ async def seed_everything(db, uid: int) -> None:
             "VALUES (?, 'TOR', 1, 10, ?)",
             (uid, NOW),
         ),
+        # a placed bet (its id is `uid`: BET_ROWS find it once it's gone) with a
+        # leg, its page's link and its outcome post (cascades of 064 and 067,
+        # under 068's locks)
         (
-            "INSERT INTO parlays (user_id, stake, odds_milli, potential_payout, placed_at) "
-            "VALUES (?, 10, 2000, 20, ?)",
-            (uid, NOW),
+            "INSERT INTO parlays (id, user_id, stake, odds_milli, potential_payout, placed_at) "
+            "VALUES (?, ?, 10, 2000, 20, ?)",
+            (uid, uid, NOW),
         ),
+        (
+            "INSERT INTO parlay_legs (parlay_id, leg_no, nhl_game_id, away, home, provider, "
+            "event_id, market, side, odds_milli, bookmaker, priced_at, start_utc) "
+            "VALUES (?, 1, 1, 'TOR', 'MTL', 'p', 'e', 'moneyline', 'TOR', 2000, 'b', ?, ?)",
+            (uid, NOW, NOW),
+        ),
+        ("INSERT INTO parlay_outcome_posts (parlay_id) VALUES (?)", (uid,)),
+        (
+            "INSERT INTO bet_links (token_hash, user_id, parlay_id, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (f"placed{uid}", uid, uid, NOW),
+        ),
+        # a draft's link
         (
             "INSERT INTO bet_links (token_hash, user_id, created_at, expires_at) "
             "VALUES (?, ?, ?, ?)",
@@ -114,10 +130,15 @@ async def seed_everything(db, uid: int) -> None:
         await db.execute(sql, params)
 
 
+# rows of the seeded placed bet that name no user: (table, its bet column)
+BET_ROWS = (("parlay_legs", "parlay_id"), ("parlay_outcome_posts", "parlay_id"))
+
+
 async def rows_naming(db, uid: int) -> dict[str, int]:
-    """{table: rows} where a WIPED_ROWS or ATTRIBUTION_COLUMNS column is `uid`."""
+    """{table: rows} where a WIPED_ROWS or ATTRIBUTION_COLUMNS column is `uid`,
+    or (BET_ROWS) that belong to `uid`'s seeded placed bet."""
     found: dict[str, int] = {}
-    for table, column in (*privacy.WIPED_ROWS, *privacy.ATTRIBUTION_COLUMNS):
+    for table, column in (*privacy.WIPED_ROWS, *privacy.ATTRIBUTION_COLUMNS, *BET_ROWS):
         count = f"SELECT COUNT(*) AS n FROM {table} WHERE {column} = ?"  # module constants
         row = await db.fetchone(count, (uid,))
         if row is not None and row["n"]:

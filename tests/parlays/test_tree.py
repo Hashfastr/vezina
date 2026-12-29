@@ -24,13 +24,12 @@ from vezina.parlays.tree import (
     bet_types,
     draft_legs,
     fits,
+    kept,
     kind,
     leg_games,
     leg_offers,
-    odds_age,
     price,
     price_draft,
-    resolve,
     same_game_factor,
     same_game_id,
 )
@@ -89,19 +88,34 @@ def test_one_more_leg_fits_the_tree():
 
 
 def test_which_games_and_bets_one_more_leg_may_take():
-    assert leg_games([], OFFERED, max_legs=10, props_offered=True) == [A, B]
+    assert leg_games([], OFFERED, max_legs=10, props_offered=True) == {A, B}
     # a game bet without props: nothing left on its game, so another game only
     assert adds([TOR_ML], GAMES, max_legs=10, props_offered=False) == (True, False)
-    assert leg_games([TOR_ML], GAMES, max_legs=10, props_offered=False) == [B]
-    assert leg_games([TOR_ML], OFFERED, max_legs=10, props_offered=True) == [A, B]
-    assert leg_games([TOR_ML, MATTHEWS_PTS], OFFERED, max_legs=10, props_offered=True) == [A]
-    assert leg_games([TOR_ML, COL_ML], OFFERED, max_legs=10, props_offered=True) == []
-    assert leg_games([TOR_ML], OFFERED, max_legs=1, props_offered=True) == []
+    assert leg_games([TOR_ML], GAMES, max_legs=10, props_offered=False) == {B}
+    assert leg_games([TOR_ML], OFFERED, max_legs=10, props_offered=True) == {A, B}
+    assert leg_games([TOR_ML, MATTHEWS_PTS], OFFERED, max_legs=10, props_offered=True) == {A}
+    assert leg_games([TOR_ML, COL_ML], OFFERED, max_legs=10, props_offered=True) == set()
+    assert leg_games([TOR_ML], OFFERED, max_legs=1, props_offered=True) == set()
     assert leg_offers([TOR_ML], OFFERED, A, 10) == [MATTHEWS_PTS, MATTHEWS_GOAL, PASTRNAK_GOAL]
     assert leg_offers([MATTHEWS_PTS], OFFERED, A, 10) == [TOR_ML, BOS_ML, OVER_65, PASTRNAK_GOAL]
     assert leg_offers([TOR_ML], OFFERED, B, 10) == [COL_ML]
     assert bet_types(OFFERED, A, True) == [MONEYLINE, TOTAL, PROPS]
     assert bet_types(OFFERED, B, False) == [MONEYLINE]
+
+
+def test_more_bets_on_the_slips_game_are_player_bets_only():
+    """vezina-kv6: a slip's own game grows by player bets, so that way is open
+    exactly while props are offered, whatever game bets its game has left."""
+    assert adds([MATTHEWS_PTS], GAMES, max_legs=10, props_offered=False) == (True, False)
+    assert leg_games([MATTHEWS_PTS], GAMES, max_legs=10, props_offered=False) == {B}
+    sgp = [TOR_ML, MATTHEWS_PTS]
+    assert adds(sgp, GAMES, max_legs=10, props_offered=False) == (False, False)
+    assert adds(sgp, [], max_legs=10, props_offered=True) == (False, True)  # fetched when picked
+    assert adds(sgp, OFFERED, max_legs=2, props_offered=True) == (False, False)  # full
+    for props_offered in (True, False):
+        state = BetSlip(10, props_offered, list(GAMES), legs=[MATTHEWS_PTS])
+        assert state.adds() == adds([MATTHEWS_PTS], GAMES, max_legs=10, props_offered=props_offered)
+        assert state.branches() == (True, props_offered)
 
 
 def test_the_panel_follows_the_same_tree():
@@ -111,22 +125,23 @@ def test_the_panel_follows_the_same_tree():
     assert state.draft() == Draft((key(TOR_ML),), None, False)
 
 
-def test_resolve_says_which_legs_a_placing_refuses():
+def test_draft_legs_says_which_legs_a_placing_refuses():
     moved = offer(A, Selection(TOTAL, OVER, 5.5), 1800)  # a line no longer offered
-    picks = [(o.game_id, o.selection) for o in (TOR_ML, moved, COL_ML, BOS_ML)]
-    found, refused = resolve([*picks, None], OFFERED, NOW)
+    draft = Draft((*(key(o) for o in (TOR_ML, moved, COL_ML, BOS_ML)), "nonsense"))
+    found, refused = draft_legs(draft, OFFERED, NOW)
     assert found == [TOR_ML, None, COL_ML, BOS_ML, None]
     assert refused == {
         1: GONE_OFF_OFFER,
         3: repeat_error(BOS_ML.leg(START), TOR_ML.selection),
         4: GONE_OFF_OFFER,
     }
-    sgp = [(o.game_id, o.selection) for o in (TOR_ML, MATTHEWS_PTS, MATTHEWS_GOAL)]
-    _, refused = resolve(sgp, OFFERED, NOW)
+    assert kept(found, refused) == [TOR_ML, COL_ML]
+    sgp = Draft.of([TOR_ML, MATTHEWS_PTS, MATTHEWS_GOAL], None, False)
+    _, refused = draft_legs(sgp, OFFERED, NOW)
     assert refused == {
         2: same_game_clash([TOR_ML.selection, MATTHEWS_PTS.selection], MATTHEWS_GOAL.selection)
     }
-    _, refused = resolve(sgp[:1], OFFERED, START)
+    _, refused = draft_legs(Draft(sgp.legs[:1]), OFFERED, START)
     assert refused == {0: GONE_STARTED}
 
 
@@ -134,7 +149,7 @@ def test_a_parlays_running_cashout():
     priced = price([TOR_ML, COL_ML], 10, same_game_factor_milli=FACTOR, max_payout=0)
     assert priced.kind == "2-leg parlay" and priced.same_game_factor_milli is None
     # 10 x 1.666 = 16.66 -> 16; 10 x 1.666 x 1.8 = 29.988 -> 29 (the exact product, rounded once)
-    assert priced.legs == (LegPrice(1666, 1666, 16), LegPrice(1800, 2998, 29))
+    assert priced.legs == (LegPrice(1666, 16), LegPrice(1800, 29))
     assert (priced.odds_milli, priced.payout) == (2998, 29)
 
 
@@ -144,9 +159,9 @@ def test_a_same_game_parlays_running_cashout_is_trimmed_as_placing_trims():
     assert priced.kind == "Same game parlay" and priced.same_game_factor_milli == FACTOR
     # leg 1 untrimmed; leg 2: 1.666 x 2.05 x 0.85 = 2.903...; leg 3: x 2.4 x 0.85 = 5.922...
     assert priced.legs == (
-        LegPrice(1666, 1666, 166),
-        LegPrice(2050, 2903, 290),
-        LegPrice(2400, 5922, 592),
+        LegPrice(1666, 166),
+        LegPrice(2050, 290),
+        LegPrice(2400, 592),
     )
     odds = [leg.odds_milli for leg in legs]
     for n, leg in enumerate(priced.legs, 1):  # each as placing that many legs would pay
@@ -160,15 +175,9 @@ def test_the_price_is_capped_and_needs_a_stake():
     )
     assert [leg.cashout for leg in capped.legs] == [166, 290, 300] and capped.payout == 300
     unstaked = price([TOR_ML], None, same_game_factor_milli=FACTOR, max_payout=0)
-    assert unstaked.legs == (LegPrice(1666, 1666, None),) and unstaked.payout is None
+    assert unstaked.legs == (LegPrice(1666, None),) and unstaked.payout is None
     empty = price([], 10, same_game_factor_milli=FACTOR, max_payout=0)
     assert (empty.kind, empty.legs, empty.odds_milli, empty.payout) == (None, (), 1000, None)
-
-
-def test_odds_age_is_the_oldest_prices():
-    newer = offer(B, COL_ML.selection, 1800, priced=FETCHED + timedelta(minutes=30))
-    assert odds_age([newer, TOR_ML], NOW) == timedelta(hours=1)
-    assert odds_age([], NOW) is None
 
 
 def test_a_draft_is_priced_from_what_is_on_offer_now():
@@ -180,7 +189,6 @@ def test_a_draft_is_priced_from_what_is_on_offer_now():
     assert priced.pricing == price(
         [TOR_ML, COL_ML], 10, same_game_factor_milli=FACTOR, max_payout=0
     )
-    assert priced.age == timedelta(hours=1)
 
 
 def test_a_draft_round_trips_and_reads_its_picks():

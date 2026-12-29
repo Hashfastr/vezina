@@ -38,6 +38,7 @@ from vezina.layout.reconcile import (
     RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
+    SyncRoleMentionable,
     SyncRolePermissions,
     reconcile,
 )
@@ -101,6 +102,12 @@ def snapshot_guild(guild: discord.Guild, config: Config) -> GuildSnapshot:
     roles = set(by_name)
     role_perms = {name: shared_flags(found) for name, found in by_name.items()}
     role_colours = {name: found[0].colour.value for name, found in by_name.items()}
+    # whether staff roles may be mentioned is the server's choice
+    unmentionable = {
+        name
+        for name, found in by_name.items()
+        if name != config.roles.moderator and not all(r.mentionable for r in found)
+    }
     if config.roles.moderator_role_ids:
         # the configured staff roles are the server's own: keep their colours,
         # and create none even when none of them is in the guild: a fresh
@@ -108,7 +115,7 @@ def snapshot_guild(guild: discord.Guild, config: Config) -> GuildSnapshot:
         # (missing_moderator_notes names the missing IDs)
         role_colours.pop(config.roles.moderator, None)
         roles.add(config.roles.moderator)
-    return GuildSnapshot(roles, categories, locations, role_perms, role_colours)
+    return GuildSnapshot(roles, categories, locations, role_perms, role_colours, unmentionable)
 
 
 def missing_moderator_notes(guild: discord.Guild, config: Config) -> list[str]:
@@ -194,6 +201,8 @@ class Applier:
                 self.channels[name] = ch
             case SyncRoleColour(name, color):
                 return await self._recolour(name, color)
+            case SyncRoleMentionable(name):
+                return await self._make_mentionable(name)
             case SyncRolePermissions(name, wanted):
                 return await self._grant(name, wanted)
             case MoveChannel(name, category, ow):
@@ -203,12 +212,8 @@ class Applier:
                     overwrites=self._merged(channel, ow)[1],
                     reason=REASON,
                 )
-            case RenameChannel(former_name, name, ow):
-                channel = self.channels.pop(former_name)
-                await channel.edit(
-                    name=name, overwrites=self._merged(channel, ow)[1], reason=REASON
-                )
-                self.channels[name] = channel
+            case RenameChannel():
+                return await self._rename(action)
             case SyncOverwrites(name, is_category, ow):
                 target = (self.categories if is_category else self.channels)[name]
                 changed, merged = self._merged(target, ow)
@@ -216,6 +221,44 @@ class Applier:
                     return False
                 await target.edit(overwrites=merged, reason=REASON)
         return True
+
+    async def _rename(self, action: RenameChannel) -> bool:
+        """Rename the channel under its former name in the action's category
+        (`channels` keeps one channel per name: maybe a namesake elsewhere)."""
+        channel = next(
+            (
+                c
+                for c in live_channels(self.guild)
+                if isinstance(c, MOVABLE_CHANNELS)
+                and c.name == action.former_name
+                and getattr(c.category, "name", None) == action.category
+            ),
+            None,
+        )
+        if channel is None:  # gone since the snapshot
+            return False
+        await channel.edit(
+            name=action.name, overwrites=self._merged(channel, action.overwrites)[1], reason=REASON
+        )
+        if self.channels.get(action.former_name) is channel:
+            del self.channels[action.former_name]
+        self.channels[action.name] = channel
+        return True
+
+    async def _make_mentionable(self, name: str) -> bool:
+        changed = False
+        for role in self.roles.get(name, []):
+            if role.mentionable:
+                continue
+            try:
+                await role.edit(mentionable=True, reason=REASON)
+                changed = True
+            except discord.Forbidden:  # the role sits above the bot's
+                self.notes.append(
+                    f'⚠️ Turn on "Allow anyone to @mention this role" for the {role.name} '
+                    "role yourself (Server Settings → Roles)."
+                )
+        return changed
 
     async def _recolour(self, name: str, color: int) -> bool:
         changed = False

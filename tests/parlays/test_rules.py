@@ -103,7 +103,7 @@ def test_combined_odds_and_payout_are_integer_floors():
     assert rules.combined_odds([1909]) == 1909
     assert rules.combined_odds([1909, 2500]) == 4772  # 4.7725 rounded down
     assert rules.combined_odds([]) == 1000
-    # straight bet: floor(stake x odds)
+    # a game or player bet: floor(stake x odds)
     assert rules.payout(10, [1909]) == 19
     assert rules.payout(100, [1909]) == 190
     # parlay on the exact product, not the rounded combined odds
@@ -152,12 +152,7 @@ def limits_of(**overrides) -> Limits:
 
 def test_limits_from_the_config():
     limits = limits_of(max_stake=50, bet_max_age_minutes=15)
-    assert (limits.max_legs, limits.max_open, limits.max_stake, limits.max_payout) == (
-        10,
-        10,
-        50,
-        0,
-    )
+    assert (limits.max_legs, limits.max_open, limits.max_stake) == (10, 10, 50)
     assert limits.max_odds_age == timedelta(minutes=15)
 
 
@@ -212,9 +207,10 @@ def test_every_refusal(kwargs, message):
     assert error is not None and message in error
 
 
-def test_a_payout_past_the_ceiling_is_refused_unless_capped():
-    """An uncapped long shot that could pay past PAYOUT_CEILING (SQLite's
-    integers) is refused; a max_payout cap brings it back in range."""
+def test_a_payout_past_the_ceiling_is_refused_even_when_capped():
+    """A long shot that could pay past PAYOUT_CEILING (SQLite's integers) is
+    refused, a max_payout cap or not: its combined odds would overflow the
+    bet's odds_milli (vezina-gcm.4, V-28)."""
     long_shots = [leg(1, odds_milli=100_000_000), leg(2, odds_milli=100_000_000)]
     long_shots += [leg(3, odds_milli=100_000_000)]
     slip = Slip(tuple(long_shots), 100)
@@ -223,8 +219,7 @@ def test_a_payout_past_the_ceiling_is_refused_unless_capped():
         check(*long_shots, stake=100) or ""
     )
     assert rules.payout_error(slip) is not None
-    assert rules.payout_error(slip, max_payout=5000) is None
-    assert check(*long_shots, stake=100, max_payout=5000) is None
+    assert "could pay more than" in (check(*long_shots, stake=100, max_payout=5000) or "")
 
 
 def test_one_started_game_refuses_the_whole_slip():
@@ -303,13 +298,24 @@ def test_push_and_void_legs_drop_out_at_one():
         WON,
         rules.payout(100, [1909, 1666]),
     )
-    # reduced to one leg: pays as a straight bet
+    # reduced to one leg: pays as a game or player bet
     assert rules.slip_result(100, [(1909, VOID), (2500, WON)]) == (WON, 250)
     assert rules.slip_result(100, [(1909, VOID), (2500, PUSH)]) == (VOID, 100)
 
 
 def test_a_won_slip_is_capped():
     assert rules.slip_result(100, [(2500, WON), (2500, WON)], max_payout=300) == (WON, 300)
+
+
+def test_a_win_paying_only_the_stake_back_settles_as_refunded():
+    """A won bet whose payout is no more than its stake (a cap at or below
+    the stake, a same game parlay re-priced below 1.00 after a void) is a
+    refund, not a win (vezina-gcm.4, V-31: it was reported as won +0)."""
+    assert rules.slip_result(100, [(2500, WON)], max_payout=50) == (VOID, 100)
+    assert rules.slip_result(100, [(2500, WON)], max_payout=100) == (VOID, 100)
+    assert rules.slip_result(100, [(2500, WON)], max_payout=101) == (WON, 101)
+    sgp = [(1050, WON), (1060, WON), (3000, VOID)]  # 1.05 x 1.06 x 0.85 = 0.946
+    assert rules.slip_result(100, sgp, 0, 850) == (VOID, 100)
 
 
 # ---- player props (vezina-bra) ------------------------------------------------
@@ -325,7 +331,7 @@ def test_a_prop_names_its_player_by_id_not_by_name():
     assert pick(rules.POINTS, OVER, 1.5) == Selection(rules.POINTS, OVER, 1.5, MCDAVID, "C. McD")
     assert pick(rules.POINTS, OVER, 1.5) != pick(rules.POINTS, OVER, 1.5, 8477934)
     assert pick(rules.POINTS, OVER, 1.5).is_prop and not TOR_WIN.is_prop
-    assert set(rules.PROP_MARKETS) == set(rules.STATS) | set(rules.SCORER_MARKETS)
+    assert set(rules.PROP_MARKETS) == set(rules.STAT_FIELDS) | set(rules.SCORER_MARKETS)
 
 
 def test_props_are_accepted_as_legs():
@@ -541,7 +547,6 @@ def test_a_same_game_parlays_payout_ceiling_counts_its_odds_untrimmed():
     legs = (leg(1, MCDAVID_POINTS, 200_000_000), leg(1, NYLANDER_GOAL, 200_000_000))
     assert rules.payout(10**5, [200_000_000] * 2, 0, 1) < rules.PAYOUT_CEILING
     assert rules.payout_error(Slip(legs, 10**5, 1)) is not None
-    assert rules.payout_error(Slip(legs, 10**5, 1), max_payout=5000) is None
 
 
 def test_a_same_game_parlay_is_re_priced_on_its_legs_left():
@@ -559,4 +564,5 @@ def test_a_same_game_parlay_is_re_priced_on_its_legs_left():
     assert rules.payout(100, [1100, 5000], 0, SGP) == 467
     assert result((1100, VOID), (5000, WON)) == (WON, 500)
     assert result((1100, VOID), (5000, WON), max_payout=480) == (WON, 480)
-    assert result((1080, WON), (1080, WON), (3000, VOID)) == (WON, 100)  # never under the stake
+    # re-priced to 0.991, never under the stake: refunded (vezina-gcm.4, V-31)
+    assert result((1080, WON), (1080, WON), (3000, VOID)) == (VOID, 100)

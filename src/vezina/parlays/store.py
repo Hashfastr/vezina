@@ -207,7 +207,7 @@ async def place(
     and `max_payout`, for settling it. Raises BetError when refused."""
     if not slip.legs:
         raise ValueError("a slip needs at least one leg")
-    if (error := rules.payout_error(slip, max_payout)) is not None:
+    if (error := rules.payout_error(slip)) is not None:
         raise BetError(error)
     odds = [leg.odds_milli for leg in slip.legs]
     factor = slip.same_game_factor_milli

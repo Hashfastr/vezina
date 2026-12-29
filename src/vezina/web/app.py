@@ -1,5 +1,5 @@
-"""The bet page's aiohttp application: routes and the headers every response
-carries. Building it opens nothing: cogs.web runs it on [web] host:port.
+"""The bet page's aiohttp application: routes and the headers its responses
+carry. Building it opens nothing: cogs.web runs it on [web] host:port.
 The link paths (/<token> and its API) are vezina.web.api's."""
 
 from __future__ import annotations
@@ -17,8 +17,6 @@ if TYPE_CHECKING:
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-# the running bot (its config, databases and services), for the handlers
-BOT: web.AppKey[Vezina] = web.AppKey("bot")
 # the link paths' handlers and rate limits
 API: web.AppKey[BetApi] = web.AppKey("api")
 
@@ -71,10 +69,13 @@ async def not_found_page(request: web.Request, handler: Handler) -> web.StreamRe
 
 
 async def add_security_headers(request: web.Request, response: web.StreamResponse) -> None:
-    """SECURITY_HEADERS and Cache-Control on every response. A response hook
-    rather than a middleware: it also covers the ones aiohttp makes itself
-    (405, 500)."""
+    """SECURITY_HEADERS, Cache-Control and a blank Server (no aiohttp or
+    Python version) on every response the application makes. A response hook
+    rather than a middleware: it also covers the ones aiohttp makes for a
+    route (405, 500). A request aiohttp can't parse gets its bare 400 before
+    any application, without them."""
     response.headers.update(SECURITY_HEADERS)
+    response.headers["Server"] = ""
     static = isinstance(response, web.FileResponse)
     response.headers["Cache-Control"] = STATIC_CACHE if static else DYNAMIC_CACHE
 
@@ -98,10 +99,9 @@ def add_static_files(app: web.Application) -> None:
 
 
 def make_app(bot: Vezina) -> web.Application:
-    """The bet page's application for `bot` (stored under BOT); request bodies
-    up to MAX_BODY bytes."""
+    """The bet page's application for `bot`; request bodies up to MAX_BODY
+    bytes."""
     app = web.Application(middlewares=[not_found_page], client_max_size=MAX_BODY)
-    app[BOT] = bot
     app[API] = BetApi(bot)
     app.on_response_prepare.append(add_security_headers)
     app.router.add_get("/healthz", healthz)

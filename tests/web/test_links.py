@@ -1,6 +1,9 @@
 import hashlib
 import logging
+import time
 from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from vezina.parlays import store as parlays
 from vezina.parlays.draft import Draft
@@ -93,7 +96,7 @@ async def test_create_stores_only_the_hash_and_lookup_finds_it(db, caplog):
     link = await links.lookup(db, token, NOW)
     assert link is not None
     assert (link.user_id, link.draft, link.parlay_id) == (7, None, None)
-    assert (link.created_at, link.expires_at) == (NOW, NOW + timedelta(hours=HOURS))
+    assert link.expires_at == NOW + timedelta(hours=HOURS)
 
 
 async def test_lookup_refuses_unknown_malformed_and_expired_tokens(db):
@@ -139,7 +142,7 @@ async def test_each_save_adds_a_version_and_a_stale_one_gets_the_draft_back(db):
 async def test_a_placed_link_takes_no_draft(db):
     token = await links.create(db, 1, NOW, HOURS)
     bet = await placed_bet(db)
-    assert await links.attach(db, token, 1, bet, NOW)
+    assert await links.attach(db, token, 1, bet, NOW, 0)
     refused = await links.save_draft(db, token, Draft(), 0, NOW)
     assert isinstance(refused, links.Conflict) and refused.link is not None
     assert (refused.link.parlay_id, refused.link.version) == (bet, 1)  # attaching is a change
@@ -149,8 +152,8 @@ async def test_attach_at_a_version_only_while_the_draft_is_at_it(db):
     token = await links.create(db, 1, NOW, HOURS)
     bet = await placed_bet(db)
     assert await links.save_draft(db, token, Draft(("2026020500:ml:TOR:",), 10), 0, NOW) == 1
-    assert not await links.attach(db, token, 1, bet, NOW, version=0)  # changed since
-    assert await links.attach(db, token, 1, bet, NOW, version=1)
+    assert not await links.attach(db, token, 1, bet, NOW, 0)  # changed since
+    assert await links.attach(db, token, 1, bet, NOW, 1)
 
 
 async def test_a_claim_places_a_draft_once(db):
@@ -166,13 +169,14 @@ async def test_a_claim_places_a_draft_once(db):
 
 
 async def test_attach_turns_the_draft_link_into_the_bets(db):
-    token = await links.create(db, 1, NOW, HOURS, Draft(("2026020500:ml:TOR:",), 10))
+    token = await links.create(db, 1, NOW, HOURS)
+    assert await links.save_draft(db, token, Draft(("2026020500:ml:TOR:",), 10), 0, NOW) == 1
     bet = await placed_bet(db)
-    assert not await links.attach(db, token, 2, bet, NOW)  # someone else's link
-    assert await links.attach(db, token, 1, bet, NOW)
+    assert not await links.attach(db, token, 2, bet, NOW, 1)  # someone else's link
+    assert await links.attach(db, token, 1, bet, NOW, 1)
     link = await links.lookup(db, token, NOW)
     assert link is not None and (link.parlay_id, link.draft, link.expires_at) == (bet, None, None)
-    assert not await links.attach(db, token, 1, bet, NOW)  # once
+    assert not await links.attach(db, token, 1, bet, NOW, 2)  # once
     # open: well past the draft's hours; settled: PLACED_DAYS more
     later = NOW + timedelta(days=100)
     assert await links.lookup(db, token, later) is not None
@@ -184,20 +188,16 @@ async def test_attach_turns_the_draft_link_into_the_bets(db):
 async def test_an_expired_draft_link_cannot_take_a_bet(db):
     token = await links.create(db, 1, NOW, HOURS)
     bet = await placed_bet(db)
-    assert not await links.attach(db, token, 1, bet, NOW + timedelta(hours=HOURS))
+    assert not await links.attach(db, token, 1, bet, NOW + timedelta(hours=HOURS), 0)
 
 
-async def test_link_placed_reuses_the_panels_link_or_makes_one(db):
+async def test_link_placed_makes_a_link_showing_the_bet(db):
     first, second = await placed_bet(db), await placed_bet(db)
-    panel = await links.create(db, 1, NOW, HOURS)
-    assert await links.link_placed(db, panel, 1, first, NOW) == panel
-    other = await links.link_placed(db, panel, 1, second, NOW)  # taken by the first bet
-    assert other != panel
-    fresh = await links.lookup(db, other, NOW)
-    assert fresh is not None and (fresh.user_id, fresh.parlay_id) == (1, second)
-    none = await links.link_placed(db, None, 1, second, NOW)
-    assert none not in (panel, other)
-    assert await rows(db) == 3
+    token = await links.link_placed(db, 1, first, NOW)
+    link = await links.lookup(db, token, NOW)
+    assert link is not None and (link.user_id, link.parlay_id, link.draft) == (1, first, None)
+    assert await links.link_placed(db, 1, second, NOW) != token
+    assert await rows(db) == 2
 
 
 async def test_revoke_kills_a_link_at_once(db):
@@ -210,7 +210,7 @@ async def test_revoke_kills_a_link_at_once(db):
 
 async def test_revoke_drafts_leaves_the_member_no_draft_link(db):
     older, old = await links.create(db, 1, NOW, HOURS), await links.create(db, 1, NOW, HOURS)
-    placed = await links.link_placed(db, None, 1, await placed_bet(db), NOW)
+    placed = await links.link_placed(db, 1, await placed_bet(db), NOW)
     someone = await links.create(db, 2, NOW, HOURS)
     assert await links.revoke_drafts(db, 1) == 2
     assert await links.lookup(db, older, NOW) is None and await links.lookup(db, old, NOW) is None
@@ -244,16 +244,134 @@ def test_posted_tokens_ignores_what_is_no_bet_link():
     assert links.posted_tokens(f"https://other.example.com/{TOKEN}", url) == []
     assert links.posted_tokens(f"https://open.spotify.com/track/{TOKEN}", url) == []
     assert links.posted_tokens(f"{url}/static/style.css", url) == []
+    assert links.posted_tokens(f"https://{TOKEN}", "") == []  # no [web] public_url
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        f"https://bets.example.com:443/{TOKEN}",  # the default port
+        f"https://bets.example.com:/{TOKEN}",
+        f"https://bets.example.com./{TOKEN}",  # a trailing dot on the host
+        f"https://bets.example.com/%41{TOKEN[1:]}",  # an escaped token character
+        f"https://bets.example.com/%2e/{TOKEN}",
+        f"https://bets.example.com/./{TOKEN}",  # dot segments
+        f"https://bets.example.com/x/../{TOKEN}",
+        f"https://bets.example.com/../{TOKEN}",
+        f"https://bets.example.com/a/b/./../../{TOKEN}",  # nested
+        f"https://bets.example.com/a/../../b/../{TOKEN}",
+        f"bets.example.com\\{TOKEN}",  # a backslash
+        f"https://bets.exam\u00adple.com/{TOKEN}",  # a soft hyphen in the host
+        f"https://bets\u3002example\u3002com/{TOKEN}",  # ideographic full stops
+        f"https://\uff42\uff45\uff54\uff53.example.com/{TOKEN}",  # full-width letters
+    ],
+)
+def test_posted_tokens_finds_a_link_spelled_as_a_browser_still_opens_it(written):
+    assert links.posted_tokens(f"look {written} now", "https://bets.example.com") == [TOKEN]
+
+
+def test_posted_tokens_reads_a_public_url_with_its_port_like_the_address_bar():
+    url = "https://bets.example.com:443"
+    assert links.posted_tokens(f"https://bets.example.com/{TOKEN}", url) == [TOKEN]
+
+
+@pytest.mark.parametrize(
+    "host", ["notbets.example.com", "my-bets.example.com", "a.bets.example.com"]
+)
+def test_posted_tokens_ignores_another_host_ending_in_the_pages(host):
+    assert links.posted_tokens(f"https://{host}/{TOKEN}", "https://bets.example.com") == []
+
+
+def test_mask_tokens_hides_each_token_and_keeps_the_rest():
+    url = "https://bets.example.com"
+    text = f"badword see {url}/{TOKEN} and bets.example.com/{'x' * 22}?a=1"
+    assert links.mask_tokens(text, url) == (
+        f"badword see {url}/{links.TOKEN_MASK} and bets.example.com/{links.TOKEN_MASK}?a=1"
+    )
+    assert links.mask_tokens("no link here", url) == "no link here"
+    assert links.mask_tokens(f"{url}/{TOKEN}", "") == f"{url}/{TOKEN}"  # no page
+
+
+def test_mask_tokens_hides_a_token_spelled_otherwise_too():
+    url = "https://bets.example.com"
+    escaped = f"{url}/%41{TOKEN[1:]}"
+    masked = links.mask_tokens(f"{url}/{TOKEN} again {escaped}", url)
+    assert masked == f"{url}/{links.TOKEN_MASK} again bets.example.com/{links.TOKEN_MASK}"
+
+
+def test_mask_tokens_replaces_only_the_word_holding_an_escaped_token():
+    """Nothing else of the text is read as browsed: `/badword/../` stays
+    (rc8 review P2-2: the whole message came back with its dot segments
+    resolved)."""
+    url = "https://bets.example.com"
+    text = f"bets.example.com/%41{'A' * 21} you /badword/../ ok\n%41 caf\u00e9"
+    assert links.mask_tokens(text, url) == (
+        f"bets.example.com/{links.TOKEN_MASK} you /badword/../ ok\n%41 caf\u00e9"
+    )
+
+
+def test_mask_tokens_hides_a_defanged_link_too():
+    """The logs and #mod-log show links defanged (services.defang)."""
+    url = "https://bets.example.com"
+    text = f"not checking https://bets[.]example[.]com/{TOKEN}, evil[.]example/x"
+    assert links.mask_tokens(text, url) == (
+        f"not checking https://bets[.]example[.]com/{links.TOKEN_MASK}, evil[.]example/x"
+    )
+
+
+def test_posted_tokens_resolves_dot_segments_in_linear_time():
+    """Resolving every nesting level once per pass was quadratic: a 10k
+    character message took 0.2 s, several times per message (rc8 review P4-1)."""
+    url = "https://bets.example.com"
+    n = 20_000  # 100k characters, more than any Discord message
+    text = f"bets.example.com{'/a' * n}{'/..' * n}/{TOKEN}"
+    started = time.perf_counter()
+    assert links.posted_tokens(text, url) == [TOKEN]
+    assert links.mask_tokens(text, url).endswith(f"/{links.TOKEN_MASK}")
+    assert links.posted_tokens("/a" * n + "/.." * n, url) == []  # no host: not resolved
+    assert time.perf_counter() - started < 1
+
+
+def test_mask_path_tokens_hides_a_request_lines_token():
+    """aiohttp.server logs a malformed request's line: a path, no host."""
+    line = f"b'GET /{TOKEN} x/api/state HTTP/1.1' /static/style.css"
+    assert links.mask_path_tokens(line) == (
+        f"b'GET /{links.TOKEN_MASK} x/api/state HTTP/1.1' /static/style.css"
+    )
+    escaped = f"GET /%41{TOKEN[1:]}/api/state HTTP/1.1"
+    assert links.mask_path_tokens(escaped) == f"GET /{links.TOKEN_MASK} HTTP/1.1"
+    assert links.mask_path_tokens(f"/{TOKEN}x and {TOKEN}") == f"/{TOKEN}x and {TOKEN}"
+
+
+def test_page_hosts_is_the_public_urls_host():
+    assert links.page_hosts("https://Bets.Example.com.:8443") == ("bets.example.com",)
+    assert links.page_hosts("") == ()
 
 
 async def test_revoke_posted_ends_a_link_and_names_its_owner(db, caplog):
     token = await links.create(db, 7, NOW, HOURS)
     with caplog.at_level(logging.DEBUG, logger="vezina.web.links"):
-        assert await links.revoke_posted(db, token) == 7
+        assert await links.revoke_posted(db, token) == links.RevokedLink(7, None)
     assert await links.lookup(db, token, NOW) is None
     assert token not in caplog.text
-    assert await links.revoke_posted(db, token) == 7  # dead already: still its owner
+    # dead already: still its owner
+    assert await links.revoke_posted(db, token) == links.RevokedLink(7, None)
     assert await links.revoke_posted(db, links.new_token()) is None
+
+
+async def test_revoke_posted_names_the_bet_placed_from_the_link(db):
+    bet = await placed_bet(db)
+    token = await links.link_placed(db, 1, bet, NOW)
+    assert await links.revoke_posted(db, token) == links.RevokedLink(1, bet)
+
+
+async def test_revoke_all_turns_off_every_live_link(db):
+    draft = await links.create(db, 1, NOW, HOURS)
+    placed = await links.link_placed(db, 2, await placed_bet(db), NOW)
+    assert await links.revoke_all(db) == 2
+    assert await links.lookup(db, draft, NOW) is None
+    assert await links.lookup(db, placed, NOW) is None
+    assert await links.revoke_all(db) == 0
 
 
 async def test_delete_dead_keeps_only_live_links(db):
@@ -262,9 +380,9 @@ async def test_delete_dead_keeps_only_live_links(db):
     revoked = await links.create(db, 1, NOW, HOURS)
     await links.revoke(db, revoked)
     open_bet, recent, old = await placed_bet(db), await placed_bet(db), await placed_bet(db)
-    open_link = await links.link_placed(db, None, 1, open_bet, NOW)
-    recent_link = await links.link_placed(db, None, 1, recent, NOW)
-    await links.link_placed(db, None, 1, old, NOW)
+    open_link = await links.link_placed(db, 1, open_bet, NOW)
+    recent_link = await links.link_placed(db, 1, recent, NOW)
+    await links.link_placed(db, 1, old, NOW)
     await settle(db, recent, NOW - timedelta(days=links.PLACED_DAYS - 1))
     await settle(db, old, NOW - timedelta(days=links.PLACED_DAYS))
     assert await links.delete_dead(db, NOW) == 3
@@ -275,6 +393,6 @@ async def test_delete_dead_keeps_only_live_links(db):
 
 async def test_a_deleted_bet_takes_its_link_with_it(db):
     bet = await placed_bet(db)
-    await links.link_placed(db, None, 1, bet, NOW)
+    await links.link_placed(db, 1, bet, NOW)
     await db.execute("DELETE FROM parlays WHERE id = ?", (bet,))
     assert await rows(db) == 0

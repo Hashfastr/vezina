@@ -351,10 +351,12 @@ MIGRATION_SHA256 = {
         "066_three_stars.sql": "6f2ebdd2a2f6431a",
         "067_parlay_outcome_posts.sql": "6bc664fbb1a44378",
         "068_lock_placed_bets.sql": "65542ab581d86f2f",
+        "069_news_feed_forwards.sql": "603d70ccf2ed81f2",
     },
     "vezina.odds.migrations": {
         "001_odds_cache.sql": "4c21e0f9f6e85d21",
         "002_props.sql": "ba1884e1d67be14f",
+        "003_on_demand_fetches.sql": "ae41ce13057dd95a",
     },
 }
 

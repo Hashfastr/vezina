@@ -186,6 +186,50 @@ async def test_renamed_channel_keeps_its_pinned_guide(env):
     assert await stored(env, names.THE_BOOKS) == {"channel": 2, "message": message.id}
 
 
+async def test_the_1_1_guide_is_updated_in_place_after_the_rename(env):
+    """vezina-gcm.5 (V-03): 1.1 pinned "Stocks: channel guide" in #stocks-chat
+    (stored under that name's key); 1.2 with betting on titles it differently.
+    The stored message is edited in place, never a second guide pinned."""
+    await cog_mod.guides_step(env.bot, env.guild)  # betting off: the 1.1 title
+    message = guide_message(env.stocks)
+    assert message.embeds[0].title == THE_BOOKS_NO_BETTING.title
+    [former] = names.FORMER_NAMES[names.THE_BOOKS]
+    await env.bot.db.kv_set(cog_mod.kv_key(former), json.dumps(await stored(env, names.THE_BOOKS)))
+    await env.bot.db.kv_delete(cog_mod.kv_key(names.THE_BOOKS))
+    env.bot.config = Config(parlays=ParlaysConfig(enabled=True))
+    assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
+    assert [m for m in env.stocks.messages.values() if m.embeds] == [message]
+    assert message.embeds[0].title == THE_BOOKS.title
+    assert await stored(env, names.THE_BOOKS) == {"channel": 2, "message": message.id}
+    assert await env.bot.db.kv_get(cog_mod.kv_key(former)) is None
+
+
+async def test_lost_guide_id_adopts_a_pinned_guide_of_another_variant(env):
+    """With the id lost, a pinned guide under another variant's title (betting
+    was off) is adopted and edited, not left beside a new one."""
+    await cog_mod.guides_step(env.bot, env.guild)
+    message = guide_message(env.stocks)
+    await env.bot.db.kv_delete(cog_mod.kv_key(names.THE_BOOKS))
+    env.bot.config = Config(parlays=ParlaysConfig(enabled=True))
+    assert await cog_mod.guides_step(env.bot, env.guild) == "Channel guides updated: 1"
+    assert [m for m in env.stocks.messages.values() if m.embeds] == [message]
+    assert message.embeds[0].title == THE_BOOKS.title
+
+
+async def test_moderators_guide_names_the_betting_commands_only_with_betting_on(env):
+    """vezina-gcm.5 (V-36): /bet-void and /bet-status exist only with [parlays] enabled."""
+    mods = GuideChannel(names.MODERATORS, 4, SimpleNamespace(name=names.STAFF))
+    env.guild.text_channels.append(mods)
+    await cog_mod.guides_step(env.bot, env.guild)
+    message = guide_message(mods)
+    assert "/bet-void" not in message.embeds[0].description
+    env.bot.config = Config(parlays=ParlaysConfig(enabled=True))
+    await cog_mod.guides_step(env.bot, env.guild)
+    assert guide_message(mods) is message
+    assert "`/bet-void`" in message.embeds[0].description
+    assert "`/bet-status`" in message.embeds[0].description
+
+
 async def test_deleted_guide_is_posted_again(env):
     await cog_mod.guides_step(env.bot, env.guild)
     old = guide_message(env.general)

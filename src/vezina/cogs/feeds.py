@@ -8,7 +8,9 @@ entries a channel is missing; polling and backfills take turns (one lock).
 A #news-feed post that mentions team roles (vezina.feeds.mentions) is forwarded
 (Discord's message forward) to each of those teams' feed channels once: new
 posts only (an edit isn't forwarded again), never the bot's own (its feed
-posts, its webhooks'), a member's only once moderation leaves it up.
+posts, its webhooks'), a member's only once moderation leaves it up. The
+forwards are recorded (`news_feed_forwards`) and deleted with the post, for
+posts up to FORWARDS_KEPT_DAYS old.
 Fetching, dedupe and storage live in `vezina.feeds`; this module does the
 Discord I/O, plus the small /feed helpers (labels, choices, target channel).
 """
@@ -30,19 +32,22 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.feeds.fetch import FeedEntry, fetch_since, is_nhl_stories, nhl_news_url, parse_content
-from vezina.feeds.mentions import mentioned_teams
+from vezina.feeds.mentions import is_news_feed, mentioned_teams
 from vezina.feeds.render import embed_key, entry_embed, entry_key, entry_title_key, title_key
 from vezina.feeds.safe_http import USER_AGENT, TooLarge, UnsafeURL, reuse_connections, safe_get
 from vezina.feeds.store import (
     Feed,
     add_feed,
+    add_forward,
     list_feeds,
     mark_seen,
     poll_feed,
+    prune_forwards,
     recent_titles,
     record_title,
     remove_feed,
     set_channel,
+    take_forwards,
 )
 from vezina.nhl import teams
 from vezina.nhl.teams import Team, find_team
@@ -50,6 +55,8 @@ from vezina.permissions import MODERATOR, moderator_only
 from vezina.services.choices import CHOICE_NAME_MAX, MAX_CHOICES, team_autocomplete
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
+from vezina.services.quiet_deletes import mark as mark_quiet
+from vezina.services.quiet_deletes import unmark as unmark_quiet
 from vezina.services.replies import reply_late
 from vezina.services.text import clip, join_lines
 
@@ -59,6 +66,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = 15.0
+FORWARDS_KEPT_DAYS = 30  # a deleted #news-feed post this old keeps its forwards (pruned)
 MAX_POSTS_PER_FEED = 5  # per tick; older surplus entries are skipped (already marked seen)
 BACKFILL_DEFAULT_DAYS, BACKFILL_MAX_DAYS = 3, 7
 BACKFILL_MAX_PER_FEED = 50  # newest kept when a feed has more in the window
@@ -305,13 +313,6 @@ def feed_line(feed: Feed) -> str:
 FORWARDED_TYPES = (discord.MessageType.default, discord.MessageType.reply)
 
 
-def is_news_feed(channel: Any) -> bool:
-    """The live #news-feed (not a parked namesake, nor a thread in it)."""
-    return getattr(channel, "name", None) == names.NEWS_FEED and not names.is_parked_category(
-        getattr(getattr(channel, "category", None), "name", None)
-    )
-
-
 class Feeds(commands.Cog):
     setup_steps = ((45, nhl_news_step),)  # run by /setup, see cogs.setup.collect_steps
     group = app_commands.Group(
@@ -348,6 +349,8 @@ class Feeds(commands.Cog):
     @survive
     async def poll_loop(self) -> None:
         await self.poll_all()
+        cutoff = datetime.now(UTC) - timedelta(days=FORWARDS_KEPT_DAYS)
+        await prune_forwards(self.bot.db, discord.utils.time_snowflake(cutoff))
 
     async def poll_all(self) -> tuple[int, int]:
         """Poll every feed once; returns (feeds polled, feeds that failed)."""
@@ -428,18 +431,46 @@ class Feeds(commands.Cog):
                 log.warning("news-feed post %s not forwarded: no #%s", message.id, team.slug)
                 continue
             try:
-                await message.forward(channel)
+                forward = await message.forward(channel)
             except discord.HTTPException as exc:
                 log.warning(
                     "news-feed post %s not forwarded to #%s: %s", message.id, channel.name, exc
                 )
                 continue
+            await add_forward(self.bot.db, forward.id, message.id, channel.id)
             sent += 1
         return sent
 
+    @commands.Cog.listener()
+    async def on_raw_message_delete(self, payload: discord.RawMessageDeleteEvent) -> None:
+        await self.delete_forwards([payload.message_id])
+
+    @commands.Cog.listener()
+    async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent) -> None:
+        await self.delete_forwards(payload.message_ids)
+
+    async def delete_forwards(self, message_ids: Iterable[int]) -> int:
+        """Delete the forwards of these deleted #news-feed posts (housekeeping:
+        #mod-log skips them); returns how many were deleted."""
+        deleted = 0
+        for message_id, channel_id in await take_forwards(self.bot.db, message_ids):
+            channel = self.bot.get_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel):
+                continue
+            mark_quiet(self.bot, message_id)
+            try:
+                await channel.get_partial_message(message_id).delete()
+            except discord.HTTPException as exc:
+                unmark_quiet(self.bot, message_id)  # a later delete (a moderator's) shows
+                if not isinstance(exc, discord.NotFound):
+                    log.warning("forward %s in #%s not deleted: %s", message_id, channel.name, exc)
+                continue
+            deleted += 1
+        return deleted
+
     async def own_webhook(self, message: discord.Message) -> bool:
-        """Whether `message` came through one of the bot's own webhooks (the link
-        fixer reposting a moderator's post, already forwarded as the original).
+        """Whether `message` came through one of the bot's own webhooks (the bot's
+        own post: never forwarded; the link fixer only replies in #news-feed).
         Owners are cached per webhook; unreadable ones count as not the bot's."""
         webhook_id = message.webhook_id
         if webhook_id is None:

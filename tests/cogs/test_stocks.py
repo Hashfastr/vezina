@@ -8,12 +8,12 @@ import discord
 import httpx
 import pytest
 
+from tests.betting import onboard
 from tests.fakes import fake_interaction, frozen_datetime
 from vezina import names
 from vezina.cogs import stocks as cog_mod
 from vezina.games import store as games
 from vezina.nhl.models import GameClock, PlayByPlay, ScheduledGame, parse_standings
-from vezina.onboarding import store as profiles
 from vezina.parlays import store as bets
 from vezina.parlays.rules import LOST, MONEYLINE, WON, Leg, Selection, Slip
 from vezina.services.refs import message_in
@@ -62,11 +62,6 @@ def env(db, nhl_fixture, monkeypatch):
 
 def interaction(user_id=5):
     return fake_interaction(user=SimpleNamespace(id=user_id))
-
-
-async def onboard(db, user_id=5):
-    await profiles.assume_defaults(db, user_id)
-    await profiles.complete_onboarding(db, user_id)
 
 
 async def reply(env, coro_fn, *args):
@@ -187,7 +182,7 @@ async def test_trading_needs_onboarding(env):
 
 
 async def test_buy_and_sell_through_the_commands(env):
-    await onboard(env.db)
+    await onboard(env.db, 5)
     price = (await env.cog.current_prices())["CHI"]
     text = await reply(env, env.cog.buy, "chi", 2)
     assert text.startswith(f"Bought 2 CHI at {price} = {2 * price} points.")
@@ -204,7 +199,7 @@ async def live_game(env, *, intermission, away="CHI", home="MIN"):
 
 
 async def test_no_trading_while_the_puck_is_in_play(env):
-    await onboard(env.db)
+    await onboard(env.db, 5)
     await live_game(env, intermission=False)
     text = await reply(env, env.cog.buy, "CHI", 1)
     assert "isn't trading right now" in text and "game is on" in text
@@ -222,7 +217,7 @@ async def test_leaderboard_error_is_private(env):
 
 
 async def test_no_trading_in_intermission_either(env):
-    await onboard(env.db)
+    await onboard(env.db, 5)
     await live_game(env, intermission=True)  # the score so far is known
     assert "game is on" in await reply(env, env.cog.buy, "MIN", 1)
 
@@ -230,7 +225,7 @@ async def test_no_trading_in_intermission_either(env):
 async def test_a_floor_team_game_closes_every_team(env):
     """VAN has the fixture's fewest points (price 1): its result shifts every
     price, so no team trades until the standings count it."""
-    await onboard(env.db)
+    await onboard(env.db, 5)
     assert market.floor_teams(await env.cog.current_prices()) == {"VAN"}
     await live_game(env, intermission=False, away="VAN", home="SEA")
     text = await reply(env, env.cog.buy, "TOR", 1)
@@ -239,7 +234,7 @@ async def test_a_floor_team_game_closes_every_team(env):
 
 
 async def test_portfolio_and_leaderboard(env):
-    await onboard(env.db)
+    await onboard(env.db, 5)
     await reply(env, env.cog.buy, "CHI", 1)
     embed = await reply(env, env.cog.portfolio)
     assert {f.name for f in embed.fields} == {"Cash", "Net worth", "Shares"}
@@ -262,7 +257,7 @@ async def test_one_leaderboard_by_net_worth_with_betting_profit_while_betting_is
     """vezina-l09: /leaderboard ranks the shared points by net worth (as
     /stocks portfolio counts it) and, with [parlays] enabled, shows each
     member's betting profit; off, it mentions only open bets left over."""
-    await onboard(env.db)
+    await onboard(env.db, 5)
     await reply(env, env.cog.buy, "CHI", 1)
     await settled_bet(env.db, 6, 10, won=True)  # 110 cash
     await settled_bet(env.db, 7, 20, won=False)  # 80 cash
@@ -302,7 +297,7 @@ async def test_one_leaderboard_by_net_worth_with_betting_profit_while_betting_is
 
 
 async def test_portfolio_can_be_public_without_pings(env):
-    await onboard(env.db)
+    await onboard(env.db, 5)
     inter = fake_interaction(user=SimpleNamespace(id=5, display_name="Ann"))
     await cast(Any, env.cog.portfolio.callback)(env.cog, inter, public=True)
     assert inter.response.deferred == [{"ephemeral": False, "thinking": True}]
@@ -320,7 +315,7 @@ async def test_portfolio_shows_open_bets_counted_in_net_worth(env):
     from vezina.parlays import store as parlays
     from vezina.parlays.rules import MONEYLINE, Leg, Selection, Slip
 
-    await onboard(env.db)
+    await onboard(env.db, 5)
     await stocks.account(env.db, 5)
     leg = Leg(1, "BOS", "TOR", NOW, Selection(MONEYLINE, "TOR"), 1909, "dk", NOW, "p", "e1")
     await parlays.place(env.db, 5, Slip((leg,), 40), max_open=10)
@@ -575,7 +570,7 @@ async def test_only_regular_season_games_close_trading(env, game_type, closes):
     """D4: the standings count regular-season games only, so a preseason or playoff
     game would wait 12 h for a count that never comes (a floor team's: every team).
     A game of unknown type closes, as before."""
-    await onboard(env.db)
+    await onboard(env.db, 5)
     assert market.floor_teams(await env.cog.current_prices()) == {"VAN"}
     now = datetime.now(UTC)
     game = ScheduledGame(9, "VAN", "SEA", now - timedelta(minutes=40), "LIVE")

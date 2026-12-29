@@ -30,7 +30,10 @@ Endpoints (`BetApi.add_routes`; JSON shapes in `state_json`, `games_json`,
 
 Every /<token> path answers the plain 404 page (app.not_found_page) unless the
 token is a live link (links.lookup) whose owner is in the guild and not
-exiled: an expired, revoked, unknown or someone's who left look alike.
+exiled: an expired, revoked, unknown or someone's who left look alike. While
+the guild's members aren't all cached (the bot starting, or after a gateway
+session reset: `BetApi.starting`) a live link whose owner isn't found answers
+503 STARTING instead: the page keeps polling, and the member keeps the link.
 
 Security: the token in the path is the secret (no cookies), so another site
 can't make a valid request without it. A write (PUT, POST) must be
@@ -41,8 +44,9 @@ client_max_size, set by app.make_app). Rate limits (vezina.web.limits): per
 link once found, and per client IP only for the paths that find no link
 (behind the reverse proxy every IP is the proxy's: scanners' requests must
 not hold live links back): 429 with Retry-After. Errors are JSON
-{"error": member-facing text}. Tokens are never logged: a failure logs the
-link's `links.short` name.
+{"error": member-facing text}, on the page's own path (GET /<token>) its shell
+showing that text. Tokens are never logged: a failure logs the link's
+`links.short` name.
 """
 
 from __future__ import annotations
@@ -62,8 +66,15 @@ from aiohttp.typedefs import Handler
 from vezina.exile import store as exile_store
 from vezina.parlays import store, tree
 from vezina.parlays.draft import Draft
-from vezina.parlays.offers import PROP_TITLES, Offer, choice_order, offer_key, side_order
-from vezina.parlays.placing import NOT_PLACED, ODDS_MOVED, POST_TEXTS, Betting
+from vezina.parlays.offers import (
+    PROP_TITLES,
+    Offer,
+    choice_order,
+    game_firsts,
+    market_sides,
+    offer_key,
+)
+from vezina.parlays.placing import NOT_PLACED, ODDS_MOVED
 from vezina.parlays.rules import (
     MILLI,
     MONEYLINE,
@@ -73,17 +84,16 @@ from vezina.parlays.rules import (
     decimal_text,
     leg_count_error,
 )
-from vezina.parlays.slip import STAKE_MAX, bet_label, game_title, leg_title, team_name
-from vezina.parlays.store import Parlay
-from vezina.parlays.tree import KINDS, DraftPrice, LegPrice
-from vezina.parlays.view import (
-    TOO_SHORT,
-    odds_text,
-    pick_text,
-    prop_pick_text,
-    result_text,
-    same_game_text,
+from vezina.parlays.slip import (
+    STAKE_MAX,
+    bet_label,
+    game_title,
+    key_title,
+    leg_title,
 )
+from vezina.parlays.store import Parlay
+from vezina.parlays.tree import KINDS, PROPS, DraftPrice, LegPrice
+from vezina.parlays.view import TOO_SHORT, odds_text, result_text, same_game_text
 from vezina.services.cogs import loaded_cog
 from vezina.services.guild import main_guild
 from vezina.stocks import store as stocks
@@ -110,6 +120,7 @@ NOT_FROM_PAGE = "That request didn't come from the bet page: reload it."
 TOO_LARGE = "That request is too large."
 SLOW_DOWN = "Too many requests: wait a moment and try again."
 FAILED = "Something went wrong; it has been logged. Reload the page and try again."
+STARTING = "The bot is starting: try again in a moment."
 BETTING_OFF = "Betting is off right now."
 SLIP_CHANGED = "Your slip changed elsewhere (on Discord or in another tab); here it is."
 ALREADY_PLACED = "This slip is placed already; here is the bet."
@@ -162,34 +173,26 @@ def draft_json(draft: Draft) -> dict[str, Any]:
     return {"legs": list(draft.legs), "stake": draft.stake, "public": draft.public}
 
 
-def _key_title(key: str, n: int) -> str:
-    """A leg not on offer: its pick as its key says, else "Leg N"."""
-    picked = Draft((key,)).picks()[0]
-    return pick_text(picked[1]) if picked is not None else f"Leg {n + 1}"
-
-
 def leg_json(
     key: str, n: int, offer: Offer | None, refusal: str | None, price: LegPrice | None
 ) -> dict[str, Any]:
-    """Leg `n` of a priced draft (`slip_json`); not on offer: no game or odds."""
+    """Leg `n` of a priced draft (`slip_json`); not on offer: no odds."""
     found = offer is not None
     return {
         "key": key,
-        "game_id": offer.game_id if found else None,
-        "title": leg_title(offer) if found else _key_title(key, n),
+        "title": leg_title(offer) if found else key_title(key, n),
         "odds_milli": offer.odds_milli if found else None,
         "odds_text": odds_text(offer.odds_milli) if found else None,
-        "odds_so_far_milli": price.odds_so_far if price is not None else None,
         "cashout": price.cashout if price is not None else None,
         "refusal": refusal,
     }
 
 
 def slip_json(draft: Draft, priced: DraftPrice) -> dict[str, Any]:
-    """The draft priced now (tree.price_draft): per leg its title and odds,
-    the combined odds and running cashout up to it (a refused leg has none,
-    and `refusal` says why placing refuses it), the kind, a same game
-    parlay's trim, the total odds and what a win pays."""
+    """The draft priced now (tree.price_draft): per leg its title, odds and
+    running cashout (a refused leg has none, and `refusal` says why placing
+    refuses it), the kind, how a same game parlay's odds come about, the
+    total odds and what a win pays."""
     pricing = priced.pricing
     prices = iter(pricing.legs)  # the legs not refused, in order
     legs = [
@@ -205,21 +208,12 @@ def slip_json(draft: Draft, priced: DraftPrice) -> dict[str, Any]:
     factor = pricing.same_game_factor_milli
     same_game = None
     if factor is not None:
-        kept = [
-            offer.odds_milli
-            for n, offer in enumerate(priced.offers)
-            if offer is not None and n not in priced.refusals
-        ]
-        same_game = {
-            "factor_milli": factor,
-            "text": same_game_text(kept, factor).replace("**", ""),
-        }
+        same_game = {"text": same_game_text([p.odds_milli for p in pricing.legs], factor)}
     priced_legs = bool(pricing.legs)
     return {
         "kind": pricing.kind,
         "legs": legs,
         "same_game": same_game,
-        "odds_milli": pricing.odds_milli if priced_legs else None,
         "odds_text": odds_text(pricing.odds_milli) if priced_legs else None,
         "too_short": TOO_SHORT if priced_legs and pricing.odds_milli <= MILLI else None,
         "payout": pricing.payout,
@@ -234,24 +228,18 @@ def bet_json(parlay: Parlay) -> dict[str, Any]:
         "id": parlay.id,
         "kind": parlay.kind,
         "stake": parlay.stake,
-        "odds_milli": parlay.odds_milli,
         "odds_text": odds_text(parlay.odds_milli),
         "same_game_factor": decimal_text(factor) if factor is not None else None,
         "status": parlay.status,
         "payout_if_won": parlay.payout_if_won,
-        "payout": parlay.payout,
         "result": result_text(parlay),
         "placed_at": _iso(parlay.placed_at),
         "settled_at": _iso(parlay.settled_at),
         "legs": [
             {
                 "no": placed.leg_no,
-                "game_id": placed.leg.game_id,
-                "title": (
-                    f"{placed.leg.away} @ {placed.leg.home}: {pick_text(placed.leg.selection)}"
-                ),
+                "title": leg_title(placed.leg),
                 "start": _iso(placed.leg.start),
-                "odds_milli": placed.leg.odds_milli,
                 "odds_text": odds_text(placed.leg.odds_milli),
                 "status": placed.grade or OPEN,
             }
@@ -261,10 +249,12 @@ def bet_json(parlay: Parlay) -> dict[str, Any]:
 
 
 def side_json(offer: Offer) -> dict[str, Any]:
-    """A bet a leg may be: its key (for the draft), label and odds."""
+    """A bet a leg may be: its key (for the draft), label (the menu's), its
+    title as a leg (leg_json's once priced) and odds."""
     return {
         "key": offer_key(offer.game_id, offer.selection),
         "label": bet_label(offer),
+        "title": leg_title(offer),
         "odds_milli": offer.odds_milli,
         "odds_text": odds_text(offer.odds_milli),
     }
@@ -273,55 +263,44 @@ def side_json(offer: Offer) -> dict[str, Any]:
 def slip_legs(draft: Draft, offered: Sequence[Offer], now: datetime) -> list[Offer]:
     """The draft's legs as on offer now, without those placing refuses: what
     the next leg's rules go by (as the panel's slip after load_draft)."""
-    found, refused = tree.draft_legs(draft, offered, now)
-    return [offer for n, offer in enumerate(found) if offer is not None and n not in refused]
+    return tree.kept(*tree.draft_legs(draft, offered, now))
 
 
 def games_json(
     legs: Sequence[Offer], offered: Sequence[Offer], *, max_legs: int, props_offered: bool
 ) -> list[dict[str, Any]]:
-    """The games on offer, the earliest first (their teams' abbrevs and
-    names, the panel's title); those a next leg may be on
-    (tree.leg_games) with its `branch` ("first": an empty slip's, "parlay":
-    another game, "same_game": more bets on the slip's game), bet types
-    (tree.KINDS' keys and names; "props" fetched by the props endpoint) and each game
-    market's sides (tree.leg_offers); the others with `branch` None."""
-    addable = set(tree.leg_games(legs, offered, max_legs=max_legs, props_offered=props_offered))
+    """The games on offer, the earliest first (their teams' abbrevs, the
+    panel's title); those a next leg may be on (tree.leg_games) with its
+    `branch` ("first": an empty slip's, "parlay": another game, "same_game":
+    more bets on the slip's game, player bets only: tree.adds), bet types
+    (tree.KINDS' keys and names; "props" fetched by the props endpoint) and
+    each game market's sides (tree.leg_offers); the others with `branch` None."""
+    addable = tree.leg_games(legs, offered, max_legs=max_legs, props_offered=props_offered)
     taken = tree.taken(legs)
-    firsts: dict[int, Offer] = {}
-    for offer in sorted(offered, key=lambda o: (o.start, o.game_id)):
-        firsts.setdefault(offer.game_id, offer)
     games = []
-    for game_id, first in firsts.items():
+    for game_id, first in game_firsts(offered).items():
         game: dict[str, Any] = {
             "id": game_id,
             "away": first.away,
             "home": first.home,
-            "away_name": team_name(first.away),
-            "home_name": team_name(first.home),
             "title": game_title(first),
-            "start": _iso(first.start),
-            "on_slip": game_id in taken,
             "branch": None,
             "bet_types": [],
             "sides": {},
         }
-        if game_id in addable:
+        if game_id in taken and game_id in addable:
+            game["branch"] = "same_game"
+            game["bet_types"] = [{"key": PROPS, "name": KINDS[PROPS]}]
+        elif game_id in addable:
             fitting = tree.leg_offers(legs, offered, game_id, max_legs)
-            game["branch"] = "first" if not legs else "same_game" if game_id in taken else "parlay"
+            game["branch"] = "parlay" if legs else "first"
             game["bet_types"] = [
                 {"key": kind, "name": KINDS[kind]}
                 for kind in tree.bet_types(fitting, game_id, props_offered)
             ]
+            sides = {m: market_sides(fitting, m) for m in (MONEYLINE, PUCKLINE, TOTAL)}
             game["sides"] = {
-                market: [
-                    side_json(o)
-                    for o in sorted(
-                        (o for o in fitting if o.selection.market == market), key=side_order
-                    )
-                ]
-                for market in (MONEYLINE, PUCKLINE, TOTAL)
-                if any(o.selection.market == market for o in fitting)
+                m: [side_json(o) for o in found] for m, found in sides.items() if found
             }
         games.append(game)
     return games
@@ -335,9 +314,7 @@ def props_json(game_id: int, props: Sequence[Offer], teams: dict[int, str]) -> l
             "player_id": o.selection.player_id,
             "player": o.selection.player,
             "team": teams.get(o.selection.player_id or 0),
-            "market": o.selection.market,
             "market_name": PROP_TITLES.get(o.selection.market, o.selection.market),
-            "pick": prop_pick_text(o.selection),
         }
         for o in sorted(props, key=lambda o: (o.selection.player or "", choice_order(o)))
         if o.game_id == game_id
@@ -362,9 +339,10 @@ def read_bool(data: dict[str, Any], name: str) -> bool:
     return value
 
 
-def read_draft(data: Any, max_legs: int) -> Draft:
+def read_draft(data: Any) -> Draft:
     """A draft sent by the page: {legs: [offer keys], stake: points or null,
-    public: bool}. Its legs are checked only when priced (refusals) and placed."""
+    public: bool}. Its legs are checked only when priced (refusals) and placed
+    (their count when saved too: `BetApi.save`)."""
     if not isinstance(data, dict):
         raise ApiError(400, BAD_REQUEST)
     legs, stake = data.get("legs"), data.get("stake")
@@ -375,8 +353,6 @@ def read_draft(data: Any, max_legs: int) -> Draft:
         isinstance(stake, bool) or not isinstance(stake, int) or not 1 <= stake <= STAKE_MAX
     ):
         raise ApiError(422, BAD_STAKE)
-    if (error := leg_count_error(len(legs), max_legs)) is not None:
-        raise ApiError(422, error)
     return Draft(tuple(legs), stake, public)
 
 
@@ -395,7 +371,7 @@ class BetApi:
 
     def add_routes(self, app: web.Application) -> None:
         """After every fixed path (healthz, static files): /<token> takes any one segment."""
-        app.router.add_get("/{token}", self.endpoint(self.page))
+        app.router.add_get("/{token}", self.endpoint(self.page, page=True))
         app.router.add_get("/{token}/api/state", self.endpoint(self.state))
         app.router.add_get("/{token}/api/games", self.endpoint(self.games))
         props_path = r"/{token}/api/games/{game_id:\d{1,12}}/props"
@@ -403,26 +379,29 @@ class BetApi:
         app.router.add_put("/{token}/api/draft", self.endpoint(self.save, writes=True))
         app.router.add_post("/{token}/api/place", self.endpoint(self.place, writes=True))
 
-    def endpoint(self, handle: Handle, *, writes: bool = False) -> Handler:
+    def endpoint(self, handle: Handle, *, writes: bool = False, page: bool = False) -> Handler:
         """`handle` behind the link's checks (see the module): rate limits, a
-        live link of a member (else the plain 404), a write's content type,
-        header and body; an ApiError as its JSON, a failure logged and FAILED."""
+        live link of a member (else the plain 404, or STARTING), a write's
+        content type, header and body; an ApiError as its JSON, a failure
+        logged and FAILED. The `page` route answers its errors as the shell
+        showing them (`refusal`): a browser's navigation, not the page's fetch."""
 
         async def serve(request: web.Request) -> web.StreamResponse:
             clock = time.monotonic()
             now = datetime.now(UTC)
             token = request.match_info["token"]
-            shaped = links.TOKEN_SHAPE.fullmatch(token)  # not a token: no lookup
-            link = await links.lookup(self.bot.db, token, now) if shaped else None
+            link = await links.lookup(self.bot.db, token, now)  # not a token: None, no query
             member = await self.owner(link) if link is not None else None
             if link is None or member is None:
                 # only what finds no link counts against the client IP: a
                 # scanner's paths can't hold the members' live links back
                 if (wait := self.per_ip.wait(request.remote or "", clock)) is not None:
-                    return slow_down(wait)
+                    return slow_down(wait, page=page)
+                if link is not None and self.starting():
+                    return refusal(503, STARTING, page=page)
                 raise web.HTTPNotFound
             if (wait := self.per_link.wait(link.token_hash, clock)) is not None:
-                return slow_down(wait)
+                return slow_down(wait, page=page)
             try:
                 body = await read_body(request) if writes else {}
                 return await handle(Visit(token, link, member, now, request.match_info, body))
@@ -433,7 +412,7 @@ class BetApi:
             except Exception:
                 name = links.short(link.token_hash)
                 log.exception("the bet page's %s failed (link %s)", handle.__name__, name)
-                return ApiError(500, FAILED).response()
+                return refusal(500, FAILED, page=page)
 
         return serve
 
@@ -451,6 +430,13 @@ class BetApi:
         if await exile_store.is_exiled(self.bot.db, link.user_id):
             return None
         return member
+
+    def starting(self) -> bool:
+        """Whether a member missing from the guild may only be not cached yet:
+        the bot isn't ready, or the guild isn't cached or not all its members
+        are (chunked), as on startup and after a gateway session reset."""
+        guild = main_guild(self.bot)
+        return guild is None or not guild.chunked or not self.bot.is_ready()
 
     def parlays(self) -> Parlays:
         cog: Parlays | None = loaded_cog(self.bot, "Parlays")
@@ -486,7 +472,7 @@ class BetApi:
             return state
         betting = self.parlays().betting()
         draft = link.draft or Draft()
-        offered, problem = await draft_offers(betting, draft, now)
+        offered, problem = await betting.draft_offers(draft, now)
         priced = tree.price_draft(
             draft,
             offered,
@@ -520,10 +506,9 @@ class BetApi:
     async def next_legs(self, visit: Visit) -> tuple[list[Offer], list[Offer], str | None]:
         """(the draft's legs as on offer now, what's on offer, why the odds
         couldn't be refreshed); a placed link's draft can take no leg."""
-        if visit.link.parlay_id is not None:
-            raise ApiError(409, ALREADY_PLACED, await self.visit_state(visit))
+        await self.refuse_placed(visit)
         draft = visit.link.draft or Draft()
-        offered, problem = await draft_offers(self.parlays().betting(), draft, visit.now)
+        offered, problem = await self.parlays().betting().draft_offers(draft, visit.now)
         legs = slip_legs(draft, offered, visit.now)
         return legs, offered, problem
 
@@ -531,26 +516,21 @@ class BetApi:
         """The state of the visit's link as read for this request."""
         return await self.state_json(visit.link, visit.member, visit.now)
 
+    async def refuse_placed(self, visit: Visit) -> None:
+        """A placed link's draft can't change: 409 ALREADY_PLACED with the bet."""
+        if visit.link.parlay_id is not None:
+            raise ApiError(409, ALREADY_PLACED, await self.visit_state(visit))
+
     async def games(self, visit: Visit) -> web.StreamResponse:
-        """{"version", "adds": {"other_game", "same_game"} (tree.adds), "games":
-        games_json, "problem"}."""
+        """{"games": games_json, "problem"}."""
         legs, offered, problem = await self.next_legs(visit)
         max_legs = self.bot.config.parlays.max_legs
         props_offered = self.parlays().odds.props_offered()
-        other_game, same_game = tree.adds(
-            legs, offered, max_legs=max_legs, props_offered=props_offered
-        )
-        return web.json_response(
-            {
-                "version": visit.link.version,
-                "adds": {"other_game": other_game, "same_game": same_game},
-                "games": games_json(legs, offered, max_legs=max_legs, props_offered=props_offered),
-                "problem": problem,
-            }
-        )
+        games = games_json(legs, offered, max_legs=max_legs, props_offered=props_offered)
+        return web.json_response({"games": games, "problem": problem})
 
     async def props(self, visit: Visit) -> web.StreamResponse:
-        """{"game_id", "props": props_json (those a next leg may be), "problem"
+        """{"props": props_json (those a next leg may be), "problem"
         (why there are none, OddsService's words)}. Only for a game a next leg
         may be on (else 422 NOT_ADDABLE: nothing fetched)."""
         game_id = int(visit.params["game_id"])
@@ -565,20 +545,24 @@ class BetApi:
         allowed = tree.leg_offers(legs, found, game_id, max_legs)
         if found and not allowed:
             problem = NO_PROPS_LEFT
-        return web.json_response(
-            {"game_id": game_id, "props": props_json(game_id, allowed, teams), "problem": problem}
-        )
+        return web.json_response({"props": props_json(game_id, allowed, teams), "problem": problem})
 
     # ---- writes -------------------------------------------------------------
 
     async def save(self, visit: Visit) -> web.StreamResponse:
         """PUT {"draft": {legs, stake, public}, "version"}: the state with the
-        draft saved and priced, or 409 with the link's state now."""
+        draft saved and priced, or 409 with the link's state now. A draft
+        growing past [parlays] max_legs is refused (422); one already longer
+        (saved before max_legs was lowered) may still shrink or change its
+        stake, and placing refuses it."""
         version = read_int(visit.body, "version")
-        draft = read_draft(visit.body.get("draft"), self.bot.config.parlays.max_legs)
+        draft = read_draft(visit.body.get("draft"))
         link = visit.link
-        if link.parlay_id is not None:
-            raise ApiError(409, ALREADY_PLACED, await self.visit_state(visit))
+        await self.refuse_placed(visit)
+        stored = len((link.draft or Draft()).legs)
+        max_legs = self.bot.config.parlays.max_legs
+        if len(draft.legs) > stored and (error := leg_count_error(len(draft.legs), max_legs)):
+            raise ApiError(422, error)
         saved = await links.save_draft(self.bot.db, visit.token, draft, version, visit.now)
         if isinstance(saved, links.Conflict):
             if saved.link is None:  # expired or revoked meanwhile
@@ -601,8 +585,7 @@ class BetApi:
         ):
             raise ApiError(400, BAD_REQUEST)
         link = visit.link
-        if link.parlay_id is not None:
-            raise ApiError(409, ALREADY_PLACED, await self.visit_state(visit))
+        await self.refuse_placed(visit)
         if version != link.version:
             raise ApiError(409, SLIP_CHANGED, await self.visit_state(visit))
         draft = link.draft or Draft()
@@ -612,12 +595,12 @@ class BetApi:
             raise ApiError(422, NO_STAKE)
         cog = self.parlays()
         betting = cog.betting()
-        offered, _ = await draft_offers(betting, draft, visit.now)
+        offered, _ = await betting.draft_offers(draft, visit.now)
         found, refused = tree.draft_legs(draft, offered, visit.now)
         if refused:
             n = min(refused)
             offer = found[n]
-            title = leg_title(offer) if offer is not None else _key_title(draft.legs[n], n)
+            title = leg_title(offer) if offer is not None else key_title(draft.legs[n], n)
             text = f"{NOT_PLACED} {title}: {refused[n]}"
             raise ApiError(409, text, await self.visit_state(visit))
         legs = [offer for offer in found if offer is not None]
@@ -633,41 +616,27 @@ class BetApi:
             now=visit.now,
             claim=claim,
         )
-        parlay = placement.parlay
-        if parlay is None:
+        if placement.parlay is None:
             stale = bool(placement.gone) or placement.repriced is not None or placement.taken
             raise ApiError(409 if stale else 422, placement.text, await self.current(visit))
-        message = f"Placed: {parlay.kind.lower()} #{parlay.id}."
-        if placement.posted is not None:
-            message = f"{message} {POST_TEXTS[placement.posted]}"
-        return web.json_response({"message": message, "state": await self.current(visit)})
+        state = await self.current(visit)
+        return web.json_response({"message": placement.text, "state": state})
 
 
-async def draft_offers(
-    betting: Betting, draft: Draft, now: datetime
-) -> tuple[list[Offer], str | None]:
-    """What the draft's legs are priced from, and why some odds couldn't be
-    refreshed: the panel's menus' offers (Betting.panel_offers, player
-    props from the cache only) after the draft's player bets' games' props
-    refreshed as placing refreshes them (Betting.offered_now: fresh_props,
-    its window, budget and pacing), so a player-bet leg stays on offer past
-    the cache's age and is shown at the price placing takes (found first).
-    Neither lists a game the NHL lists as started (Betting.nhl_started)."""
-    offered, problem = await betting.panel_offers(now)
-    props = [pick for pick in draft.picks() if pick is not None and pick[1].is_prop]
-    if not props:
-        return offered, problem
-    fresh, props_problem, _ = await betting.offered_now(props, now)
-    started = await betting.nhl_started(fresh, now)
-    fresh = [o for o in fresh if o.game_id not in started]
-    problems = [text for text in (problem, props_problem) if text]
-    return fresh + offered, " ".join(dict.fromkeys(problems)) or None
+def refusal(
+    status: int, text: str, *, page: bool, headers: Mapping[str, str] | None = None
+) -> web.Response:
+    """An error with its member-facing `text`: JSON {"error": text}, or for the
+    `page` route the shell showing it (a navigation never shows raw JSON)."""
+    if page:
+        html = shell.html({"error": text})
+        return web.Response(status=status, text=html, content_type="text/html", headers=headers)
+    return web.json_response({"error": text}, status=status, headers=headers)
 
 
-def slow_down(wait: float) -> web.Response:
-    return web.json_response(
-        {"error": SLOW_DOWN}, status=429, headers={"Retry-After": str(max(1, math.ceil(wait)))}
-    )
+def slow_down(wait: float, *, page: bool) -> web.Response:
+    retry = {"Retry-After": str(max(1, math.ceil(wait)))}
+    return refusal(429, SLOW_DOWN, page=page, headers=retry)
 
 
 async def read_body(request: web.Request) -> dict[str, Any]:
@@ -683,7 +652,8 @@ async def read_body(request: web.Request) -> dict[str, Any]:
         raise ApiError(413, TOO_LARGE) from None
     try:
         data = json.loads(raw)
-    except ValueError:  # UnicodeDecodeError too
+    # UnicodeDecodeError is a ValueError; RecursionError: nested too deep to parse
+    except (ValueError, RecursionError):
         raise ApiError(400, BAD_REQUEST) from None
     if not isinstance(data, dict):
         raise ApiError(400, BAD_REQUEST)

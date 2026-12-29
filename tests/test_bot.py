@@ -23,7 +23,7 @@ from vezina.bot import (
     make_intents,
     serve,
 )
-from vezina.config import BotConfig, Config, ParlaysConfig
+from vezina.config import BotConfig, Config, ParlaysConfig, WebConfig
 
 
 def test_intents():
@@ -695,15 +695,23 @@ def test_main_makes_files_owner_only_then_serves(monkeypatch):
 
     def load_config(path: str) -> Config:
         calls.append(("config", path))
-        return Config(token="t")
+        return Config(token="t", web=WebConfig(public_url="https://bets.example.com"))
 
     async def fake_serve(bot: Any, token: str) -> None:
         calls.append(("serve", type(bot).__name__, token))
 
     monkeypatch.setattr(entry.os, "umask", umask)
     monkeypatch.setattr(entry, "load_config", load_config)
-    monkeypatch.setattr(entry.logs, "configure", lambda level: None)
+    # the logs hide the bet page's tokens
+    monkeypatch.setattr(
+        entry.logs, "configure", lambda level, public_url: calls.append(("logs", public_url))
+    )
     monkeypatch.setattr(entry, "serve", fake_serve)
     monkeypatch.setattr(entry.sys, "argv", ["vezina", "c.toml"])
     entry.main()
-    assert calls == [("umask", "0o77"), ("config", "c.toml"), ("serve", "Vezina", "t")]
+    assert calls == [
+        ("umask", "0o77"),
+        ("config", "c.toml"),
+        ("logs", "https://bets.example.com"),
+        ("serve", "Vezina", "t"),
+    ]

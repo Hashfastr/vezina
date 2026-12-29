@@ -9,6 +9,8 @@ from vezina import names
 from vezina.config import Config, ParlaysConfig
 from vezina.layout.guides import (
     HOCKEY_GENERAL,
+    MODERATORS,
+    MODERATORS_NO_BETTING,
     THE_BOOKS,
     THE_BOOKS_NO_BETTING,
     THE_BOOKS_NO_PROPS,
@@ -162,3 +164,15 @@ def test_swear_jar_guide_says_to_tap_a_mismatched_reaction_twice():
     from vezina.layout.guides import SWEAR_JAR
 
     assert "If 🤬 doesn't match what you see, tap it twice." in SWEAR_JAR.body
+
+
+def test_moderators_reference_names_the_betting_commands_only_with_betting():
+    """vezina-gcm.5 (V-36): /bet-void and /bet-status, pinned only with
+    [parlays] enabled (cogs.channel_guides pins MODERATORS_NO_BETTING otherwise)."""
+    betting = {name for name, _ in mentioned(MODERATORS.body)}
+    plain = {name for name, _ in mentioned(MODERATORS_NO_BETTING.body)}
+    assert betting - plain == {"bet-void", "bet-status"}
+    assert (MODERATORS_NO_BETTING.channel, MODERATORS_NO_BETTING.title) == (
+        MODERATORS.channel,
+        MODERATORS.title,
+    )

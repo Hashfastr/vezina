@@ -53,14 +53,16 @@ from vezina.parlays.offers import (
     Offer,
     choice_order,
     find,
+    game_firsts,
+    market_sides,
     offer_key,
     parse_key,
-    side_order,
     start_text,
 )
 from vezina.parlays.rules import (
     MILLI,
     SAME_GAME_PARLAY,
+    Leg,
     Selection,
     Slip,
     decimal_text,
@@ -165,9 +167,17 @@ def game_title(offer: Offer) -> str:
     return f"{offer.away} @ {offer.home} · {start_text(offer.start)}"
 
 
-def leg_title(offer: Offer) -> str:
-    """ "BOS @ TOR: TOR moneyline"."""
+def leg_title(offer: Offer | Leg) -> str:
+    """ "BOS @ TOR: TOR moneyline" (a leg on offer, or a placed bet's)."""
     return f"{offer.away} @ {offer.home}: {pick_text(offer.selection)}"
+
+
+def key_title(key: str, n: int) -> str:
+    """Leg `n` (from 0) known only by its offer key (not on offer): its pick
+    as the key says ("TOR moneyline"), else "Leg N". The panel and the bet
+    page name it alike."""
+    picked = parse_key(key)
+    return pick_text(picked[1]) if picked is not None else f"Leg {n + 1}"
 
 
 def branch_options(
@@ -191,13 +201,10 @@ def branch_options(
 def game_options(offered: Iterable[Offer], taken: Collection[int]) -> list[Option]:
     """The games on offer that have no leg on the slip (`taken`), the earliest
     first, at most MENU_MAX: "BOS @ TOR · Sat 7:00 PM ET"."""
-    firsts: dict[int, Offer] = {}
-    for offer in sorted(offered, key=lambda o: (o.start, o.game_id)):
-        if offer.game_id not in taken:
-            firsts.setdefault(offer.game_id, offer)
+    games = [o for game_id, o in game_firsts(offered).items() if game_id not in taken]
     return [
         option(game_title(o), str(o.game_id), f"{team_name(o.away)} at {team_name(o.home)}")
-        for o in list(firsts.values())[:MENU_MAX]
+        for o in games[:MENU_MAX]
     ]
 
 
@@ -209,8 +216,9 @@ def kind_options(offered: Iterable[Offer], game_id: int, props: bool) -> list[Op
 
 
 def bet_label(offer: Offer) -> str:
-    """A pick with its odds, as the leg autocomplete shows them: "TOR moneyline
-    -150 (1.666)"; a player's bet without his name: "Over 1.5 points -105 (1.95)"."""
+    """A pick with its odds, as the panel's menus and the bet page's list it:
+    "TOR moneyline -150 (1.666)"; a player's bet without his name: "Over 1.5
+    points -105 (1.95)"."""
     sel = offer.selection
     pick = prop_pick_text(sel) if sel.is_prop else pick_text(sel)
     return f"{pick[:1].upper()}{pick[1:]} {odds_text(offer.odds_milli)}"
@@ -219,10 +227,7 @@ def bet_label(offer: Offer) -> str:
 def side_options(offered: Iterable[Offer], game_id: int, market: str) -> list[Option]:
     """The sides (and lines) of one of the game's markets with their odds:
     away before home, over before under."""
-    picks = sorted(
-        (o for o in offered if o.game_id == game_id and o.selection.market == market),
-        key=side_order,
-    )
+    picks = market_sides((o for o in offered if o.game_id == game_id), market)
     return [option(bet_label(o), offer_key(o.game_id, o.selection)) for o in picks[:MENU_MAX]]
 
 
@@ -459,28 +464,27 @@ class BetSlip:
             self.note(f"{leg_title(self.legs[index])} is off your slip: {gone[index]}")
         self.legs = [leg for n, leg in enumerate(self.legs) if n not in gone]
 
-    def load_draft(self, draft: Draft, now: datetime) -> bool:
+    def load_draft(self, draft: Draft, now: datetime) -> dict[int, str] | None:
         """The slip as `draft` has it (saved elsewhere: the bet page,
         vezina-ojs.8): its stake and audience, and its legs as on offer in the
         menus' offers (tree.draft_legs: first refresh `offered`); those not on
         offer, started or clashing come off, with a note each. When the legs
         changed, an open menu goes back to the slip (its picks were for the
-        old legs). Returns whether they changed."""
+        old legs). Returns None when the legs are the slip's already, else
+        the draft's legs that came off ({index: why}, tree.draft_legs')."""
         self.stake, self.public = draft.stake, draft.public
         if draft.legs == self.draft().legs:
-            return False
+            return None
         had = {offer_key(leg.game_id, leg.selection): leg for leg in self.legs}
         offered = list(chain(self.offered, *self.props.values()))
         found, refused = tree.draft_legs(draft, offered, now)
         for index, why in refused.items():
             leg = found[index] or had.get(draft.legs[index])
-            title = leg_title(leg) if leg is not None else f"Leg {index + 1}"
+            title = leg_title(leg) if leg is not None else key_title(draft.legs[index], index)
             self.note(f"{title} is off your slip: {why}")
-        self.legs = [
-            offer for n, offer in enumerate(found) if offer is not None and n not in refused
-        ]
+        self.legs = tree.kept(found, refused)
         self.to_slip()
-        return True
+        return refused
 
     def reprice(self, slip: Slip) -> None:
         """The legs at the prices placing found (`slip`, priced again)."""
@@ -518,18 +522,16 @@ class BetSlip:
     def branches(self) -> tuple[bool, bool]:
         """A one-leg slip's branches: whether another game is on offer, and
         whether player bets are (on its game: those its leg leaves are known
-        once fetched)."""
-        other_game, same_game = tree.branches(self.legs, self.offered, self.props_offered)
-        return other_game, same_game and self.props_offered
+        once fetched): tree.branches."""
+        return tree.branches(self.legs, self.offered, self.props_offered)
 
     def adds(self) -> tuple[bool, bool]:
         """What Add leg can add now, as the slip panel says: another game, and
         player bets on the slip's game (a one-leg slip's or a same game
-        parlay's); neither on a full slip."""
-        other_game, same_game = tree.adds(
+        parlay's); neither on a full slip (tree.adds)."""
+        return tree.adds(
             self.legs, self.offered, max_legs=self.max_legs, props_offered=self.props_offered
         )
-        return other_game, same_game and self.props_offered
 
     def branch_path(self, same_game: bool) -> Path:
         """Where a one-leg slip's branch starts: player bets on its game, or
@@ -587,13 +589,12 @@ class BetSlip:
             return path.team is None if path.same_game else path.game_id is None
         return path.game_id is None
 
-    def addable(self, offered: Iterable[Offer], game_id: int | None = None) -> list[Offer]:
-        """Of `offered`, what the next leg may be when it must be on `game_id`
-        (by default `next_game_id`: a same game parlay's): on that game,
-        clashing with none of the legs (tree.addable); else all of it
-        (the game menu leaves out the games taken)."""
-        game_id = self.next_game_id() if game_id is None else game_id
-        if game_id is None:
+    def addable(self, offered: Iterable[Offer]) -> list[Offer]:
+        """Of `offered`, what the next leg may be when it must be on
+        `next_game_id` (a same game parlay's): on that game, clashing with
+        none of the legs (tree.addable); else all of it (the game menu leaves
+        out the games taken)."""
+        if (game_id := self.next_game_id()) is None:
             return list(offered)
         return tree.addable(self.legs, offered, game_id)
 

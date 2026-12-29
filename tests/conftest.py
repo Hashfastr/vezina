@@ -2,11 +2,19 @@ import pytest
 
 from tests.data import nhl_json
 from vezina.db import Database
+from vezina.odds import cache
 
 
 @pytest.fixture
 async def db():
     database = await Database.open(":memory:")
+    yield database
+    await database.close()
+
+
+@pytest.fixture
+async def odds_db():
+    database = await cache.open_cache(":memory:")
     yield database
     await database.close()
 

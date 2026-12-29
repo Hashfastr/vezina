@@ -140,6 +140,9 @@ async def test_wipe_user_clears_every_table_and_spares_others(db):
     await seed_everything(db, 42)
     await seed_everything(db, 7)
     before_7 = await rows_naming(db, 7)
+    # a placed bet with a leg, its link and outcome post, beside a draft's link
+    assert before_7["bet_links"] == 2 and before_7["parlays"] == 1
+    assert before_7["parlay_legs"] == before_7["parlay_outcome_posts"] == 1
     changed = await privacy.wipe_user(db, 42)
     # all but the open nomination they made (someone else's election)
     assert await rows_naming(db, 42) == {"nominations": 1}

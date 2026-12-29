@@ -87,6 +87,7 @@ from vezina.services import quiet_deletes
 from vezina.services.guild import live_text_channel
 from vezina.services.loops import survive
 from vezina.services.text import NO_PINGS, REASON_MAX, clip
+from vezina.web import links
 
 if TYPE_CHECKING:
     from vezina.bot import Vezina
@@ -127,6 +128,7 @@ class Moderation(LinkChecks, Quarantines, NameChecks, commands.Cog, name=COG_NAM
                 on_given_up=self.on_virustotal_given_up,
                 on_quota_spent=self.on_virustotal_quota_spent,
                 on_key_refused=self.on_virustotal_key_refused,
+                own_hosts=links.page_hosts(bot.config.web.public_url),
                 describe=describe_message,
                 link_bans=self.link_bans,
             )
@@ -214,6 +216,13 @@ class Moderation(LinkChecks, Quarantines, NameChecks, commands.Cog, name=COG_NAM
         while len(self.scanned) > SCANNED_MAX:
             self.scanned.pop(next(iter(self.scanned)))
         return True
+
+    def hide_tokens(self, text: str) -> str:
+        """`text` as moderation shows it to staff (reports, quarantine
+        evidence), its bet link tokens hidden (links.mask_tokens): a token is
+        a secret. What is scanned and checked is the message as written; the
+        logs and #mod-log hide tokens themselves (vezina.logs, modlog.record)."""
+        return links.mask_tokens(text, self.bot.config.web.public_url)
 
     def log_unchecked(
         self,
@@ -471,12 +480,14 @@ class Moderation(LinkChecks, Quarantines, NameChecks, commands.Cog, name=COG_NAM
             await channel.get_partial_message(message_id).delete()
         except discord.NotFound:
             log.info("message %s already gone, not deleted", message_id)
+            return False
         except discord.Forbidden:
             log.info("no permission to delete message %s", message_id)
         except discord.HTTPException as exc:
             log.warning("could not delete message %s: %s", message_id, exc)
         else:
             return True
+        quiet_deletes.unmark(self.bot, message_id)  # a moderator's later delete must show
         return False
 
     async def post_report(
@@ -518,9 +529,12 @@ class Moderation(LinkChecks, Quarantines, NameChecks, commands.Cog, name=COG_NAM
         """Post a report on `author` (what they wrote: `text`, at `jump_url`) to
         #mod-reports; returns its id (None: no channel). `title`: the report's
         own, when not about a message; `name_action`: what was done to a
-        flagged name."""
+        flagged name. Bet link tokens are hidden in what it shows and stores
+        (`hide_tokens`: the text, and the reasons quoting a link)."""
         if response.severity is None:
             return None  # a report always has a severity
+        text = self.hide_tokens(text)
+        verdicts = [replace(v, reason=self.hide_tokens(v.reason)) for v in verdicts]
         channel = live_text_channel(guild, names.MOD_REPORTS)
         if channel is None:
             log.warning(
@@ -549,7 +563,11 @@ class Moderation(LinkChecks, Quarantines, NameChecks, commands.Cog, name=COG_NAM
                 content = f"{ping} {content}" if content else ping
                 mentions = discord.AllowedMentions(everyone=False, users=False, roles=roles)
         report_id = await create_report(
-            self.bot.db, author.id, response.severity, "; ".join(response.reasons), message_id
+            self.bot.db,
+            author.id,
+            response.severity,
+            "; ".join(map(self.hide_tokens, response.reasons)),
+            message_id,
         )
         embed = report_embed(author, verdicts, response, jump_url, text, report_id=report_id)
         if title is not None:

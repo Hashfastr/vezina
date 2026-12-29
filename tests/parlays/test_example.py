@@ -6,14 +6,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from tests.betting import onboard
 from vezina.config import Config, OddsConfig, ParlaysConfig
 from vezina.odds import cache
 from vezina.odds.providers import NHL_FEED, NHLGame
 from vezina.odds.service import PROPS_OFF, OddsService
-from vezina.onboarding import store as profiles
 from vezina.parlays import example, settlement
 from vezina.parlays.draft import Draft
-from vezina.parlays.example import AWAY, EXAMPLE_GAME_ID, EXAMPLE_GAMES, HOME, ExampleOdds
+from vezina.parlays.example import EXAMPLE_GAMES, ExampleOdds
 from vezina.parlays.offers import offers, prop_offers
 from vezina.parlays.placing import ODDS_MOVED, Betting
 from vezina.parlays.rules import (
@@ -69,13 +69,6 @@ class CountingFeed:
         pass
 
 
-@pytest.fixture
-async def odds_db():
-    database = await cache.open_cache(":memory:")
-    yield database
-    await database.close()
-
-
 def config(**odds: Any) -> Config:
     return Config(odds=OddsConfig(**odds), parlays=ParlaysConfig(bet_max_age_minutes=60))
 
@@ -87,7 +80,8 @@ def example_odds(db, odds_db, feed: CountingFeed | None = None, **odds: Any) -> 
 # ---- the game ---------------------------------------------------------------
 
 
-FIRST = example.example_game(EXAMPLE_GAME_ID)
+FIRST = EXAMPLE_GAMES[0]
+EXAMPLE_GAME_ID, AWAY, HOME = FIRST.game_id, FIRST.away, FIRST.home
 
 
 @pytest.mark.parametrize("minute", [0, 1, 30, 59])
@@ -192,8 +186,7 @@ async def test_no_prop_markets_no_example_props(db, odds_db):
 
 @pytest.fixture
 async def betting(db, odds_db):
-    await profiles.assume_defaults(db, 1)
-    await profiles.complete_onboarding(db, 1)
+    await onboard(db)
     nhl = SimpleNamespace(schedule=AsyncMock(return_value=[]))
     return Betting(
         db=db,

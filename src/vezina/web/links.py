@@ -13,7 +13,10 @@ link_hours from its creation (`expires_at`); once a bet is placed from it
 PLACED_DAYS after it settles (`expiry`). A revoked link is dead at once:
 a member has one live draft link, their newest (`revoke_drafts` as /bet
 makes one), and a link posted in the guild is revoked (`posted_tokens`,
-`revoke_posted`: cogs.web removes the message).
+`revoke_posted`: cogs.web removes the message); what shows or logs a
+message hides its tokens (`mask_tokens`; the web server's logs:
+`mask_path_tokens`). With [web] off every link is revoked at startup
+(`revoke_all`).
 `delete_dead` removes the dead rows (cogs.web runs it hourly); a wiped or
 purged member's links go with them (privacy PERSONAL_ROWS), and a deleted
 bet's with it (ON DELETE CASCADE).
@@ -36,6 +39,7 @@ import hashlib
 import logging
 import re
 import secrets
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -52,6 +56,7 @@ TOKEN_SHAPE = re.compile(rf"[A-Za-z0-9_-]{{{TOKEN_LENGTH}}}")
 HASH_SHOWN = 8  # a link's name in the logs: its hash's first characters
 PLACED_DAYS = 30  # a placed bet's link works this long after the bet settles
 NEW_VERSION = 0  # a new link's draft version (bet_links.version's default)
+TOKEN_MASK = "hidden-bet-link"  # a bet link's token where a message is shown or logged
 
 
 @dataclass(frozen=True)
@@ -62,7 +67,6 @@ class BetLink:
     user_id: int
     draft: Draft | None
     parlay_id: int | None  # the bet placed from it, if any
-    created_at: datetime
     expires_at: datetime | None  # a draft's end; None once a bet is placed
     version: int  # one more with each change: a draft saved, the bet attached
 
@@ -96,6 +100,13 @@ def url(public_url: str, token: str) -> str:
     return f"{public_url}/{token}"
 
 
+def page_hosts(public_url: str) -> tuple[str, ...]:
+    """The bet page's host (lower case), if [web] public_url names one: a
+    link to it carries a member's token, so VirusTotal never gets it."""
+    host = urlsplit(public_url).hostname
+    return (host.rstrip("."),) if host else ()
+
+
 def expiry(expires_at: datetime | None, settled_at: datetime | None) -> datetime | None:
     """When a link stops working: a draft's `expires_at`; a placed bet's link
     PLACED_DAYS after the bet settled (`settled_at`), never while it is open
@@ -125,18 +136,16 @@ def _slip(draft: Draft | None) -> str | None:
     return draft.to_json() if draft is not None else None
 
 
-async def create(
-    db: Database, user_id: int, now: datetime, hours: int, draft: Draft | None = None
-) -> str:
-    """A new draft link of `user_id`'s, working `hours` ([web] link_hours) from
-    `now`; returns its token (stored only hashed)."""
+async def create(db: Database, user_id: int, now: datetime, hours: int) -> str:
+    """A new draft link of `user_id`'s (an empty slip), working `hours` ([web]
+    link_hours) from `now`; returns its token (stored only hashed)."""
     token = new_token()
     hashed = token_hash(token)
     expires = now + timedelta(hours=hours)
     await db.execute(
-        "INSERT INTO bet_links (token_hash, user_id, slip, created_at, expires_at, version) "
-        "VALUES (?, ?, ?, ?, ?, ?)",
-        (hashed, user_id, _slip(draft), _iso(now), _iso(expires), NEW_VERSION),
+        "INSERT INTO bet_links (token_hash, user_id, created_at, expires_at, version) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (hashed, user_id, _iso(now), _iso(expires), NEW_VERSION),
     )
     log.debug("bet link %s made for %s", short(hashed), user_id)
     return token
@@ -161,17 +170,10 @@ async def lookup(db: Database, token: str, now: datetime) -> BetLink | None:
 
 
 def _link(row: Row) -> BetLink:
-    created = datetime.fromisoformat(row["created_at"])
     draft = Draft.from_json(row["slip"]) if row["slip"] is not None else None
     expires = _time(row["expires_at"])
     return BetLink(
-        row["token_hash"],
-        row["user_id"],
-        draft,
-        row["parlay_id"],
-        created,
-        expires,
-        row["version"],
+        row["token_hash"], row["user_id"], draft, row["parlay_id"], expires, row["version"]
     )
 
 
@@ -197,10 +199,10 @@ async def attach(
     user_id: int,
     parlay_id: int,
     now: datetime,
-    version: int | None = None,
+    version: int,
 ) -> bool:
     """The bet `parlay_id` was placed from `user_id`'s live draft link `token`
-    (from its draft at `version`; None: whatever it is): from now on the link
+    (from its draft at `version`): from now on the link
     shows that bet (its draft dropped, its lifetime the bet's: `expiry`).
     False when the link is no such draft (any more): already used for a bet,
     its draft changed since `version`, revoked, expired, deleted or someone
@@ -209,8 +211,8 @@ async def attach(
     changed = await db.execute_count(
         "UPDATE bet_links SET parlay_id = ?, slip = NULL, expires_at = NULL, "
         "version = version + 1 WHERE token_hash = ? AND user_id = ? AND revoked = 0 "
-        "AND parlay_id IS NULL AND expires_at > ? AND (? IS NULL OR version = ?)",
-        (parlay_id, hashed, user_id, _iso(now), version, version),
+        "AND parlay_id IS NULL AND expires_at > ? AND version = ?",
+        (parlay_id, hashed, user_id, _iso(now), version),
     )
     if changed:
         log.debug("bet link %s now shows bet %s", short(hashed), parlay_id)
@@ -232,14 +234,9 @@ def claim(
     return attach_bet
 
 
-async def link_placed(
-    db: Database, token: str | None, user_id: int, parlay_id: int, now: datetime
-) -> str:
-    """The link of `user_id`'s bet `parlay_id`, just placed from the draft link
-    `token` (None: none): that link (`attach`), or a new one for the bet
-    when it can't be (no link, or it went to another bet, say)."""
-    if token is not None and await attach(db, token, user_id, parlay_id, now):
-        return token
+async def link_placed(db: Database, user_id: int, parlay_id: int, now: datetime) -> str:
+    """A new link of `user_id`'s bet `parlay_id`, just placed without one (a
+    draft link's bet is attached to it as it is placed: `claim`)."""
     fresh = new_token()
     hashed = token_hash(fresh)
     await db.execute(
@@ -273,26 +270,152 @@ async def revoke_drafts(db: Database, user_id: int) -> int:
     return changed
 
 
+def _escaped_unreserved(match: re.Match[str]) -> str:
+    char = chr(int(match[1], 16))
+    return char if char.isascii() and (char.isalnum() or char in "-._~") else match[0]
+
+
+def _folded(text: str) -> str:
+    """`text` as a browser reads its links, but for dot segments (`_resolved`):
+    compatibility forms folded (NFKC, an ideographic full stop a dot),
+    invisible format characters (a soft hyphen) dropped, unreserved
+    characters unescaped (the page decodes a path), backslashes as slashes."""
+    if not text.isascii():  # ASCII has nothing to fold (every log line goes through)
+        text = unicodedata.normalize("NFKC", text).replace("\u3002", ".")
+        text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return re.sub(r"%([0-9A-Fa-f]{2})", _escaped_unreserved, text).replace("\\", "/")
+
+
+_ABOVE = "/.."  # `_resolved_word`'s ".." with nothing to take along: no segment has a "/"
+
+
+def _resolved_word(word: str) -> str:
+    """`word` (no whitespace) with its dot segments resolved in one pass: a
+    "/." or "/.." followed by "/" goes, ".." taking the segment before it
+    along, unless that is the word's first or the host after "//" (a ".."
+    above it just goes). Neither touches what follows "//" (a host)."""
+    segments = word.split("/")
+    last = len(segments) - 1
+    kept = segments[:1]
+    for n, segment in enumerate(segments[1:], 1):
+        if n < last and segment == ".":
+            if len(kept) >= 2 and kept[-1] == "":
+                kept.append(segment)  # "//.": what follows "//" stays
+            continue
+        if n < last and segment == "..":
+            host = len(kept) >= 3 and kept[-2] == ""
+            if len(kept) >= 2 and kept[-1] not in ("", ".", _ABOVE) and not host:
+                kept.pop()
+            else:
+                kept.append(_ABOVE)  # dropped at the end, the segment before it kept
+            continue
+        kept.append(segment)
+    return "/".join(segment for segment in kept if segment != _ABOVE)
+
+
+def _resolved(folded: str) -> str:
+    """`_folded` text with its dot segments resolved (`_resolved_word`): its
+    links spelled as a browser opens them. Linear in its length."""
+    if "/." not in folded:
+        return folded
+    return "".join(_resolved_word(word) for word in re.split(r"(\s+)", folded))
+
+
 def posted_tokens(text: str, public_url: str) -> list[str]:
     """The tokens of the bet links in `text`: a token-shaped segment after
     [web] public_url (any scheme, or none) or right after its host (a
-    proxy address that differs from public_url's path), each once."""
-    parts = urlsplit(public_url)  # http(s)://host[/path] (config._public_url)
-    bases = {parts.netloc + parts.path, parts.netloc}
-    prefixes = "|".join(re.escape(base) for base in sorted(bases, key=len, reverse=True))
-    pattern = rf"(?:{prefixes})/({TOKEN_SHAPE.pattern})(?![A-Za-z0-9_-])"
-    return list(dict.fromkeys(re.findall(pattern, text, flags=re.IGNORECASE)))
+    proxy address that differs from public_url's path), each once. Spelled
+    as a browser opens it (`_folded`, `_resolved`): any port, a trailing dot
+    on the host; another host ending in this one (notbets.example.com) isn't
+    it. Without the host in it (most messages), no dot segment is resolved."""
+    parts = urlsplit(public_url)  # http(s)://host[:port][/path] (config._public_url)
+    if not parts.hostname:
+        return []
+    host = re.escape(parts.hostname)
+    folded = _folded(text)
+    if not re.search(host, folded, flags=re.IGNORECASE):
+        return []
+    path = rf"(?:{re.escape(parts.path)})?" if parts.path else ""
+    pattern = (
+        rf"(?<![\w.-]){host}\.?(?::\d*)?{path}"
+        rf"/({TOKEN_SHAPE.pattern})(?![A-Za-z0-9_-])"
+    )
+    found = re.findall(pattern, _resolved(folded), flags=re.IGNORECASE)
+    return list(dict.fromkeys(found))
 
 
-async def revoke_posted(db: Database, token: str) -> int | None:
-    """Revoke the link of `token`, posted where others see it: the owner's
-    id (whether it was live or not), or None when there is no such link."""
+def _shown_tokens(text: str, public_url: str) -> list[str]:
+    """`posted_tokens` of `text` with its defanged dots ("[.]",
+    vezina.services.defang) read as dots: a log line or #mod-log line
+    shows a link defanged."""
+    return posted_tokens(text.replace("[.]", "."), public_url)
+
+
+def mask_tokens(text: str, public_url: str) -> str:
+    """`text` with the token of each bet link in it (`posted_tokens`, defanged
+    too) as TOKEN_MASK: for what shows or logs a message (moderation's
+    reports and evidence, #mod-log, the journal, the logs: vezina.logs).
+    Only the token goes, everything else is kept as written; a word holding
+    a token spelled otherwise (escaped, say) is replaced whole, by
+    `<host>/TOKEN_MASK`."""
+    tokens = _shown_tokens(text, public_url) if public_url else []
+    if not tokens:
+        return text
+    masked = text
+    for token in tokens:
+        masked = masked.replace(token, TOKEN_MASK)
+    if not _shown_tokens(masked, public_url):
+        return masked
+    hidden = f"{urlsplit(public_url).hostname}/{TOKEN_MASK}"
+    words = re.split(r"(\s+)", masked)  # a link never spans whitespace, even as browsed
+    return "".join(hidden if _shown_tokens(word, public_url) else word for word in words)
+
+
+_PATH_TOKEN = re.compile(rf"(?<![A-Za-z0-9_-])/{TOKEN_SHAPE.pattern}(?![A-Za-z0-9_-])")
+
+
+def _holds_path_token(text: str) -> bool:
+    return _PATH_TOKEN.search(_resolved(_folded(text))) is not None
+
+
+def mask_path_tokens(text: str) -> str:
+    """`text` (what the web server logs of a request: its request line, no
+    host) with each token-shaped path segment as TOKEN_MASK, everything else
+    kept as written; a word holding one spelled otherwise (escaped, say) is
+    replaced whole, by `/TOKEN_MASK`."""
+    masked = _PATH_TOKEN.sub(f"/{TOKEN_MASK}", text)
+    if not _holds_path_token(masked):
+        return masked
+    words = re.split(r"(\s+)", masked)
+    return "".join(f"/{TOKEN_MASK}" if _holds_path_token(word) else word for word in words)
+
+
+@dataclass(frozen=True)
+class RevokedLink:
+    """A link `revoke_posted` turned off: whose, and the bet placed from it
+    (None: a draft, /bet makes a new one)."""
+
+    user_id: int
+    parlay_id: int | None
+
+
+async def revoke_posted(db: Database, token: str) -> RevokedLink | None:
+    """Revoke the link of `token`, posted where others see it: whose it is
+    (whether it was live or not), or None when there is no such link."""
     hashed = token_hash(token)
-    row = await db.fetchone("SELECT user_id FROM bet_links WHERE token_hash = ?", (hashed,))
+    row = await db.fetchone(
+        "SELECT user_id, parlay_id FROM bet_links WHERE token_hash = ?", (hashed,)
+    )
     if row is None:
         return None
     await revoke(db, token)
-    return row["user_id"]
+    return RevokedLink(row["user_id"], row["parlay_id"])
+
+
+async def revoke_all(db: Database) -> int:
+    """Revoke every live link; how many. With [web] off nothing turns off a
+    link posted in the guild (cogs.web), so none outlives it."""
+    return await db.execute_count("UPDATE bet_links SET revoked = 1 WHERE revoked = 0")
 
 
 async def delete_dead(db: Database, now: datetime) -> int:

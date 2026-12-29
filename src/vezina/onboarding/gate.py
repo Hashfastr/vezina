@@ -25,14 +25,12 @@ from vezina.services.members import change_roles
 log = logging.getLogger(__name__)
 REASON = "Vezina onboarding"
 
-TEAMS_BY_NAME = {t.name: t for t in teams.TEAMS}
-
 
 def privileged_team_add(member: discord.Member, role: discord.Role) -> bool:
     """Whether `role` is a team role granting permissions (grants_permissions),
     so it must not be handed to `member`: logged. Checks the very role
     apply_roles would add: role names aren't unique."""
-    if role.name not in TEAMS_BY_NAME or not grants_permissions(role):
+    if role.name not in teams.BY_NAME or not grants_permissions(role):
         return False
     _, what = granted_summary(role.permissions)
     log.warning(

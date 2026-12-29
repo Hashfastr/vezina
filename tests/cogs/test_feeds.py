@@ -17,6 +17,7 @@ from tests.fakes import (
     fake_interaction,
     fake_role,
     http_error,
+    not_found,
 )
 from vezina import names
 from vezina.cogs import feeds as cog_mod
@@ -24,6 +25,7 @@ from vezina.config import Config
 from vezina.feeds import safe_http
 from vezina.feeds.fetch import FeedEntry, Window
 from vezina.feeds.store import TITLE_WINDOW, Feed, add_feed, list_feeds, select_new
+from vezina.services.quiet_deletes import QuietDeletes
 from vezina.services.text import MESSAGE_MAX
 
 URL = "https://example.com/feed.xml"
@@ -708,8 +710,19 @@ def news_env(db):
         "BOS": fake_channel("bruins-feed", fake_category("Boston Bruins"), channel_id=3),
     }
     guild = fake_guild(channels=[news, *feeds.values()])
-    bot = SimpleNamespace(config=Config(), db=db, user=SimpleNamespace(id=BOT_ID))
+    bot = SimpleNamespace(
+        config=Config(),
+        db=db,
+        user=SimpleNamespace(id=BOT_ID),
+        get_channel=guild.get_channel,
+        quiet_deletes=QuietDeletes(),
+    )
     return cog_mod.Feeds(cast(Any, bot)), guild, news, feeds
+
+
+def forwarded(channel, *, forward_id=None):
+    """The forward Discord posts in `channel` (its id: 900 + the channel's)."""
+    return SimpleNamespace(id=forward_id or 900 + channel.id, channel=channel)
 
 
 def news_post(guild, channel, content="", *, roles=(), author_id=5, bot=False, webhook_id=None):
@@ -722,7 +735,7 @@ def news_post(guild, channel, content="", *, roles=(), author_id=5, bot=False, w
         author=SimpleNamespace(id=author_id, bot=bot),
         webhook_id=webhook_id,
         type=discord.MessageType.default,
-        forward=AsyncMock(),
+        forward=AsyncMock(side_effect=lambda target: forwarded(target)),
     )
 
 
@@ -805,7 +818,7 @@ async def test_a_webhook_post_without_a_team_role_is_not_forwarded(news_env):
 
 
 async def test_the_bots_own_webhook_posts_are_not_forwarded(news_env):
-    """The link fixer's repost of a moderator's post: the original was forwarded."""
+    """A post through the bot's own webhook (the bot's own post) is never forwarded."""
     cog, guild, news, _ = news_env
     own = SimpleNamespace(id=60, user=SimpleNamespace(id=BOT_ID))
     news.webhooks = AsyncMock(return_value=[own])
@@ -825,7 +838,9 @@ async def test_member_posts_wait_for_moderation(news_env):
 async def test_a_failed_forward_is_logged_and_the_others_still_go(news_env, caplog):
     cog, guild, news, feeds = news_env
     post = news_post(guild, news, roles=[TOR, BOS])
-    post.forward = AsyncMock(side_effect=[http_error(403, "Missing Access"), None])
+    post.forward = AsyncMock(
+        side_effect=[http_error(403, "Missing Access"), forwarded(feeds["BOS"])]
+    )
     with caplog.at_level(logging.WARNING):
         assert await cog.forward_team_mentions(cast(Any, post)) == 1
     assert "not forwarded to #maple-leafs-feed" in caplog.text
@@ -846,3 +861,86 @@ async def test_unreadable_webhooks_count_as_not_the_bots(news_env):
     post = news_post(guild, news, roles=[BOS], bot=True, webhook_id=50)
     await cog.on_message(cast(Any, post))
     post.forward.assert_awaited_once_with(feeds["BOS"])
+
+
+def news_feed_thread() -> Any:
+    """A thread titled news-feed, in #hockey-general."""
+    thread = MagicMock(spec=discord.Thread)
+    thread.name, thread.category = names.NEWS_FEED, fake_category(names.HOCKEY)
+    return thread
+
+
+def test_a_thread_titled_news_feed_is_not_news_feed():
+    """vezina-gcm.5 (V-33): only the #news-feed text channel counts."""
+    news = fake_channel(names.NEWS_FEED, fake_category(names.NEWS))
+    thread = news_feed_thread()
+    assert cog_mod.is_news_feed(news)
+    assert not cog_mod.is_news_feed(thread)
+
+
+async def test_a_post_in_a_thread_titled_news_feed_is_not_forwarded(news_env):
+    cog, guild, _, _ = news_env
+    post = news_post(guild, news_feed_thread(), roles=[TOR])
+    await cog.on_clean_message(cast(Any, post))
+    await cog.on_message(cast(Any, post))
+    post.forward.assert_not_awaited()
+
+
+# --- forwards deleted with their #news-feed post (vezina-gcm.5, V-38) -------------
+
+
+async def test_deleting_a_news_feed_post_deletes_its_forwards(news_env):
+    cog, guild, news, feeds = news_env
+    post = news_post(guild, news, roles=[TOR, BOS])
+    assert await cog.forward_team_mentions(cast(Any, post)) == 2
+    await cog.on_raw_message_delete(cast(Any, SimpleNamespace(message_id=post.id)))
+    for channel in feeds.values():
+        channel.get_partial_message.assert_called_once_with(900 + channel.id)
+        channel.get_partial_message.return_value.delete.assert_awaited_once()
+    quiet = cog.bot.quiet_deletes
+    assert quiet.consume(902) and quiet.consume(903)  # housekeeping: #mod-log skips them
+    await cog.on_raw_message_delete(cast(Any, SimpleNamespace(message_id=post.id)))
+    feeds["TOR"].get_partial_message.assert_called_once()  # forgotten once deleted
+
+
+async def test_a_bulk_delete_deletes_the_forwards_too(news_env):
+    cog, guild, news, feeds = news_env
+    post = news_post(guild, news, roles=[TOR])
+    await cog.forward_team_mentions(cast(Any, post))
+    await cog.on_raw_bulk_message_delete(cast(Any, SimpleNamespace(message_ids={5, post.id})))
+    feeds["TOR"].get_partial_message.return_value.delete.assert_awaited_once()
+    feeds["BOS"].get_partial_message.assert_not_called()
+
+
+async def test_deleting_another_message_deletes_no_forward(news_env):
+    cog, guild, news, feeds = news_env
+    await cog.forward_team_mentions(cast(Any, news_post(guild, news, roles=[TOR])))
+    assert await cog.delete_forwards([12345]) == 0
+    feeds["TOR"].get_partial_message.assert_not_called()
+
+
+async def test_forwards_already_gone_or_refused_are_skipped(news_env, caplog):
+    cog, guild, news, feeds = news_env
+    await cog.forward_team_mentions(cast(Any, news_post(guild, news, roles=[TOR, BOS])))
+    feeds["TOR"].get_partial_message.return_value.delete.side_effect = not_found()
+    feeds["BOS"].get_partial_message.return_value.delete.side_effect = http_error(403, "no")
+    with caplog.at_level(logging.WARNING):
+        assert await cog.delete_forwards([77]) == 0
+    assert "forward 903 in #bruins-feed not deleted" in caplog.text
+    quiet = cog.bot.quiet_deletes
+    assert not quiet.consume(902) and not quiet.consume(903)  # a later delete shows
+
+
+async def test_the_poll_loop_forgets_forwards_of_old_posts(news_env):
+    cog, guild, news, feeds = news_env
+    now = datetime.now(UTC)
+    old_post = news_post(guild, news, roles=[TOR])
+    old_post.id = discord.utils.time_snowflake(now - timedelta(days=cog_mod.FORWARDS_KEPT_DAYS + 1))
+    new_post = news_post(guild, news, roles=[BOS])
+    new_post.id = discord.utils.time_snowflake(now)
+    for post in (old_post, new_post):
+        await cog.forward_team_mentions(cast(Any, post))
+    with patch.object(cog, "poll_all", AsyncMock()):
+        await cog.poll_loop.coro(cog)
+    assert await cog.delete_forwards([old_post.id, new_post.id]) == 1
+    feeds["TOR"].get_partial_message.assert_not_called()

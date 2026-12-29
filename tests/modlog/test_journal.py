@@ -4,9 +4,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from vezina.config import BotConfig, Config, ModLogConfig
+from vezina.config import BotConfig, Config, ModLogConfig, WebConfig
 from vezina.modlog import record
 from vezina.modlog.journal import Journal, encode, journal_path
+from vezina.web import links
 
 
 def test_path_defaults_next_to_the_database():
@@ -59,3 +60,22 @@ def test_record_without_the_cog_says_so():
     assert record(SimpleNamespace(), "x", "line") is False
     assert record(SimpleNamespace(get_cog=lambda name: None), "x", "line") is False
     assert record(SimpleNamespace(get_cog=lambda name: MagicMock()), "x") is False  # no line
+
+
+def test_record_hides_bet_link_tokens_in_the_line_and_the_journal(tmp_path):
+    """A flagged link carrying one, named (defanged) in #mod-log and the
+    journal (vezina-gcm.1): its token hidden, the rest as written."""
+    token = "AbC-_0123456789abcdefg"
+    shown = f"evil[.]example/r?u=bets[.]example[.]com/{token}"
+    hidden = shown.replace(token, links.TOKEN_MASK)
+    cog = MagicMock()
+    bot = SimpleNamespace(
+        config=Config(web=WebConfig(public_url="https://bets.example.com")),
+        journal=Journal(tmp_path / "j.jsonl"),
+        get_cog=lambda name: cog,
+    )
+    record(bot, "given_up", f"gave up on `{shown}`", links=(shown,), by={"why": shown}, n=3)
+    cog.queue.assert_called_once_with(f"gave up on `{hidden}`")
+    row = json.loads((tmp_path / "j.jsonl").read_text())
+    assert row["links"] == [hidden] and row["by"] == {"why": hidden} and row["n"] == 3
+    assert token not in json.dumps(row)

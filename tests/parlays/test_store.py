@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from tests.betting import cash
 from vezina import privacy
 from vezina.parlays import rules
 from vezina.parlays import store as parlays
@@ -53,11 +54,6 @@ async def place(db, user_id=1, stake=10, *legs: Leg, max_open=10, max_payout=0):
         max_payout=max_payout,
         at=NOW,
     )
-
-
-async def cash(db, user_id=1) -> int:
-    row = await db.fetchone("SELECT cash FROM stock_accounts WHERE user_id = ?", (user_id,))
-    return row["cash"]
 
 
 async def grade_all(db, parlay_id, *grades):
@@ -223,8 +219,19 @@ async def test_place_refuses_a_payout_past_the_ceiling(db):
     with pytest.raises(BetError, match="could pay more than"):
         await place(db, 1, 100, *huge)
     assert await cash(db) == market.STARTING  # nothing debited
-    capped = await place(db, 1, 100, *huge, max_payout=10_000)
-    assert capped.potential_payout == 10_000
+
+
+async def test_place_refuses_a_payout_past_the_ceiling_under_a_max_payout_cap(db):
+    """A cap doesn't let a long shot past the ceiling: its combined odds
+    (10 legs at 50.0: 9.8e19 odds_milli) would overflow SQLite's INTEGER
+    (vezina-gcm.4, V-28: OverflowError before, the panel left dead)."""
+    long_shots = [leg(g, 50_000) for g in range(1, 11)]
+    assert rules.combined_odds([50_000] * 10) > 2**63 - 1
+    with pytest.raises(BetError, match="could pay more than"):
+        await place(db, 1, 100, *long_shots, max_payout=10_000)
+    with pytest.raises(BetError, match="could pay more than"):
+        await place(db, 1, 100, *[leg(g, 100_000_000) for g in range(1, 4)], max_payout=10_000)
+    assert await cash(db) == market.STARTING  # nothing debited
 
 
 # ---- moderator voids --------------------------------------------------------
@@ -523,6 +530,21 @@ async def test_a_same_game_parlay_left_with_one_leg_pays_it_as_a_straight_bet(db
     assert voided is not None and (voided.status, voided.payout) == (VOID, 100)
 
 
+async def test_a_win_re_priced_to_the_stake_settles_as_refunded(db):
+    """A same game parlay whose void leaves legs re-priced below 1.00 pays
+    the stake back: refunded and counted as such, not a win (vezina-gcm.4,
+    V-31)."""
+    bet = await place_same_game(
+        db, 100, leg(1, 1050), leg(1, 1060, MATTHEWS), leg(1, 3000, NYLANDER)
+    )
+    await grade_all(db, bet.id, WON, WON, VOID)  # 1.05 x 1.06 x 0.85 = 0.946
+    settled = await parlays.settle(db, bet.id, at=NOW)
+    assert settled is not None and (settled.status, settled.payout) == (VOID, 100)
+    assert await cash(db) == market.STARTING
+    record = await parlays.stats(db, 1)
+    assert (record.won, record.pushed, record.best) == (0, 1, None)
+
+
 async def test_an_open_bets_payout_if_won_is_what_settling_pays_after_a_void(db):
     """payout_if_won: the potential payout until a leg pushes or is voided,
     then the legs left re-priced under the bet's cap, as `settle` pays them."""
@@ -718,3 +740,16 @@ async def test_a_placed_bets_odds_and_terms_can_never_be_changed(db):
     )
     row = await db.fetchone("SELECT odds_milli, payout FROM parlays WHERE id = 1")
     assert tuple(row) == (3818, 38)
+
+
+async def test_placed_bets_terms_locked_triggers_exist(db):
+    """068's triggers survive every migration since (vezina-gcm.4, V-32): a
+    migration rebuilding parlays or parlay_legs must recreate them (AGENTS.md)."""
+    rows = await db.fetchall(
+        "SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' AND name LIKE ?",
+        ("%terms_locked",),
+    )
+    assert sorted((r["name"], r["tbl_name"]) for r in rows) == [
+        ("parlay_legs_terms_locked", "parlay_legs"),
+        ("parlays_terms_locked", "parlays"),
+    ]

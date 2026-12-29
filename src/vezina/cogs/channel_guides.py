@@ -7,12 +7,12 @@ minutes per channel). Game channels aren't in the spec: the Live cog owns
 their topics.
 
 Guides (vezina.layout.guides) are bot embeds, one per channel, pinned. The
-message id is kept in kv (`guide:<channel>`); later runs edit it in place when
-the text changed, pin it again if it was unpinned, and post a new one if it was
-deleted. With the id lost (also when /setup renamed the channel: the key
-follows the name), the bot's guide already pinned in the channel is adopted
-rather than posted twice. The "pinned a message" notice Discord adds is
-deleted as housekeeping.
+message id is kept in kv (`guide:<channel>`, or a former name's key: /setup
+renamed the channel); later runs edit it in place when the text changed, pin
+it again if it was unpinned, and post a new one if it was deleted. With the id
+lost, the bot's guide already pinned in the channel (under any title the
+channel's guide has: betting on or off) is adopted rather than posted twice.
+The "pinned a message" notice Discord adds is deleted as housekeeping.
 A channel the bot can't post in is reported and skipped.
 """
 
@@ -28,8 +28,11 @@ from typing import TYPE_CHECKING, Any
 import discord
 from discord.ext import commands
 
+from vezina import names
 from vezina.layout.guides import (
     COLOUR,
+    MODERATORS,
+    MODERATORS_NO_BETTING,
     THE_BOOKS,
     THE_BOOKS_NO_BETTING,
     THE_BOOKS_NO_PROPS,
@@ -54,6 +57,23 @@ PIN_NOTICE_SCAN = 10  # newest messages searched for the pin notice right after 
 
 def kv_key(channel_name: str) -> str:
     return f"guide:{channel_name}"
+
+
+def guide_titles(guide: Guide) -> set[str]:
+    """Every title the guide of `guide`'s channel may have (its variants)."""
+    variants = (*all_guides(), THE_BOOKS_NO_PROPS, THE_BOOKS_NO_BETTING, MODERATORS_NO_BETTING)
+    return {g.title for g in variants if g.channel == guide.channel}
+
+
+def configured_guide(guide: Guide, config: Any) -> Guide:
+    """The variant of `guide` that only points at commands this config has."""
+    if guide is THE_BOOKS and not config.parlays.enabled:
+        return THE_BOOKS_NO_BETTING  # no betting commands to point at
+    if guide is THE_BOOKS and not (config.odds.prop_markets and config.odds.api_key):
+        return THE_BOOKS_NO_PROPS  # /props would say they aren't offered
+    if guide is MODERATORS and not config.parlays.enabled:
+        return MODERATORS_NO_BETTING  # no /bet-void or /bet-status
+    return guide
 
 
 def layout_channel(guild: Any, category: str, name: str) -> Any | None:
@@ -118,33 +138,43 @@ async def pin(bot: Any, channel: Any, message: Any) -> None:
 
 
 async def pinned_guide(bot: Any, channel: Any, guide: Guide) -> Any | None:
-    """The bot's own `guide` already pinned in `channel`, or None (also when
-    the pins can't be read)."""
+    """The bot's own guide of `guide`'s channel (any variant's title) already
+    pinned in `channel`, or None (also when the pins can't be read)."""
     me = bot.user
     if me is None:
         return None
+    titles = guide_titles(guide)
     try:
         async for message in channel.pins(limit=None):
-            if (
-                message.author.id == me.id
-                and message.embeds
-                and message.embeds[0].title == guide.title
-            ):
+            if message.author.id == me.id and message.embeds and message.embeds[0].title in titles:
                 return message
     except discord.HTTPException as exc:
         log.warning("pins of #%s not read: %s", guide.channel, exc)
     return None
 
 
+async def stored_guide(bot: Any, guide: Guide) -> tuple[str, dict]:
+    """(kv key, stored {"channel", "message"}) of `guide`'s message: under its
+    channel's key, else a former name's (/setup renamed the channel); ({} if none)."""
+    for name in (guide.channel, *names.FORMER_NAMES.get(guide.channel, ())):
+        stored = json.loads(await bot.db.kv_get(kv_key(name)) or "{}")
+        if stored.get("message"):
+            return kv_key(name), stored
+    return kv_key(guide.channel), {}
+
+
 async def sync_guide(bot: Any, channel: Any, guide: Guide, embed: discord.Embed) -> str | None:
     """Post, update or re-pin one guide. Returns what changed ("posted",
     "updated", "pinned") or None."""
     key = kv_key(guide.channel)
-    stored = json.loads(await bot.db.kv_get(key) or "{}")
+    found_key, stored = await stored_guide(bot, guide)
     message = None
     if stored.get("channel") == channel.id and stored.get("message"):
         with contextlib.suppress(discord.NotFound):
             message = await channel.fetch_message(stored["message"])
+    if message is not None and found_key != key:  # the channel was renamed
+        await bot.db.kv_set(key, json.dumps({"channel": channel.id, "message": message.id}))
+        await bot.db.kv_delete(found_key)
     if message is None and (message := await pinned_guide(bot, channel, guide)) is not None:
         log.info("guide in #%s: adopted the pinned message %s", guide.channel, message.id)
         await bot.db.kv_set(key, json.dumps({"channel": channel.id, "message": message.id}))
@@ -170,11 +200,7 @@ async def guides_step(bot: Any, guild: discord.Guild) -> str | None:
     channel_ids = {c.name: c.id for c in live_text_channels(guild)}
     counts: Counter[str] = Counter()
     failed: list[str] = []
-    for guide in all_guides():
-        if guide is THE_BOOKS and not bot.config.parlays.enabled:
-            guide = THE_BOOKS_NO_BETTING  # no betting commands to point at
-        elif guide is THE_BOOKS and not (bot.config.odds.prop_markets and bot.config.odds.api_key):
-            guide = THE_BOOKS_NO_PROPS  # /props would say they aren't offered
+    for guide in (configured_guide(g, bot.config) for g in all_guides()):
         channel = layout_channel(guild, guide.category, guide.channel)
         if channel is None:
             continue

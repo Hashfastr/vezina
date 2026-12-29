@@ -6,14 +6,14 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from vezina.web.app import BOT, NOT_FOUND_PAGE, SECURITY_HEADERS, STATIC_DIR, make_app
+from vezina.web.app import NOT_FOUND_PAGE, SECURITY_HEADERS, STATIC_DIR, make_app
 
 CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 
 @pytest.fixture
 async def client() -> AsyncIterator[TestClient[web.Request, web.Application]]:
-    bot: Any = SimpleNamespace(name="bot")
+    bot: Any = SimpleNamespace(name="bot", db=None)  # no path here is a token: no lookup
     async with TestClient(TestServer(make_app(bot))) as client:
         yield client
 
@@ -23,15 +23,11 @@ def assert_secured(response: Any, cache: str = "no-store") -> None:
     assert response.headers["X-Content-Type-Options"] == "nosniff"
     assert response.headers["Referrer-Policy"] == "no-referrer"
     assert response.headers["Cache-Control"] == cache
+    assert response.headers["Server"] == ""  # no aiohttp or Python version
 
 
 def test_security_headers_are_the_strict_set():
     assert SECURITY_HEADERS["Content-Security-Policy"] == CSP
-
-
-def test_make_app_holds_the_bot():
-    bot: Any = SimpleNamespace()
-    assert make_app(bot)[BOT] is bot
 
 
 async def test_healthz(client):

@@ -2,7 +2,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 import httpx
-import pytest
 
 from vezina.config import Config, OddsConfig, ParlaysConfig
 from vezina.games import store as games
@@ -14,6 +13,7 @@ from vezina.odds.service import (
     MONTH_SPENT,
     NO_GAME_SOON,
     NO_PRICES,
+    ON_DEMAND_SPENT,
     PROPS_DAY_SPENT,
     PROPS_NONE,
     PROPS_NOT_LISTED,
@@ -75,13 +75,6 @@ class FakeProvider:
         pass
 
 
-@pytest.fixture
-async def odds_db():
-    database = await cache.open_cache(":memory:")
-    yield database
-    await database.close()
-
-
 async def add_game(db, game_id=GAME, start=D):
     await games.upsert(db, ScheduledGame(game_id, "BOS", "TOR", start, "FUT"))
 
@@ -113,7 +106,7 @@ async def test_no_games_no_calls(db, odds_db):
     assert await odds.scheduled_refresh(m(-300)) == "There are no upcoming games to price."
     assert feed.calls == []
     board = await odds.fresh_quotes(m(-300))
-    assert (board.quotes, board.fetched_at, board.refreshed) == ((), None, False)
+    assert (board.quotes, board.fetched_at) == ((), None)
     assert feed.calls == []
 
 
@@ -147,7 +140,7 @@ async def test_metered_provider_only_at_targets_and_within_budget(db, odds_db):
     assert len(api.calls) == 2
     # the prices from -120 are 90 minutes old: on demand may spend the reserve
     board = await odds.fresh_quotes(m(-30))
-    assert board.refreshed and board.problem is None and len(api.calls) == 3
+    assert board.problem is None and len(api.calls) == 3
 
 
 async def test_on_demand_refreshes_stale_odds_once_and_reports_why_not(db, odds_db):
@@ -155,14 +148,14 @@ async def test_on_demand_refreshes_stale_odds_once_and_reports_why_not(db, odds_
     api = paid()
     odds = service(db, odds_db, api, provider="the-odds-api", requests_per_month=500)
     board = await odds.fresh_quotes(m(-300))
-    assert board.refreshed and board.problem is None and len(api.calls) == 1
+    assert board.problem is None and len(api.calls) == 1
     assert board.fetched_at == m(-300) and board.age(m(-290)) == timedelta(minutes=10)
     assert len(board.quotes) == 2
     again = await odds.fresh_quotes(m(-250))  # 50 minutes old: still fresh, no call
-    assert not again.refreshed and again.problem is None and len(api.calls) == 1
+    assert again.problem is None and len(api.calls) == 1
     api.fail = FetchError(THE_ODDS_API, "/odds", "HTTP 500")
     stale = await odds.fresh_quotes(m(-200))  # 100 minutes old: refresh, which fails
-    assert len(api.calls) == 2 and not stale.refreshed
+    assert len(api.calls) == 2
     assert stale.problem == "The odds source has no prices right now; try again later."
     # the cache's prices are too old to bet on: none are offered
     assert stale.quotes == () and stale.fetched_at == m(-300)
@@ -268,10 +261,10 @@ async def test_a_metered_source_refreshes_on_demand_only_within_a_day_of_a_game(
     far = await odds.fresh_quotes(m(-25 * 60))
     assert far.problem == NO_GAME_SOON and api.calls == []
     near = await odds.fresh_quotes(m(-23 * 60))
-    assert near.refreshed and len(api.calls) == 1
+    assert near.problem is None and len(api.calls) == 1
     feed = nhl()  # the free feed isn't limited
     free = service(db, await cache.open_cache(":memory:"), feed)
-    assert (await free.fresh_quotes(m(-25 * 60))).refreshed and len(feed.calls) == 1
+    assert (await free.fresh_quotes(m(-25 * 60))).problem is None and len(feed.calls) == 1
 
 
 async def test_fallback_when_the_feed_fails_or_is_empty_at_targets_only(db, odds_db):
@@ -314,9 +307,50 @@ async def test_a_call_pricing_only_started_games_leaves_the_odds_stale(db, odds_
     assert not await odds.is_fresh(m(-300))  # the feed's call priced only a started game
     # on demand: the fallback, though the feed was called moments ago
     board = await odds.fresh_quotes(m(-300))
-    assert board.refreshed and board.problem is None
+    assert board.problem is None
     assert (len(feed.calls), len(api.calls)) == (2, 2)
     assert {q.event.nhl_game_id for q in board.quotes} == {GAME}
+
+
+async def test_on_demand_metered_calls_spend_at_most_the_days_credits(db, odds_db):
+    """A morning of members asking every 10 minutes while the feed still
+    lists the day before's games: the fallback is asked on demand only within
+    [odds] on_demand_credits_per_day (6: two calls of 3) over 24 hours
+    (vezina-gcm.4, V-06: about 13 calls before); its scheduled calls don't
+    count and aren't limited."""
+    await add_game(db, YESTERDAY, m(-20 * 60))
+    await add_game(db)
+    feed, api = mornings_feed(), paid()
+    odds = service(db, odds_db, feed, api, fallback="the-odds-api", api_key="k")
+    boards = [await odds.fresh_quotes(m(minutes)) for minutes in range(-14 * 60, -11 * 60, 10)]
+    assert len(api.calls) == 2 and boards[0].problem is None
+    assert boards[-1].problem == NO_PRICES  # the feed's reason, as for a spent month
+    assert await cache.credits_used(odds_db, m(-24 * 60), on_demand=True) == 6
+    await odds.scheduled_refresh(m(-600))  # on schedule: not this budget's
+    assert len(api.calls) == 3
+    assert await cache.credits_used(odds_db, m(-24 * 60), on_demand=True) == 6
+    # 24 hours after the first on-demand call, one more fits
+    await add_game(db, GAME + 1, m(24 * 60))
+    await odds.fresh_quotes(m(10 * 60 + 1))
+    assert len(api.calls) == 4
+
+
+async def test_no_on_demand_credits_leave_a_metered_source_to_its_schedule(db, odds_db):
+    await add_game(db, YESTERDAY, m(-20 * 60))
+    await add_game(db)
+    feed, api = mornings_feed(), paid()
+    odds = service(
+        db, odds_db, feed, api, fallback="the-odds-api", api_key="k", on_demand_credits_per_day=0
+    )
+    board = await odds.fresh_quotes(m(-700))
+    assert api.calls == [] and board.problem == NO_PRICES  # the feed's reason
+    await odds.scheduled_refresh(m(-600))
+    assert len(api.calls) == 1
+    alone = paid()  # the provider itself
+    alone_db = await cache.open_cache(":memory:")
+    odds = service(db, alone_db, alone, provider="the-odds-api", on_demand_credits_per_day=0)
+    assert (await odds.fresh_quotes(m(-700))).problem == ON_DEMAND_SPENT
+    assert alone.calls == []
 
 
 async def test_a_feed_pricing_only_started_games_says_there_are_no_prices(db, odds_db):

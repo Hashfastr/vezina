@@ -22,8 +22,8 @@ A leg backs a game market (moneyline, puck line, total) or a player prop
   official player stats (boxscore and scoring summary).
 - `view`: the slip embed (leg marks, result), the settlement DM's text, a
   public bet's outcome post and the /bet panel's embed.
-- `offers` (pure): the cached odds as what a member can bet on, the leg
-  options' autocomplete and their compact keys, the odds board's lines.
+- `offers` (pure): the cached odds as what a member can bet on, their
+  compact keys (the menus' and the bet page's values), the odds board's lines.
 - `slip` (pure): the /bet panel's bet slip (vezina-90e): its menus (where
   to add, game, bet type, side; Player bets: team, player, bet), the legs as last
   priced, and taking back what placing found (a leg gone, a price moved).

@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
+import pytest
 
 from tests.fakes import fake_category, fake_channel, fake_guild, fake_interaction, fake_role
 from tests.layout.spec_lookup import channel_overwrites
@@ -21,6 +22,7 @@ from vezina.layout.reconcile import (
     RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
+    SyncRoleMentionable,
     SyncRolePermissions,
     reconcile,
 )
@@ -507,6 +509,39 @@ def test_snapshot_records_colours_but_not_a_configured_staff_role():
     assert CFG.roles.moderator not in snap.role_colours  # the spec's name for the staff role
 
 
+def test_snapshot_records_unmentionable_roles_but_never_the_moderators():
+    """vezina-gcm.5 (V-11): whether staff roles may be mentioned is the server's."""
+    tor, bos, mod = (
+        fake_role("Toronto Maple Leafs"),
+        fake_role("Boston Bruins"),
+        fake_role("Moderator"),
+    )
+    tor.mentionable, bos.mentionable, mod.mentionable = False, True, False
+    snap = setup_cog.snapshot_guild(fake_guild(roles=[tor, bos, mod]), CFG)
+    assert "Toronto Maple Leafs" in snap.unmentionable
+    assert not {"Boston Bruins", CFG.roles.moderator} & snap.unmentionable
+
+
+async def test_team_role_made_mentionable_and_a_role_above_the_bot_noted():
+    tor, bos = fake_role("Toronto Maple Leafs"), fake_role("Boston Bruins")
+    tor.mentionable = bos.mentionable = False
+    tor.edit = AsyncMock()
+    bos.edit = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "above"))
+    notes: list[str] = []
+    counts = await setup_cog.apply_actions(
+        fake_guild(roles=[tor, bos]),
+        [SyncRoleMentionable("Toronto Maple Leafs"), SyncRoleMentionable("Boston Bruins")],
+        CFG,
+        notes,
+    )
+    assert counts == {"SyncRoleMentionable": 1}
+    assert tor.edit.await_args.kwargs["mentionable"] is True
+    assert notes == [
+        '⚠️ Turn on "Allow anyone to @mention this role" for the Boston Bruins role '
+        "yourself (Server Settings → Roles)."
+    ]
+
+
 def test_summary_fits_a_discord_message():
     notes = [  # every team role above the bot's
         f"⚠️ Set the Team {i} role's colour to #ABCDEF yourself (Server Settings → Roles)."
@@ -683,7 +718,7 @@ async def test_apply_rename_edits_name_and_overwrites_in_one_edit():
     counts = await setup_cog.apply_actions(
         guild,
         [
-            RenameChannel(books.name, names.THE_BOOKS, deny_all),
+            RenameChannel(books.name, names.THE_BOOKS, names.STOCKS, deny_all),
             SyncOverwrites(names.THE_BOOKS, False, deny_all),  # tracked by its new name
         ],
         CFG,
@@ -692,6 +727,29 @@ async def test_apply_rename_edits_name_and_overwrites_in_one_edit():
     first = books.edit.await_args_list[0].kwargs
     assert first["name"] == names.THE_BOOKS
     assert first["overwrites"][guild.default_role].view_channel is False
+
+
+@pytest.mark.parametrize("namesake_first", [False, True])
+async def test_apply_rename_skips_a_namesake_in_another_category(namesake_first):
+    """vezina-gcm.5 (V-04): staff's own #stocks-chat elsewhere (listed before
+    or after) keeps its name and overwrites; the one in Stocks is renamed."""
+    stocks, books = formerly_named_books()
+    staff = fake_category(names.STAFF)
+    namesake = fake_channel(books.name, staff, channel_id=88)
+    channels = [namesake, books] if namesake_first else [books, namesake]
+    guild = fake_guild(categories=[stocks, staff], channels=channels)
+    deny_all = {EVERYONE: (frozenset(), frozenset({"view_channel"}))}
+    counts = await setup_cog.apply_actions(
+        guild,
+        [
+            RenameChannel(books.name, names.THE_BOOKS, names.STOCKS, deny_all),
+            SyncOverwrites(names.THE_BOOKS, False, deny_all),
+        ],
+        CFG,
+    )
+    assert counts == {"RenameChannel": 1, "SyncOverwrites": 1}
+    namesake.edit.assert_not_awaited()
+    assert books.edit.await_args_list[0].kwargs["name"] == names.THE_BOOKS
 
 
 async def test_setup_renames_the_old_channel_in_place(db):

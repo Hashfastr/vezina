@@ -51,13 +51,16 @@
     failed: "Something went wrong. Reload the page and try again.",
     updating: "Updating…",
     placing: "Placing…",
-    post: "Post in #the-books", // checked: the draft's `public`
+    post: "Post to #the-books", // checked: the draft's `public` (the panel's POST_TO_BOOKS)
     // a placed same game parlay's note (vezina.parlays.view same_game_note)
     sameGameNote: (factor) => `Same game parlay, odds multiplied x ${factor} legs 2 onward`,
   };
   const STATUS = { open: "Open", won: "Won", lost: "Lost", push: "Push", void: "Void" };
 
   const main = document.getElementById("page");
+  // the live region (outside #page, which is drawn anew): what is said here
+  // is read out; the texts on the page show it
+  const live = document.getElementById("announce");
   const ui = {}; // the slip view's lasting elements
   let state = null; // the link's state as last read (vezina.web.api state_json)
   let draft = null; // the slip as edited here: {legs, stake, public}
@@ -71,9 +74,11 @@
   let gamesError = "";
   let gamesRead = 0; // the latest games request (older answers are dropped)
   let adding = null; // the leg being added: {gameId, type, team, playerId, key, props}
-  let pending = {}; // offer key -> the title of a leg added here, not priced yet
+  // offer key -> a leg added here, not priced yet: {title, odds_milli, odds_text} as picked
+  let pending = {};
   let moved = {}; // offer key -> its odds before they moved
   let placedMessage = ""; // the placed bet's banner: how placing went, or that it settled
+  let linkGone = false; // the placed bet's link stopped working (404): no more updates
   let focusHeading = false; // just placed here: the placed bet's heading takes the focus
   let pollTimer = 0;
   let focusId = ""; // focus this element after the next draw
@@ -210,13 +215,16 @@
   }
 
   /** A refused request's state (`body.state`) taken back; placed elsewhere
-      (on Discord, in another tab), the refusal says so on the placed bet. */
+      (on Discord, in another tab), the refusal says so on the placed bet.
+      A refusal arriving once the bet is shown changes nothing: its receipt stays. */
   function adoptRefused(body) {
+    if (state.bet) return;
     if (body.state.bet) placedMessage = body.error;
     applyState(body.state, true);
   }
 
-  /** Remember the legs whose odds moved since `before`: what to say. */
+  /** Remember the legs whose odds moved since `before`, or since they were
+      picked (`pending`): what to say. */
   function noteMoves(before, next) {
     const legs = next.slip ? next.slip.legs : [];
     const keys = new Set(legs.map((leg) => leg.key));
@@ -225,7 +233,7 @@
     const old = new Map(before.slip.legs.map((leg) => [leg.key, leg]));
     const titles = [];
     for (const leg of legs) {
-      const was = old.get(leg.key);
+      const was = old.get(leg.key) || pending[leg.key];
       if (!was || was.odds_milli === null || leg.odds_milli === null) continue;
       if (was.odds_milli !== leg.odds_milli) {
         moved[leg.key] = was.odds_text;
@@ -340,7 +348,8 @@
         "section",
         { class: "card", "aria-labelledby": "legs-title" },
         (ui.kind = el("h2", { id: "legs-title" })), // the slip's kind heads its legs
-        (ui.legs = el("ol", { class: "legs" })),
+        // role: a list styled without markers isn't one to VoiceOver otherwise
+        (ui.legs = el("ol", { class: "legs", role: "list" })),
         el(
           "div",
           { class: "add" },
@@ -375,7 +384,7 @@
           el("label", { for: "post-public", text: T.post }),
         ),
         (ui.error = el("p", { class: "error", role: "alert" })),
-        (ui.status = el("p", { class: "status", role: "status" })),
+        (ui.status = el("p", { class: "status" })), // read out through `live`
         (ui.place = el("button", {
           type: "button",
           id: "place",
@@ -406,6 +415,9 @@
     const current = sameLegs();
     ui.member.textContent = memberText();
     ui.kind.textContent = current ? slip.kind || T.legs : T.updating;
+    // placing sends the stake and audience as they are: no change meanwhile
+    ui.stake.disabled = placing;
+    ui.post.disabled = placing;
     drawStakeNote();
     drawLegs();
     drawAdd();
@@ -438,7 +450,7 @@
   }
 
   function legRow(key, n, priced) {
-    const title = priced ? priced.title : pending[key] || `Leg ${n + 1}`;
+    const title = priced ? priced.title : pending[key] ? pending[key].title : `Leg ${n + 1}`;
     const [game, pick] = splitTitle(title);
     const refusal = priced && priced.refusal;
     let note = null;
@@ -472,7 +484,8 @@
           id: `remove-${n}`,
           "aria-label": `Remove leg ${n + 1}: ${title}`,
           disabled: placing,
-          onclick: () => removeLeg(n),
+          // a double click's second lands on the next leg's ×, drawn in its place
+          onclick: (event) => event.detail < 2 && removeLeg(n),
         },
         "×",
       ),
@@ -565,7 +578,7 @@
       steps.append(step("add-game", "Game", gameMenu));
       if (!items.length) note = el("p", { class: "note refusal", text: addAnswer().text });
       if (picked) note = gameSteps(steps, picked, playerBets) || note;
-      if (adding.key) odds = adding.odds;
+      if (adding.key) odds = adding.bet.odds_text;
     }
     steps.append(
       el(
@@ -576,7 +589,7 @@
           id: "add-confirm",
           class: "primary",
           text: "Add to slip",
-          disabled: !adding.key,
+          disabled: !adding.key || placing,
           onclick: addLeg,
         }),
       ),
@@ -618,11 +631,9 @@
     }
     if (adding.type === PROPS) return propSteps(steps, picked);
     if (adding.type) {
-      const sides = (picked.sides[adding.type] || []).map((s) => ({
-        value: s.key,
-        label: s.label,
-      }));
-      const pick = (key) => pickBet(key, picked);
+      const bets = picked.sides[adding.type] || [];
+      const sides = bets.map((s) => ({ value: s.key, label: s.label }));
+      const pick = (key) => pickBet(key, bets);
       steps.append(
         step("add-bet", "Bet", menu("add-bet", "Pick your bet", sides, adding.key, pick)),
       );
@@ -727,7 +738,7 @@
       markets.size > 1
         ? [...markets.entries()].map(([label, options]) => ({ label, options }))
         : [...markets.values()].flat();
-    const pick = (key) => pickProp(key, picked);
+    const pick = (key) => pickBet(key, props.list);
     steps.append(
       step("add-bet", "Bet", menu("add-bet", "Pick your bet", betItems, adding.key, pick)),
     );
@@ -735,9 +746,9 @@
   }
 
   function newAdding() {
-    // the picks so far; `key`, `odds` and `title`: the bet picked, ready to add
+    // the picks so far; `key` and `bet` (api side_json): the bet picked, ready to add
     const fresh = { gameId: null, type: null, team: null, playerId: null, props: null };
-    Object.assign(fresh, { key: null, odds: "", title: "" });
+    Object.assign(fresh, { key: null, bet: null });
     fresh.gameId = onlyGame();
     return fresh;
   }
@@ -804,27 +815,19 @@
     drawSlip();
   }
 
-  function pickBet(key, picked) {
-    const side = (picked.sides[adding.type] || []).find((s) => s.key === key);
-    if (!side) return;
-    const title = `${picked.away} @ ${picked.home}: ${side.label}`;
-    Object.assign(adding, { key, odds: side.odds_text, title });
-    focusId = "add-bet";
-    drawSlip();
-  }
-
-  function pickProp(key, picked) {
-    const prop = adding.props.list.find((p) => p.key === key);
-    if (!prop) return;
-    const title = `${picked.away} @ ${picked.home}: ${prop.player} ${prop.pick}`;
-    Object.assign(adding, { key, odds: prop.odds_text, title });
+  /** The bet `key` picked from `bets` (a game's sides or its player bets). */
+  function pickBet(key, bets) {
+    const bet = bets.find((b) => b.key === key);
+    if (!bet) return;
+    Object.assign(adding, { key, bet });
     focusId = "add-bet";
     drawSlip();
   }
 
   function addLeg() {
     if (!adding || !adding.key) return;
-    pending[adding.key] = adding.title;
+    const { title, odds_milli, odds_text } = adding.bet; // its odds: what a move is from
+    pending[adding.key] = { title, odds_milli, odds_text };
     draft.legs = [...draft.legs, adding.key];
     adding = null;
     focusId = "add";
@@ -873,8 +876,11 @@
 
   function drawSummary(current) {
     const slip = state.slip;
-    ui.totals.classList.toggle("stale", !current);
-    ui.totals.setAttribute("aria-busy", current ? "false" : "true");
+    // the totals are the bot's for its stake: stale while another is typed
+    const typed = parseStake(ui.stake.value);
+    const fresh = current && !typed.error && typed.stake === state.draft.stake;
+    ui.totals.classList.toggle("stale", !fresh);
+    ui.totals.setAttribute("aria-busy", fresh ? "false" : "true");
     ui.totals.replaceChildren(
       row("Total odds", slip.odds_text || "—"),
       row(T.payout, slip.payout !== null ? `${pts(slip.payout)} points` : "—"),
@@ -950,7 +956,7 @@
   }
 
   async function refresh() {
-    await flush();
+    if (!(await flush())) return; // the refused save said why
     const answer = await send("GET", "state");
     if (!answer.ok) {
       sayError(answer.body.error);
@@ -958,6 +964,7 @@
     }
     const changed = answer.body.version !== state.version;
     clearMessages();
+    gamesFor = null; // the add-leg menus' odds are as old: read them again
     applyState(answer.body, true);
     if (changed && !state.bet) say(T.changed);
   }
@@ -969,6 +976,7 @@
     moved = {};
     if (ui.error) ui.error.textContent = "";
     if (ui.status) ui.status.textContent = "";
+    announce("");
   }
 
   function sayError(text) {
@@ -977,6 +985,11 @@
 
   function say(text) {
     if (ui.status) ui.status.textContent = text;
+    announce(text);
+  }
+
+  function announce(text) {
+    if (live) live.textContent = text;
   }
 
   // ---- the placed bet ------------------------------------------------------------------
@@ -1008,9 +1021,11 @@
       );
     });
     const open = bet.status === "open";
+    const updating = open && !linkGone;
     const when = [`Placed ${timeText(bet.placed_at)}.`];
     if (bet.settled_at) when.push(`Settled ${timeText(bet.settled_at)}.`);
-    if (open) when.push("This page updates every minute until the bet settles.");
+    if (updating) when.push("This page updates every minute until the bet settles.");
+    const message = linkGone ? T.gone : placedMessage;
     const heading = el("h1", { tabindex: "-1", text: `${bet.kind} #${bet.id}` });
     main.replaceChildren(
       el(
@@ -1024,12 +1039,12 @@
         ),
         el("p", { class: "kind" }, chip(bet.status)),
       ),
-      el("p", { class: "status banner", role: "status", text: placedMessage }),
+      el("p", { class: "status banner", text: message }), // read out through `live`
       el(
         "section",
         { class: "card", "aria-labelledby": "legs-title" },
         el("h2", { id: "legs-title", text: "Legs" }),
-        el("ol", { class: "legs" }, legs),
+        el("ol", { class: "legs", role: "list" }, legs),
       ),
       el(
         "section",
@@ -1047,13 +1062,14 @@
         el("p", { class: "hint", text: when.join(" ") }),
       ),
     );
+    announce(message);
     placedMessage = "";
     if (focusHeading) {
       focusHeading = false;
       heading.focus();
     }
     clearTimeout(pollTimer);
-    if (open) pollTimer = setTimeout(poll, MINUTE);
+    if (updating) pollTimer = setTimeout(poll, MINUTE);
   }
 
   async function poll() {
@@ -1068,7 +1084,12 @@
       applyState(answer.body, true);
       return;
     }
-    if (answer.status !== 404) pollTimer = setTimeout(poll, MINUTE);
+    if (answer.status === 404) {
+      linkGone = true;
+      showPlaced();
+      return;
+    }
+    pollTimer = setTimeout(poll, MINUTE);
   }
 
   // ---- start --------------------------------------------------------------------------

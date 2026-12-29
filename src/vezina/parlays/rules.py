@@ -50,7 +50,7 @@ the stake is refunded (status VOID).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -161,12 +161,11 @@ class Slip:
 
 @dataclass(frozen=True)
 class Limits:
-    """[parlays] limits; 0 for max_stake / max_payout means none."""
+    """[parlays] limits; 0 for max_stake means none."""
 
     max_legs: int
     max_open: int
     max_stake: int
-    max_payout: int
     max_odds_age: timedelta
 
     @classmethod
@@ -175,7 +174,6 @@ class Limits:
             max_legs=config.max_legs,
             max_open=config.max_open,
             max_stake=config.max_stake,
-            max_payout=config.max_payout,
             max_odds_age=timedelta(minutes=config.bet_max_age_minutes),
         )
 
@@ -214,15 +212,15 @@ class GameStats:
     last_scorer: int | None  # (None: no such goal)
 
 
-# a stat prop's market -> the stat it is over or under
-STATS: dict[str, Callable[[PlayerLine], int]] = {
-    GOALS: lambda line: line.goals,
-    ASSISTS: lambda line: line.assists,
-    POINTS: lambda line: line.points,
-    SHOTS: lambda line: line.shots,
-    BLOCKS: lambda line: line.blocks,
-    PP_POINTS: lambda line: line.pp_points,
-    SAVES: lambda line: line.saves,
+# a stat prop's market -> the PlayerLine field it is over or under
+STAT_FIELDS = {
+    GOALS: "goals",
+    ASSISTS: "assists",
+    POINTS: "points",
+    SHOTS: "shots",
+    BLOCKS: "blocks",
+    PP_POINTS: "pp_points",
+    SAVES: "saves",
 }
 
 
@@ -363,11 +361,13 @@ def selection_error(leg: Leg) -> str | None:
     return None
 
 
-def payout_error(slip: Slip, max_payout: int = 0) -> str | None:
+def payout_error(slip: Slip) -> str | None:
     """Refusal when the slip could pay more than PAYOUT_CEILING, else None. A
     same game parlay's odds count untrimmed: a void re-prices the legs left,
-    which may then pay more than all of them did, never more than that."""
-    if payout(slip.stake, [leg.odds_milli for leg in slip.legs], max_payout) > PAYOUT_CEILING:
+    which may then pay more than all of them did, never more than that. Any
+    max_payout cap doesn't count either: the ceiling also keeps the bet's
+    combined odds (odds_milli, at most 1000 x its payout) SQLite-safe."""
+    if payout(slip.stake, [leg.odds_milli for leg in slip.legs]) > PAYOUT_CEILING:
         return (
             f"This slip could pay more than {PAYOUT_CEILING:,} points, the most a bet "
             "can pay; lower the stake or drop a leg."
@@ -536,7 +536,7 @@ def slip_error(
         return "Stake at least 1 point."
     if limits.max_stake and slip.stake > limits.max_stake:
         return f"The most you can stake is {limits.max_stake} points."
-    if (error := payout_error(slip, limits.max_payout)) is not None:
+    if (error := payout_error(slip)) is not None:
         return error
     return cash_error(slip.stake, cash) or open_limit_error(open_count, limits.max_open)
 
@@ -584,7 +584,8 @@ def grade_prop(selection: Selection, stats: GameStats) -> tuple[str, str | None]
             raise ValueError(f"not a stat prop pick: {selection}")
         if selection.market == SAVES and not (line.goalie and line.started):
             return VOID, "the goalie didn't start"
-        margin = STATS[selection.market](line) - selection.point
+        stat: int = getattr(line, STAT_FIELDS[selection.market])
+        margin = stat - selection.point
         if selection.side == UNDER:
             margin = -margin
         return (WON if margin > 0 else LOST if margin < 0 else PUSH), None
@@ -607,16 +608,19 @@ def slip_result(
 ) -> tuple[str, int]:
     """(status, payout) from each leg's (odds_milli, grade or None if pending):
     (LOST, 0) once any leg lost, even with legs pending; (OPEN, 0) while any
-    is pending; else (WON, payout of the won legs) or, with no leg won, (VOID,
-    stake): the refund. A same game parlay's won legs are trimmed by its
-    factor once per won leg beyond the first: its push and void legs drop
-    out and the rest are re-priced (one left pays as a game or player bet)."""
+    is pending; else (WON, payout of the won legs) or, with no leg won or a
+    payout no more than the stake (a same game parlay re-priced below 1.00, a
+    max_payout cap at the stake), (VOID, stake): the refund. A same game
+    parlay's won legs are trimmed by its factor once per won leg beyond the
+    first: its push and void legs drop out and the rest are re-priced (one
+    left pays as a game or player bet)."""
     grades = [grade for _, grade in legs]
     if LOST in grades:
         return LOST, 0
     if None in grades:
         return OPEN, 0
     won = [odds for odds, grade in legs if grade == WON]
-    if not won:
+    paid = payout(stake, won, max_payout, same_game_factor_milli)
+    if paid <= stake:  # no leg won, or the win pays only the stake back
         return VOID, stake
-    return WON, payout(stake, won, max_payout, same_game_factor_milli)
+    return WON, paid

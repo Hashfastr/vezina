@@ -11,6 +11,8 @@ Guarantees:
 - Spec role permissions are only ever added (SyncRolePermissions), never removed.
 - Roles the spec gives a colour are recoloured to it (SyncRoleColour); a role
   without a spec colour keeps the server's.
+- Roles the spec makes mentionable are made so (SyncRoleMentionable), never
+  the reverse.
 - Channels are matched by name only (kind is not compared).
 - Every category/channel that already exists gets a SyncOverwrites (a moved
   channel's MoveChannel carries its overwrites instead: one edit does both),
@@ -39,6 +41,8 @@ class GuildSnapshot:
     locations: dict[str, str | None] = field(default_factory=dict)
     role_perms: dict[str, frozenset[str]] = field(default_factory=dict)  # granted flags
     role_colours: dict[str, int] = field(default_factory=dict)  # roles whose colour /setup owns
+    # roles not mentionable whose mention setting /setup owns (not the moderators')
+    unmentionable: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,13 @@ class SyncRoleColour:
 
     name: str
     color: int
+
+
+@dataclass(frozen=True)
+class SyncRoleMentionable:
+    """Make an existing role mentionable (its spec says so)."""
+
+    name: str
 
 
 @dataclass(frozen=True)
@@ -91,11 +102,12 @@ class MoveChannel:
 
 @dataclass(frozen=True)
 class RenameChannel:
-    """Rename a channel still under a former name and set its role overwrites in
-    the same edit."""
+    """Rename the channel still under a former name in `category` (never a
+    namesake elsewhere) and set its role overwrites in the same edit."""
 
     former_name: str
     name: str
+    category: str
     overwrites: Overwrites
 
 
@@ -111,6 +123,7 @@ class SyncOverwrites:
 Action = (
     CreateRole
     | SyncRoleColour
+    | SyncRoleMentionable
     | SyncRolePermissions
     | CreateCategory
     | CreateChannel
@@ -146,7 +159,12 @@ def _role_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
         for r in spec.roles
         if r.color and r.name in snapshot.role_colours and snapshot.role_colours[r.name] != r.color
     ]
-    return [*created, *recoloured, *granted]
+    mentionable: list[Action] = [
+        SyncRoleMentionable(r.name)
+        for r in spec.roles
+        if r.mentionable and r.name in snapshot.unmentionable
+    ]
+    return [*created, *recoloured, *mentionable, *granted]
 
 
 def _category_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
@@ -169,7 +187,7 @@ def _channel_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
                 in_category = snapshot.categories.get(cat.name, {})
                 former = next((n for n in ch.former_names if n in in_category), None)
                 if former is not None:
-                    actions.append(RenameChannel(former, ch.name, ow))
+                    actions.append(RenameChannel(former, ch.name, cat.name, ow))
                 else:
                     actions.append(CreateChannel(ch.name, ch.kind, cat.name, ch.topic, ow))
                 continue

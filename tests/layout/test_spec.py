@@ -1,8 +1,13 @@
+from typing import Any
+
+from tests.fakes import fake_role
 from tests.layout.spec_lookup import channel_overwrites, home_category
 from vezina import names
 from vezina.config import Config, RolesConfig
+from vezina.layout.materialize import materialize
 from vezina.layout.spec import (
     EVERYONE,
+    SEND_FLAGS,
     Access,
     CategorySpec,
     ServerSpec,
@@ -49,6 +54,14 @@ def test_roles_present():
     minor = next(r for r in SPEC.roles if r.name == ROLES.minor)
     assert not minor.hoist and not minor.mentionable
     assert next(r for r in SPEC.roles if r.name == "Boston Bruins").color == 0xFFB81C
+
+
+def test_team_roles_are_mentionable():
+    """vezina-gcm.5 (V-11): a moderator mentions a team role in #news-feed to
+    forward a post to its feed; Discord offers only mentionable roles to
+    members who may not mention @everyone."""
+    by_name = {r.name: r for r in SPEC.roles}
+    assert all(by_name[t.name].mentionable for t in TEAMS)
 
 
 def test_every_team_has_category_with_three_channels():
@@ -302,3 +315,33 @@ def test_boarding_is_public_read_only_with_reactions():
     assert can(SPEC, names.BOARDING, member, "add_reactions")
     assert not can(SPEC, names.BOARDING, member, "send_messages")
     assert not can(SPEC, names.BOARDING, {ROLES.unverified})
+
+
+def test_only_moderators_and_the_bot_may_post_in_news_feed_threads_included():
+    """vezina-gcm.5: #news-feed (read-only) denies @everyone every way to post,
+    threads included; only the moderator role is allowed back in, and only its
+    plain messages (no threads). The bot's own role gets its overwrite when
+    materialized (test_materialize_lets_the_bot_post_in_news_feed)."""
+    ow = channel_overwrites(SPEC, names.NEWS_FEED)
+    assert ow is not None
+    assert set(SEND_FLAGS) <= ow[EVERYONE][1]
+    posters = {role: allow & set(SEND_FLAGS) for role, (allow, _) in ow.items()}
+    assert {role: flags for role, flags in posters.items() if flags} == {
+        ROLES.moderator: {"send_messages"}
+    }
+
+
+def test_materialize_lets_the_bot_post_in_news_feed():
+    ow = channel_overwrites(SPEC, names.NEWS_FEED)
+    assert ow is not None
+    everyone, mod, news, bot = (
+        fake_role(EVERYONE),
+        fake_role(ROLES.moderator, 1),
+        fake_role(ROLES.news, 2),
+        fake_role("Vezina", 3),
+    )
+    roles: Any = {EVERYONE: [everyone], ROLES.moderator: [mod], ROLES.news: [news]}
+    result = materialize(ow, roles, bot)
+    may_post = [role for role, o in result.items() if any(getattr(o, f) for f in SEND_FLAGS)]
+    assert may_post == [mod, bot]
+    assert not any(getattr(result[everyone], flag) is not False for flag in SEND_FLAGS)

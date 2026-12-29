@@ -49,7 +49,6 @@ from vezina.parlays.rules import (
     prop_point_ok,
 )
 from vezina.parlays.view import STAT_NAMES, odds_text
-from vezina.services.choices import CHOICE_NAME_MAX
 from vezina.services.text import EMBED_FIELD_MAX
 
 # market <-> its code in an offer key
@@ -69,6 +68,7 @@ CODES = {
     LAST_GOAL: "lgs",
 }
 MARKET_OF_CODE = {code: market for market, code in CODES.items()}
+KEY_MAX = 100  # an offer key's longest: a menu option's value (Discord's limit)
 # the prop markets as they are listed (the panel's menus, /props): the most bet first
 PROP_ORDER = (
     ANYTIME_GOAL,
@@ -212,7 +212,7 @@ def _parse_prop_key(parts: Sequence[str]) -> tuple[int, Selection] | None:
 def parse_key(text: str) -> tuple[int, Selection] | None:
     """(game id, pick) of an `offer_key`, or None when `text` isn't one."""
     parts = text.strip().split(":")
-    if len(text) > CHOICE_NAME_MAX:
+    if len(text) > KEY_MAX:
         return None
     if len(parts) == 5:
         return _parse_prop_key(parts)
@@ -281,6 +281,20 @@ def side_order(offer: Offer) -> int:
     return order.get(offer.selection.side, 2)
 
 
+def market_sides(offered: Iterable[Offer], market: str) -> list[Offer]:
+    """The offers in `market` (pass one game's), in `side_order`."""
+    return sorted((o for o in offered if o.selection.market == market), key=side_order)
+
+
+def game_firsts(offered: Iterable[Offer]) -> dict[int, Offer]:
+    """Each game on offer's first offer (its teams and start), the earliest
+    game first."""
+    firsts: dict[int, Offer] = {}
+    for offer in sorted(offered, key=lambda o: (o.start, o.game_id)):
+        firsts.setdefault(offer.game_id, offer)
+    return firsts
+
+
 def _short_pick(selection: Selection) -> str:
     """A pick within its market's line: "TOR", "TOR -1.5", "Over 6.5"."""
     if selection.market == MONEYLINE or selection.point is None:
@@ -294,8 +308,7 @@ def game_lines(offered: Sequence[Offer]) -> list[str]:
     """One game's markets, a line each: "Moneyline: BOS +130 (2.30) · TOR -150 (1.666)"."""
     lines = []
     for market, label in ((MONEYLINE, "Moneyline"), (PUCKLINE, "Puck line"), (TOTAL, "Total")):
-        picks = sorted((o for o in offered if o.selection.market == market), key=side_order)
-        if picks:
+        if picks := market_sides(offered, market):
             text = " · ".join(
                 f"{_short_pick(o.selection)} {odds_text(o.odds_milli)}" for o in picks
             )

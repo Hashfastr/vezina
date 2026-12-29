@@ -161,8 +161,8 @@ NEWS_FEED = Guide(
     """\
 NHL news headlines, posted by the bot.
 
-A post here that mentions a team's role (the role itself, not its name typed as text) is \
-forwarded to that team's feed channel too.
+A moderator's post here that mentions a team's role (the role picked from the @ list, \
+not its name typed as text) is forwarded to that team's feed channel too.
 
 `/newsfeed leave` hides this channel; `/newsfeed join` brings it back.""",
 )
@@ -191,13 +191,19 @@ The moderators give the Women in Hockey role that shows this channel: ask one to
 join or leave.""",
 )
 
-MODERATORS = Guide(
-    names.STAFF,
-    names.MODERATORS,
-    "Moderator command reference",
-    """\
+
+def _moderators(betting: bool) -> str:
+    """The moderators' command reference; the betting commands only with
+    [parlays] enabled (cogs.parlays registers them only then)."""
+    bets = (
+        "\n\n**Betting**\n`/bet-void`: void a bet or one leg (refunded, or the leg dropped)"
+        "\n`/bet-status`: the odds source, its calls and credits"
+        if betting
+        else ""
+    )
+    return f"""\
 **Members**
-`/skrum`: move up to 5 members' last 5 minutes to {#skrum}, muting them where they were
+`/skrum`: move up to 5 members' last 5 minutes to {{#skrum}}, muting them where they were
 `/exile add` · `/exile list`; let someone out by taking the Exiled role off them \
 (one listed in config.toml gets it back: take their ID out of `[exile] user_ids`)
 Gender (Male, Female, Unspecified) and Women in Hockey: give or take the roles by hand; \
@@ -210,12 +216,25 @@ the bot remembers a gender role you give
 `/wordlist add` · `/wordlist remove` · `/wordlist check`
 `/links add` · `/links remove` · `/links list`: links quarantined on sight
 `/feed add` · `/feed remove` · `/feed list` · `/feed backfill`
-`/post`: publish or update the announcement or rules
+`/post`: publish or update the announcement or rules{bets}
 
 **Bot**
 `/refresh`: run the periodic updates now (standings, tickers, games, feeds)
 `/change-log`: what changed in Vezina since the last release
-Archive a channel: drag it into the Archive category and sync its permissions""",
+Archive a channel: drag it into the Archive category and sync its permissions"""
+
+
+MODERATORS = Guide(
+    names.STAFF,
+    names.MODERATORS,
+    "Moderator command reference",
+    _moderators(betting=True),
+)
+
+# the reference while [parlays] enabled is false (cogs.channel_guides pins it
+# instead of MODERATORS): no betting commands exist
+MODERATORS_NO_BETTING = Guide(
+    MODERATORS.category, MODERATORS.channel, MODERATORS.title, _moderators(betting=False)
 )
 
 

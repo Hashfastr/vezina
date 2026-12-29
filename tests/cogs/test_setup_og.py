@@ -138,3 +138,30 @@ async def test_one_run_at_a_time(db):
         _, inter = await run(cog, guild)
     assert inter.sent == [(cog_mod.OG_RUNNING, {"ephemeral": True})]
     guild.create_role.assert_not_awaited()
+
+
+async def test_a_role_deleted_mid_run_stops_it(db):
+    """vezina-gcm.5 (V-34): Unknown Role isn't members leaving: stop, don't count them."""
+    og = og_role()
+    first, second = member(10), member(11)
+    unknown_role = {"code": cog_mod.UNKNOWN_ROLE, "message": "Unknown Role"}
+    first.add_roles = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404), unknown_role))
+    guild = fake_guild(roles=[og], members=[first, second])
+    cog, _ = make(db, guild)
+    _, inter = await run(cog, guild)
+    second.add_roles.assert_not_awaited()
+    text = inter.sent[-1][0]
+    assert "left the server" not in text
+    assert "⚠️ Stopped: The OG Blackjack role was deleted meanwhile" in text
+
+
+async def test_an_unchunked_server_is_chunked_first(db):
+    """vezina-gcm.5 (V-34): right after a start the member cache may be partial."""
+    late = member(11)
+    guild = fake_guild(roles=[og_role()], members=[member(10)])
+    guild.chunked = False
+    guild.chunk = AsyncMock(side_effect=lambda: guild.members.append(late))
+    cog, _ = make(db, guild)
+    await run(cog, guild)
+    guild.chunk.assert_awaited_once()
+    late.add_roles.assert_awaited_once()

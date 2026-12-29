@@ -44,4 +44,15 @@ def test_the_page_is_titled_hockbeting():
     assert shell.TITLE == "Hock(b)et(ting)"
     script = (STATIC_DIR / "page.js").read_text()
     assert f'title: "{shell.TITLE}"' in script
-    assert "Your bet slip" not in script
+
+
+def test_the_pages_live_region_is_outside_what_page_js_draws():
+    """vezina-gcm.3 (V-25): page.js redraws #page; what it says is read out
+    through a live region that stays, out of sight but not display: none."""
+    page = shell.html({"error": "x"})
+    region = f'<p id="{shell.ANNOUNCE_ID}" class="visually-hidden" role="status"></p>'
+    assert f"</main>\n{region}\n</body>" in page
+    assert f'document.getElementById("{shell.ANNOUNCE_ID}")' in (STATIC_DIR / "page.js").read_text()
+    css = (STATIC_DIR / "style.css").read_text()
+    rule = css[css.index(".visually-hidden,") : css.index("}", css.index(".visually-hidden,"))]
+    assert "clip-path" in rule and "display" not in rule

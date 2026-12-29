@@ -11,9 +11,10 @@ vezina.odds.providers) and calls them:
   that priced only started games doesn't count: the NHL feed lists the day
   before's games until late morning, vezina-8jl), refresh first if allowed
   (the reserve may be used; a metered source only when a game starts within
-  ON_DEMAND_METERED; the fallback even when the provider was called moments
-  ago), then return the cached prices no older than that, how old they are
-  and, if they couldn't be refreshed, why.
+  ON_DEMAND_METERED, and only within [odds] on_demand_credits_per_day over
+  24 hours, the ledger's on_demand calls; the fallback even when the
+  provider was called moments ago), then return the cached prices no older
+  than that, how old they are and, if they couldn't be refreshed, why.
 - `status(now)`: what moderators see (`status_lines`): the source, its last
   and next call, the credits used and left this month.
 
@@ -83,6 +84,7 @@ MONTH_SPENT = "This month's odds budget is spent."
 # decision, 2026-12-25): off days and breaks spend no credits on requests
 ON_DEMAND_METERED = timedelta(hours=24)
 NO_GAME_SOON = "No game starts within a day; the odds are refreshed on game days."
+ON_DEMAND_SPENT = "Today's budget for refreshing the odds on request is spent; try again later."
 # player props (member-facing reasons they aren't there)
 PROPS_OFF = "Player props aren't offered here."
 PROPS_UNAVAILABLE = "Player props are unavailable right now; try again later."
@@ -186,7 +188,6 @@ class OddsBoard:
     # when the oldest of those prices was fetched (no prices: the newest
     # successful call; None: never)
     fetched_at: datetime | None
-    refreshed: bool  # this request fetched new prices
     problem: str | None  # member-facing: why they weren't refreshed, when they're stale
 
     def age(self, now: datetime) -> timedelta | None:
@@ -326,7 +327,7 @@ class OddsService:
     async def bet_games(self, now: datetime) -> list[NHLGame]:
         """The games bets may be on (/props, a slip's player bets, placing):
         `nhl_games`, which the odds calls go by; with [bot] debug, the example
-        game too (vezina.parlays.example ExampleOdds)."""
+        games too (vezina.parlays.example ExampleOdds)."""
         return await self.nhl_games(now)
 
     async def credits(self, provider: Provider | PropsSource, now: datetime) -> tuple[int, int]:
@@ -337,6 +338,20 @@ class OddsService:
         )
         left = schedule.credits_left(self.config.requests_per_month, used, reported)
         return self.config.requests_per_month - left, left
+
+    async def on_demand_allows(self, provider: Provider, now: datetime) -> bool:
+        """Whether a call to a metered `provider` on a member's request fits
+        [odds] on_demand_credits_per_day: what such calls to metered sources
+        spent in the last 24 hours (the ledger's on_demand calls), plus this
+        call's cost."""
+        since = now - DAY
+        spent = 0
+        for source in self.sources():
+            if source.metered:
+                spent += await cache.credits_used(
+                    self.odds_db, since, provider=source.name, kind=LINES, on_demand=True
+                )
+        return spent + provider.cost <= self.config.on_demand_credits_per_day
 
     async def last_call(self, provider: Provider) -> datetime | None:
         return await cache.newest_fetch(self.odds_db, ok_only=False, provider=provider.name)
@@ -366,6 +381,8 @@ class OddsService:
                 return "No refresh is due."
         elif provider.metered and not any(now < s <= now + ON_DEMAND_METERED for s in starts):
             return NO_GAME_SOON
+        elif provider.metered and not await self.on_demand_allows(provider, now):
+            return ON_DEMAND_SPENT
         if provider.metered:
             _, left = await self.credits(provider, now)
             if not schedule.budget_allows(
@@ -384,6 +401,7 @@ class OddsService:
         markets: Sequence[str],
         kind: str = LINES,
         event_id: str | None = None,
+        on_demand: bool = False,
     ) -> None:
         """Record a failed call in the ledger and stop calling its source when
         it says so (a rate limit, a bad key, the quota spent)."""
@@ -397,6 +415,7 @@ class OddsService:
             status=exc.status,
             kind=kind,
             event_id=event_id,
+            on_demand=on_demand,
         )
         if exc.retry_after is not None:
             until = now + exc.retry_after
@@ -420,18 +439,19 @@ class OddsService:
             log.warning("odds: %s failed: %s", exc.provider, exc.status)
 
     async def call(
-        self, provider: Provider, games: Sequence[NHLGame], now: datetime
+        self, provider: Provider, games: Sequence[NHLGame], now: datetime, *, on_demand: bool
     ) -> Fetched | None:
-        """One call, recorded in the ledger whatever happens; None if it failed."""
+        """One call (on a member's request or not), recorded in the ledger
+        whatever happens; None if it failed."""
         try:
             fetched = await provider.fetch(games)
         except FetchError as exc:
-            await self.failed(exc, now, markets=MARKETS)
+            await self.failed(exc, now, markets=MARKETS, on_demand=on_demand)
             return None
         except Exception as exc:  # a bug or a response nobody foresaw: still counted
             log.exception("odds: %s failed unexpectedly", provider.name)
             failure = unforeseen_error(provider.name, exc, Usage(cost=provider.cost))
-            await self.failed(failure, now, markets=MARKETS)
+            await self.failed(failure, now, markets=MARKETS, on_demand=on_demand)
             return None
         await cache.save_fetch(
             self.odds_db,
@@ -442,6 +462,7 @@ class OddsService:
             usage=fetched.usage,
             events=fetched.events,
             prices=fetched.prices,
+            on_demand=on_demand,
         )
         log.info(
             "odds: %s: %d games, %d prices",
@@ -475,7 +496,7 @@ class OddsService:
             starts = [g.start for g in games]
             why = await self.refusal(self.primary, starts, now, on_demand=on_demand)
             if why is None:
-                if await self.call_priced(self.primary, games, now):
+                if await self.call_priced(self.primary, games, now, on_demand=on_demand):
                     return None
                 why = NO_PRICES
             elif self.problem(self.primary, now) is None:
@@ -490,16 +511,16 @@ class OddsService:
             if (
                 fallback is not None
                 and await self.refusal(fallback, starts, now, on_demand=on_demand) is None
-                and await self.call_priced(fallback, games, now)
+                and await self.call_priced(fallback, games, now, on_demand=on_demand)
             ):
                 return None
             return why
 
     async def call_priced(
-        self, provider: Provider, games: Sequence[NHLGame], now: datetime
+        self, provider: Provider, games: Sequence[NHLGame], now: datetime, *, on_demand: bool
     ) -> bool:
         """`call`, and whether it priced an upcoming game."""
-        fetched = await self.call(provider, games, now)
+        fetched = await self.call(provider, games, now, on_demand=on_demand)
         return fetched is not None and self.priced(fetched, now)
 
     async def last_call_ok(self, provider: Provider) -> bool:
@@ -531,10 +552,8 @@ class OddsService:
         is at most bet_max_age_minutes old (`is_fresh`) and a call is allowed."""
         now = now or datetime.now(UTC)
         problem: str | None = None
-        refreshed = False
         if not await self.is_fresh(now):
             problem = await self.refresh(now, on_demand=True)
-            refreshed = problem is None
         if await self.is_fresh(now):
             problem = None
         quotes = await self.quotes(now)
@@ -542,7 +561,7 @@ class OddsService:
             fetched_at: datetime | None = min(q.fetched_at for q in quotes)
         else:
             fetched_at = await cache.newest_fetch(self.odds_db)
-        return OddsBoard(tuple(quotes), fetched_at, refreshed, problem)
+        return OddsBoard(tuple(quotes), fetched_at, problem)
 
     async def prune(self, now: datetime) -> int:
         return await cache.prune(self.odds_db, now - KEEP_EVENTS)

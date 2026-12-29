@@ -5,14 +5,20 @@
 //
 // The scenario is {state, steps}: `state` is embedded as the page's first
 // state (#bet-state); each step is one of
-//   ["click", id]  ["choose", id, value]  ["type", id, text]  ["check", id, on]
+//   ["click", id, detail]  (detail: the click's count, 1 if left out; 2: a double click's second)
+//   ["choose", id, value]  ["type", id, text]  ["check", id, on]
 //   ["respond", "METHOD path", status, body]  (answers the oldest such request)
+//   ["tick", ms]  (the page's clock moves on: its timers due by then run)
+//   ["hide"]  ["show"]  (the tab is left, or come back to)
 //   ["snap", label]
 // Prints the snapshots as JSON: {label, title (the document's), active (the
-// focused element's id, or "body"), requests (those not answered yet), ids
-// ({id: {text, disabled, hidden}}, a checkbox's or radio's with `checked`
-// too), selects ({id: [[value, text], ...]}: each menu's options), labels
-// ({for: text}), alerts (role=alert texts), banner (the placed bet's)}.
+// focused element's id, or "body"), requests (those not answered yet), bodies
+// (their JSON bodies, null for none), ids ({id: {text, disabled, hidden}}, a
+// checkbox's or radio's with `checked` too), selects ({id: [[value, text],
+// ...]}: each menu's options), labels ({for: text}), alerts (role=alert
+// texts), statuses (role=status texts), banner (the placed bet's), stale (the
+// texts marked stale), lists (each <ol>'s role, null for none)}. The page's
+// timers run on a fake clock: only a tick moves it.
 import { readFileSync } from "node:fs";
 
 const [script, scenarioPath] = process.argv.slice(2);
@@ -35,9 +41,6 @@ class Node {
   }
   getAttribute(name) {
     return name in this.attrs ? this.attrs[name] : null;
-  }
-  removeAttribute(name) {
-    delete this.attrs[name];
   }
   get id() {
     return this.attrs.id || "";
@@ -98,8 +101,8 @@ class Node {
   addEventListener(type, listener) {
     (this.listeners[type] ||= []).push(listener);
   }
-  dispatch(type) {
-    for (const listener of this.listeners[type] || []) listener({ target: this });
+  dispatch(type, event) {
+    for (const listener of this.listeners[type] || []) listener({ target: this, ...event });
   }
   /** As a browser: a disabled, hidden or detached element doesn't take the focus. */
   focus() {
@@ -157,12 +160,41 @@ doc = {
     (this.listeners[type] ||= []).push(listener);
   },
 };
+// the shell's body (vezina.web.shell SHELL): the page, then the live region
 const main = new Node("main");
 main.setAttribute("id", "page");
-doc.body.append(main);
+const announce = new Node("p");
+announce.setAttribute("id", "announce");
+announce.setAttribute("role", "status");
+doc.body.append(main, announce);
 doc.activeElement = doc.body;
 globalThis.document = doc;
 globalThis.window = { location: { pathname: "/T" } };
+
+// the page's clock and timers (the harness waits on the real ones)
+const realSetTimeout = globalThis.setTimeout;
+const realNow = Date.now;
+let clockOffset = 0;
+Date.now = () => realNow() + clockOffset;
+let timerCount = 0;
+const timers = new Map(); // id -> {due, fn}
+globalThis.setTimeout = (fn, delay) => {
+  timers.set(++timerCount, { due: Date.now() + (delay || 0), fn });
+  return timerCount;
+};
+globalThis.clearTimeout = (id) => timers.delete(id);
+
+function runDueTimers() {
+  for (;;) {
+    const now = Date.now();
+    const due = [...timers.entries()].filter(([, t]) => t.due <= now);
+    if (!due.length) return;
+    due.sort((a, b) => a[1].due - b[1].due);
+    const [id, timer] = due[0];
+    timers.delete(id);
+    timer.fn();
+  }
+}
 
 const pending = []; // requests not answered yet: {name, body, answer}
 globalThis.fetch = (url, init) =>
@@ -185,9 +217,19 @@ function element(id) {
   return found;
 }
 
+/** As a browser: a disabled control takes no input. */
+function enabled(id) {
+  const found = element(id);
+  if (found.disabled) throw new Error(`#${id} is disabled`);
+  return found;
+}
+
 function snapshot(label) {
   const ids = {};
   const alerts = [];
+  const statuses = [];
+  const stale = [];
+  const lists = [];
   const labels = {};
   const selects = {};
   let banner = null;
@@ -203,14 +245,39 @@ function snapshot(label) {
     }
     if (node.tagName === "LABEL" && node.getAttribute("for")) labels[node.getAttribute("for")] = node.textContent;
     if (node.getAttribute("role") === "alert") alerts.push(node.textContent);
-    if (node.className.split(" ").includes("banner")) banner = node.textContent;
+    if (node.getAttribute("role") === "status") statuses.push(node.textContent);
+    if (node.tagName === "OL") lists.push(node.getAttribute("role"));
+    const classes = node.className.split(" ");
+    if (classes.includes("banner")) banner = node.textContent;
+    if (classes.includes("stale")) stale.push(node.textContent);
   });
   const active = doc.activeElement === doc.body ? "body" : doc.activeElement.id || doc.activeElement.tagName;
   const requests = pending.map((r) => r.name);
-  return { label, title: doc.title, active, requests, ids, selects, labels, alerts, banner, controls };
+  const bodies = pending.map((r) => r.body);
+  return {
+    label,
+    title: doc.title,
+    active,
+    requests,
+    bodies,
+    ids,
+    selects,
+    labels,
+    alerts,
+    statuses,
+    banner,
+    stale,
+    lists,
+    controls,
+  };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+const wait = () => new Promise((resolve) => realSetTimeout(resolve, 5));
+async function settle() {
+  await wait();
+  runDueTimers();
+  await wait();
+}
 
 await import(new URL(`file://${script}`));
 await settle();
@@ -221,20 +288,25 @@ for (const [what, ...args] of scenario.steps) {
   else if (what === "click") {
     const button = element(args[0]);
     if (button.disabled) throw new Error(`#${args[0]} is disabled`);
-    button.dispatch("click");
+    button.dispatch("click", { detail: args[1] ?? 1 });
   } else if (what === "choose") {
-    const menu = element(args[0]);
+    const menu = enabled(args[0]);
     menu.value = args[1];
     menu.dispatch("change");
   } else if (what === "check") {
-    const box = element(args[0]);
+    const box = enabled(args[0]);
     box.checked = Boolean(args[1]);
     box.dispatch("change");
   } else if (what === "type") {
-    const input = element(args[0]);
+    const input = enabled(args[0]);
     input.focus();
     input.value = args[1];
     input.dispatch("input");
+  } else if (what === "tick") {
+    clockOffset += args[0]; // the timers due run as the step settles
+  } else if (what === "hide" || what === "show") {
+    doc.hidden = what === "hide";
+    for (const listener of doc.listeners.visibilitychange || []) listener({});
   } else throw new Error(`unknown step ${what}`);
   await settle();
 }

@@ -57,6 +57,7 @@ from vezina.parlays.rules import (
     SAVES,
     SCORER_MARKETS,
     SHOTS,
+    STAT_FIELDS,
     STAT_MARKETS,
     TOTAL,
     UNDER,
@@ -112,25 +113,22 @@ def game_odds(away: str, home: str, lines: tuple[int, int, int, int, int, int]) 
     }
 
 
-EXAMPLE_GAME_ID = 999_999  # the first example game's (/debug settle-example's describes it)
-AWAY = "EXAMPLE"
-HOME = "DEBUG"
 EXAMPLE_GAMES: tuple[ExampleGame, ...] = (
     ExampleGame(
-        EXAMPLE_GAME_ID,
-        AWAY,
-        HOME,
+        999_999,
+        "EXAMPLE",
+        "DEBUG",
         3,
-        game_odds(AWAY, HOME, (2300, 1667, 1450, 2750, 1950, 1870)),
+        game_odds("EXAMPLE", "DEBUG", (2300, 1667, 1450, 2750, 1950, 1870)),
         (
-            (Player(999_901, "Mikko", "Lindqvist", AWAY, "C", 91), STAR),
-            (Player(999_902, "Jordan", "Hale", AWAY, "L", 17), FORWARD),
-            (Player(999_903, "Ryan", "Kowalczyk", AWAY, "D", 44), DEFENSE),
-            (Player(999_904, "Tomas", "Varga", AWAY, "G", 31), GOALIE),
-            (Player(999_905, "Connor", "Ashby", HOME, "C", 29), STAR),
-            (Player(999_906, "Nikita", "Orlov", HOME, "R", 8), FORWARD),
-            (Player(999_907, "Elias", "Brandt", HOME, "D", 5), DEFENSE),
-            (Player(999_908, "Sam", "Pellerin", HOME, "G", 35), GOALIE),
+            (Player(999_901, "Mikko", "Lindqvist", "EXAMPLE", "C", 91), STAR),
+            (Player(999_902, "Jordan", "Hale", "EXAMPLE", "L", 17), FORWARD),
+            (Player(999_903, "Ryan", "Kowalczyk", "EXAMPLE", "D", 44), DEFENSE),
+            (Player(999_904, "Tomas", "Varga", "EXAMPLE", "G", 31), GOALIE),
+            (Player(999_905, "Connor", "Ashby", "DEBUG", "C", 29), STAR),
+            (Player(999_906, "Nikita", "Orlov", "DEBUG", "R", 8), FORWARD),
+            (Player(999_907, "Elias", "Brandt", "DEBUG", "D", 5), DEFENSE),
+            (Player(999_908, "Sam", "Pellerin", "DEBUG", "G", 35), GOALIE),
         ),
     ),
     ExampleGame(
@@ -202,16 +200,6 @@ SCORER_ODDS: dict[str, dict[str, int]] = {
     STAR: {ANYTIME_GOAL: 2400, FIRST_GOAL: 8500, LAST_GOAL: 9000},
     FORWARD: {ANYTIME_GOAL: 3200, FIRST_GOAL: 12000, LAST_GOAL: 12500},
     DEFENSE: {ANYTIME_GOAL: 6500, FIRST_GOAL: 26000, LAST_GOAL: 26000},
-}
-# a stat market -> the PlayerLine field it reads (rules.STATS)
-STAT_FIELDS = {
-    GOALS: "goals",
-    ASSISTS: "assists",
-    POINTS: "points",
-    SHOTS: "shots",
-    BLOCKS: "blocks",
-    PP_POINTS: "pp_points",
-    SAVES: "saves",
 }
 
 

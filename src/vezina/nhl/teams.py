@@ -81,6 +81,7 @@ TEAMS: tuple[Team, ...] = (
 
 BY_ABBREV: dict[str, Team] = {t.abbrev: t for t in TEAMS}
 BY_NHL_ID: dict[int, Team] = {t.nhl_id: t for t in TEAMS}
+BY_NAME: dict[str, Team] = {t.name: t for t in TEAMS}  # the team role's name (/setup)
 DIVISIONS: tuple[str, ...] = (_A, _M, _C, _P)
 CONFERENCES: tuple[str, ...] = (_E, _W)
 

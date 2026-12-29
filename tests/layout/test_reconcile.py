@@ -9,6 +9,7 @@ from vezina.layout.reconcile import (
     RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
+    SyncRoleMentionable,
     SyncRolePermissions,
     reconcile,
 )
@@ -148,7 +149,11 @@ def test_channel_under_a_former_name_in_its_category_is_renamed_in_place():
     actions = reconcile(SPEC, stocks_snapshot_under(former))
     [rename] = [a for a in actions if not isinstance(a, SyncOverwrites)]
     assert isinstance(rename, RenameChannel)
-    assert (rename.former_name, rename.name) == (former, names.THE_BOOKS)
+    assert (rename.former_name, rename.name, rename.category) == (
+        former,
+        names.THE_BOOKS,
+        names.STOCKS,
+    )
     stocks = next(c for c in SPEC.categories if c.name == names.STOCKS)
     [spec] = [ch for ch in stocks.channels if ch.name == names.THE_BOOKS]
     assert rename.overwrites == overwrites(stocks.channel_access(spec), SPEC.role_names)
@@ -172,3 +177,14 @@ def test_former_name_is_left_alone_once_the_channel_has_its_name():
     actions = reconcile(SPEC, snap)
     assert all(isinstance(a, SyncOverwrites) for a in actions)
     assert former not in {a.name for a in actions}
+
+
+def test_unmentionable_spec_mentionable_roles_are_made_mentionable_only():
+    """vezina-gcm.5 (V-11): an existing team role is made mentionable; a role
+    the spec leaves unmentionable (minor) is never touched either way."""
+    tor = "Toronto Maple Leafs"
+    snap = full_snapshot()
+    assert not [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRoleMentionable)]
+    snap.unmentionable.update({tor, Config().roles.minor})
+    synced = [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRoleMentionable)]
+    assert synced == [SyncRoleMentionable(tor)]

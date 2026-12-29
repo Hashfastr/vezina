@@ -109,7 +109,7 @@ from vezina.parlays.rules import VOID, GameStats, Selection
 from vezina.parlays.settlement import GameResult, Verdict
 from vezina.parlays.slip import ADDING, SLIP, BetSlip, parse_stake
 from vezina.parlays.store import BetError, Parlay, PlacedLeg
-from vezina.parlays.tree import locked
+from vezina.parlays.tree import GONE_OFF_OFFER, locked
 from vezina.parlays.view import (
     add_fields,
     age_text,
@@ -374,9 +374,8 @@ class BetPanel(discord.ui.View):
             if state.mode == ADDING and not state.at_first_menu():
                 self.add_item(PanelButton("Back", self.go_back))
             self.add_item(PanelButton("Back to slip", self.show_slip))
-        if self.version is not None:
-            self.add_item(PanelButton(REFRESH, self.refresh))
         if self.link is not None:
+            self.add_item(PanelButton(REFRESH, self.refresh))
             self.add_item(browser_button(self.cog.link_url(self.link), OPEN_IN_BROWSER))
 
     async def interaction_check(self, interaction: discord.Interaction, /) -> bool:
@@ -425,7 +424,7 @@ class BetPanel(discord.ui.View):
     async def sync(self, interaction: discord.Interaction, now: datetime) -> bool:
         """The slip as the link has it now (`adopt`); True without a link.
         Returns whether the click still applies."""
-        if self.link is None or self.version is None:
+        if self.link is None:
             return True
         link = await links.lookup(self.cog.bot.db, self.link, now)
         return await self.adopt(interaction, link, now)
@@ -436,9 +435,13 @@ class BetPanel(discord.ui.View):
         """Take the link as read (`link`; None: no live link) into the panel:
         gone, the panel goes on alone; its bet placed, the panel shows it
         (`show_placed`, `finished`); its draft changed since `version`, the
-        slip becomes it (BetSlip.load_draft, the menus' offers read again
-        when its legs changed), with CHANGED_IN_BROWSER. Returns whether the
-        click still applies: not once placed or when the legs changed."""
+        slip becomes it (BetSlip.load_draft, its legs priced again as the page
+        prices them when they changed: Betting.draft_offers), with
+        CHANGED_IN_BROWSER. Legs off the offer come off the panel's slip but
+        stay on the link's (taken as `saved`): the odds may be unpriced only
+        for now, and the page keeps them; a change made on the panel saves
+        its slip. Returns whether the click still applies: not once placed or
+        when the legs changed."""
         if link is None:
             self.drop_link()
             return True
@@ -451,11 +454,16 @@ class BetPanel(discord.ui.View):
         self.version, self.saved = link.version, draft
         self.state.note(CHANGED_IN_BROWSER)
         if draft.legs != self.state.draft().legs:  # its legs as on offer now
-            offered, problem = await self.cog.betting().panel_offers(now)
+            offered, problem = await self.cog.betting().draft_offers(draft, now)
             self.state.offered = offered
             if problem:
                 self.state.note(problem)
-        return not self.state.load_draft(draft, now)
+        dropped = self.state.load_draft(draft, now)
+        if dropped is None:
+            return True
+        if GONE_OFF_OFFER in dropped.values():  # not saved over the link's draft
+            self.saved = self.state.draft()
+        return False
 
     def drop_link(self) -> None:
         """The link is gone (revoked or expired): the panel goes on alone, as
@@ -544,7 +552,7 @@ class BetPanel(discord.ui.View):
             text = PANEL_CLOSED if self.finished else PANEL_EMPTY
             await interaction.response.send_message(text, ephemeral=True)
             return
-        if self.link is not None and self.version is not None:
+        if self.link is not None:
             link = await links.lookup(self.cog.bot.db, self.link, datetime.now(UTC))
             if link is None:
                 self.drop_link()
@@ -566,9 +574,8 @@ class BetPanel(discord.ui.View):
         the panel becoming its receipt. Else nothing is placed and the panel
         says why and stays: a slip changed since the form opened (another sending re-priced
         it) is shown, a moved price shows the slip re-priced, a leg whose game
-        started or that left the offer comes off; those, and a stake or slip
-        the rules refuse, give the placing cooldown back, since placing again
-        at once is the member's fix or confirmation."""
+        started or that left the offer comes off. Nothing placed gives the
+        placing cooldown back."""
         await interaction.response.defer()
         async with self.lock:
             if self.finished:
@@ -581,7 +588,7 @@ class BetPanel(discord.ui.View):
                 if not self.finished:
                     await self.show(interaction, now)
                 return
-            claimed = self.link is not None and self.version is not None
+            claimed = self.link is not None
             state.public = public
             placed = await self.place_slip(stake_text, shown, now)
             if placed is None:
@@ -594,7 +601,7 @@ class BetPanel(discord.ui.View):
             if claimed:  # the bet is attached to the panel's link (links.claim)
                 token = self.link
             else:
-                token = await self.cog.receipt_link(self.owner_id, parlay.id, self.link, now)
+                token = await self.cog.receipt_link(self.owner_id, parlay.id, now)
             # the panel's message: ephemeral, the member's only
             receipt = receipt_view(self.cog.link_url(token)) if token is not None else None
             await interaction.edit_original_response(
@@ -632,15 +639,27 @@ class BetPanel(discord.ui.View):
         claim = None
         if self.link is not None and self.version is not None:
             claim = links.claim(self.cog.bot.db, self.link, self.owner_id, self.version, now)
-        placement = await self.cog.betting().place(
-            self.owner_id,
-            state.draft(),
-            locked(state.legs),
-            poster=self.cog.books_poster(),
-            now=now,
-            storing=self.storing,
-            claim=claim,
-        )
+        placed = False
+
+        def stored() -> None:
+            nonlocal placed
+            placed = True
+
+        try:
+            placement = await self.cog.betting().place(
+                self.owner_id,
+                state.draft(),
+                locked(state.legs),
+                poster=self.cog.books_poster(),
+                now=now,
+                storing=self.storing,
+                stored=stored,
+                claim=claim,
+            )
+        except BaseException:
+            if not placed:  # nothing stored (Betting.place): the panel goes on
+                self.finished = False
+            raise
         if placement.parlay is None:  # nothing stored
             self.finished = False
             if placement.gone:
@@ -654,8 +673,9 @@ class BetPanel(discord.ui.View):
         return placement.parlay, placement.text
 
     def storing(self) -> None:
-        """Finished before the bet is stored: whatever fails once it is, the
-        panel can't place it a second time."""
+        """Finished before the bet is stored: whatever fails once it is (a
+        cancellation too), the panel can't place it a second time
+        (`place_slip` opens it again only when nothing was stored)."""
         self.finished = True
 
     async def on_timeout(self) -> None:
@@ -742,12 +762,14 @@ class Parlays(commands.Cog):
 
     async def sweep(self, now: datetime | None = None) -> None:
         """Post the outcomes still due (a failed send, or a restart right after
-        settling), then grade every started game's pending legs, then settle
+        settling), each slip redrawn first (its edit may have been lost the
+        same way), then grade every started game's pending legs, then settle
         any bet left decided but open (a restart between grading and settling)."""
         now = now or datetime.now(UTC)
         async with self.settle_lock:
             for parlay_id in await store.outcome_posts_due(self.bot.db, OUTCOME_TRIES):
                 if (parlay := await store.get(self.bot.db, parlay_id)) is not None:
+                    await self.edit_slip(parlay)
                     await self.post_outcome(parlay, now)
             for game_id in await store.pending_games(self.bot.db, now):
                 try:
@@ -898,7 +920,9 @@ class Parlays(commands.Cog):
         (stars.ready), mentioning no one; the day is marked done only once
         posted, or when it has no star (nobody won, or the winners left), so
         it is never posted twice. A missing channel or a failed send is tried
-        again next sweep, while the day is still yesterday."""
+        again next sweep, while the day is still yesterday; so is a guild
+        whose members aren't all cached yet (not chunked: a winner missing
+        from the cache isn't one who left)."""
         db = self.bot.db
         day = stars.due_day(now)
         if await store.three_stars_done(db, day):
@@ -908,7 +932,7 @@ class Parlays(commands.Cog):
         if not stars.ready(day, now, bets):
             return
         guild = main_guild(self.bot)
-        if guild is None:
+        if guild is None or not guild.chunked:
             return
         top = stars.three_stars(bets, lambda user_id: guild.get_member(user_id) is not None)
         if not top:
@@ -1039,16 +1063,14 @@ class Parlays(commands.Cog):
         await links.revoke_drafts(self.bot.db, user_id)
         return await links.create(self.bot.db, user_id, now, self.bot.config.web.link_hours)
 
-    async def receipt_link(
-        self, user_id: int, parlay_id: int, panel_link: str | None, now: datetime
-    ) -> str | None:
-        """The link token of a bet just placed from a panel: the panel's own
-        link (`panel_link`), now showing the bet, or a new one. None with bet
+    async def receipt_link(self, user_id: int, parlay_id: int, now: datetime) -> str | None:
+        """The link token of a bet just placed from a panel without a link (a
+        panel's own link shows its bet: links.claim): a new one. None with bet
         links off, or when it fails (logged: the bet is placed all the same)."""
-        if panel_link is None and not self.bet_links_on():
+        if not self.bet_links_on():
             return None
         try:
-            return await links.link_placed(self.bot.db, panel_link, user_id, parlay_id, now)
+            return await links.link_placed(self.bot.db, user_id, parlay_id, now)
         except Exception:
             log.exception("the link of bet %s failed", parlay_id)
             return None

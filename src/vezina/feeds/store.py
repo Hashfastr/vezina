@@ -1,8 +1,9 @@
-"""Feed subscriptions and seen-entry bookkeeping over the `feeds`/`feed_seen` tables."""
+"""Feed subscriptions and seen-entry bookkeeping over the `feeds`/`feed_seen` tables,
+and the #news-feed forwards (`news_feed_forwards`) deleted with their post."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -183,3 +184,38 @@ async def poll_feed(db: Database, http: httpx.AsyncClient, feed: Feed) -> list[F
     if (result.etag, result.last_modified) != (feed.etag, feed.last_modified):
         await update_cache(db, feed.id, result.etag, result.last_modified)
     return await select_new(db, feed.id, result.entries)
+
+
+async def add_forward(db: Database, message_id: int, original_id: int, channel_id: int) -> None:
+    """Record forward `message_id` (in `channel_id`) of #news-feed post `original_id`."""
+    await db.execute(
+        "INSERT OR REPLACE INTO news_feed_forwards (message_id, original_id, channel_id) "
+        "VALUES (?, ?, ?)",
+        (message_id, original_id, channel_id),
+    )
+
+
+async def take_forwards(db: Database, message_ids: Iterable[int]) -> list[tuple[int, int]]:
+    """(message_id, channel_id) of the forwards of these deleted messages, now
+    forgotten (as is any of them that is itself a forward)."""
+    ids = list(message_ids)
+    if not ids:
+        return []
+    marks = ",".join("?" * len(ids))
+    async with db.transaction():
+        rows = await db.fetchall(
+            f"SELECT message_id, channel_id FROM news_feed_forwards WHERE original_id IN ({marks})",
+            ids,
+        )
+        await db.execute(
+            f"DELETE FROM news_feed_forwards WHERE original_id IN ({marks}) "
+            f"OR message_id IN ({marks})",
+            [*ids, *ids],
+        )
+    return [(r["message_id"], r["channel_id"]) for r in rows]
+
+
+async def prune_forwards(db: Database, before_original_id: int) -> None:
+    """Forget the forwards of posts older than `before_original_id` (message ids
+    grow with time): deleting such a post leaves its forwards up."""
+    await db.execute("DELETE FROM news_feed_forwards WHERE original_id < ?", (before_original_id,))

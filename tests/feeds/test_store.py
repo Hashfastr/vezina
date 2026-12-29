@@ -11,14 +11,17 @@ from vezina.feeds.fetch import FeedEntry, nhl_news_url
 from vezina.feeds.store import (
     TITLE_WINDOW,
     add_feed,
+    add_forward,
     list_feeds,
     mark_seen,
     poll_feed,
+    prune_forwards,
     recent_titles,
     record_title,
     remove_feed,
     select_new,
     set_channel,
+    take_forwards,
     update_cache,
 )
 from vezina.nhl.teams import team
@@ -270,3 +273,29 @@ async def test_record_title_refreshes_and_prunes(db):
     assert [r["title_key"] for r in rows] == ["new"]  # the expired row is gone
     await record_title(db, 1, "new", later + timedelta(hours=1))
     assert await recent_titles(db, 1, later + TITLE_WINDOW + timedelta(minutes=30)) == {"new"}
+
+
+# --- #news-feed forwards (deleted with their post) ------------------------------
+
+
+async def test_take_forwards_returns_a_posts_forwards_once(db):
+    await add_forward(db, 901, 77, 1)
+    await add_forward(db, 902, 77, 2)
+    await add_forward(db, 903, 78, 3)
+    assert sorted(await take_forwards(db, [77])) == [(901, 1), (902, 2)]
+    assert await take_forwards(db, [77]) == []  # forgotten
+    assert await take_forwards(db, [78, 79]) == [(903, 3)]
+    assert await take_forwards(db, []) == []
+
+
+async def test_a_forward_deleted_by_hand_is_forgotten(db):
+    await add_forward(db, 901, 77, 1)
+    assert await take_forwards(db, [901]) == []  # the forward itself went
+    assert await take_forwards(db, [77]) == []
+
+
+async def test_prune_forwards_forgets_older_posts_only(db):
+    await add_forward(db, 901, 77, 1)
+    await add_forward(db, 902, 200, 2)
+    await prune_forwards(db, 100)
+    assert await take_forwards(db, [77, 200]) == [(902, 2)]

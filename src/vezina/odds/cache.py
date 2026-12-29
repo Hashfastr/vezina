@@ -158,10 +158,12 @@ async def save_fetch(
     status: str = OK,
     kind: str = LINES,
     event_id: str | None = None,
+    on_demand: bool = False,
 ) -> None:
-    """Record one call (of `kind`, for `event_id` if one event's) in the quota
-    ledger, then its events and prices or props (one transaction). The ledger
-    row is committed first, on its own: a call already paid for is counted even
+    """Record one call (of `kind`, for `event_id` if one event's; made
+    `on_demand`, on a member's request, or not) in the quota ledger, then its
+    events and prices or props (one transaction). The ledger row is
+    committed first, on its own: a call already paid for is counted even
     if its data can't be saved. Prices and props of an event not listed, or
     not over 1.00, are dropped. Each listed event's prices in `markets` (its
     props, for a PROPS call) are replaced by this fetch's (a line the bookmaker
@@ -170,7 +172,7 @@ async def save_fetch(
     fetched = _iso(at)
     await db.execute(
         "INSERT INTO odds_fetches (at, provider, endpoint, markets, cost, used, remaining, "
-        "status, kind, event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "status, kind, event_id, on_demand) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             fetched,
             provider,
@@ -182,6 +184,7 @@ async def save_fetch(
             status,
             kind,
             event_id,
+            on_demand,
         ),
     )
     listed = {event.event_id for event in events}
@@ -375,6 +378,7 @@ def _where(
     since: datetime | None = None,
     kind: str | None = None,
     event_id: str | None = None,
+    on_demand: bool | None = None,
 ) -> tuple[str, tuple[object, ...]]:
     """An odds_fetches WHERE clause (or "") and its parameters."""
     terms: list[str] = []
@@ -384,6 +388,7 @@ def _where(
         ("status = ?", status),
         ("kind = ?", kind),
         ("event_id = ?", event_id),
+        ("on_demand = ?", on_demand),
     ):
         if value is not None:
             terms.append(term)
@@ -407,11 +412,14 @@ async def credits_used(
     provider: str | None = None,
     kind: str | None = None,
     event_id: str | None = None,
+    on_demand: bool | None = None,
 ) -> int:
     """Quota spent since `since` (by one `provider`, on one `kind` of call, for
-    one `event_id`, if given): the sum of the calls' reported costs (a call
-    that reported none counts 0)."""
-    conditions, params = _where(provider, since=since, kind=kind, event_id=event_id)
+    one `event_id`, made on demand or not, if given): the sum of the calls'
+    reported costs (a call that reported none counts 0)."""
+    conditions, params = _where(
+        provider, since=since, kind=kind, event_id=event_id, on_demand=on_demand
+    )
     row = await db.fetchone(
         f"SELECT COALESCE(SUM(cost), 0) AS used FROM odds_fetches{conditions}", params
     )
