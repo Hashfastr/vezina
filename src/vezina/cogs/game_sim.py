@@ -5,7 +5,7 @@ Shows moderators what a game channel looks like: the pre-game embed, every
 live event (same embeds, GIFs and siren as games.live_render via the Live
 cog's rules) and the post-game summary, posted through a #game-sim webhook
 `delay` seconds apart. Nothing touches the games table, so no real channels,
-statuses or archives are involved. One simulation runs at a time;
+topics or archives are involved. One simulation runs at a time;
 /gamesim clear wipes the channel between runs.
 """
 

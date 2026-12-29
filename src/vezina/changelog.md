@@ -34,6 +34,7 @@ Plain language for members and moderators, not programmers.
 - Getting in is quicker: onboarding no longer asks your age or your gender. Press **Get started** in #welcome and you're in. To join Women in Hockey, ask a moderator.
 - A new #planes channel in Other Sports, for planes and aviation.
 - Two more voice channels, freaks-1 and freaks-2, each with its own text chat beside it.
+- Games get only a text channel now, no voice channel, so the game clock and intermission countdown on the game's voice channel are gone too. The text channel's topic still shows the period, and `/period` there the clock and score.
 - A post in #news-feed that mentions a team's role now also shows up in that team's feed channel, and goes from there too when it's deleted.
 - Team roles can now be @mentioned, like the moderator role: typing @ and a team's name pings that team's fans.
 - Everyone already in the server gets the new OG Blackjack role.
@@ -41,6 +42,11 @@ Plain language for members and moderators, not programmers.
 - While the bot is starting up, the bet page says "The bot is starting: try again in a moment." and your link keeps working once it's up (it used to say the link no longer works). A slip with more picks than the server now allows can still lose picks on the page; it just can't gain any, or be placed until it's short enough.
 - The bet page and `/bet` both say "Post to #the-books". While a bet is being placed on the page, its stake, its #the-books box and a pick being added can't change. A pick whose odds changed between the menu and your slip says "Odds moved from …", and coming back to the page reads the menus' odds again. What the bet pays shows greyed until a new stake is saved, a double click on a pick's × takes off just that pick, and a placed bet's page whose link stops working says so instead of "updates every minute". Screen readers now hear the page's notes, like "Odds changed" and "Settled".
 - Vezina notices when you thank it: "thanks Vezina", "good bot, Vezina", or just "thanks" in reply to one of its messages gets a ❤️. Insult it and you get a 😢. Talking about the Vezina Trophy ("the Vezina", "Vezina voting", "won the Vezina") and thanking anyone else don't count.
+- `/nextgame` and a team's name shows that team's next game: who they play, home or away, the date and time (Eastern), the arena, where to watch it on TV and a link to its Discord event. It works in any channel.
+- `/tv` in a game channel shows where to watch that game: the TV channels in the US, in Canada and elsewhere, national ones first, then each team's local ones, plus the streaming services. `/tv` shows up in every channel's command list (Discord can't hide it), but it only works in game channels; elsewhere it tells you to use it in one.
+- `/score` in a game channel shows the score, the clock and every goal so far for both teams, in order: who scored, the assists, when, power-play or short-handed, and the score after it. Only you see it.
+- `/updates` in a game channel sends you that game's goals, power plays, periods and final by DM, the same posts the channel gets, until the game ends. Run it again to stop. The bot DMs you first to check it can; if your DMs are closed it tells you, and if you close them later the updates stop. A game can send updates to 100 members (200 across all games), and you can follow 3 games at a time. A goal taken back gets a short "No goal" message; other changes to a post after it went out (late assists) aren't sent. Like `/tv`, both show up in every channel's command list but only work in game channels.
+- `!` commands, typed as a plain message (anything after the command is ignored): `!period`, `!score` and `!tv` in a game channel and `!leaderboard` anywhere reply with what their slash command shows, for everyone to see, and `!scoreupdates` turns `/updates` on or off. `!bal` (or `!balance`), `!bets` (or `!placedbets`) and `!bethistory` send you your balance, open bets or betting history by DM, and say so in the channel; if your DMs are closed, it tells you to use `/balance`, `/bets` or `/bet-history` instead. `!bet` replies with a button that opens your own bet slip (whoever presses it gets theirs). `!allin`, `!doubledown` and `!rbet` reply "Deprecated command, please use /bet", and `!retractbet` that bets can't be taken back once placed. `!report` and `!nextgame` point you to `/report` and `/nextgame` (`!report` also says to delete your message). One `!` command every 15 seconds each: more are ignored. When several people type the same one in a channel within 10 seconds (say `!score` right after a goal), one answer goes out and the rest are ignored. The betting ones only work while betting is on.
 
 ### Safety & moderation
 - If the bot restarted in the middle of letting someone out of exile, they could be stuck with the Exiled role. They're now let out at the next start or `/setup`, with a note in #mod-log.
@@ -49,6 +55,9 @@ Plain language for members and moderators, not programmers.
 - Bets close at puck drop. Postponed or cancelled games drop out of a bet, and if every pick drops out the stake comes back.
 - While you have a bet open, you aren't topped back up to 100 points.
 - A brand-new account that puts a link in the title of someone else's thread is now reported, like one that posts a link.
+- `/report` and a member, with an optional message, reports them to the moderators from any channel. #mod-reports shows who reported whom, the channel with a link to its latest message, and your message (its links can't be clicked); it pings no one, and only you see the "sent" reply. You can't report yourself or the bot, and you can send 3 reports every 10 minutes.
+- An exiled member no longer gets `/updates` DMs.
+- Links with `_` in them (like `example.com/a_b`) are now checked whole: they used to be cut at the `_`, so a link check could look at a shorter link.
 
 ### For moderators
 - `/teamgif set` and `/teamgif reset` share one short wait, spent only when the command goes through: a refused attempt (wrong channel, bad link, file too big, GIF already the default) doesn't make you wait. Server moderators don't wait at all, so resetting several GIFs in a row works.
@@ -84,6 +93,7 @@ Plain language for members and moderators, not programmers.
 - The bet page is off until you turn it on with `[web] enabled = true` in config.toml. It needs betting on, the web address members reach it at (`[web] public_url`) and a reverse proxy with HTTPS in front; keep that proxy's access log off, since a page's address is its secret. The README's "Bet page" explains the setup. A bet link posted in the server is removed quietly: it doesn't show in #mod-log. Reports, #mod-log and the bot's logs show `hidden-bet-link` in place of a bet link's secret part, and a link stops working as soon as it is posted, even in a message moderation removes. VirusTotal is never asked about a bet page link. Turning the page off turns every bet link off the next time the bot starts. `[web] public_url` must be a whole web address with no path after it (like `https://bets.example.com`, not `https://example.com/bets`): the bot refuses to start otherwise. The proxy's error log records a page's address each time it can't reach the bot, so keep that from logging it too, and give the proxy a rate limit (the README says how).
 - When the bot gives up on a member's link checks, #mod-log names the limit they were over: the day's or the hour's (it always said the hour's).
 - Run `/setup` once to create the new freaks-1 and freaks-2 voice channels and their text chats.
+- Games no longer open a voice channel. A game voice channel still there from before is deleted when the bot starts (or when its game is archived); the game's text channel stays. The bot's invite link no longer asks for Set Voice Channel Status, which only the game clock used.
 - A #news-feed post that mentions a team's role is forwarded to that team's feed channel, once per team. Only a real role mention counts, not the team's name typed as text ("@Maple Leafs"); webhook and other bots' posts likewise. The bot's own posts are never forwarded, and editing a post doesn't forward it again. To mention a team's role, pick it from Discord's @ list: team roles are now mentionable (`/setup` turns that on for existing ones). Deleting the post also deletes its forwards (for posts up to 30 days old). In #news-feed the link fixer always answers with a reply and never replaces the post, so every team still gets it.
 - The #moderators command reference lists `/bet-void` and `/bet-status` while betting is on.
 - New, temporary: `/setup-og` (administrators) creates the OG Blackjack role if it's missing (no permissions) and gives it to everyone in the server now, skipping bots, members who already have it and exiled members. It shows its progress, then a summary, with a line in #mod-log; running it again only fills in who's missing. If the role is deleted while it runs, it stops and says so. It will be removed in a later version.
@@ -104,6 +114,7 @@ Plain language for members and moderators, not programmers.
 - A game's summary is posted even when the NHL's data for one of its goalies is incomplete.
 - If an already-posted goal can't be updated, the game's later posts no longer wait for it.
 - The bot remembers which feed-channel forwards came from each #news-feed post (message numbers only) for 30 days, to delete them with the post.
+- Who asked for `/updates` on which game is stored until the game ends (and survives a restart); it's deleted with a departed member's other data.
 - Bet page links are stored only as a fingerprint, never the link itself, and the bot's logs never show one, not even in the web server's error for a malformed request. Links that stopped working are deleted every hour, and a departed member's go with the rest of their data.
 
 ### Announcement
@@ -119,8 +130,13 @@ Plain language for members and moderators, not programmers.
 - 🎞️ Team moderators: a refused `/teamgif` command no longer makes you wait a minute before trying again.
 - ✈️ New #planes channel in Other Sports for all things aviation.
 - 🎙️ Two new voice channels, freaks-1 and freaks-2, each with its own text chat.
+- 🏒 Game channels are text only now: games no longer get a voice channel.
 - 📰 #news-feed posts that mention your team's role now show up in your team's feed channel too.
 - 🃏 Everyone already here gets the new OG Blackjack role.
+- 📺 `/tv` in a game channel shows where to watch the game, and `/nextgame` shows any team's next game, where to watch it and its event.
+- 🚨 In a game channel, `/score` shows every goal so far, and `/updates` sends you the game's goals and the final by DM.
+- 📣 Someone breaking the rules? `/report` them from any channel: only the moderators see it.
+- ❗ Rather type? `!period`, `!score`, `!tv`, `!leaderboard`, `!bal`, `!bets` and `!bet` work as plain messages too. Your balance and bets come by DM.
 
 ## 1.1 (2026-12-24)
 

@@ -2,7 +2,7 @@ import discord
 import pytest
 
 from vezina.games.events import CatchingUp, GameEnd, Goal, PeriodEnd, PowerPlay, Score
-from vezina.games.live_render import catch_up_embed, event_embed, period_label
+from vezina.games.live_render import catch_up_embed, event_embed, overturned_note, period_label
 from vezina.nhl.teams import BY_ABBREV
 
 SCORE = Score("EDM", "CAR", 1, 2)
@@ -168,3 +168,84 @@ def test_shootout_win_shows_each_teams_shooters():
         ("CAR shootout · 1/2", "❌ Seth Jarvis (saved)\n✅ Andrei Svechnikov"),
     ]
     assert event_embed(GameEnd(1, "CAR", SCORE, "OT")).fields == []  # like regulation
+
+
+def test_goal_line():
+    from vezina.games.live_render import goal_line
+
+    pp = Goal(1, "CAR", "Sebastian Aho", 13, ("A", "B"), SCORE, 2, "REG", "19:34", "PP")
+    assert goal_line(pp) == "**2nd 19:34** · CAR · Sebastian Aho (13) (A, B) · PP · EDM 1 - 2 CAR"
+    even = Goal(1, "EDM", "X", None, (), SCORE, 4, "OT", "01:00", "EV")
+    assert goal_line(even) == "**OT 01:00** · EDM · X (unassisted) · EDM 1 - 2 CAR"
+
+
+def test_score_embed_lists_every_goal_in_order(nhl_fixture):
+    from vezina.games.live_render import score_embed
+
+    embed = score_embed(_status_pbp(nhl_fixture, "OFF"))
+    assert embed.title == "EDM 4 - 7 CAR"
+    assert embed.description is not None
+    status, blank, *goals = embed.description.splitlines()
+    assert (status, blank, len(goals)) == ("Final", "", 11)
+    assert goals[0] == (
+        "**1st 10:38** · EDM · Owen Michaels (3) (Ryan Shea, Devon Levi) · EDM 1 - 0 CAR"
+    )
+    assert goals[3].endswith("· SH · EDM 3 - 1 CAR")
+    assert goals[-1] == (
+        "**3rd 17:57** · CAR · Alexander Nikishin (2) (Mark Jankowski, Taylor Hall) "
+        "· PP · EDM 4 - 7 CAR"
+    )
+    assert [f.name for f in embed.fields] == ["Shots"]
+
+
+def test_score_embed_orders_a_republished_goal_by_score(nhl_fixture):
+    """The feed can hold a goal republished under a later sort order; /score
+    still lists the goals in the order they were scored."""
+    from dataclasses import replace
+
+    from vezina.games.live_render import score_embed
+
+    pbp = _status_pbp(nhl_fixture, "OFF")
+    first = next(p for p in pbp.plays if p.type == "goal")
+    moved = replace(first, sort_order=pbp.plays[-1].sort_order + 1)
+    pbp = replace(pbp, plays=[*(p for p in pbp.plays if p is not first), moved])
+    embed = score_embed(pbp)
+    assert embed.description is not None
+    assert embed.description.splitlines()[2].endswith("· EDM 1 - 0 CAR")
+
+
+def test_score_embed_before_any_goal(nhl_fixture):
+    from dataclasses import replace
+
+    from vezina.games.live_render import score_embed
+
+    pbp = _status_pbp(nhl_fixture, "LIVE", period=1)
+    pbp = replace(pbp, plays=[p for p in pbp.plays if p.type != "goal"])
+    embed = score_embed(pbp)
+    assert embed.description == "1st · 12:34 remaining\n\nNo goals yet."
+
+
+def test_score_embed_adds_the_shootout(nhl_fixture):
+    from vezina.games.live_render import score_embed
+    from vezina.nhl.models import PlayByPlay
+
+    embed = score_embed(PlayByPlay.from_api(nhl_fixture("pbp_shootout")))
+    names = [f.name or "" for f in embed.fields]
+    assert names[0] == "Shots" and len(names) == 3
+    assert all("shootout" in n for n in names[1:])
+
+
+@pytest.mark.parametrize(
+    ("fingerprint", "signature", "note"),
+    [
+        (
+            "goal:4:2-1",
+            "Connor McDavid|12|PP|01:30|Leon Draisaitl",
+            "❌ No goal: Connor McDavid's goal at 01:30 of the OT (EDM 2 - 1 CAR) was taken back.",
+        ),
+        ("goal:2:0-1", "", "❌ No goal: The goal (EDM 0 - 1 CAR) was taken back."),
+    ],
+)
+def test_overturned_note(fingerprint, signature, note):
+    """The /updates DM for a goal taken back (its post stores no scoring team)."""
+    assert overturned_note("EDM", "CAR", fingerprint, signature) == note

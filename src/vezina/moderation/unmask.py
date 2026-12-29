@@ -29,7 +29,11 @@ target (`[label](url)`) starts a new link. Markdown can also cut a link short
 quotes, brackets, pipes, asterisks, underscores and tildes are read too, and
 kept when they name another host; not when nothing before the run's first
 scheme opens markdown: Discord links the rest of the run then
-(`https://web.archive.org/web/*/https://x.com/*` is one link).
+(`https://web.archive.org/web/*/https://x.com/*` is one link). A bare link
+isn't autolinked, so "_", "*" and "~" don't end it (`evil.com/a_b?c_d=1`,
+`x.com/_t`, `x.com/~user`): it is read whole, and the pieces they cut it into
+only when they name another host. A link keeps a trailing "_", "*" or "~"
+(`x.com/t_`) unless the same character opens it (`_x.com/t_`: italics).
 
     extract_urls(text, limit=None, *, schemed_only=False) -> list[str]
         Every URL in `text` (schemed, markdown, `<...>`, bare "evil.com/x" and
@@ -189,6 +193,12 @@ _CLOSERS = {")": "(", "]": "["}  # trailing only when the link doesn't open them
 _MASKED_TARGET = "]("  # [label](url)
 _URL_STOP = r"\s<>()\[\]{}\"'`|^*_~"  # where markdown may cut a link short
 _TOKEN = re.compile(rf"[^{_URL_STOP}]+")
+# Markdown emphasis (italics/underline, bold, strikethrough): valid URL characters,
+# so a link keeps one at its end unless the same one opens right before it
+_EMPHASIS = "_*~"
+# a bare link ("evil.com/x") isn't autolinked, so emphasis can't cut it short:
+# "_", "*" and "~" in it (a path, a query, a link token) are part of it
+_BARE_TOKEN = re.compile(rf"[^{''.join(c for c in _URL_STOP if c not in _EMPHASIS)}]+")
 MARKDOWN_OPENER = re.compile(rf"[{_URL_STOP}]")  # also vezina.moderation.clickable
 _SCHEME = re.compile(r"(https?)://", re.IGNORECASE)
 _AUTHORITY_END = re.compile(r"[/?#]")
@@ -569,11 +579,21 @@ def _remove_dot_segments(path: str) -> str:
     return "/" + "/".join(kept)
 
 
-def _link_text(rest: str) -> str:
-    """`rest` without what ends Discord's autolink: trailing punctuation and
-    closing parens or brackets it doesn't open ("(see https://x.com/a_(b))",
-    "[https://x.com]"; "https://[2001:db8::1]" keeps its "]")."""
+def _opened(prefix: str) -> dict[str, int]:
+    """How many of each emphasis character open right before a link (the end
+    of `prefix`): "__**" before "x.com" opens two "_" and two "*"."""
+    opening = prefix[len(prefix.rstrip(_TRAILING)) :]
+    return {char: opening.count(char) for char in _EMPHASIS}
+
+
+def _link_text(rest: str, opened: dict[str, int]) -> str:
+    """`rest` without what ends Discord's autolink: trailing punctuation,
+    emphasis characters `opened` before the link and closing parens or
+    brackets it doesn't open ("(see https://x.com/a_(b))", "[https://x.com]";
+    "https://[2001:db8::1]" keeps its "]"; "https://x.com/t_" its "_",
+    "_https://x.com/t_" not)."""
     unopened = {close: rest.count(close) - rest.count(open_) for close, open_ in _CLOSERS.items()}
+    opened = dict(opened)
     end = len(rest)
     while end:
         char = rest[end - 1]
@@ -581,6 +601,10 @@ def _link_text(rest: str) -> str:
             if unopened[char] <= 0:
                 break
             unopened[char] -= 1
+        elif char in opened:
+            if opened[char] <= 0:
+                break
+            opened[char] -= 1
         elif char not in _LINK_TRAILING:
             break
         end -= 1
@@ -599,7 +623,7 @@ def _autolinks(run: str) -> list[tuple[str, str]]:
         rest = piece[m.end() :]
         if i == 0 and len(pieces) > 1 and not _AUTHORITY_END.search(rest.lstrip("/")):
             rest = run[m.end() :]  # the authority runs past "](": "https://x.com](y)@evil.com"
-        links.append((m.group(1).lower(), _link_text(rest)))
+        links.append((m.group(1).lower(), _link_text(rest, _opened(piece[: m.start()]))))
     return links
 
 
@@ -624,6 +648,22 @@ def _bare_url(token: str, keep_signature: bool) -> str | None:
     return _normalise("https", token, bare=True, keep_signature=keep_signature)
 
 
+def _bare_end(token: str) -> str:
+    """`token` less trailing punctuation; a trailing emphasis character only as
+    often as it opens the token (`_evil.com/x_`: italics), else it is the
+    link's own (`x.com/t_`: a link token's last character)."""
+    opened = _opened(token[: len(token) - len(token.lstrip(_TRAILING))])
+    end = len(token)
+    while end and token[end - 1] in _TRAILING:
+        char = token[end - 1]
+        if char in opened:
+            if opened[char] <= 0:
+                break
+            opened[char] -= 1
+        end -= 1
+    return token[:end]
+
+
 def _authority_of(url: str) -> str:
     return url.split("/", 3)[2]
 
@@ -631,7 +671,8 @@ def _authority_of(url: str) -> str:
 def _run_urls(run: str, schemed_only: bool, keep_signatures: bool) -> list[str]:
     """The URLs in one run of text without whitespace or "<": its autolinks,
     then bare links (unless `schemed_only`) and links markdown may cut short
-    when they name another host."""
+    when they name another host. A bare link is read whole, "_" included; the
+    pieces emphasis cuts it into are kept only when they name another host."""
     urls = [
         u
         for scheme, rest in _autolinks(run)
@@ -644,17 +685,26 @@ def _run_urls(run: str, schemed_only: bool, keep_signatures: bool) -> list[str]:
         # it: Discord links the rest of the run, and the pieces after its scheme
         # are part of it (web.archive.org/web/*/https://x.com/*), not links
         run = run[: first.start()]
-    for scheme, rest in _cut_links(run):
-        if scheme is None:
-            if schemed_only:
+    for token in _BARE_TOKEN.findall(run):
+        token = _bare_end(token)
+        whole = None
+        if not schemed_only and not _SCHEME.search(token):
+            whole = _bare_url(token, keep_signatures)
+        if whole:
+            urls.append(whole)
+        hosts = {_authority_of(whole)} if whole else set()
+        for scheme, rest in _cut_links(token):
+            if scheme is None:
+                if schemed_only:
+                    continue
+                if (url := _bare_url(rest, keep_signatures)) and _authority_of(url) in hosts:
+                    continue  # a piece of the whole bare link
+            elif (
+                url := _normalise(scheme, rest, bare=False, keep_signature=keep_signatures)
+            ) and _authority_of(url) in authorities:
                 continue
-            url = _bare_url(rest, keep_signatures)
-        elif (
-            url := _normalise(scheme, rest, bare=False, keep_signature=keep_signatures)
-        ) and _authority_of(url) in authorities:
-            continue
-        if url:
-            urls.append(url)
+            if url:
+                urls.append(url)
     return urls
 
 

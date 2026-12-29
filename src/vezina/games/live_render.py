@@ -13,10 +13,13 @@ from vezina.games.events import (
     PeriodEnd,
     PeriodStart,
     PowerPlay,
+    goal_identity,
+    shootout,
+    tracked,
 )
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay
 from vezina.nhl.teams import BY_ABBREV
-from vezina.services.text import EMBED_FIELD_MAX
+from vezina.services.text import EMBED_DESCRIPTION_MAX, EMBED_FIELD_MAX, clip
 
 STRENGTH_LABELS = {"PP": "Power-play goal", "SH": "Short-handed goal", "EV": "Even strength"}
 
@@ -156,6 +159,19 @@ def overturned_embed(fingerprint: str, scorer: str | None) -> discord.Embed:
     ).set_footer(text=period_label(int(period), "REG"))
 
 
+def overturned_note(away: str, home: str, fingerprint: str, signature: str) -> str:
+    """The /updates DM line for a goal taken back, from its post's fingerprint
+    and signature. The scoring team isn't stored with the post: the score the
+    goal made stands in for it."""
+    _, period, score = fingerprint.split(":", 2)
+    away_goals, home_goals = score.split("-", 1)
+    identity = goal_identity(signature)
+    scorer, time = identity if identity is not None else ("", "")
+    who = f"{scorer}'s goal" if scorer else "The goal"
+    when = f" at {time} of the {period_label(int(period), 'REG')}" if time else ""
+    return f"❌ No goal: {who}{when} ({away} {away_goals} - {home_goals} {home}) was taken back."
+
+
 def catch_up_embed(summary: CatchingUp) -> discord.Embed:
     return discord.Embed(
         title="⏩ Catching up",
@@ -196,4 +212,28 @@ def status_embed(pbp: PlayByPlay) -> discord.Embed:
     if pbp.state in LIVE_STATES | FINAL_STATES:
         embed.add_field(name="Shots", value=f"{away.abbrev} {away.sog} - {home.sog} {home.abbrev}")
     embed.set_footer(text=f"Game {pbp.game_id}")
+    return embed
+
+
+def goal_line(e: Goal) -> str:
+    """'**2nd 12:34** · EDM · McDavid (12) (Draisaitl, Bouchard) · PP · EDM 2 - 1 CAR'."""
+    total = f" ({e.scorer_total})" if e.scorer_total else ""
+    assists = ", ".join(e.assists) or "unassisted"
+    strength = "" if e.strength == "EV" else f" · {e.strength}"
+    when = f"{period_label(e.period, e.period_type)} {e.time}"
+    return f"**{when}** · {e.team} · {e.scorer}{total} ({assists}){strength} · {e.score}"
+
+
+def score_embed(pbp: PlayByPlay) -> discord.Embed:
+    """/score: status_embed plus every goal so far, both teams, in the order
+    scored (by the running score: each goal adds one), and a shootout's tally."""
+    embed = status_embed(pbp)
+    goals = [e for e in tracked(pbp) if isinstance(e, Goal)]
+    goals.sort(key=lambda g: g.score.away_goals + g.score.home_goals)
+    lines = [goal_line(g) for g in goals] or ["No goals yet."]
+    text = f"{embed.description}\n\n" + "\n".join(lines)
+    embed.description = clip(text, EMBED_DESCRIPTION_MAX)
+    attempts = shootout(pbp)
+    if attempts:
+        add_shootout(embed, attempts, [pbp.away.abbrev, pbp.home.abbrev])
     return embed

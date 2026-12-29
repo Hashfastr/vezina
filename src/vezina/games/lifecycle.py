@@ -44,7 +44,7 @@ class State(StrEnum):
 
 @dataclass(frozen=True)
 class OpenChannels:
-    """Create the text + voice channels and post pre-game stats; state -> open."""
+    """Create the text channel and post pre-game stats; state -> open."""
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ class MarkFinal:
 
 @dataclass(frozen=True)
 class Archive:
-    """Archive the text channel, delete voice + webhook (if any); state -> archived."""
+    """Archive the text channel, delete the webhook and any old voice channel; state -> archived."""
 
 
 Action = OpenChannels | MarkLive | MarkFinal | Archive

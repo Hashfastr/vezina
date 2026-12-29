@@ -1,4 +1,4 @@
-"""Game channels: open a text + voice channel before puck drop, archive after.
+"""Game channels: open a text channel before puck drop, archive after.
 
 Two loops share one lock so state changes never interleave:
 - `schedule_loop` (every `games.schedule_poll_seconds`): fetch the week's
@@ -20,6 +20,9 @@ Live game events: each live tick calls `Live.handle(row, pbp)` (cogs.live) for
 every game with open channels whose play-by-play is live or final, before the
 game is marked final. It runs under the lock: it must not call back into this
 cog, except `replace_webhook` (it doesn't take the lock).
+
+Games no longer get a voice channel. One left from before (games.voice_channel_id)
+is deleted when the bot starts (`remove_voice_channels`) or with the game's archive.
 """
 
 from __future__ import annotations
@@ -103,6 +106,33 @@ class Games(commands.Cog):
     @live_loop.before_loop
     async def _wait_ready(self) -> None:
         await self.bot.wait_until_ready()
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        await self.remove_voice_channels()
+
+    async def remove_voice_channels(self) -> None:
+        """Delete the voice channels games used to get and clear their ids (the
+        columns stay). One that fails stays stored: the next start or the game's
+        archive tries again."""
+        guild = main_guild(self.bot)
+        if guild is None:
+            return
+        async with self.lock:
+            for row in await store.with_voice_channel(self.bot.db):
+                try:
+                    channel = _existing(guild, row.voice_channel_id)
+                    if channel is not None:
+                        await archive_channel(
+                            guild,
+                            channel,
+                            self.bot.db,
+                            config=self.bot.config,
+                            reason=f"{REASON} (games have no voice channel any more)",
+                        )
+                    await store.update(self.bot.db, row.game_id, voice_channel_id=None)
+                except Exception:
+                    log.exception("removing the voice channel of game %s failed", row.game_id)
 
     async def schedule_tick(self, now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)
@@ -225,7 +255,7 @@ class Games(commands.Cog):
                 self.forget_live(row.game_id)
 
     async def open_channels(self, row: GameRow) -> None:
-        """Create (or reuse) the game's channels and webhook, then post pre-game stats.
+        """Create (or reuse) the game's text channel and webhook, then post pre-game stats.
 
         Ids are stored as soon as each object exists, so a failure part-way is
         resumed on the next tick instead of creating duplicates. A pre-game post
@@ -254,11 +284,6 @@ class Games(commands.Cog):
             )
             url = None  # a stored webhook belonged to a channel that is gone
             await store.update(db, row.game_id, text_channel_id=text.id, webhook_url=None)
-        if _existing(guild, row.voice_channel_id) is None:
-            voice = await guild.create_voice_channel(
-                name, category=category, overwrites=category.overwrites, reason=REASON
-            )
-            await store.update(db, row.game_id, voice_channel_id=voice.id)
 
         if url is None:
             url = await self.create_webhook(row.game_id, text)
@@ -317,8 +342,8 @@ class Games(commands.Cog):
         )
 
     async def archive_game(self, row: GameRow) -> None:
-        """Remove the webhook and archive both channels (services.archive keeps the text
-        channel in Archive and deletes the voice channel, which has no history)."""
+        """Remove the webhook and archive the text channel into Archive; a voice channel
+        left from before games lost theirs is deleted (services.archive: no history)."""
         if row.webhook_url:
             await delete_webhook(self.bot, row.webhook_url, reason=REASON)
         if row.text_channel_id is None and row.voice_channel_id is None:
@@ -343,8 +368,8 @@ class Games(commands.Cog):
         return live
 
     def forget_live(self, game_id: int) -> None:
-        """Drop the Live cog's in-memory state of a game (topic, VC status,
-        pending goal overturns), so a reopened game starts fresh."""
+        """Drop the Live cog's in-memory state of a game (topic, pending goal
+        overturns), so a reopened game starts fresh."""
         live = self.live()
         if live is not None:
             live.forget(game_id)

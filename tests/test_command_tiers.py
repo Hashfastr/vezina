@@ -32,8 +32,12 @@ TIERS = {
     "nominate": EVERYONE,
     "gifs": EVERYONE,
     "schedule": EVERYONE,
+    "nextgame": EVERYONE,
+    "tv": EVERYONE,  # listed everywhere, answers only in game channels
     "contract": EVERYONE,
     "period": EVERYONE,
+    "score": EVERYONE,  # listed everywhere, answers only in game channels
+    "updates": EVERYONE,  # listed everywhere, answers only in game channels
     "stocks": EVERYONE,
     "leaderboard": EVERYONE,
     "odds": EVERYONE,  # betting's: registered only with [parlays] enabled = true
@@ -47,6 +51,7 @@ TIERS = {
     "newsfeed": EVERYONE,
     "swearers": EVERYONE,
     "feedback": EVERYONE,
+    "report": EVERYONE,
 }
 
 

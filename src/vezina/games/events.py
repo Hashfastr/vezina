@@ -487,7 +487,7 @@ def _period(key: str) -> str:
     return key.split(":", 2)[1] if key.count(":") >= 2 else ""
 
 
-def _goal_identity(signature: str) -> tuple[str, str] | None:
+def goal_identity(signature: str) -> tuple[str, str] | None:
     """(scorer, time) from a Goal.signature; None for a status signature."""
     parts = signature.split("|")
     return (parts[0], parts[3]) if len(parts) >= 4 and parts[0] else None
@@ -528,12 +528,12 @@ def rekey(pbp: PlayByPlay, events: Sequence[Tracked], posts: Mapping[str, str]) 
         return [e for fp, e in feed.items() if isinstance(e, PowerPlay) and free(fp)]
 
     def scorer_of(key: str) -> str | None:
-        ident = _goal_identity(posts[key])
+        ident = goal_identity(posts[key])
         return ident[0] if ident else None
 
     for g in free_goals():
         for key in free_posts("goal:"):
-            if _period(key) == str(g.period) and _goal_identity(posts[key]) == (g.scorer, g.time):
+            if _period(key) == str(g.period) and goal_identity(posts[key]) == (g.scorer, g.time):
                 claims[key] = g.fingerprint
                 break
     for g in free_goals():

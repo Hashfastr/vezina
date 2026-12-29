@@ -8,6 +8,8 @@ import pytest
 from discord import app_commands
 
 from vezina.cogs.contracts import Contracts
+from vezina.cogs.game_updates import GameUpdates
+from vezina.cogs.live import Live
 from vezina.cogs.parlays import Parlays
 from vezina.cogs.schedule import Schedule
 from vezina.cogs.stocks import Stocks
@@ -15,7 +17,11 @@ from vezina.cogs.stocks import Stocks
 PACED = {
     "/contract": Contracts.contract,
     "/props": Parlays.props_command,  # may spend The Odds API's credits
+    "/nextgame": Schedule.nextgame,
     "/schedule": Schedule.schedule,
+    "/tv": Schedule.tv,
+    "/score": Live.score,
+    "/updates": GameUpdates.updates_command,  # turning updates on DMs a confirmation
     "/stocks chart": Stocks.chart_command,
 }
 

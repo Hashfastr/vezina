@@ -39,6 +39,7 @@ from discord.ext import commands, tasks
 from vezina.exile import store
 from vezina.exile.escapes import channel_list, describe, member_escapes, own_allows
 from vezina.exile.locks import exile_lock
+from vezina.games import updates as update_subs
 from vezina.modlog import record
 from vezina.onboarding.gate import admit
 from vezina.onboarding.locks import member_lock
@@ -130,10 +131,12 @@ async def clear_own_allows(bot: Any, member: discord.Member) -> list[str]:
 
 
 async def exile_member(bot: Any, member: discord.Member) -> bool:
-    """revoke_exiled (team moderation), exile_roles, clear_own_allows, then
-    drop_voice. Returns whether the roles changed; raises HTTPException only if
-    the role change failed."""
+    """revoke_exiled (team moderation), end their /updates DMs, exile_roles,
+    clear_own_allows, then drop_voice. Returns whether the roles changed;
+    raises HTTPException only if the role change failed."""
     await revoke_exiled(bot, member.guild, member.id)
+    if stopped := await update_subs.end_member(bot.db, member.id):
+        log.info("exiled %s: their /updates of %d game(s) stopped", member.id, stopped)
     changed = await exile_roles(bot, member)
     await clear_own_allows(bot, member)
     await drop_voice(member)

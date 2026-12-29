@@ -42,6 +42,7 @@ PERSONAL_ROWS = (
     ("swear_messages", "user_id"),
     ("fixed_links", "author_id"),
     ("board_reactions", "user_id"),
+    ("game_updates", "user_id"),
 )
 # what wipe_user deletes besides: open items, moderation records and the
 # profile (last). An open nomination's votes go with it (ON DELETE CASCADE).
@@ -113,6 +114,7 @@ async def purge_departed(db: Database, left_before: datetime) -> int:
       in Discord, like any message they wrote.
     - board_reactions (which posts they reacted to, for #boarding): deleted;
       the posts' counts stay.
+    - game_updates (games whose live posts they get by DM, /updates): deleted.
     - Mutes (team_mutes, channel_mutes) are moderation records that expire on
       their own and are kept.
     - quarantined_members: kept (like exiled_users), so a quarantined member

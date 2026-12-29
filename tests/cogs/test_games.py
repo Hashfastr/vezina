@@ -104,7 +104,8 @@ async def test_full_lifecycle_is_idempotent(env, db):
     row = await get_row(db, 1)
     assert row.state == "open"
     m.guild.create_text_channel.assert_awaited_once()
-    m.guild.create_voice_channel.assert_awaited_once()
+    m.guild.create_voice_channel.assert_not_awaited()  # games have no voice channel
+    assert row.voice_channel_id is None
     text_call = m.guild.create_text_channel.await_args
     assert text_call.args == ("edm-at-car",)
     assert text_call.kwargs["category"] is m.guild.games
@@ -135,7 +136,7 @@ async def test_full_lifecycle_is_idempotent(env, db):
     await cog.schedule_tick(at(200))
     await cog.live_tick(at(200))
     archived = [c.args[1].id for c in m.archive.await_args_list]
-    assert archived == [row.text_channel_id, row.voice_channel_id]
+    assert archived == [row.text_channel_id]
     m.delete.assert_awaited_once()
     row = await get_row(db, 1)
     assert row.state == "archived" and row.webhook_url is None
@@ -187,7 +188,6 @@ async def test_partial_open_resumes_without_duplicates(env, db):
     await cog.schedule_tick(at(-29))
     assert (await get_row(db, 1)).state == "open"
     m.guild.create_text_channel.assert_awaited_once()
-    m.guild.create_voice_channel.assert_awaited_once()
     assert m.send.await_count == 2
 
 
@@ -350,24 +350,54 @@ async def test_archiving_drops_live_posts(env, db):
     m.live.forget.assert_called_once_with(1)
 
 
-async def test_voice_failure_part_way_does_not_duplicate_the_text_channel(env, db):
-    cog, m = env
-    m.nhl.schedule.return_value = scheduled("FUT")
-    make_voice, calls = m.guild.create_voice_channel.side_effect, count()
-
-    def flaky_voice(name, **kwargs):
-        if next(calls) == 0:
-            raise RuntimeError("discord down")
-        return make_voice(name, **kwargs)
-
-    m.guild.create_voice_channel.side_effect = flaky_voice
+async def open_with_old_voice_channel(cog, m, db, game_id=1) -> tuple[int, int]:
+    """Open a game, then give it a voice channel as before 1.2: (text id, voice id)."""
+    m.nhl.schedule.return_value = scheduled("FUT", game_id=game_id)
     await cog.schedule_tick(at(-30))
+    voice = m.guild._make(discord.VoiceChannel)("edm-at-car", category=m.guild.games)
+    await store.update(db, game_id, voice_channel_id=voice.id)
+    row = await get_row(db, game_id)
+    assert row.text_channel_id is not None
+    return row.text_channel_id, voice.id
+
+
+async def test_old_voice_channels_are_removed_at_startup(env, db):
+    cog, m = env
+    text_id, voice_id = await open_with_old_voice_channel(cog, m, db)
+    await store.update(db, 1, state="archived")
+    await open_with_old_voice_channel(cog, m, db, game_id=2)
+    gone = m.guild.channels.pop((await get_row(db, 2)).voice_channel_id)  # deleted by hand
+    await cog.on_ready()
+    assert [c.args[1].id for c in m.archive.await_args_list] == [voice_id]
+    assert m.archive.await_args.kwargs["reason"].endswith("(games have no voice channel any more)")
+    assert gone.id not in m.guild.channels
+    assert (await get_row(db, 1)).voice_channel_id is None
+    assert (await get_row(db, 2)).voice_channel_id is None
+    assert (await get_row(db, 1)).text_channel_id == text_id  # the text channel stays
+    m.archive.reset_mock()
+    await cog.on_ready()  # a reconnect: nothing left to do
+    m.archive.assert_not_awaited()
+
+
+async def test_a_failed_voice_channel_removal_is_kept_for_the_next_start(env, db):
+    cog, m = env
+    _, voice_id = await open_with_old_voice_channel(cog, m, db)
+    await open_with_old_voice_channel(cog, m, db, game_id=2)
+    m.archive.side_effect = [RuntimeError("discord down"), None]
+    await cog.on_ready()  # must not raise, nor stop the other game's removal
+    assert (await get_row(db, 1)).voice_channel_id == voice_id
+    assert (await get_row(db, 2)).voice_channel_id is None
+
+
+async def test_an_old_voice_channel_goes_with_the_game_archive(env, db):
+    cog, m = env
+    text_id, voice_id = await open_with_old_voice_channel(cog, m, db)
+    m.nhl.schedule.return_value = scheduled("OFF")
+    await cog.schedule_tick(at(150))
+    await cog.schedule_tick(at(300))
+    assert [c.args[1].id for c in m.archive.await_args_list] == [text_id, voice_id]
     row = await get_row(db, 1)
-    assert row.state == "scheduled" and row.text_channel_id is not None
-    await cog.schedule_tick(at(-29))
-    assert (await get_row(db, 1)).state == "open"
-    m.guild.create_text_channel.assert_awaited_once()
-    assert m.guild.create_voice_channel.await_count == 2
+    assert row.state == "archived" and row.voice_channel_id is None
 
 
 async def test_a_deleted_text_channel_gets_a_fresh_webhook(env, db):
@@ -422,7 +452,7 @@ async def test_archive_waits_for_the_guild_instead_of_orphaning_channels(env, db
     cog.bot.guilds = [m.guild]
     await cog.schedule_tick(at(201))
     assert (await get_row(db, 1)).state == "archived"
-    assert m.archive.await_count == 2
+    m.archive.assert_awaited_once()  # the text channel
 
 
 async def test_game_postponed_after_opening_reopens_when_rescheduled(env, db):

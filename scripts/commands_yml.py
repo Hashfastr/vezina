@@ -1,10 +1,11 @@
-"""Write commands.yml: every slash command and who may run it.
+"""Write commands.yml: every slash command and who may run it, and the text macros.
 
 Usage (from the checkout): uv run python scripts/commands_yml.py
 
 Read from the cogs' app commands. "admin" lists what a member without
 permissions can't run (a comment says who can), "public" the rest; the
-permission checks run as Discord runs them. tests/scripts/test_commands_yml.py
+permission checks run as Discord runs them. "macros" lists the !words of
+vezina.macros.table. tests/scripts/test_commands_yml.py
 fails while commands.yml is stale: rerun this after changing a command.
 """
 
@@ -26,13 +27,17 @@ from discord.ext import commands
 from vezina import cogs, permissions
 from vezina.cogs.links import MENU_NAME
 from vezina.config import Config
+from vezina.macros.table import MACROS
+from vezina.services.cooldowns import COOLDOWN_SECONDS
 
 OUTPUT = Path(__file__).resolve().parents[1] / "commands.yml"
 HEADER = (
     "---",
     "# yamllint disable rule:line-length",
-    "# Vezina commands (generated from the cogs' app commands).",
+    "# Vezina commands (generated from the cogs' app commands and the macro table).",
     "# admin: commands a plain member can't run (comment = who can); public: everyone.",
+    "# macros: a member's message starting with one of these words (any case; the rest of",
+    f"# the message is ignored) runs it; one macro per member every {COOLDOWN_SECONDS:g} s.",
 )
 TIER_NAMES = {
     permissions.ADMIN: "admins",
@@ -160,7 +165,18 @@ async def render() -> str:
             note = f"  # only registered when {REGISTERED_ONLY_WITH[MENU_NAME]}"
             lines.append(f"  {_quoted(MENU_NAME)}: {_quoted(MENU_DESCRIPTION)}{note}")
         lines.append("")
+    lines.extend(macro_lines())
     return "\n".join(lines).rstrip() + "\n"
+
+
+def macro_lines() -> list[str]:
+    """The macros section: each word and what it does, in the table's order."""
+    lines = ["macros:"]
+    for macro in MACROS:
+        note = f"  # only when {BETTING}" if macro.betting else ""
+        for word in macro.words:
+            lines.append(f"  {_quoted(word)}: {_quoted(macro.description)}{note}")
+    return lines
 
 
 def _quoted(text: str) -> str:

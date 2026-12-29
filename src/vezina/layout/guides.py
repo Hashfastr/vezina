@@ -40,6 +40,7 @@ approve them).
 
 **Commands** (answers only you see)
 `/schedule`: the next 5 {fans} games
+`/nextgame`: a team's next game and where to watch it
 `/gifs`: the team's current game GIFs
 `/nominate`: nominate a fan as team moderator
 
@@ -63,13 +64,18 @@ League-wide hockey talk. Your team's own channels open once you pick it in {#tea
 
 **Commands**
 `/schedule`: every game in the next 2 days (only you see it)
+`/nextgame`: a team's next game, where to watch it and its event
+`/tv`: in a game channel, where to watch that game
 `/contract`: a player's contract, cap hit, term and clauses
 `/newsfeed join`: show the NHL news feed channel
 `/swearers`: who swears the most (everyone sees the answer)
 `/feedback`: an anonymous note to the moderators
+`/report`: report a member to the moderators (only they see it)
 
-Game channels open before puck drop; `/period` there shows the clock and score. \
-Stock trading lives in {#the-books}.""",
+Game channels open before puck drop; there `/period` shows the clock and score, \
+`/score` every goal so far, and `/updates` DMs you the game's posts. Typed \
+as a message there, `!period`, `!score` and `!tv` answer for everyone and \
+`!scoreupdates` works like `/updates`. Stock trading lives in {#the-books}.""",
 )
 
 
@@ -121,6 +127,8 @@ loses if any leg does.{same_game} {counted}
 {props_line}`/bet`: fill a bet slip from menus (games, bets, odds), then place it
 `/bets` · `/bet-history`: your bets and your record
 `/balance`: your cash, shares and open bets in one place
+Typed as a message, `!bal`, `!bets` and `!bethistory` send yours by DM, and \
+`!bet` posts a button that opens your bet slip.
 Add `public: True` to show everyone the answer (or your bet slip). A bet slip \
 everyone sees gets a reply with the result when the bet settles (no pings).
 

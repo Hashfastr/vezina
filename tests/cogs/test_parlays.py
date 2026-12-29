@@ -63,6 +63,7 @@ from vezina.parlays.tree import GONE_OFF_OFFER, PROPS, draft_legs, locked
 from vezina.parlays.view import SAME_GAME_ADDS
 from vezina.permissions import NOT_MODERATOR
 from vezina.services.cooldowns import Cooldown
+from vezina.services.text import NHL_DOWN
 from vezina.stocks import market
 from vezina.stocks import store as stocks
 from vezina.web import api as web_api
@@ -787,7 +788,7 @@ async def test_balance_says_so_when_the_standings_cant_be_fetched(cmd):
     cmd.bot.get_cog = {"Stocks": cmd.stocks_cog}.get
     inter = asker(cmd)
     await cmd.cog.balance.callback(cmd.cog, inter)
-    assert inter.followup.send.await_args.args[0] == cog_mod.NHL_DOWN
+    assert inter.followup.send.await_args.args[0] == NHL_DOWN
 
 
 async def test_void_is_for_moderators_and_refunds_with_a_mod_log_line(cmd):
@@ -1757,7 +1758,7 @@ async def test_the_nhl_unreachable_gives_the_placing_cooldown_back(cmd):
     _, panel = await with_legs(cmd, TOR_ML)
     cmd.bot.nhl.schedule.side_effect = httpx.ConnectError("down")
     _, sent = await place_from(panel, "10")
-    assert cog_mod.NHL_DOWN in description(sent)
+    assert NHL_DOWN in description(sent)
     cmd.bot.nhl.schedule.side_effect = None  # back at once
     await place_from(panel, "10")
     assert len(await parlays.open_for(cmd.db, 1)) == 1

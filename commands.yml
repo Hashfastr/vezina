@@ -1,7 +1,9 @@
 ---
 # yamllint disable rule:line-length
-# Vezina commands (generated from the cogs' app commands).
+# Vezina commands (generated from the cogs' app commands and the macro table).
 # admin: commands a plain member can't run (comment = who can); public: everyone.
+# macros: a member's message starting with one of these words (any case; the rest of
+# the message is ignored) runs it; one macro per member every 15 s.
 
 admin:
   bet-status: "The odds source, its calls and credits (moderators)"  # moderators; only registered when [parlays] enabled = true
@@ -69,15 +71,39 @@ public:
   newsfeed:
     join: "Get access to the news feed"
     leave: "Hide the news feed"
+  nextgame: "A team's next game: when, where, where to watch"
   nominate: "Nominate a fellow fan as team moderator"
   odds: "Odds of the upcoming games"  # only registered when [parlays] enabled = true
   period: "Current period, clock and score of this game"
   props: "A game's player props: goals, points, shots, saves"  # only registered when [parlays] enabled = true
+  report: "Report a member to the moderators"
   schedule: "Upcoming games: this team's next 5 here, or the next 2 days elsewhere"
+  score: "This game's score and every goal so far (in a game channel)"
   stocks:
     buy: "Buy shares of a team"
     sell: "Sell shares of a team (all if no amount)"
     portfolio: "Your cash, shares and net worth"
     chart: "A team's price chart"
   swearers: "Who swears the most, overall or for one word"
+  tv: "Where to watch this game (in a game channel)"
+  updates: "DM me this game's goals, power plays, periods and final (in a game channel)"
   "Delete fixed link": "Message menu (Apps): delete a link-fixer repost; the original poster, or anyone who can manage messages there"  # only registered when [links] enabled = true
+
+macros:
+  "!period": "/period, answered in the channel (game channels)"
+  "!score": "/score, answered in the channel (game channels)"
+  "!scoreupdates": "/updates: the game's posts by DM (game channels)"
+  "!tv": "/tv, answered in the channel (game channels)"
+  "!bet": "A button that opens the clicker's own /bet slip"  # only when [parlays] enabled = true
+  "!bal": "Your /balance by DM"  # only when [parlays] enabled = true
+  "!balance": "Your /balance by DM"  # only when [parlays] enabled = true
+  "!bets": "Your /bets by DM"  # only when [parlays] enabled = true
+  "!placedbets": "Your /bets by DM"  # only when [parlays] enabled = true
+  "!bethistory": "Your /bet-history by DM"  # only when [parlays] enabled = true
+  "!leaderboard": "/leaderboard, answered in the channel"
+  "!allin": "Replies \"Deprecated command, please use /bet\""  # only when [parlays] enabled = true
+  "!doubledown": "Replies \"Deprecated command, please use /bet\""  # only when [parlays] enabled = true
+  "!rbet": "Replies \"Deprecated command, please use /bet\""  # only when [parlays] enabled = true
+  "!retractbet": "Replies that bets can't be retracted once placed"  # only when [parlays] enabled = true
+  "!report": "Points to /report @user [message]"
+  "!nextgame": "Points to /nextgame team"

@@ -1,3 +1,5 @@
+import random
+import string
 import time
 from urllib.parse import urlsplit
 
@@ -463,3 +465,57 @@ def test_too_many_urls_tells_when_extract_urls_stops_short():
     assert not too_many_urls(at_cap)
     assert too_many_urls(f"{at_cap} https://evil.example/login")
     assert not too_many_urls(f"{at_cap} x.com/0 x.com/1")  # repeats are one link each
+
+
+@pytest.mark.parametrize(
+    ("text", "urls"),
+    [
+        # vezina-rug: a bare link isn't autolinked, so "_" doesn't end it
+        (
+            "bets.example.com/w-_EQBQq_k_g-H0SGNh1xA",
+            ["https://bets.example.com/w-_EQBQq_k_g-H0SGNh1xA"],
+        ),
+        ("bets.example.com/_EQBQq", ["https://bets.example.com/_EQBQq"]),  # was dropped
+        ("evil.com/a_b?c_d=e_f", ["https://evil.com/a_b?c_d=e_f"]),
+        ("bets.example.com/abc_", ["https://bets.example.com/abc_"]),  # its own last "_"
+        ("see bets.example.com/abc_.", ["https://bets.example.com/abc_"]),
+        ("**bets.example.com/abc_**", ["https://bets.example.com/abc_"]),
+        ("look: x.com/a_b_c and _d.com/e_", ["https://x.com/a_b_c", "https://d.com/e"]),
+        ("**evil.com/a_b**", ["https://evil.com/a_b"]),
+        ("__evil.com/a_b__", ["https://evil.com/a_b"]),
+        ("_evil.com/x_", ["https://evil.com/x"]),  # italics
+        ("https://my_host.example.com/a_b?q=x_y", ["https://my_host.example.com/a_b?q=x_y"]),
+        ("https://bets.example.com/w-_EQ_k", ["https://bets.example.com/w-_EQ_k"]),
+        # a "_" piece naming another host is still read
+        ("nhl.com/x_evil.com/y", ["https://nhl.com/x_evil.com/y", "https://evil.com/y"]),
+        ("nhl.com/x_https://evil.com/y", ["https://evil.com/y", "https://nhl.com/x"]),
+    ],
+)
+def test_extract_urls_keeps_underscores_in_bare_links(text, urls):
+    assert extract_urls(text) == urls
+
+
+def test_extract_urls_keeps_every_link_token_whole():
+    """vezina-rug: web.links tokens are token_urlsafe, often holding "_"."""
+    rng = random.Random(0)
+    alphabet = string.ascii_letters + string.digits + "-_"
+    for _ in range(500):
+        token = "".join(rng.choice(alphabet) for _ in range(22))
+        for text in (f"bets.example.com/{token}", f"https://bets.example.com/{token}"):
+            assert extract_urls(text) == [f"https://bets.example.com/{token}"], text
+
+
+@pytest.mark.parametrize(
+    ("text", "urls"),
+    [
+        ("https://x.com/t_", ["https://x.com/t_"]),  # Discord's autolink keeps it
+        ("_https://x.com/t_", ["https://x.com/t"]),  # italics
+        ("__https://x.com/a_b__", ["https://x.com/a_b"]),
+        ("**https://x.com/a_**", ["https://x.com/a_"]),
+        ("~~evil.com/x~~", ["https://evil.com/x"]),
+        ("evil.com/~user/x", ["https://evil.com/~user/x"]),
+        ("evil.com/a*b", ["https://evil.com/a*b"]),
+    ],
+)
+def test_extract_urls_keeps_emphasis_characters_markdown_does_not_open(text, urls):
+    assert extract_urls(text) == urls

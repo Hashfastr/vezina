@@ -74,11 +74,11 @@ from vezina.parlays.rules import (
 from vezina.parlays.store import BetError, Parlay
 from vezina.parlays.tree import GONE_OFF_OFFER, GONE_STARTED
 from vezina.services.cooldowns import Cooldown, wait_text
+from vezina.services.text import NHL_DOWN
 from vezina.stocks import store as stocks
 
 log = logging.getLogger(__name__)
 NOT_PLACED = "Not placed:"
-NHL_DOWN = "Couldn't reach the NHL right now; try again in a minute."
 ODDS_MOVED = "Not placed: the odds changed since you looked. Check them and place again."
 SLIP_TAKEN = f"{NOT_PLACED} your slip changed or was placed elsewhere meanwhile."
 # what became of a public bet's slip (Betting.post_slip), and the receipt's words

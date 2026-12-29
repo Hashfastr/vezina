@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import io
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -210,11 +210,16 @@ OUT_OF_MARKET = ("ESPN+ (US)", "Sportsnet+ (Canada)", "NHL.TV (elsewhere)", "Loc
 STREAMING_NOTE = f"Out-of-market streams: {', '.join(OUT_OF_MARKET[:-1])}. {OUT_OF_MARKET[-1]}."
 
 
-def broadcast_rows(
-    broadcasts: list[Mapping[str, Any]], away: str, home: str
-) -> list[tuple[str, str]]:
-    """(country code, 'TNT, truTV · CAR: CARNHL') per country from the API's
-    tvBroadcasts. National networks first, then each team's regional."""
+COUNTRY_NAMES = {"US": "United States", "CA": "Canada"}
+
+
+def broadcast_groups(
+    broadcasts: Sequence[Mapping[str, Any]], away: str, home: str
+) -> list[tuple[str, list[tuple[str, list[str]]]]]:
+    """(country code, [(market, networks)]) per country from the API's
+    tvBroadcasts: the US, then Canada, then the rest; in each, the national
+    networks (market "") first, then the away team's regional, then the home
+    team's (market: the team's abbreviation)."""
     markets = {"N": "", "H": home, "A": away}
     grouped: dict[str, dict[str, list[str]]] = {}
     listed = [b for b in broadcasts if isinstance(b, Mapping)]
@@ -226,17 +231,57 @@ def broadcast_rows(
         nets = grouped.setdefault(str(b.get("countryCode") or ""), {}).setdefault(market, [])
         if network not in nets:
             nets.append(network)
-    rows = []
     order = [*COUNTRY_FLAGS, *sorted(set(grouped) - set(COUNTRY_FLAGS))]
-    for country in (c for c in order if c in grouped):
-        by_market = grouped[country]
-        parts = [
-            ", ".join(by_market[m]) if not m else f"{m}: {', '.join(by_market[m])}"
-            for m in ("", away, home)
-            if m in by_market
-        ]
-        rows.append((country, " · ".join(parts)))
-    return rows
+    return [
+        (country, [(m, grouped[country][m]) for m in ("", away, home) if m in grouped[country]])
+        for country in order
+        if country in grouped
+    ]
+
+
+def broadcast_rows(
+    broadcasts: list[Mapping[str, Any]], away: str, home: str
+) -> list[tuple[str, str]]:
+    """(country code, 'TNT, truTV · CAR: CARNHL') per country (see broadcast_groups)."""
+    return [
+        (
+            country,
+            " · ".join(
+                ", ".join(nets) if not market else f"{market}: {', '.join(nets)}"
+                for market, nets in by_market
+            ),
+        )
+        for country, by_market in broadcast_groups(broadcasts, away, home)
+    ]
+
+
+def watch_lines(broadcasts: Sequence[Mapping[str, Any]], away: str, home: str) -> list[str]:
+    """Where to watch, plainly grouped (see broadcast_groups), for /tv and /nextgame:
+
+    **🇺🇸 United States**
+    National: TNT, truTV
+    Hurricanes (local): CARNHL
+    """
+    lines = []
+    for country, by_market in broadcast_groups(broadcasts, away, home):
+        flag = COUNTRY_FLAGS.get(country)
+        name = COUNTRY_NAMES.get(country, country or "Elsewhere")
+        lines.append(f"**{flag} {name}**" if flag else f"**{name}**")
+        for market, nets in by_market:
+            label = f"{_common_name(market)} (local)" if market else "National"
+            lines.append(f"{label}: {', '.join(nets)}")
+    return lines
+
+
+def watch_text(broadcasts: Sequence[Mapping[str, Any]], away: str, home: str) -> str:
+    """watch_lines (or that none are listed yet), then the out-of-market streams."""
+    lines = watch_lines(broadcasts, away, home) or ["No TV listings yet."]
+    return "\n".join([*lines, "", STREAMING_NOTE])
+
+
+def _common_name(abbrev: str) -> str:
+    team = BY_ABBREV.get(abbrev)
+    return team.common_name if team else abbrev
 
 
 def broadcast_lines(broadcasts: list[Mapping[str, Any]], away: str, home: str) -> list[str]:

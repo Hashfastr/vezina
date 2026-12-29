@@ -29,6 +29,7 @@ STANDINGS_TTL = 60.0
 PAST_STANDINGS_TTL = 24 * 3600.0  # standings as of a past day never change
 SCHEDULE_TTL = 60.0
 CLUB_SCHEDULE_TTL = 300.0
+LANDING_TTL = 60.0  # landing(cached=True): /tv and !tv
 T = TypeVar("T")
 
 
@@ -121,9 +122,14 @@ class NHLClient:
         ttl = PAST_STANDINGS_TTL if past else STANDINGS_TTL
         return await self._cached(f"/standings/{day.isoformat()}", ttl, parse_standings)
 
-    async def landing(self, game_id: int) -> dict[str, Any]:
-        """Raw gamecenter landing (pre-game matchup, leaders, goalie comparison)."""
-        return await self.get_json(f"/gamecenter/{game_id}/landing")
+    async def landing(self, game_id: int, *, cached: bool = False) -> dict[str, Any]:
+        """Raw gamecenter landing (pre-game matchup, leaders, goalie comparison).
+        `cached`: reuse one response for LANDING_TTL (members' /tv and !tv, which
+        only read it); settlement, the brief and the three stars fetch it fresh."""
+        path = f"/gamecenter/{game_id}/landing"
+        if not cached:
+            return await self.get_json(path)
+        return (await self._cached(path, LANDING_TTL, lambda data: (data,)))[0]
 
     async def club_schedule(self, abbrev: str) -> list[ScheduledGame]:
         """One team's games for the current season."""

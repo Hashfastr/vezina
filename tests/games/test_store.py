@@ -126,6 +126,17 @@ async def test_reset_for_reopen_is_atomic(db):
     assert row.state == State.ARCHIVED.value and row.text_channel_id == 5
 
 
+async def test_mark_archived_ends_that_games_updates(db):
+    from vezina.games import updates
+
+    await store.upsert(db, game(1))
+    await updates.subscribe(db, 1, 10)
+    await updates.subscribe(db, 2, 10)
+    await store.mark_archived(db, 1)
+    assert await updates.subscribers(db, 1) == []
+    assert await updates.subscribers(db, 2) == [10]  # other games untouched
+
+
 async def test_mark_archived_drops_last_topic(db):
     await store.upsert(db, game(1))
     await store.upsert(db, game(2))

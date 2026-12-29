@@ -61,7 +61,7 @@ from vezina.services.cooldowns import per_member
 from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.refs import format_ref, message_in
 from vezina.services.replies import answer, refuse
-from vezina.services.text import EMBED_FIELD_MAX
+from vezina.services.text import EMBED_FIELD_MAX, NHL_DOWN
 from vezina.stocks import chart, market
 from vezina.stocks import store as stocks
 from vezina.stocks.store import TradeError
@@ -448,7 +448,7 @@ class Stocks(commands.Cog):
                 return f"{team.abbrev} isn't trading right now: {reason}."
             price = await self.current_prices()  # after: never a price from before a count
         except httpx.HTTPError:
-            return "Couldn't reach the NHL right now; try again in a minute."
+            return NHL_DOWN
         user = interaction.user.id
         try:
             if selling:
@@ -476,7 +476,7 @@ class Stocks(commands.Cog):
         try:
             price = await self.current_prices()
         except httpx.HTTPError:
-            await refuse(interaction, public, "Couldn't reach the NHL; try again.")
+            await refuse(interaction, public, NHL_DOWN)
             return
         acct = await stocks.account(self.bot.db, interaction.user.id)
         lines = holdings_lines(acct, price) or ["No shares yet: `/stocks buy`."]
@@ -504,10 +504,16 @@ class Stocks(commands.Cog):
         board has some left over."""
         await interaction.response.defer(thinking=True)  # public: the board is for everyone
         try:
-            price = await self.current_prices()
+            embed = await self.leaderboard_embed()
         except httpx.HTTPError:
-            await refuse(interaction, True, "Couldn't reach the NHL; try again.")
+            await refuse(interaction, True, NHL_DOWN)
             return
+        await answer(interaction, True, embed=embed)
+
+    async def leaderboard_embed(self) -> discord.Embed:
+        """/leaderboard's board (the !leaderboard macro's too); raises
+        httpx.HTTPError when the NHL can't be reached for the prices."""
+        price = await self.current_prices()
         db = self.bot.db
         board = await stocks.leaderboard(db, price)
         betting = self.bot.config.parlays.enabled
@@ -531,7 +537,7 @@ class Stocks(commands.Cog):
                 else LEADERBOARD_STOCKS
             )
         embed.set_footer(text=footer)
-        await answer(interaction, True, embed=embed)
+        return embed
 
     @group.command(name="chart", description="A team's price chart")
     @per_member()

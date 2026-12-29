@@ -56,7 +56,6 @@ BOT_PERMISSIONS = discord.Permissions(
     ban_members=True,
     view_audit_log=True,  # #mod-log: who banned, timed out, deleted, renamed
     connect=True,
-    set_voice_channel_status=True,
     create_events=True,  # game events (cogs.game_events)
     manage_events=True,  # ... starting, editing and deleting them, and others' (cogs.event_perms)
     # never used: /setup denies it in overwrites (layout.spec), which Discord

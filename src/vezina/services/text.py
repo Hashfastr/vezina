@@ -9,6 +9,7 @@ MESSAGE_MAX = 2000
 REASON_MAX = 500  # audit-log reasons are capped at 512; leave room
 EMBED_DESCRIPTION_MAX = 4096
 EMBED_FIELD_MAX = 1024  # an embed field's value
+NHL_DOWN = "Couldn't reach the NHL right now; try again in a minute."  # the NHL API failed
 
 
 def clip(text: str, limit: int) -> str:

@@ -80,6 +80,10 @@ async def seed_everything(db, uid: int) -> None:
             (uid, uid, NOW),
         ),
         ("INSERT INTO board_reactions (message_id, user_id, emoji) VALUES (1, ?, 'x')", (uid,)),
+        (
+            "INSERT INTO game_updates (game_id, user_id, created_at) VALUES (1, ?, ?)",
+            (uid, NOW),
+        ),
         # open: purge_departed would wait for these
         (nomination, ("TOR", uid, 1, NOW)),
         (nomination, ("MTL", uid + 1000, uid, NOW)),

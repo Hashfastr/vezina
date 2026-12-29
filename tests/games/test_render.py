@@ -86,6 +86,39 @@ def test_broadcast_lines_skips_junk_and_duplicates():
     assert render.broadcast_lines([], "AAA", "BBB") == []
 
 
+def test_watch_lines_group_by_country_then_national_and_local(nhl_fixture):
+    """/tv and /nextgame (vezina-bof.2): US, Canada, then the rest; national first."""
+    tv = nhl_fixture("landing_pre")["tvBroadcasts"]
+    assert render.watch_lines(tv, "CAR", "NYR") == [
+        "**🇺🇸 United States**",
+        "National: NHLN",
+        "Hurricanes (local): HHN, CARNHL",
+        "Rangers (local): MSG",
+        "**🇨🇦 Canada**",
+        "National: SN, TVAS",
+    ]
+
+
+def test_watch_lines_other_countries_and_unknown_teams():
+    tv = [
+        {"countryCode": "SE", "market": "N", "network": "Viaplay"},
+        {"market": "H", "network": "Local"},
+        {"countryCode": "US", "market": "?", "network": "X"},
+    ]
+    assert render.watch_lines(tv, "AAA", "BBB") == [
+        "**Elsewhere**",
+        "BBB (local): Local",
+        "**SE**",
+        "National: Viaplay",
+    ]
+
+
+def test_watch_text_ends_with_the_streams():
+    assert render.watch_text([], "AAA", "BBB") == "No TV listings yet.\n\n" + render.STREAMING_NOTE
+    tv = [{"countryCode": "CA", "market": "N", "network": "SN"}]
+    assert render.watch_text(tv, "AAA", "BBB").startswith("**🇨🇦 Canada**\nNational: SN\n\n")
+
+
 def test_pregame_embed_where_to_watch(nhl_fixture):
     embed = render.pregame_embed("CAR", "NYR", START, {}, nhl_fixture("landing_pre"))
     watch = fields(embed)["📺 Where to watch"]

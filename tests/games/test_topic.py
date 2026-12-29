@@ -19,19 +19,27 @@ def at(pbp, time_remaining, state="LIVE", **kw):
     return dataclasses.replace(pbp, state=state, clock=clock)
 
 
+def test_minutes_left():
+    assert topic.minutes_left("12:34") == 13
+    assert topic.minutes_left("12:00") == 12
+    assert topic.minutes_left("00:01") == 1
+    assert topic.minutes_left("00:00") == 0
+    assert topic.minutes_left("") is None
+
+
 def test_clock_text_is_period_only(pbp):
     assert topic.clock_text(at(pbp, "12:34")) == "🏒 2nd period"
     ot = dataclasses.replace(pbp, state="LIVE", clock=GameClock(4, "OT", "04:10", True, False))
     assert topic.clock_text(ot) == "🏒 OT"
-    # straight to what the countdown shows next: one topic edit instead of two
+    # the end of the period reads as the intermission that follows: one topic edit
     assert topic.clock_text(at(pbp, "00:00")) == "⏱️ 2nd intermission"
-    # the NHL's intermission reads the same: no extra edit once the countdown ends
+    # the NHL's intermission reads the same: no extra edit
     assert topic.clock_text(at(pbp, "05:00", in_intermission=True)) == "⏱️ 2nd intermission"
     ot_break = dataclasses.replace(
         pbp, state="LIVE", clock=GameClock(4, "OT", "10:00", False, True)
     )
     assert topic.clock_text(ot_break) == "⏱️ OT intermission"  # playoffs, before 2OT
-    assert topic.clock_text(at(pbp, "05:00", state="OFF")) == "🏁 Final"
+    assert topic.clock_text(at(pbp, "05:00", state="OFF")) == topic.FINAL == "🏁 Final"
 
 
 def test_clock_text_shootout_overtime_end_and_odd_clocks(pbp):
@@ -45,13 +53,6 @@ def test_clock_text_shootout_overtime_end_and_odd_clocks(pbp):
     assert topic.clock_text(dataclasses.replace(pbp, state="FUT", clock=None)) is None
 
 
-def test_intermission_text():
-    ends = T + timedelta(minutes=15)
-    assert topic.intermission_text(1, ends, T) == "⏱️ 1st intermission"
-    assert topic.intermission_text(2, ends, T + timedelta(minutes=11)) == "⏱️ 2nd intermission"
-    assert topic.intermission_text(1, ends, ends) is None
-
-
 def test_topic_and_should_update():
     assert topic.topic("EDM", "CAR", None) == "EDM at CAR"
     assert topic.topic("EDM", "CAR", "🏁 Final") == "EDM at CAR · 🏁 Final"
@@ -59,12 +60,3 @@ def test_topic_and_should_update():
     assert not topic.should_update("a", "a", T, T + timedelta(hours=1))
     assert not topic.should_update("b", "a", T, T + timedelta(minutes=4, seconds=59))
     assert topic.should_update("b", "a", T, T + timedelta(minutes=5))
-
-
-def test_status_prefers_running_countdown():
-    from vezina.games.intermission import Countdown
-
-    countdown = Countdown(5, 77, 1, T + timedelta(minutes=15))
-    assert topic.status("🏒 2nd period", countdown, T) == "⏱️ 1st intermission"
-    assert topic.status("🏒 2nd period", countdown, T + timedelta(minutes=15)) == "🏒 2nd period"
-    assert topic.status(None, None, T) is None

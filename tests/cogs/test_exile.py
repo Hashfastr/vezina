@@ -12,6 +12,7 @@ from vezina.cogs import onboarding
 from vezina.config import Config, ExileConfig
 from vezina.exile import store
 from vezina.exile.locks import exile_lock
+from vezina.games import updates as update_subs
 from vezina.onboarding import store as onboarding_store
 
 
@@ -58,6 +59,16 @@ async def test_exile_member_keeps_only_exiled_and_managed_roles(env):
     assert await cog_mod.exile_member(env.bot, env.alice)
     assert set(env.alice.roles) == {env.exiled, env.booster}
     assert not await cog_mod.exile_member(env.bot, env.alice)  # already
+
+
+async def test_exile_member_ends_their_game_updates(env):
+    """An exiled member gets no more /updates DMs; others keep theirs."""
+    await update_subs.subscribe(env.bot.db, 1, env.alice.id)
+    await update_subs.subscribe(env.bot.db, 2, env.alice.id)
+    await update_subs.subscribe(env.bot.db, 1, env.staff.id)
+    await cog_mod.exile_member(env.bot, env.alice)
+    assert await update_subs.member_games(env.bot.db, env.alice.id) == 0
+    assert await update_subs.subscribers(env.bot.db, 1) == [env.staff.id]
 
 
 async def test_exile_roles_list_is_built_from_discord_not_the_stale_cache(env):

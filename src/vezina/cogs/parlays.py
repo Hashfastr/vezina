@@ -104,7 +104,7 @@ from vezina.parlays import example, offers, settlement, stars, store
 from vezina.parlays.draft import Draft
 from vezina.parlays.example import ExampleOdds
 from vezina.parlays.offers import Offer
-from vezina.parlays.placing import NHL_DOWN, ODDS_MOVED, Betting, SlipPoster
+from vezina.parlays.placing import ODDS_MOVED, Betting, SlipPoster
 from vezina.parlays.rules import VOID, GameStats, Selection
 from vezina.parlays.settlement import GameResult, Verdict
 from vezina.parlays.slip import ADDING, SLIP, BetSlip, parse_stake
@@ -130,7 +130,7 @@ from vezina.services.guild import live_text_channel, main_guild
 from vezina.services.loops import survive
 from vezina.services.refs import format_ref, parse_ref
 from vezina.services.replies import answer, refuse, reply
-from vezina.services.text import EMBED_FIELD_MAX, NO_PINGS
+from vezina.services.text import EMBED_FIELD_MAX, NHL_DOWN, NO_PINGS
 from vezina.stocks import market
 from vezina.stocks import store as stocks
 from vezina.web import links
@@ -1229,6 +1229,11 @@ class Parlays(commands.Cog):
     @app_commands.guild_only()
     @per_member()
     async def bet_command(self, interaction: discord.Interaction) -> None:
+        await self.open_panel(interaction)
+
+    async def open_panel(self, interaction: discord.Interaction) -> None:
+        """Answer `interaction` with its member's own bet slip panel: /bet, or
+        a click on the !bet macro's button (cogs.macros)."""
         await interaction.response.defer(ephemeral=True, thinking=True)  # the panel
         user = interaction.user.id
         if (error := await onboarding_error(self.bot.db, user, "betting")) is not None:
@@ -1259,14 +1264,20 @@ class Parlays(commands.Cog):
     @app_commands.describe(public=PUBLIC)
     async def open_command(self, interaction: discord.Interaction, public: bool = False) -> None:
         await interaction.response.defer(ephemeral=not public, thinking=True)
-        bets = await store.open_for(self.bot.db, interaction.user.id)
-        whose = f"{interaction.user.display_name}'s" if public else "Your"
-        embed = bets_embed(
+        embed = await self.open_bets_embed(interaction.user, public)
+        await answer(interaction, public, embed=embed)
+
+    async def open_bets_embed(
+        self, member: discord.User | discord.Member, public: bool
+    ) -> discord.Embed:
+        """/bets' answer (the !bets macro's too): `member`'s open bets."""
+        bets = await store.open_for(self.bot.db, member.id)
+        whose = f"{member.display_name}'s" if public else "Your"
+        return bets_embed(
             f"{whose} open bets",
             bets,
             description="" if bets else "No open bets: `/odds`, then `/bet`.",
         )
-        await answer(interaction, public, embed=embed)
 
     @app_commands.command(
         name="bet-history", description="Your settled bets, newest first, and your record"
@@ -1280,27 +1291,44 @@ class Parlays(commands.Cog):
         public: bool = False,
     ) -> None:
         await interaction.response.defer(ephemeral=not public, thinking=True)
-        db, user = self.bot.db, interaction.user.id
-        bets = await store.history(db, user, page - 1)
-        summary = record_text(await store.stats(db, user))
+        embed = await self.history_embed(interaction.user, page, public)
+        await answer(interaction, public, embed=embed)
+
+    async def history_embed(
+        self, member: discord.User | discord.Member, page: int, public: bool
+    ) -> discord.Embed:
+        """/bet-history's answer (the !bethistory macro's too, page 1):
+        `member`'s settled bets on `page` and their record."""
+        db = self.bot.db
+        bets = await store.history(db, member.id, page - 1)
+        summary = record_text(await store.stats(db, member.id))
         if not bets:
             summary += "\nNo settled bets" + (" on this page." if page > 1 else " yet.")
         footer = f"Page {page}"
         if len(bets) == store.HISTORY_PAGE:
             footer += f" · older: /bet-history page:{page + 1}"
-        whose = f"{interaction.user.display_name}'s" if public else "Your"
-        embed = bets_embed(f"{whose} betting history", bets, description=summary, footer=footer)
-        await answer(interaction, public, embed=embed)
+        whose = f"{member.display_name}'s" if public else "Your"
+        return bets_embed(f"{whose} betting history", bets, description=summary, footer=footer)
 
     @app_commands.command(name="balance", description="Your points: cash, shares, open bets")
     @app_commands.describe(public=PUBLIC)
     @app_commands.guild_only()
     async def balance(self, interaction: discord.Interaction, public: bool = False) -> None:
         await interaction.response.defer(ephemeral=not public, thinking=True)
-        db, user = self.bot.db, interaction.user.id
+        balance = await self.balance_answer(interaction.user, public)
+        if isinstance(balance, str):
+            await refuse(interaction, public, balance)
+        else:
+            await answer(interaction, public, embed=balance)
+
+    async def balance_answer(
+        self, member: discord.User | discord.Member, public: bool
+    ) -> str | discord.Embed:
+        """/balance's answer (the !balance macro's too): `member`'s wallet, or
+        why it can't be shown."""
+        db, user = self.bot.db, member.id
         if (error := await onboarding_error(db, user, "playing")) is not None:
-            await refuse(interaction, public, error)
-            return
+            return error
         game: Stocks | None = loaded_cog(self.bot, "Stocks")
         try:
             if game is not None:
@@ -1308,12 +1336,11 @@ class Parlays(commands.Cog):
             else:
                 price = await stocks.latest_prices(db)
         except httpx.HTTPError:
-            await refuse(interaction, public, NHL_DOWN)
-            return
+            return NHL_DOWN
         account = await stocks.account(db, user)
         bets = await store.open_for(db, user)
         shares = market.holdings_value(account.holdings, price)
-        whose = f"{interaction.user.display_name}'s" if public else "Your"
+        whose = f"{member.display_name}'s" if public else "Your"
         embed = discord.Embed(title=f"{whose} balance", colour=COLOUR)
         embed.add_field(name="Cash", value=f"{account.cash} points")
         embed.add_field(name="Shares", value=f"{shares} points at current prices")
@@ -1328,7 +1355,7 @@ class Parlays(commands.Cog):
         embed.set_footer(
             text="One wallet for the stocks game and bets; open bets count at their stake."
         )
-        await answer(interaction, public, embed=embed)
+        return embed
 
     # ---- moderator commands ----------------------------------------------
 

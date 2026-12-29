@@ -2,7 +2,7 @@ import httpx
 import pytest
 import respx
 
-from vezina.nhl.client import BASE_URL, NHLClient
+from vezina.nhl.client import BASE_URL, LANDING_TTL, NHLClient
 
 
 @pytest.fixture
@@ -33,6 +33,22 @@ async def test_landing_and_pbp(client, nhl_fixture):
     respx.get(f"{BASE_URL}/gamecenter/1/play-by-play").respond(json=nhl_fixture("pbp_final"))
     assert "matchup" in await client.landing(1)
     assert (await client.play_by_play(1)).plays
+
+
+@respx.mock
+async def test_cached_landing_is_reused_and_plain_landing_is_fresh(client, monkeypatch):
+    """/tv's landing is shared for LANDING_TTL; settlement and the rest fetch it fresh."""
+    route = respx.get(f"{BASE_URL}/gamecenter/1/landing").respond(json={"tvBroadcasts": []})
+    now = [1000.0]
+    monkeypatch.setattr("vezina.nhl.client.time.monotonic", lambda: now[0])
+    assert await client.landing(1, cached=True) == {"tvBroadcasts": []}
+    await client.landing(1, cached=True)
+    assert route.call_count == 1
+    await client.landing(1)
+    assert route.call_count == 2  # not cached
+    now[0] += LANDING_TTL
+    await client.landing(1, cached=True)
+    assert route.call_count == 3  # expired
 
 
 @respx.mock

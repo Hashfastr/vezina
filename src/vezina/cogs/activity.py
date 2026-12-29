@@ -9,12 +9,15 @@ Web requests (NHL API, feeds) are kept out of the INFO log instead
 Private details stay out:
 - role changes leave out the age and gender roles;
 - PRIVATE_COMMANDS (/feedback: it is anonymous) aren't logged at all;
+- OPTIONLESS_COMMANDS (/report: whom and what is for the moderators) are
+  logged without their options;
 - buttons whose custom_id carries an answer (REDACTED_BUTTONS: the retired
   onboarding age and gender choices, still on older messages, team moderator
   ballots, which the bot clears when a vote closes) are logged by their
   generic part only, e.g. "pressed onboarding:age button";
 - the bot's DMs are logged as "bot sent a DM", without recipient or text (they
-  may answer private requests);
+  may answer private requests), at DEBUG only: /updates sends one per
+  subscriber per game post (cogs.game_updates logs one line per post);
 - the bot's posts in staff channels (#mod-log, #mod-reports, #mod-approvals and
   the rest of the Staff category) are logged by channel and size only: they
   quote deleted messages, reports and minor-role notes, and the journald log
@@ -41,6 +44,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("vezina.activity")
 # anonymous commands: not logged
 PRIVATE_COMMANDS = frozenset({"feedback"})
+OPTIONLESS_COMMANDS = frozenset({"report"})
 # custom_id prefixes whose rest is the member's answer: logged as the prefix only
 REDACTED_BUTTONS = ("onboarding:age:", "onboarding:gender:", "teammod:vote:")
 PREVIEW = 80  # characters of a bot message shown
@@ -135,7 +139,7 @@ class Activity(commands.Cog):
         log.info(
             "/%s%s by %s in %s",
             name,
-            command_options(interaction),
+            "" if name.split(" ")[0] in OPTIONLESS_COMMANDS else command_options(interaction),
             who(interaction.user),
             where(interaction.channel),
         )
@@ -188,7 +192,7 @@ class Activity(commands.Cog):
         if self.bot.user is None or message.author.id != self.bot.user.id:
             return
         if getattr(message, "guild", None) is None:  # a DM: who and what stay private
-            log.info("bot sent a DM")
+            log.debug("bot sent a DM")
             return
         if is_staff_channel(message.channel):  # deleted text, reports, minor notes
             log.info("bot posted in %s (%s)", where(message.channel), message_size(message))

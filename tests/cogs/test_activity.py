@@ -53,6 +53,13 @@ async def test_private_commands_not_logged(cog, logged):
     assert logged() == []
 
 
+async def test_report_logged_without_whom_or_what(cog, logged):
+    data = {"options": [{"name": "user", "value": "42"}, {"name": "message", "value": "rude"}]}
+    command = SimpleNamespace(qualified_name="report")
+    await cog.on_app_command_completion(cast(Any, interaction(data)), cast(Any, command))
+    assert logged() == ["/report by fan (7) in #maple-leafs-general"]
+
+
 def press(custom_id):
     return cast(Any, interaction({"custom_id": custom_id}, discord.InteractionType.component))
 
@@ -135,7 +142,8 @@ async def test_only_the_bots_own_messages(cog, logged):
     assert logged() == ["bot posted in #standings: [embed] NHL Standings"]
 
 
-async def test_bot_dms_logged_without_recipient_or_text(cog, logged):
+async def test_bot_dms_logged_without_recipient_or_text_at_debug_only(cog, logged, caplog):
+    """/updates DMs every subscriber each game post: no INFO line per DM."""
     dm = SimpleNamespace(
         author=SimpleNamespace(id=1),
         guild=None,
@@ -144,6 +152,9 @@ async def test_bot_dms_logged_without_recipient_or_text(cog, logged):
         embeds=[],
         attachments=[],
     )
+    await cog.on_message(cast(Any, dm))
+    assert logged() == []  # at INFO
+    caplog.set_level(logging.DEBUG, logger="vezina.activity")
     await cog.on_message(cast(Any, dm))
     assert logged() == ["bot sent a DM"]
 

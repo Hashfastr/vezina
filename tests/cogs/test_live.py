@@ -6,13 +6,15 @@ from unittest.mock import AsyncMock, MagicMock
 import discord
 import pytest
 
-from tests.fakes import fake_interaction, forbidden, not_found
+from tests.fakes import fake_interaction, not_found
 from vezina.bot import Vezina
 from vezina.cogs import live as live_mod
 from vezina.config import Config
 from vezina.games import store
+from vezina.games.command_texts import SCORE_ELSEWHERE
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, ScheduledGame
+from vezina.services.text import NHL_DOWN
 
 START = datetime(2026, 11, 22, tzinfo=UTC)
 
@@ -311,7 +313,7 @@ async def test_period_command_api_error(db):
     cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
     inter = _interaction(999)
     await invoke(cog.period, cog, inter)
-    assert "NHL API" in inter.followup.send.await_args.args[0]
+    assert inter.followup.send.await_args.args[0] == NHL_DOWN
 
 
 async def test_period_command_is_paced_per_member():
@@ -328,6 +330,123 @@ async def test_period_command_is_paced_per_member():
     with pytest.raises(app_commands.CommandOnCooldown):
         for check in command.checks:
             await check(first)
+
+
+def _with_updates(env) -> MagicMock:
+    """A GameUpdates cog stand-in (cogs.game_updates) Live.mirror queues to."""
+    updates = MagicMock()
+    cast(Any, env.cog.bot).get_cog = {"Games": env.games, "GameUpdates": updates}.get
+    return updates
+
+
+async def test_new_posts_are_queued_for_dm_updates(env, pbp):
+    """/updates: each new post is mirrored once, the game end marked final; a
+    team's GIF link is kept, an uploaded GIF is linked from the posted message."""
+    await env.db.execute(
+        "INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'win', 'https://gif/car-win')"
+    )
+    updates = _with_updates(env)
+    upload = SimpleNamespace(url="https://cdn/goal.gif")
+    env.send.return_value = SimpleNamespace(id=5000, attachments=[upload])
+    await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
+    calls = updates.queue.call_args_list
+    assert len(calls) == env.send.await_count == 6
+    assert all(c.args[0].game_id == 1 for c in calls)
+    assert [c.kwargs["final"] for c in calls] == [False] * 5 + [True]
+    posted = [c.kwargs["embed"] for c in env.send.await_args_list]
+    dms = [c.args[1] for c in calls]
+    assert [e.to_dict().get("description") for e in dms] == [
+        e.to_dict().get("description") for e in posted
+    ]
+    assert dms[3].image.url == "https://cdn/goal.gif"  # the upload, not re-sent
+    assert dms[-1].image.url == "https://gif/car-win"
+
+    updates.queue.reset_mock()
+    await env.cog.handle(await get_row(env.db, 1), pbp)  # nothing new: nothing mirrored
+    updates.queue.assert_not_called()
+
+
+async def test_a_failed_post_is_not_mirrored(env, pbp):
+    updates = _with_updates(env)
+    env.send.side_effect = RuntimeError("discord down")
+    await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
+    updates.queue.assert_not_called()
+
+
+async def test_edits_of_posted_goals_are_not_mirrored(env, pbp):
+    updates = _with_updates(env)
+    early = _unassisted(pbp, 804)
+    await env.cog.handle(await resume_from(env.db, 800, early), early)
+    updates.queue.reset_mock()
+    await env.cog.handle(await get_row(env.db, 1), pbp)  # the assists arrive
+    env.edit.assert_awaited_once()
+    updates.queue.assert_not_called()
+    updates.queue_note.assert_not_called()  # only a goal taken back is noted
+
+
+async def test_a_failing_mirror_never_costs_the_post_its_save(env, pbp, caplog):
+    """An unsaved post would be posted again by the next poll."""
+    updates = _with_updates(env)
+    updates.queue.side_effect = RuntimeError("queue broke")
+    await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
+    assert env.send.await_count == 6
+    assert "queueing DM updates of game 1 failed" in caplog.text
+    env.send.reset_mock()
+    await env.cog.handle(await get_row(env.db, 1), pbp)
+    env.send.assert_not_awaited()  # all saved: nothing posted twice
+
+
+async def test_an_overturned_goal_is_noted_to_dm_updates(env, pbp):
+    import dataclasses
+
+    updates = _with_updates(env)
+    await env.cog.handle(await resume_from(env.db, 800), pbp)
+    without = dataclasses.replace(pbp, plays=tuple(p for p in pbp.plays if p.sort_order != 804))
+    for _ in range(live_mod.OVERTURN_POLLS):
+        await env.cog.handle(await get_row(env.db, 1), without)
+    updates.queue_note.assert_called_once()
+    row, note = updates.queue_note.call_args.args
+    assert row.game_id == 1
+    assert note == (
+        "❌ No goal: Alexander Nikishin's goal at 17:57 of the 3rd (EDM 4 - 7 CAR) was taken back."
+    )
+
+
+async def test_score_command_outside_game_channel(db):
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=SimpleNamespace())))
+    inter = _interaction()
+    await invoke(cog.score, cog, inter)
+    assert inter.response.send_message.await_args.args[0] == SCORE_ELSEWHERE
+    assert inter.response.send_message.await_args.kwargs["ephemeral"] is True
+
+
+async def test_score_command_lists_the_goals(db, pbp):
+    game = ScheduledGame(pbp.game_id, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "OFF")
+    await store.upsert(db, game)
+    await store.update(db, pbp.game_id, text_channel_id=999)
+    nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    inter = _interaction(999)
+    await invoke(cog.score, cog, inter)
+    nhl.play_by_play.assert_awaited_once_with(pbp.game_id)
+    assert inter.response.defer.await_args.kwargs["ephemeral"] is True
+    embed = inter.followup.send.await_args.kwargs["embed"]
+    assert embed.title == "EDM 4 - 7 CAR"
+    assert embed.description.splitlines()[-1].endswith("· PP · EDM 4 - 7 CAR")
+
+
+async def test_score_command_api_error(db):
+    import httpx
+
+    nhl = SimpleNamespace(play_by_play=AsyncMock(side_effect=httpx.HTTPError("down")))
+    await store.upsert(
+        db, ScheduledGame(42, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "LIVE")
+    )
+    await store.update(db, 42, text_channel_id=999)
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    inter = _interaction(999)
+    await invoke(cog.score, cog, inter)
+    assert inter.followup.send.await_args.args[0] == NHL_DOWN
 
 
 async def _final_game(db, game_id=7, webhook: str | None = "https://discord.com/api/webhooks/1/x"):
@@ -425,107 +544,12 @@ async def test_post_summary_api_error_retries_later(db, nhl_fixture):
     assert await store.summary_pending(db) == [7]
 
 
-def FakeVoice() -> Any:
-    """A VoiceChannel stand-in recording the statuses it is set to."""
-    voice = MagicMock(spec=discord.VoiceChannel)
-    voice.statuses = []
-
-    async def edit(*, status, reason):
-        voice.statuses.append(status)
-
-    voice.edit.side_effect = edit
-    return voice
-
-
-async def _intermission_cog(db, voice):
-    from vezina.games import intermission
-
+async def _topic_cog(db):
+    """A Live cog with game 5 live in text channel 88 (no channels yet: set_channels)."""
     await store.upsert(db, ScheduledGame(5, "EDM", "CAR", START, "LIVE"))
-    await store.update(db, 5, voice_channel_id=77)
-    bot = SimpleNamespace(db=db, config=Config(), get_channel={77: voice}.get, guilds=[])
-    return live_mod.Live(cast(Vezina, bot)), intermission
-
-
-async def test_intermission_countdown_ticks_then_clears(db):
-    from datetime import timedelta
-
-    voice = FakeVoice()
-    cog, intermission = await _intermission_cog(db, voice)
-    await intermission.start(db, 5, 1, START + timedelta(minutes=15))
-    await cog.tick_intermissions(now=START + timedelta(minutes=1))
-    await cog.tick_intermissions(now=START + timedelta(minutes=14, seconds=30))
-    assert await intermission.active(db) != []
-    await cog.tick_intermissions(now=START + timedelta(minutes=15))
-    assert voice.statuses == [
-        "⏱️ 1st intermission · 14 min left",
-        "⏱️ 1st intermission · 1 min left",
-        None,  # cleared
-    ]
-    assert await intermission.active(db) == []
-
-
-async def test_intermission_clears_when_channel_gone(db):
-    from datetime import timedelta
-
-    cog, intermission = await _intermission_cog(db, FakeVoice())
-    set_channels(cog, {})
-    await intermission.start(db, 5, 2, START + timedelta(minutes=15))
-    await cog.tick_intermissions(now=START)
-    assert await intermission.active(db) == []
-
-
-async def test_period_end_starts_countdown(env, pbp, monkeypatch):
-    import dataclasses
-
-    from vezina.games import intermission
-
-    voice = FakeVoice()
-    set_channels(env.cog, {77: voice})
-    await store.update(env.db, 1, voice_channel_id=77)
-
-    def upto(play):  # the feed as it looked right after `play`
-        return dataclasses.replace(
-            pbp, plays=tuple(p for p in pbp.plays if p.sort_order <= play.sort_order)
-        )
-
-    first_end = next(p for p in pbp.plays if p.type == "period-end" and p.period == 1)
-    await env.cog.handle(await resume_from(env.db, first_end.sort_order - 1), upto(first_end))
-    (countdown,) = await intermission.active(env.db)
-    assert countdown.period == 1
-    assert voice.statuses[0] == "⏱️ 1st intermission · 15 min left"
-
-    third_end = next(p for p in pbp.plays if p.type == "period-end" and p.period == 3)
-    await intermission.clear(env.db, 1)
-    await env.cog.handle(await resume_from(env.db, third_end.sort_order - 1), upto(third_end))
-    assert await intermission.active(env.db) == []
-
-
-async def test_clock_status_throttled_and_yields_to_intermission(db, pbp):
-    import dataclasses
-    from datetime import timedelta
-
-    from vezina.games import intermission
-    from vezina.nhl.models import GameClock
-
-    voice = FakeVoice()
-    cog, _ = await _intermission_cog(db, voice)
-    row = await get_row(db, 5)
-
-    def live(t):
-        return dataclasses.replace(pbp, state="LIVE", clock=GameClock(1, "REG", t, True, False))
-
-    await cog.update_clock_status(row, live("12:34"), now=START)
-    await cog.update_clock_status(row, live("11:50"), now=START + timedelta(seconds=20))
-    await cog.update_clock_status(row, live("11:20"), now=START + timedelta(seconds=70))
-    assert voice.statuses == ["🏒 1st · 13 min left", "🏒 1st · 12 min left"]
-
-    await intermission.start(db, 5, 1, START + timedelta(minutes=15))
-    await cog.update_clock_status(row, live("00:00"), now=START + timedelta(minutes=5))
-    assert len(voice.statuses) == 2  # countdown owns it
-
-    await intermission.clear(db, 5)
-    await cog.update_clock_status(row, dataclasses.replace(pbp, state="OFF"), now=START)
-    assert voice.statuses[-1] == "🏁 Final"
+    await store.update(db, 5, text_channel_id=88)
+    bot = SimpleNamespace(db=db, config=Config(), get_channel={}.get, guilds=[])
+    return live_mod.Live(cast(Vezina, bot))
 
 
 def FakeText() -> Any:
@@ -544,13 +568,12 @@ async def test_topic_shows_period_and_intermission_at_most_every_5_min(db, pbp):
     import dataclasses
     from datetime import timedelta
 
-    from vezina.games import intermission, topic
+    from vezina.games import topic
     from vezina.nhl.models import GameClock
 
-    text, voice = FakeText(), FakeVoice()
-    cog, _ = await _intermission_cog(db, voice)
-    await store.update(db, 5, text_channel_id=88)
-    set_channels(cog, {77: voice, 88: text})
+    text = FakeText()
+    cog = await _topic_cog(db)
+    set_channels(cog, {88: text})
 
     def tick(minutes, period, left, in_intermission=False):
         clock = GameClock(period, "REG", left, not in_intermission, in_intermission)
@@ -560,9 +583,8 @@ async def test_topic_shows_period_and_intermission_at_most_every_5_min(db, pbp):
     await tick(0, 1, "12:34")
     await tick(2, 1, "11:00")  # same text: no edit
     await tick(10, 1, "00:00")  # end of the 1st
-    await intermission.start(db, 5, 1, START + timedelta(minutes=25))
-    await tick(11, 1, "14:00", in_intermission=True)  # countdown runs
-    await tick(26, 1, "01:00", in_intermission=True)  # countdown over, NHL still in it
+    await tick(11, 1, "14:00", in_intermission=True)  # the NHL's intermission clock
+    await tick(26, 1, "01:00", in_intermission=True)
     await tick(27, 2, "20:00")  # 17 min after the last edit
     assert text.topics == [
         "EDM at CAR · 🏒 1st period",
@@ -589,8 +611,7 @@ async def test_topic_spacing_counts_from_when_the_edit_finished(db, monkeypatch)
         await record(**kwargs)
 
     text.edit.side_effect = slow_edit
-    cog, _ = await _intermission_cog(db, FakeVoice())
-    await store.update(db, 5, text_channel_id=88)
+    cog = await _topic_cog(db)
     set_channels(cog, {88: text})
     cog.clock_texts[5] = "🏒 1st period"
     await cog.tick_topics(now=START)
@@ -663,14 +684,10 @@ async def test_goal_republished_with_corrected_time_is_edited(env, pbp):
     assert "13:00" in env.edit.await_args.kwargs["embed"].footer.text
 
 
-async def test_period_start_posts_without_gif_and_ends_countdown(env, pbp):
+async def test_period_start_posts_without_gif(env, pbp):
     import dataclasses
-    from datetime import timedelta
-
-    from vezina.games import intermission
 
     start2 = next(p for p in pbp.plays if p.type == "period-start" and p.period == 2)
-    await intermission.start(env.db, 1, 1, START + timedelta(minutes=15))
     feed = dataclasses.replace(
         pbp, plays=tuple(p for p in pbp.plays if p.sort_order <= start2.sort_order)
     )
@@ -678,7 +695,6 @@ async def test_period_start_posts_without_gif_and_ends_countdown(env, pbp):
     embed = env.send.await_args.kwargs["embed"]
     assert embed.title == "🏒 Start of 2nd" and embed.image.url is None
     assert env.send.await_args.kwargs["file"] is None
-    assert await intermission.active(env.db) == []
 
 
 async def test_uses_guild_siren_and_uploads_it(env, pbp, monkeypatch):
@@ -705,7 +721,6 @@ async def test_republished_period_start_and_end_post_once(env, pbp):
     and the bot posted "Start of 1st" again. Starts, ends and the game end post once."""
     import dataclasses
 
-    from vezina.games import intermission
     from vezina.nhl.models import Play
 
     def feed(*plays):
@@ -725,12 +740,10 @@ async def test_republished_period_start_and_end_post_once(env, pbp):
     end = Play(40, "period-end", 1, "20:00", None, {})
     await env.cog.handle(await get_row(env.db, 1), feed(start, end))
     assert env.send.await_count == 1
-    await intermission.clear(env.db, 1)
     env.send.reset_mock()
     end_again = dataclasses.replace(end, sort_order=45)
     await env.cog.handle(await get_row(env.db, 1), feed(start, end, end_again))
     env.send.assert_not_awaited()
-    assert await intermission.active(env.db) == []  # countdown not restarted
 
     start2 = Play(50, "period-start", 2, "00:00", None, {})
     await env.cog.handle(await get_row(env.db, 1), feed(start, end, start2))
@@ -827,10 +840,9 @@ async def test_goal_still_missing_after_the_hold_is_overturned(env, pbp, monkeyp
 async def test_topic_spacing_survives_a_restart(db):
     from datetime import timedelta
 
-    text, voice = FakeText(), FakeVoice()
-    cog, _ = await _intermission_cog(db, voice)
-    await store.update(db, 5, text_channel_id=88)
-    set_channels(cog, {77: voice, 88: text})
+    text = FakeText()
+    cog = await _topic_cog(db)
+    set_channels(cog, {88: text})
     cog.clock_texts[5] = "🏒 1st period"
     await cog.tick_topics(now=START)
 
@@ -864,49 +876,6 @@ async def test_period_command_has_a_per_channel_cooldown(db, pbp, monkeypatch):
     await invoke(cog.period, cog, _interaction(998))
     assert nhl.play_by_play.await_count == 2
     assert cog.period_used == {998: 1010.0}
-
-
-async def test_running_countdown_follows_the_nhl_clock(env, pbp):
-    import dataclasses
-    from datetime import timedelta
-
-    import discord
-
-    from vezina.games import intermission
-    from vezina.nhl.models import GameClock
-
-    await intermission.start(env.db, 1, 1, START)  # fixed 15 min from the post, now stale
-    clock = GameClock(1, "REG", "12:00", False, True)
-    feed = dataclasses.replace(pbp, state="LIVE", clock=clock)
-    await env.cog.sync_intermission(await get_row(env.db, 1), feed)
-    (countdown,) = await intermission.active(env.db)
-    expected = discord.utils.utcnow() + timedelta(minutes=12)
-    assert abs(countdown.ends - expected) < timedelta(seconds=5)
-
-
-async def test_nhl_intermission_without_countdown_starts_one(env, pbp):
-    """The period end was never posted (vezina-efb.106/107): the NHL clock says
-    intermission, so the countdown starts from it instead of a bare status."""
-    import dataclasses
-    from datetime import timedelta
-
-    import discord
-
-    from vezina.games import intermission
-    from vezina.nhl.models import GameClock
-
-    clock = GameClock(1, "REG", "16:30", False, True)
-    feed = dataclasses.replace(pbp, state="LIVE", clock=clock)
-    await env.cog.sync_intermission(await get_row(env.db, 1), feed)
-    (countdown,) = await intermission.active(env.db)
-    assert countdown.period == 1
-    expected = discord.utils.utcnow() + timedelta(minutes=16, seconds=30)
-    assert abs(countdown.ends - expected) < timedelta(seconds=5)
-    # the last seconds of an intermission don't restart a countdown
-    await intermission.clear(env.db, 1)
-    done = dataclasses.replace(feed, clock=GameClock(1, "REG", "00:20", False, True))
-    await env.cog.sync_intermission(await get_row(env.db, 1), done)
-    assert await intermission.active(env.db) == []
 
 
 def _numbered_sends(env, fail_at: int | None = None):
@@ -1063,67 +1032,29 @@ async def test_recovered_game_end_posts_without_new_plays(env, pbp):
     assert "CAR WIN!" in call.kwargs["embed"].description
 
 
-async def test_failed_clock_status_retries_after_a_minute_not_every_poll(db, pbp):
-    import dataclasses
-    from datetime import timedelta
-
-    from vezina.nhl.models import GameClock
-
-    voice = FakeVoice()
-    voice.edit.side_effect = forbidden()
-    cog, _ = await _intermission_cog(db, voice)
-    row = await get_row(db, 5)
-    live = dataclasses.replace(pbp, state="LIVE", clock=GameClock(1, "REG", "12:34", True, False))
-    await cog.update_clock_status(row, live, now=START)
-    await cog.update_clock_status(row, live, now=START + timedelta(seconds=5))
-    assert voice.edit.await_count == 1
-    await cog.update_clock_status(row, live, now=START + timedelta(seconds=61))
-    assert voice.edit.await_count == 2
-
-
-async def test_status_edits_stuck_in_a_rate_limit_are_bounded(db, pbp, monkeypatch):
-    """A 429 sleep inside channel.edit must not hold the Games lock."""
+async def test_topic_edits_stuck_in_a_rate_limit_are_bounded(db, monkeypatch):
+    """A 429 sleep inside channel.edit must not hold the other games' topics."""
     import asyncio
-    import dataclasses
-    from datetime import timedelta
-
-    from vezina.games import intermission
-    from vezina.nhl.models import GameClock
 
     async def stuck(**kwargs):
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(live_mod, "EDIT_TIMEOUT", 0.01)
-    voice = FakeVoice()
-    voice.edit.side_effect = stuck
-    cog, _ = await _intermission_cog(db, voice)
-    row = await get_row(db, 5)
-    live = dataclasses.replace(pbp, state="LIVE", clock=GameClock(1, "REG", "12:34", True, False))
-    await asyncio.wait_for(cog.update_clock_status(row, live, now=START), 1)
-    countdown = intermission.Countdown(5, 77, 1, START + timedelta(minutes=15))
-    await intermission.start(db, 5, 1, countdown.ends)
-    await asyncio.wait_for(cog.tick_one(countdown, START), 1)
-    assert await intermission.active(db) != []  # still running: retried next minute
-
-
-async def test_finished_countdown_clears_even_if_clearing_the_status_fails(db):
-    from datetime import timedelta
-
-    voice = FakeVoice()
-    cog, intermission = await _intermission_cog(db, voice)
-    await intermission.start(db, 5, 1, START + timedelta(minutes=15))
-    voice.edit.side_effect = forbidden()
-    await cog.tick_intermissions(now=START + timedelta(minutes=1))
-    assert await intermission.active(db) != []  # a live countdown is retried
-    await cog.tick_intermissions(now=START + timedelta(minutes=15))
-    assert await intermission.active(db) == []  # an over one is not kept forever
+    stuck_text, text = FakeText(), FakeText()
+    stuck_text.edit.side_effect = stuck
+    cog = await _topic_cog(db)
+    await store.upsert(db, ScheduledGame(6, "NYR", "BOS", START, "LIVE"))
+    await store.update(db, 6, text_channel_id=89)
+    set_channels(cog, {88: stuck_text, 89: text})
+    cog.clock_texts[5] = cog.clock_texts[6] = "🏒 1st period"
+    await asyncio.wait_for(cog.tick_topics(now=START), 1)
+    assert text.topics == ["NYR at BOS · 🏒 1st period"]
 
 
 async def test_one_games_topic_failure_does_not_stop_the_others(db, monkeypatch):
     text = FakeText()
-    cog, _ = await _intermission_cog(db, FakeVoice())
+    cog = await _topic_cog(db)
     await store.upsert(db, ScheduledGame(6, "NYR", "BOS", START, "LIVE"))
-    await store.update(db, 5, text_channel_id=88)
     await store.update(db, 6, text_channel_id=89)
     set_channels(cog, {88: text, 89: text})
     real_load = store.load_topic

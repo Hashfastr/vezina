@@ -101,6 +101,14 @@ async def list_active(db: Database) -> list[GameRow]:
     return [GameRow.from_row(r) for r in rows]
 
 
+async def with_voice_channel(db: Database) -> list[GameRow]:
+    """Games still holding the id of a voice channel (games got one before 1.2)."""
+    rows = await db.fetchall(
+        "SELECT * FROM games WHERE voice_channel_id IS NOT NULL ORDER BY game_id"
+    )
+    return [GameRow.from_row(r) for r in rows]
+
+
 async def in_states(
     db: Database, states: Iterable[str], since: datetime, until: datetime
 ) -> list[GameRow]:
@@ -191,12 +199,14 @@ async def reset_for_reopen(db: Database, game_id: int) -> None:
 
 
 async def mark_archived(db: Database, game_id: int) -> None:
-    """Archive a game and drop its live_posts (their webhook is gone, so they can't
-    be edited any more) and its last topic, in one transaction: never archived
-    with stale posts."""
+    """Archive a game (its webhook and any old voice channel are gone) and drop its
+    live_posts (they can't be edited any more), its last topic and any /updates
+    subscriptions left (games.updates), in one transaction: never archived with
+    stale posts."""
     async with db.transaction():
-        await update(db, game_id, state=State.ARCHIVED, webhook_url=None)
+        await update(db, game_id, state=State.ARCHIVED, webhook_url=None, voice_channel_id=None)
         await db.execute("DELETE FROM live_posts WHERE game_id = ?", (game_id,))
+        await db.execute("DELETE FROM game_updates WHERE game_id = ?", (game_id,))
         await db.kv_delete(topic_key(game_id))
 
 
