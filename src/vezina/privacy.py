@@ -203,4 +203,4 @@ async def sync_departures(db: Database, present: Iterable[int]) -> tuple[int, in
 def private_roles(config: Config) -> set[str]:
     """The age and gender roles: left out of role changes in #mod-log and the activity log."""
     r = config.roles
-    return {r.minor, *gender_role_names(r), r.women_in_hockey}
+    return {r.minor, *gender_role_names(r)}

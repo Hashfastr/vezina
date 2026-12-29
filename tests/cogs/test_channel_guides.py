@@ -81,7 +81,7 @@ class GuideChannel(FakeChannel):
 def env(db):
     general = GuideChannel(names.GENERAL, 1, HOCKEY)
     stocks = GuideChannel(names.THE_BOOKS, 2, STOCKS)
-    team_select = GuideChannel(names.TEAM_SELECT, 3, SimpleNamespace(name=names.ROLES))
+    team_select = GuideChannel(names.TEAM_SELECT, 3, SimpleNamespace(name=names.INFORMATION))
     guild: Any = SimpleNamespace(text_channels=[general, stocks, team_select])
     bot = SimpleNamespace(db=db, config=Config(), quiet_deletes=QuietDeletes(), user=BOT_USER)
     return SimpleNamespace(bot=bot, guild=guild, general=general, stocks=stocks)

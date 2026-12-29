@@ -66,7 +66,7 @@ async def set_channel_muted(channel: Any, member: Any, muted: bool) -> None:
 
 def narrower_than_skrum(guild: Any, source: Any, target: Any, config: Any) -> bool:
     """True if someone who can read #skrum can't read `source`: hidden from
-    @everyone (staff, news, women in hockey, archive) or from minors
+    @everyone (staff, news, archive) or from minors
     (freaky-memes). Reposting it would show it to a wider audience. Team
     channels are exempt: only their team sees them, but nothing in them is
     restricted content."""

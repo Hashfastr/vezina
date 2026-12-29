@@ -1,11 +1,11 @@
 """Feeds cog: poll RSS/Atom feeds and post new entries into channels.
 
 Team feeds post to that team's `<slug>-feed` channel; feeds without a team post
-to #news-feed. Moderators manage subscriptions with `/feed add|remove|list`;
+to #news. Moderators manage subscriptions with `/feed add|remove|list`;
 /setup subscribes every team's feed channel to its NHL.com news.
 `/feed backfill` (or `/refresh backfill_days:`) posts the last few days of
 entries a channel is missing; polling and backfills take turns (one lock).
-A #news-feed post that mentions team roles (vezina.feeds.mentions) is forwarded
+A #news post that mentions team roles (vezina.feeds.mentions) is forwarded
 (Discord's message forward) to each of those teams' feed channels once: new
 posts only (an edit isn't forwarded again), never the bot's own (its feed
 posts, its webhooks'), a member's only once moderation leaves it up. The
@@ -32,7 +32,7 @@ from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.feeds.fetch import FeedEntry, fetch_since, is_nhl_stories, nhl_news_url, parse_content
-from vezina.feeds.mentions import is_news_feed, mentioned_teams
+from vezina.feeds.mentions import is_news_channel, mentioned_teams
 from vezina.feeds.render import embed_key, entry_embed, entry_key, entry_title_key, title_key
 from vezina.feeds.safe_http import USER_AGENT, TooLarge, UnsafeURL, reuse_connections, safe_get
 from vezina.feeds.store import (
@@ -66,15 +66,15 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 HTTP_TIMEOUT = 15.0
-FORWARDS_KEPT_DAYS = 30  # a deleted #news-feed post this old keeps its forwards (pruned)
+FORWARDS_KEPT_DAYS = 30  # a deleted #news post this old keeps its forwards (pruned)
 MAX_POSTS_PER_FEED = 5  # per tick; older surplus entries are skipped (already marked seen)
 BACKFILL_DEFAULT_DAYS, BACKFILL_MAX_DAYS = 3, 7
 BACKFILL_MAX_PER_FEED = 50  # newest kept when a feed has more in the window
 
 
 def target_channel_name(team: Team | None) -> str:
-    """Channel a feed posts to: the team's feed channel, or #news-feed."""
-    return names.team_channel(team, "feed") if team else names.NEWS_FEED
+    """Channel a feed posts to: the team's feed channel, or #news."""
+    return names.team_channel(team, "feed") if team else names.NEWS
 
 
 def resolve_team(text: str | None) -> Team | None:
@@ -141,15 +141,18 @@ async def nhl_news_step(bot: Any, guild: discord.Guild) -> str | None:
 
 
 def live_feed_channel(channels: Iterable[Any], team: Team | None) -> Any:
-    """The channel a feed for `team` should post to: named for it, not archived,
-    preferring the one in the expected category (team's own or News)."""
+    """The channel a feed for `team` should post to: named for it (or a former
+    name /setup hasn't renamed yet), not archived, preferring the one in the
+    expected category (team's own or Information)."""
     name = target_channel_name(team)
-    category = names.team_category(team) if team else names.NEWS
+    known = (name, *names.FORMER_NAMES.get(name, ()))
+    category = names.team_category(team) if team else names.INFORMATION
     live = [
         c
         for c in channels
-        if c.name == name and not names.is_parked_category(getattr(c.category, "name", None))
+        if c.name in known and not names.is_parked_category(getattr(c.category, "name", None))
     ]
+    live.sort(key=lambda c: known.index(c.name))  # its current name first
     return next((c for c in live if getattr(c.category, "name", None) == category), None) or (
         live[0] if live else None
     )
@@ -401,7 +404,7 @@ class Feeds(commands.Cog):
 
     @commands.Cog.listener()
     async def on_clean_message(self, message: discord.Message, flagged: bool = False) -> None:
-        """A member's post moderation left up (in the read-only #news-feed: a moderator's)."""
+        """A member's post moderation left up (in the read-only #news: a moderator's)."""
         await self.forward_team_mentions(message)
 
     @commands.Cog.listener()
@@ -413,10 +416,10 @@ class Feeds(commands.Cog):
             await self.forward_team_mentions(message)
 
     async def forward_team_mentions(self, message: discord.Message) -> int:
-        """Forward a #news-feed post to the feed channel of each team it mentions,
+        """Forward a #news post to the feed channel of each team it mentions,
         once each. Returns forwards sent; a failed one is logged and skipped."""
         guild = message.guild
-        if guild is None or not is_news_feed(message.channel):
+        if guild is None or not is_news_channel(message.channel):
             return 0
         me = self.bot.user
         if (me is not None and message.author.id == me.id) or message.type not in FORWARDED_TYPES:
@@ -428,14 +431,12 @@ class Feeds(commands.Cog):
         for team in found:
             channel = live_feed_channel(guild.text_channels, team)
             if channel is None:
-                log.warning("news-feed post %s not forwarded: no #%s", message.id, team.slug)
+                log.warning("#news post %s not forwarded: no #%s", message.id, team.slug)
                 continue
             try:
                 forward = await message.forward(channel)
             except discord.HTTPException as exc:
-                log.warning(
-                    "news-feed post %s not forwarded to #%s: %s", message.id, channel.name, exc
-                )
+                log.warning("#news post %s not forwarded to #%s: %s", message.id, channel.name, exc)
                 continue
             await add_forward(self.bot.db, forward.id, message.id, channel.id)
             sent += 1
@@ -450,7 +451,7 @@ class Feeds(commands.Cog):
         await self.delete_forwards(payload.message_ids)
 
     async def delete_forwards(self, message_ids: Iterable[int]) -> int:
-        """Delete the forwards of these deleted #news-feed posts (housekeeping:
+        """Delete the forwards of these deleted #news posts (housekeeping:
         #mod-log skips them); returns how many were deleted."""
         deleted = 0
         for message_id, channel_id in await take_forwards(self.bot.db, message_ids):
@@ -470,7 +471,7 @@ class Feeds(commands.Cog):
 
     async def own_webhook(self, message: discord.Message) -> bool:
         """Whether `message` came through one of the bot's own webhooks (the bot's
-        own post: never forwarded; the link fixer only replies in #news-feed).
+        own post: never forwarded; the link fixer only replies in #news).
         Owners are cached per webhook; unreadable ones count as not the bot's."""
         webhook_id = message.webhook_id
         if webhook_id is None:

@@ -11,13 +11,10 @@ from vezina.nhl.teams import Team
 
 # Categories
 INFORMATION = "Information"
-ROLES = "Roles"
 GAMES = "Games"
 HOCKEY = "Hockey"
 COMMUNITY = "Community"
-SPECIAL_ZONES = "Special Zones"
 VOICE = "Voice"
-NEWS = "News"
 STAFF = "Staff"
 ARCHIVE = "Archive"
 STOCKS = "Stocks"
@@ -30,11 +27,10 @@ LEGACY = "Legacy"
 WELCOME = "welcome"
 ANNOUNCEMENTS = "announcements"
 RULES = "rules"
-HELP = "help"
 TEAM_SELECT = "team-select"
 ROLE_SELECT = "role-select"  # opt-in roles by reaction (cogs.role_select)
+NEWS = "news"  # the opt-in NHL news channel ([roles] news, /newsfeed)
 STANDINGS = "standings"
-NEWS_FEED = "news-feed"
 MOD_REPORTS = "mod-reports"
 MOD_APPROVALS = "mod-approvals"
 MODERATORS = "moderators"
@@ -60,18 +56,37 @@ F1 = "f1"
 PLANES = "planes"
 GAMING = "gaming"
 HOBBIES = "hobbies"
-WOMEN_IN_HOCKEY = "women-in-hockey"
-VOICE_CHANNELS = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2", "freaks-1", "freaks-2")
+# only the OG Blackjack role (and moderators) may see and join these (layout.spec)
+OG_VOICE_CHANNELS = ("freaks-1", "freaks-2")
+VOICE_CHANNELS = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2", *OG_VOICE_CHANNELS)
 
 # A renamed channel's former names: /setup renames a channel still under one of
 # them in place (layout.spec ChannelSpec.former_names), and until it has,
 # services.guild.live_text_channel finds the channel by them.
-FORMER_NAMES: dict[str, tuple[str, ...]] = {THE_BOOKS: ("stocks-chat",)}
+FORMER_NAMES: dict[str, tuple[str, ...]] = {
+    THE_BOOKS: ("stocks-chat",),
+    NEWS: ("news-feed",),
+}
 
+# Categories the layout dropped (1.2): /setup deletes each one once nothing is
+# left in it (layout.reconcile.DeleteCategory), never one still holding a channel.
+ROLES_CATEGORY = "Roles"  # #team-select and #role-select moved to Information
+NEWS_CATEGORY = "News"  # #news-feed became #news in Information
+SPECIAL_ZONES = "Special Zones"
+RETIRED_CATEGORIES = (ROLES_CATEGORY, NEWS_CATEGORY, SPECIAL_ZONES)
 
-def voice_text(voice: str) -> str:
-    """The text channel beside a voice channel: 'gaming-1' -> 'gaming-1-text'."""
-    return f"{voice}-text"
+# Text channels the layout dropped, by the category they were in: /setup archives
+# each one still there (layout.reconcile.ArchiveChannel), never a namesake elsewhere.
+HELP = "help"  # members use /feedback and /report (content/rules.md)
+US_POLITICS = "us-politics"
+CA_POLITICS = "ca-politics"
+WOMEN_IN_HOCKEY = "women-in-hockey"
+RETIRED_CHANNELS: dict[str, tuple[str, ...]] = {
+    INFORMATION: (HELP,),
+    SPECIAL_ZONES: (US_POLITICS, CA_POLITICS, WOMEN_IN_HOCKEY),
+    # the text channel each voice channel had beside it: 'gaming-1' -> 'gaming-1-text'
+    VOICE: tuple(f"{voice}-text" for voice in VOICE_CHANNELS),
+}
 
 
 TEAM_CHANNEL_SUFFIXES = ("general", "memes", "feed")

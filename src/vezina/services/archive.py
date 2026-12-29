@@ -3,7 +3,8 @@
 A channel being removed (a finished game's) is made moderator-only (every
 moderator role, `permissions.moderator_roles`) and parked in the Archive
 category. Voice channels carry no history, so they are simply deleted. Old
-archived channels are pruned later.
+archived channels are pruned later, except those archived to keep (`keep`:
+a retired layout channel, see layout.reconcile.ArchiveChannel).
 
 The decision is a pure function (`decide`); `archive_channel` applies it.
 """
@@ -101,8 +102,11 @@ async def archive_channel(
     *,
     config: Any,
     reason: str,
+    keep: bool = False,
 ) -> Decision:
-    """Remove `channel` the safe way (see module docstring). Returns the decision applied."""
+    """Remove `channel` the safe way (see module docstring). Returns the decision applied.
+    `keep`: never pruned (no archive row), like a channel archived by hand: a
+    retired layout channel stays until a moderator deletes it."""
     decision = decide(channel_kind(channel))
     if isinstance(decision, DeleteVoice):
         await channel.delete(reason=reason)
@@ -128,6 +132,9 @@ async def archive_channel(
     await channel.edit(
         category=category, overwrites=archive_overwrites(guild, moderators), reason=reason
     )
+    if keep:
+        await db.execute("DELETE FROM archived_channels WHERE channel_id = ?", (channel.id,))
+        return decision
     keep_date = "archived_channels.archived_at" if already else "excluded.archived_at"
     await db.execute(
         "INSERT INTO archived_channels (channel_id, name, reason, archived_at) "

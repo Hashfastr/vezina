@@ -1,13 +1,19 @@
 """Diff the desired layout (ServerSpec) against a guild snapshot into actions.
 
 Pure: no Discord calls. The result is a list of small frozen action dataclasses,
-ordered roles -> categories -> channels, which the setup cog applies.
+ordered roles -> categories -> channels -> retired channels and categories,
+which the setup cog applies.
 
 Guarantees:
-- Never deletes anything; unknown roles/channels are left alone. The one rename
-  is a spec channel's (RenameChannel): missing under its name, it takes over a
-  channel in its category under one of its former names (ChannelSpec.former_names),
-  keeping its id, history and pins, instead of a second channel being created.
+- Never deletes a role or channel; unknown roles/channels are left alone. The one
+  rename is a spec channel's (RenameChannel): missing under its name, it takes over
+  a channel under one of its former names (ChannelSpec.former_names) in its
+  category, or in the one it moved from (ChannelSpec.former_category), keeping its
+  id, history and pins, instead of a second channel being created.
+- What the layout dropped (ServerSpec.retired_*) comes last: a retired text
+  channel still in its old category is archived (ArchiveChannel, never deleted),
+  then each retired category is deleted (DeleteCategory), which the apply layer
+  does only once nothing is left in it.
 - Spec role permissions are only ever added (SyncRolePermissions), never removed.
 - Roles the spec gives a colour are recoloured to it (SyncRoleColour); a role
   without a spec colour keeps the server's.
@@ -102,13 +108,30 @@ class MoveChannel:
 
 @dataclass(frozen=True)
 class RenameChannel:
-    """Rename the channel still under a former name in `category` (never a
-    namesake elsewhere) and set its role overwrites in the same edit."""
+    """Rename the channel still under a former name in `former_category` (never
+    a namesake elsewhere), moving it to `category` when that differs, and set its
+    role overwrites in the same edit."""
 
     former_name: str
     name: str
     category: str
     overwrites: Overwrites
+    former_category: str = ""  # where it is now; "" = `category`
+
+
+@dataclass(frozen=True)
+class ArchiveChannel:
+    """Archive the retired text channel `name` in `category` (services.archive)."""
+
+    name: str
+    category: str
+
+
+@dataclass(frozen=True)
+class DeleteCategory:
+    """Delete the retired category `name`, only if nothing is left in it."""
+
+    name: str
 
 
 @dataclass(frozen=True)
@@ -130,6 +153,8 @@ Action = (
     | MoveChannel
     | RenameChannel
     | SyncOverwrites
+    | ArchiveChannel
+    | DeleteCategory
 )
 
 
@@ -138,6 +163,7 @@ def reconcile(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
         *_role_actions(spec, snapshot),
         *_category_actions(spec, snapshot),
         *_channel_actions(spec, snapshot),
+        *_retired_actions(spec, snapshot),
     ]
 
 
@@ -184,10 +210,20 @@ def _channel_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
         for ch in cat.channels:
             ow = overwrites(cat.channel_access(ch), spec.role_names)
             if ch.name not in snapshot.locations:
-                in_category = snapshot.categories.get(cat.name, {})
-                former = next((n for n in ch.former_names if n in in_category), None)
+                places = (cat.name, ch.former_category) if ch.former_category else (cat.name,)
+                former = next(
+                    (
+                        (n, place)
+                        for place in places
+                        for n in ch.former_names
+                        if n in snapshot.categories.get(place, {})
+                    ),
+                    None,
+                )
                 if former is not None:
-                    actions.append(RenameChannel(former, ch.name, cat.name, ow))
+                    name, place = former
+                    moved_from = "" if place == cat.name else place
+                    actions.append(RenameChannel(name, ch.name, cat.name, ow, moved_from))
                 else:
                     actions.append(CreateChannel(ch.name, ch.kind, cat.name, ch.topic, ow))
                 continue
@@ -196,3 +232,18 @@ def _channel_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
             else:
                 actions.append(SyncOverwrites(ch.name, False, ow))
     return actions
+
+
+def _retired_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
+    """Archive the retired text channels still in their old category, then
+    delete the retired categories the server still has."""
+    archived: list[Action] = [
+        ArchiveChannel(name, category)
+        for category, retired in spec.retired_channels.items()
+        for name in retired
+        if snapshot.categories.get(category, {}).get(name) == "text"
+    ]
+    deleted: list[Action] = [
+        DeleteCategory(name) for name in spec.retired_categories if name in snapshot.categories
+    ]
+    return [*archived, *deleted]

@@ -129,7 +129,6 @@ def test_private_roles_are_the_age_and_gender_roles():
         r.male,
         r.female,
         r.unspecified,
-        r.women_in_hockey,
     }
 
 

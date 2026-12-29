@@ -163,7 +163,7 @@ async def test_a_thread_counts_like_its_channel_and_links_the_thread(env):
 @pytest.mark.parametrize(
     "channel",
     [
-        channel_seen_by(names.WOMEN_IN_HOCKEY, 30, everyone=False),
+        channel_seen_by(names.NEWS, 30, everyone=False),
         channel_seen_by("freaky-memes", 31, minors=False),
         channel_seen_by("nsfw", 32, nsfw=True),
         thread_in(channel_seen_by("hidden", 33, everyone=False), 330),

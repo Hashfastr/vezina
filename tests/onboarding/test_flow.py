@@ -53,16 +53,6 @@ def test_completion_never_removes_the_minor_role():
         assert R.minor not in completion_roles(profile, R).remove
 
 
-def test_completion_never_removes_women_in_hockey():
-    """Moderators give Women in Hockey by hand, whatever the stored gender:
-    restores (startup, rejoin, "Get started") must not take it away."""
-    for gender in (None, "male", "female", "unspecified"):
-        profile = Profile(1, is_minor=False, gender=gender, onboarded_at="t")
-        change = completion_roles(profile, R)
-        assert R.women_in_hockey not in change.remove
-        assert R.women_in_hockey not in change.add
-
-
 def test_completion_restores_the_team_role_after_a_rejoin():
     from vezina.config import RolesConfig
     from vezina.onboarding.flow import Profile, completion_roles
@@ -86,4 +76,4 @@ def test_is_onboarded(profile, onboarded):
 def test_gated_roles_take_every_access_role():
     """Each grants channel access that would override Unverified's deny."""
     removed = set(gated_roles(R).remove)
-    assert {R.women_in_hockey, R.news, R.swear_jar, "Toronto Maple Leafs"} <= removed
+    assert {R.news, R.swear_jar, "Toronto Maple Leafs"} <= removed

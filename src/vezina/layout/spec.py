@@ -33,6 +33,7 @@ from vezina import names
 from vezina.config import Config, RolesConfig
 from vezina.nhl.teams import TEAMS, Team
 from vezina.permissions import MODERATOR_ROLE_PERMS
+from vezina.roles.og_blackjack import OG_BLACKJACK
 
 EVERYONE = "@everyone"
 
@@ -89,6 +90,9 @@ class ChannelSpec:
     # names the channel had before: /setup renames one in its category in place
     # (layout.reconcile.RenameChannel) rather than creating the channel anew
     former_names: tuple[str, ...] = ()
+    # the category it was in under a former name, when it moved too: /setup
+    # renames the one there (and moves it) as well
+    former_category: str = ""
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,10 @@ class ServerSpec:
     roles: tuple[RoleSpec, ...]
     categories: tuple[CategorySpec, ...]
     role_names: RolesConfig  # needed to resolve Moderator/Unverified in overwrites()
+    # what the layout dropped: /setup archives these text channels (by the category
+    # they are in) and deletes these categories once empty (layout.reconcile)
+    retired_channels: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    retired_categories: tuple[str, ...] = ()
 
 
 class _Perms:
@@ -190,13 +198,13 @@ def _roles(r: RolesConfig) -> tuple[RoleSpec, ...]:
         RoleSpec(r.male),
         RoleSpec(r.female),
         RoleSpec(r.unspecified),
-        RoleSpec(r.women_in_hockey),
         RoleSpec(r.news),
         RoleSpec(r.swear_jar),
         RoleSpec(r.team_moderator, color=0x95A5A6),  # cosmetic badge for team mods
         RoleSpec(r.exiled),  # hidden: not hoisted, not mentionable
+        RoleSpec(OG_BLACKJACK),  # opens the OG voice channels; /setup-og hands it out
     )
-    # team roles are mentionable: a post in #news-feed mentioning one is forwarded
+    # team roles are mentionable: a post in #news mentioning one is forwarded
     # to the team's feed (cogs.feeds), and Discord only offers a role nobody may
     # mention to members who may mention @everyone
     return base + tuple(RoleSpec(t.name, color=t.color, mentionable=True) for t in TEAMS)
@@ -247,17 +255,6 @@ def build_spec(config: Config) -> ServerSpec:
                     names.RULES, topic="The server rules: read them before posting.", access=info
                 ),
                 ChannelSpec(
-                    names.HELP,
-                    topic="Questions about the server or the bot? Ask here.",
-                    access=Access(),
-                ),
-            ),
-            Access(unverified=True),  # category shown; channels decide individually
-        ),
-        CategorySpec(
-            names.ROLES,
-            (
-                ChannelSpec(
                     names.TEAM_SELECT,
                     topic="React with your team's logo to join its fan category.",
                     access=Access(read_only=True, allow_reactions=True),
@@ -269,7 +266,15 @@ def build_spec(config: Config) -> ServerSpec:
                     "If 🤬 doesn't match what you see, tap it twice.",
                     access=Access(read_only=True, allow_reactions=True),
                 ),
+                ChannelSpec(  # opt-in (/newsfeed); moderators post, the bot forwards
+                    names.NEWS,
+                    topic="NHL news headlines, posted by the bot.",
+                    access=Access(view=(r.news,), read_only=True),
+                    former_names=names.FORMER_NAMES[names.NEWS],
+                    former_category=names.NEWS_CATEGORY,
+                ),
             ),
+            Access(unverified=True),  # category shown; channels decide individually
         ),
         CategorySpec(
             names.GAMES,
@@ -336,16 +341,6 @@ def build_spec(config: Config) -> ServerSpec:
             ),
         ),
         CategorySpec(
-            names.SPECIAL_ZONES,
-            (
-                ChannelSpec(
-                    names.WOMEN_IN_HOCKEY,
-                    topic="A space for women hockey fans.",
-                    access=Access(view=(r.women_in_hockey,)),
-                ),
-            ),
-        ),
-        CategorySpec(
             names.STOCKS,
             (
                 ChannelSpec(
@@ -368,20 +363,14 @@ def build_spec(config: Config) -> ServerSpec:
         ),
         CategorySpec(
             names.VOICE,
-            # each voice channel with a text channel beside it
             tuple(
-                spec
-                for n in names.VOICE_CHANNELS
-                for spec in (
-                    ChannelSpec(n, kind="voice"),
-                    ChannelSpec(names.voice_text(n), topic=f"Text chat for the {n} voice channel."),
+                ChannelSpec(
+                    n,
+                    kind="voice",
+                    access=Access(view=(OG_BLACKJACK,)) if n in names.OG_VOICE_CHANNELS else None,
                 )
+                for n in names.VOICE_CHANNELS
             ),
-        ),
-        CategorySpec(
-            names.NEWS,
-            (ChannelSpec(names.NEWS_FEED, topic="NHL news headlines, posted by the bot."),),
-            Access(view=(r.news,), read_only=True),
         ),
         CategorySpec(
             names.STAFF,
@@ -403,4 +392,4 @@ def build_spec(config: Config) -> ServerSpec:
         ),
         *(_team_category(t) for t in TEAMS),
     )
-    return ServerSpec(_roles(r), categories, r)
+    return ServerSpec(_roles(r), categories, r, names.RETIRED_CHANNELS, names.RETIRED_CATEGORIES)

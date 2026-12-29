@@ -15,9 +15,11 @@ from vezina.config import Config, RolesConfig
 from vezina.cutover import store as cutover_store
 from vezina.layout.materialize import granted_flags, to_permission_overwrites
 from vezina.layout.reconcile import (
+    ArchiveChannel,
     CreateCategory,
     CreateChannel,
     CreateRole,
+    DeleteCategory,
     MoveChannel,
     RenameChannel,
     SyncOverwrites,
@@ -27,6 +29,7 @@ from vezina.layout.reconcile import (
     reconcile,
 )
 from vezina.layout.spec import EVERYONE, build_spec
+from vezina.roles.og_blackjack import OG_BLACKJACK
 from vezina.services import guild as guild_service
 from vezina.services.guild import live_channels
 from vezina.services.setup_lock import SETUP_RUNNING
@@ -337,6 +340,54 @@ async def test_every_moderator_role_gets_the_moderator_overwrites_and_keeps_them
     assert "Layout already up to date." in summary
     assert not [t for t in [*categories.values(), *channels.values()] if t.edit.await_count]
     assert senior in categories["Staff"].overwrites
+
+
+async def test_setup_opens_the_freaks_voice_channels_to_og_blackjack_only(db):
+    """An existing server without the OG Blackjack role: /setup creates it (no
+    permissions, not mentionable) and limits freaks-1/2 to it (moderators keep
+    access, the exiled stay out); the other voice channels stay public. A
+    second run changes nothing."""
+    main, senior = staff_role("Staff", 77), staff_role("Senior Mods", 88)
+    guild, _, channels = layout_guild(main, senior)
+    guild.roles = [r for r in guild.roles if r.name != OG_BLACKJACK]
+
+    def create_role(name, **kw):
+        role = fake_role(name, 5000)
+        role.permissions, role.colour = kw["permissions"], kw["colour"]
+        guild.roles.append(role)
+        return role
+
+    guild.create_role.side_effect = create_role
+    bot = SimpleNamespace(db=db, config=TWO_MODS)
+
+    await setup_cog.run_setup(bot, guild, [])
+
+    guild.create_role.assert_awaited_once()
+    kwargs = guild.create_role.await_args.kwargs
+    assert kwargs["name"] == OG_BLACKJACK
+    assert kwargs["permissions"] == discord.Permissions.none()
+    assert not kwargs["mentionable"] and not kwargs["hoist"]
+    og = guild.roles[-1]
+    exiled = next(r for r in guild.roles if r.name == TWO_MODS.roles.exiled)
+    for name in names.OG_VOICE_CHANNELS:
+        ow = channels[name].overwrites
+        assert ow[guild.default_role].view_channel is False
+        assert ow[og].view_channel is True
+        assert ow[main].view_channel is True and ow[senior].view_channel is True
+        assert ow[exiled].view_channel is False
+    for name in set(names.VOICE_CHANNELS) - set(names.OG_VOICE_CHANNELS):
+        ow = channels[name].overwrites
+        assert og not in ow
+        assert guild.default_role not in ow
+        assert ow[exiled].view_channel is False
+    for channel in channels.values():
+        channel.edit.reset_mock()
+
+    summary = await setup_cog.run_setup(bot, guild, [])
+
+    assert "Layout already up to date." in summary
+    guild.create_role.assert_awaited_once()
+    assert not [c for c in channels.values() if c.edit.await_count]
 
 
 async def test_every_moderator_role_gets_the_moderator_permissions(db):
@@ -779,3 +830,149 @@ async def test_setup_notes_a_rename_the_cache_never_shows(db, monkeypatch):
     summary = await setup_cog.run_setup(SimpleNamespace(db=db, config=Config()), guild, [step])
     assert "slow to show the renamed channels: rerun /setup" in summary
     assert "step ran" in summary  # the other channels' steps still run
+
+
+# --- vezina-ll0: retired channels archived, retired categories deleted once empty ---
+
+
+def follows_edits(guild, channel) -> None:
+    """Make `channel.edit` show in the fake guild as Discord's update would:
+    its new name and category."""
+
+    def edit(**kw):
+        channel.name = kw.get("name", channel.name)
+        channel.category = kw.get("category", channel.category)
+
+    channel.edit.side_effect = edit
+
+
+def follows_deletes(guild, category) -> None:
+    def delete(**_kw):
+        guild.categories.remove(category)
+        guild.channels.remove(category)
+
+    category.delete.side_effect = delete
+
+
+async def test_apply_rename_that_moved_renames_and_moves_in_one_edit():
+    news_cat, info = fake_category(names.NEWS_CATEGORY), fake_category(names.INFORMATION)
+    [former] = names.FORMER_NAMES[names.NEWS]
+    feed = fake_channel(former, news_cat, channel_id=5)
+    guild = fake_guild(categories=[news_cat, info], channels=[feed])
+    deny_all = {EVERYONE: (frozenset(), frozenset({"view_channel"}))}
+    counts = await setup_cog.apply_actions(
+        guild,
+        [
+            RenameChannel(former, names.NEWS, names.INFORMATION, deny_all, names.NEWS_CATEGORY),
+            DeleteCategory(names.NEWS_CATEGORY),  # the cache still shows #news-feed in it
+        ],
+        CFG,
+    )
+    assert counts == {"RenameChannel": 1, "DeleteCategory": 1}
+    feed.edit.assert_awaited_once()
+    kwargs = feed.edit.await_args.kwargs
+    assert (kwargs["name"], kwargs["category"]) == (names.NEWS, info)
+    assert kwargs["overwrites"][guild.default_role].view_channel is False
+    news_cat.delete.assert_awaited_once()
+
+
+async def test_apply_archives_a_retired_channel_to_keep(db):
+    info, archive = fake_category(names.INFORMATION), fake_category(names.ARCHIVE)
+    help_channel = fake_channel(names.HELP, info, channel_id=9)
+    guild = fake_guild(categories=[info, archive], channels=[help_channel])
+    counts = await setup_cog.apply_actions(
+        guild, [ArchiveChannel(names.HELP, names.INFORMATION)], CFG, db=db
+    )
+    assert counts == {"ArchiveChannel": 1}
+    assert help_channel.edit.await_args.kwargs["category"] is archive
+    help_channel.delete.assert_not_awaited()
+    assert await db.fetchall("SELECT * FROM archived_channels") == []  # never pruned
+
+
+async def test_apply_archive_skips_a_namesake_elsewhere(db):
+    staff, archive = fake_category(names.STAFF), fake_category(names.ARCHIVE)
+    namesake = fake_channel(names.HELP, staff, channel_id=9)
+    guild = fake_guild(categories=[staff, archive], channels=[namesake])
+    counts = await setup_cog.apply_actions(
+        guild, [ArchiveChannel(names.HELP, names.INFORMATION)], CFG, db=db
+    )
+    assert counts == {}
+    namesake.edit.assert_not_awaited()
+
+
+async def test_retired_category_still_holding_a_channel_is_kept_and_noted():
+    zones = fake_category(names.SPECIAL_ZONES)
+    politics = fake_channel("politics", zones, channel_id=3)
+    guild = fake_guild(categories=[zones], channels=[politics])
+    notes: list[str] = []
+    counts = await setup_cog.apply_actions(guild, [DeleteCategory(names.SPECIAL_ZONES)], CFG, notes)
+    assert counts == {}
+    zones.delete.assert_not_awaited()
+    assert notes == [
+        "⚠️ The Special Zones category is no longer used but still holds #politics: "
+        "move them elsewhere or into Archive, then rerun /setup to delete it."
+    ]
+
+
+def existing_server() -> tuple[Any, dict[str, Any]]:
+    """A 1.2-rc9 server: #help, Roles, News, Special Zones and the voice
+    channels' text chats. Edits and deletes show in the fake guild."""
+    cats = {
+        n: fake_category(n)
+        for n in (
+            names.INFORMATION,
+            names.ROLES_CATEGORY,
+            names.NEWS_CATEGORY,
+            names.SPECIAL_ZONES,
+            names.VOICE,
+            names.ARCHIVE,
+        )
+    }
+    chans = {
+        names.HELP: fake_channel(names.HELP, cats[names.INFORMATION], channel_id=1),
+        names.TEAM_SELECT: fake_channel(
+            names.TEAM_SELECT, cats[names.ROLES_CATEGORY], channel_id=2
+        ),
+        names.ROLE_SELECT: fake_channel(
+            names.ROLE_SELECT, cats[names.ROLES_CATEGORY], channel_id=3
+        ),
+        "news-feed": fake_channel("news-feed", cats[names.NEWS_CATEGORY], channel_id=4),
+        names.WOMEN_IN_HOCKEY: fake_channel(
+            names.WOMEN_IN_HOCKEY, cats[names.SPECIAL_ZONES], channel_id=5
+        ),
+        "gaming-1": fake_channel("gaming-1", cats[names.VOICE], discord.VoiceChannel, channel_id=6),
+        "gaming-1-text": fake_channel("gaming-1-text", cats[names.VOICE], channel_id=7),
+    }
+    guild = fake_guild(categories=list(cats.values()), channels=list(chans.values()))
+    for channel in chans.values():
+        follows_edits(guild, channel)
+    for category in cats.values():
+        follows_deletes(guild, category)
+    return guild, {**cats, **chans}
+
+
+async def test_setup_on_an_existing_server_retires_the_old_layout_once(db):
+    """vezina-ll0: /setup renames #news-feed to #news and moves it, the select
+    channels move to Information, #help, #women-in-hockey and #gaming-1-text
+    are archived (never deleted), and Roles, News and Special Zones, empty
+    now, are deleted; Voice and #gaming-1 stay. A second run retires nothing."""
+    guild, got = existing_server()
+    bot = SimpleNamespace(db=db, config=Config())
+    summary = await setup_cog.run_setup(bot, guild, [])
+    for line in ("RenameChannel: 1", "ArchiveChannel: 3", "DeleteCategory: 3", "MoveChannel: 2"):
+        assert line in summary
+    info, archive = got[names.INFORMATION], got[names.ARCHIVE]
+    assert (got["news-feed"].name, got["news-feed"].category) == (names.NEWS, info)
+    assert got[names.TEAM_SELECT].category is info and got[names.ROLE_SELECT].category is info
+    for name in (names.HELP, names.WOMEN_IN_HOCKEY, "gaming-1-text"):
+        assert got[name].category is archive
+        got[name].delete.assert_not_awaited()
+    assert got["gaming-1"].category is got[names.VOICE]
+    assert {c.name for c in guild.categories} == {names.INFORMATION, names.VOICE, names.ARCHIVE}
+    created = [c.args[0] for c in guild.create_text_channel.await_args_list]
+    assert not {names.NEWS, names.TEAM_SELECT, names.ROLE_SELECT} & set(created)
+    assert "⚠️" not in summary
+
+    again = await setup_cog.run_setup(bot, guild, [])
+    for kind in ("RenameChannel", "ArchiveChannel", "DeleteCategory", "MoveChannel"):
+        assert kind not in again

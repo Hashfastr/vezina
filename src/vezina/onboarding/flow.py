@@ -4,8 +4,7 @@ Members aren't asked their age or gender: finishing onboarding ("Get started")
 assumes an adult whose gender is "unspecified" (store.assume_defaults), keeping
 any answer already stored. Moderators opt members in later: the minor role by
 hand (completion_roles never takes it away), the gender by giving its role by
-hand (cogs.onboarding stores it: store.set_gender). Women in Hockey
-is given by hand too: nothing here takes it away from a finished member.
+hand (cogs.onboarding stores it: store.set_gender).
 """
 
 from __future__ import annotations
@@ -66,8 +65,7 @@ def hand_given_gender(roles: RolesConfig, held: Iterable[str], stored: str | Non
 
 
 def gender_roles(gender: str, roles: RolesConfig) -> RoleChange:
-    """Exactly one gender role. Women in Hockey is left alone: moderators give
-    it by hand, whatever the stored gender."""
+    """Exactly one gender role."""
     others = tuple(gender_role(g, roles) for g in GENDERS if g != gender)
     return RoleChange(add=(gender_role(gender, roles),), remove=others)
 
@@ -94,7 +92,6 @@ def gated_roles(roles: RolesConfig) -> RoleChange:
     return RoleChange(
         remove=(
             *(t.name for t in teams.TEAMS),
-            roles.women_in_hockey,
             roles.news,
             roles.swear_jar,
         )

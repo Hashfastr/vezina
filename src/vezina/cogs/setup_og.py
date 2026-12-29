@@ -5,7 +5,10 @@ Admins only. Creates the role if missing (no permissions, not hoisted, not
 mentionable), then gives it one member at a time (discord.py waits out rate
 limits), skipping bots, members who already hold it and the exiled; the reply
 shows progress, then a summary, and #mod-log gets a line. Safe to rerun.
-Remove it once it has run: this module, roles/og_blackjack.py, their tests
+/setup creates the role too (layout.spec: it opens the freaks voice channels),
+so the role stays. Remove the command once it has run: this module,
+roles/og_blackjack.py but its OG_BLACKJACK name (layout.spec needs it: move it
+there), their tests
 (tests/cogs/test_setup_og.py, tests/roles/test_og_blackjack.py), its TIERS
 entry in tests/test_command_tiers.py, its README lines (the feature row, the
 Administrator tier, the release checklist) and its commands.yml line.

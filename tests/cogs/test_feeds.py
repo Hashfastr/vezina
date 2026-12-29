@@ -57,7 +57,7 @@ def make_cog(db):
 
 
 def test_target_channel_name():
-    assert cog_mod.target_channel_name(None) == "news-feed"
+    assert cog_mod.target_channel_name(None) == "news"
     assert cog_mod.target_channel_name(cog_mod.resolve_team("tor")) == "maple-leafs-feed"
 
 
@@ -93,32 +93,32 @@ async def test_add_team_feed(make_cog, db):
 @respx.mock
 async def test_add_general_feed(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
-    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
+    cog, guild = await make_cog([fake_channel("news", channel_id=6)])
     assert "added" in await cog.add_feed(guild, URL, None)
     (feed,) = await list_feeds(db)
     assert (feed.channel_id, feed.team) == (6, None)
 
 
 async def test_add_rejects_bad_scheme(make_cog, db):
-    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
+    cog, guild = await make_cog([fake_channel("news", channel_id=6)])
     assert "http" in await cog.add_feed(guild, "ftp://example.com/feed", None)
     assert await list_feeds(db) == []
 
 
 async def test_add_rejects_unknown_team(make_cog, db):
-    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
+    cog, guild = await make_cog([fake_channel("news", channel_id=6)])
     assert "Unknown team" in await cog.add_feed(guild, URL, "XYZ")
 
 
 async def test_add_missing_channel(make_cog):
     cog, guild = await make_cog([])
-    assert "No #news-feed" in await cog.add_feed(guild, URL, None)
+    assert "No #news" in await cog.add_feed(guild, URL, None)
 
 
 @respx.mock
 async def test_add_duplicate(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=RSS))
-    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
+    cog, guild = await make_cog([fake_channel("news", channel_id=6)])
     await cog.add_feed(guild, URL, None)
     assert "already subscribed" in await cog.add_feed(guild, URL, None)
     assert len(await list_feeds(db)) == 1
@@ -127,7 +127,7 @@ async def test_add_duplicate(make_cog, db):
 @respx.mock
 async def test_add_rejects_not_a_feed(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(200, content=b"<html><body>hi</body></html>"))
-    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
+    cog, guild = await make_cog([fake_channel("news", channel_id=6)])
     assert "does not look like an RSS or Atom feed" in await cog.add_feed(guild, URL, None)
     assert await list_feeds(db) == []
 
@@ -135,7 +135,7 @@ async def test_add_rejects_not_a_feed(make_cog, db):
 @respx.mock
 async def test_add_reports_fetch_error(make_cog, db):
     respx.get(URL).mock(return_value=httpx.Response(404))
-    cog, guild = await make_cog([fake_channel("news-feed", channel_id=6)])
+    cog, guild = await make_cog([fake_channel("news", channel_id=6)])
     assert "Could not fetch" in await cog.add_feed(guild, URL, None)
     assert await list_feeds(db) == []
 
@@ -294,8 +294,8 @@ async def test_feed_follows_a_recreated_channel_after_archive(make_cog, db):
     archived = fake_channel(channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
     fresh = fake_channel(channel_id=2)
-    fresh.name = names.NEWS_FEED
-    fresh.category = SimpleNamespace(name="News")
+    fresh.name = names.NEWS
+    fresh.category = SimpleNamespace(name=names.INFORMATION)
     cog, guild = await make_cog([archived, fresh])
     cog.bot.guilds = [guild]
     stored = feed(7, 1)
@@ -308,8 +308,8 @@ async def test_feed_repointed_onto_a_channel_already_subscribed_is_dropped(make_
 
     archived = fake_channel(channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
-    fresh = fake_channel(names.NEWS_FEED, channel_id=2)
-    fresh.category = SimpleNamespace(name=names.NEWS)
+    fresh = fake_channel(names.NEWS, channel_id=2)
+    fresh.category = SimpleNamespace(name=names.INFORMATION)
     cog, guild = await make_cog([archived, fresh])
     cog.bot.guilds = [guild]
     await db.execute("INSERT INTO feeds (id, url, channel_id) VALUES (7, 'u', 1)")
@@ -335,19 +335,19 @@ async def test_add_prefers_the_live_channel_over_an_archived_copy(make_cog, db):
 
 async def test_add_ignores_an_archived_only_channel(make_cog):
 
-    archived = fake_channel(names.NEWS_FEED, channel_id=1)
+    archived = fake_channel(names.NEWS, channel_id=1)
     archived.category = SimpleNamespace(name=names.ARCHIVE)
     cog, guild = await make_cog([archived])
-    assert "No #news-feed" in await cog.add_feed(guild, URL, None)
+    assert "No #news" in await cog.add_feed(guild, URL, None)
 
 
 @respx.mock  # never fetches: there is no channel to post to
 async def test_a_legacy_namesake_is_not_a_feed_channel(make_cog):
     """An earlier /cutover parked the server's old channels in Legacy: an old
-    #news-feed there is no more live than an archived one."""
-    old = fake_channel("news-feed", SimpleNamespace(name="Legacy 2"), channel_id=1)
+    #news there is no more live than an archived one."""
+    old = fake_channel("news", SimpleNamespace(name="Legacy 2"), channel_id=1)
     cog, guild = await make_cog([old])
-    assert "No #news-feed" in await cog.add_feed(guild, URL, None)
+    assert "No #news" in await cog.add_feed(guild, URL, None)
     assert await cog_mod.feed_channel(cog.bot, feed(7, 1), None) is None
 
 
@@ -479,7 +479,7 @@ async def test_backfill_caps_each_feed_and_checks_history_once_per_channel(
     backfill_env, db, monkeypatch
 ):
     monkeypatch.setattr(cog_mod, "BACKFILL_MAX_PER_FEED", 2)
-    ch = history_channel(5, "news-feed")
+    ch = history_channel(5, "news")
     cog, _ = await backfill_env([ch], [dated(3, 0.1), dated(2, 0.2), dated(1, 0.3)])
     await add_feed(db, URL, 5)
     await add_feed(db, URL + "?b", 5)
@@ -698,13 +698,13 @@ async def test_backfill_posts_one_of_two_copies_and_polling_then_skips_the_other
         assert await cog_mod.post_feed(cog.bot, cog.http, feed(9, 5, "COL")) == 0
 
 
-# --- #news-feed team forwarding (vezina-30e) -------------------------------------
+# --- #news team forwarding (vezina-30e) -------------------------------------
 
 
 @pytest.fixture
 def news_env(db):
-    """(cog, guild, #news-feed, {abbrev: team feed channel}) with TOR and BOS feeds."""
-    news = fake_channel(names.NEWS_FEED, fake_category(names.NEWS), channel_id=1)
+    """(cog, guild, #news, {abbrev: team feed channel}) with TOR and BOS feeds."""
+    news = fake_channel(names.NEWS, fake_category(names.INFORMATION), channel_id=1)
     feeds = {
         "TOR": fake_channel("maple-leafs-feed", fake_category("Toronto Maple Leafs"), channel_id=2),
         "BOS": fake_channel("bruins-feed", fake_category("Boston Bruins"), channel_id=3),
@@ -783,7 +783,7 @@ async def test_a_typed_team_name_is_not_a_mention(news_env, bot):
 async def test_only_news_feed_posts_are_forwarded(news_env):
     cog, guild, _, _ = news_env
     general = fake_channel("hockey-general", fake_category(names.COMMUNITY), channel_id=4)
-    archived = fake_channel(names.NEWS_FEED, fake_category(names.ARCHIVE), channel_id=6)
+    archived = fake_channel(names.NEWS, fake_category(names.ARCHIVE), channel_id=6)
     for channel in (general, archived):
         post = news_post(guild, channel, roles=[TOR])
         await cog.on_clean_message(cast(Any, post))
@@ -864,18 +864,30 @@ async def test_unreadable_webhooks_count_as_not_the_bots(news_env):
 
 
 def news_feed_thread() -> Any:
-    """A thread titled news-feed, in #hockey-general."""
+    """A thread titled news, in #hockey-general."""
     thread = MagicMock(spec=discord.Thread)
-    thread.name, thread.category = names.NEWS_FEED, fake_category(names.HOCKEY)
+    thread.name, thread.category = names.NEWS, fake_category(names.HOCKEY)
     return thread
 
 
 def test_a_thread_titled_news_feed_is_not_news_feed():
-    """vezina-gcm.5 (V-33): only the #news-feed text channel counts."""
-    news = fake_channel(names.NEWS_FEED, fake_category(names.NEWS))
+    """vezina-gcm.5 (V-33): only the #news text channel counts."""
+    news = fake_channel(names.NEWS, fake_category(names.INFORMATION))
     thread = news_feed_thread()
-    assert cog_mod.is_news_feed(news)
-    assert not cog_mod.is_news_feed(thread)
+    assert cog_mod.is_news_channel(news)
+    assert not cog_mod.is_news_channel(thread)
+
+
+def test_news_under_its_former_name_still_counts_until_setup_renames_it():
+    """vezina-ll0: #news-feed (News) is #news once /setup renames it; until then
+    its posts are still forwarded and its feeds still find it."""
+    [former] = names.FORMER_NAMES[names.NEWS]
+    old = fake_channel(former, fake_category(names.NEWS_CATEGORY), channel_id=4)
+    assert cog_mod.is_news_channel(old)
+    assert cog_mod.live_feed_channel([old], None) is old
+    renamed = fake_channel(names.NEWS, fake_category(names.INFORMATION), channel_id=5)
+    assert cog_mod.live_feed_channel([old, renamed], None) is renamed
+    assert cog_mod.live_feed_channel([renamed, old], None) is renamed
 
 
 async def test_a_post_in_a_thread_titled_news_feed_is_not_forwarded(news_env):
@@ -886,7 +898,7 @@ async def test_a_post_in_a_thread_titled_news_feed_is_not_forwarded(news_env):
     post.forward.assert_not_awaited()
 
 
-# --- forwards deleted with their #news-feed post (vezina-gcm.5, V-38) -------------
+# --- forwards deleted with their #news post (vezina-gcm.5, V-38) -------------
 
 
 async def test_deleting_a_news_feed_post_deletes_its_forwards(news_env):

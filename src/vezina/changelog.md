@@ -13,7 +13,7 @@ Plain language for members and moderators, not programmers.
 
 # Vezina change log
 
-## 1.2 (release candidate, date to be decided)
+## 1.2 (2026-12-29)
 
 ### New for everyone
 - Bet your stocks game points on NHL games: moneyline, puck line or total. One pick is a game bet (or a player bet, below); picks on two or more games (one per game) make a parlay that pays all its odds multiplied. Overtime and shootouts count (the shootout winner gets the extra goal, as at a real sportsbook).
@@ -31,11 +31,14 @@ Plain language for members and moderators, not programmers.
 - New opt-in channel #swear-jar: one line each time someone swears, with who, where, when and their running total. It never shows the word, and a private or age-restricted channel shows as "a private channel". Pick the Swear Jar role with 🤬 in #role-select to see it, and remove your 🤬 to hide it; you're counted either way.
 - New #role-select channel: react to pick opt-in roles (as many as you like), remove your reaction to drop one. 🤬 is the Swear Jar; it replaces the old swear jar join and leave commands, which are gone. If you already joined the swear jar, you keep it without reacting. If 🤬 doesn't match what you see, tap it twice.
 - `/swearers` shows the top 10 swearers to the whole channel, without pinging anyone. Add a word to rank one word; it also covers that word's longer forms ("fuck" includes fucking, fucker…). It has no wait between uses.
-- Getting in is quicker: onboarding no longer asks your age or your gender. Press **Get started** in #welcome and you're in. To join Women in Hockey, ask a moderator.
+- Getting in is quicker: onboarding no longer asks your age or your gender. Press **Get started** in #welcome and you're in.
 - A new #planes channel in Other Sports, for planes and aviation.
-- Two more voice channels, freaks-1 and freaks-2, each with its own text chat beside it.
+- Two more voice channels, freaks-1 and freaks-2, only for members with the OG Blackjack role.
+- A tidier channel list. #news-feed is now #news and sits in Information, with #team-select and #role-select: same channels, same messages, and you still join or leave #news with `/newsfeed`. The Roles, News and Special Zones categories are gone.
+- #help is gone: for help, use `/feedback` to reach the moderators (anonymously), or `/report` to report someone. The rules now say so.
+- #women-in-hockey, the politics channels and the text chats beside the voice channels are gone (the voice channels stay). Their messages are kept in the moderators' archive.
 - Games get only a text channel now, no voice channel, so the game clock and intermission countdown on the game's voice channel are gone too. The text channel's topic still shows the period, and `/period` there the clock and score.
-- A post in #news-feed that mentions a team's role now also shows up in that team's feed channel, and goes from there too when it's deleted.
+- A post in #news that mentions a team's role now also shows up in that team's feed channel, and goes from there too when it's deleted.
 - Team roles can now be @mentioned, like the moderator role: typing @ and a team's name pings that team's fans.
 - Everyone already in the server gets the new OG Blackjack role.
 - A private web page for your bet slip (when the server turns it on): `/bet` has an **Open in browser** button that opens your slip on a web page, easier to read and build on a phone or a computer. Your stake is at the top, then one row per pick with its odds and what the bet pays so far, and Add leg adds another. It's the same slip as on Discord, with the same rules: change it on one and the other shows it, and place it from either (a pick Discord can't price for the moment comes off the Discord slip only, not the page's). Afterwards the same page shows your bet and keeps up as its games finish; a bet placed on Discord has a link to its page on the receipt. Keep the link to yourself: anyone who has it can bet with your points. Opening `/bet` again turns your older link off, and a link posted in the server is removed and turned off, and you're told by DM (a placed bet's link turned off this way doesn't come back, but the bet still counts).
@@ -64,7 +67,7 @@ Plain language for members and moderators, not programmers.
 - Use `/exile add` rather than giving the Exiled role by hand: at startup and on `/setup` the bot lets out anyone holding Exiled who isn't on the exile list, with a note in #mod-log.
 - When the bot has to drop an old link check because a member has too many waiting, #mod-log now always lists the messages that were never checked, not just the bot's own log.
 - New self-service role "Swear Jar" (`[roles] swear_jar`). `/setup` creates it and #swear-jar, warns if the role grants a dangerous permission, and onboarding takes it away from members who haven't finished.
-- New #role-select channel in Roles: `/setup` posts its message and puts back its text and reactions. Only members who finished onboarding and aren't exiled get a role there, and picking more than 5 times a minute is refused. A role that grants any permission is never handed out there: the reaction is taken back, with a warning in #mod-log.
+- New #role-select channel in Information: `/setup` posts its message and puts back its text and reactions. Only members who finished onboarding and aren't exiled get a role there, and picking more than 5 times a minute is refused. A role that grants any permission is never handed out there: the reaction is taken back, with a warning in #mod-log.
 - `/cutover swears` (with `[bot] setup = true`, see below) counts the swear jar from earlier messages too: every channel and thread the bot can read, with the same rules, in the background. Nothing is posted to #swear-jar, a message is never counted twice (so it's safe to run again), and when it's done you get the totals and any channels it couldn't read, with a line in #mod-log.
 - `/bet-void id reason [leg]` refunds a bet or drops one pick, with a #mod-log line; the owner is told.
 - `/bet-status` shows where odds come from, their last and next update, and this month's credits. Both are for moderators only; members don't see them.
@@ -77,7 +80,7 @@ Plain language for members and moderators, not programmers.
 - Letting someone out of exile: take the Exiled role off them. They leave the exile list and get their roles back, with a line in #mod-log. If you do it while the bot is offline, it lets them out when it starts, as long as the audit log shows you did it; otherwise it puts Exiled back, with a line in #mod-log, and you take it off again. Someone listed in `[exile] user_ids` in config.toml gets the role straight back, and #mod-log says to take their ID out of the config instead. `/exile remove` is gone; `/exile add` and `/exile list` stay. Someone `/exile add`ed who isn't in the server stays on the list until they join (they land in #exile): take Exiled off them then.
 - Buttons on old gender requests in #mod-approvals now just say requests are gone and disappear.
 - Gender: give someone the Male, Female or Unspecified role by hand. The bot remembers it (also when they leave and rejoin, and when you do it while the bot is offline) and takes their other gender role off. `/gender-request` is gone, and with it the gender requests in #mod-approvals.
-- Women in Hockey: give or take the role by hand, whatever the member's gender. The bot never takes it away, but doesn't give it back either: someone let out of exile, or who leaves and rejoins, needs it given again. `/women-in-hockey` is gone.
+- Women in Hockey: #women-in-hockey is gone, and with it the bot's Women in Hockey role: `/setup` no longer makes it and the bot no longer handles it. The role stays in the server until you delete it (Server Settings → Roles). `/women-in-hockey` is gone. An older config.toml that still sets `[roles] women_in_hockey` starts fine and logs a warning.
 - Archiving a channel: drag it into the Archive category and sync its permissions (moderators only). `/archive` is gone.
 - Role order: `/setup` puts the roles in order as its last step and says what it did in its report. `/role-order` is gone.
 - Standings: `/refresh standings` (or just `/refresh`) redraws them. `/standings refresh` is gone.
@@ -92,9 +95,11 @@ Plain language for members and moderators, not programmers.
 - A link containing a backtick no longer breaks the layout of a report.
 - The bet page is off until you turn it on with `[web] enabled = true` in config.toml. It needs betting on, the web address members reach it at (`[web] public_url`) and a reverse proxy with HTTPS in front; keep that proxy's access log off, since a page's address is its secret. The README's "Bet page" explains the setup. A bet link posted in the server is removed quietly: it doesn't show in #mod-log. Reports, #mod-log and the bot's logs show `hidden-bet-link` in place of a bet link's secret part, and a link stops working as soon as it is posted, even in a message moderation removes. VirusTotal is never asked about a bet page link. Turning the page off turns every bet link off the next time the bot starts. `[web] public_url` must be a whole web address with no path after it (like `https://bets.example.com`, not `https://example.com/bets`): the bot refuses to start otherwise. The proxy's error log records a page's address each time it can't reach the bot, so keep that from logging it too, and give the proxy a rate limit (the README says how).
 - When the bot gives up on a member's link checks, #mod-log names the limit they were over: the day's or the hour's (it always said the hour's).
-- Run `/setup` once to create the new freaks-1 and freaks-2 voice channels and their text chats.
+- Run `/setup` once to create the new freaks-1 and freaks-2 voice channels and the OG Blackjack role if it's missing. Only members with that role (and moderators) can see and join those two channels; exiled members can't.
+- Run `/setup` once to tidy the channels (it's safe to run again: it only does what's left). It renames #news-feed to #news and moves it into Information (same channel: its messages, pins, guide, feeds and who can see it stay; only moderators and the bot post there), moves #team-select and #role-select into Information, and moves #help, #women-in-hockey, #us-politics, #ca-politics and each voice channel's text chat (like #gaming-1-text) into Archive, moderators only. Those are kept there for good: they're never cleaned out after `[archive] retain_days` like old game channels; delete them yourself when you no longer want them. Then it deletes the Roles, News and Special Zones categories, but only once they're empty: if one still holds a channel (say, a politics channel with another name), the `/setup` reply names it; move that channel elsewhere or into Archive and run `/setup` again. Until `/setup` renames it, the bot keeps using #news-feed under its old name.
+- Run `/post rules` to add the new line about `/feedback` and `/report` to #rules.
 - Games no longer open a voice channel. A game voice channel still there from before is deleted when the bot starts (or when its game is archived); the game's text channel stays. The bot's invite link no longer asks for Set Voice Channel Status, which only the game clock used.
-- A #news-feed post that mentions a team's role is forwarded to that team's feed channel, once per team. Only a real role mention counts, not the team's name typed as text ("@Maple Leafs"); webhook and other bots' posts likewise. The bot's own posts are never forwarded, and editing a post doesn't forward it again. To mention a team's role, pick it from Discord's @ list: team roles are now mentionable (`/setup` turns that on for existing ones). Deleting the post also deletes its forwards (for posts up to 30 days old). In #news-feed the link fixer always answers with a reply and never replaces the post, so every team still gets it.
+- A #news post that mentions a team's role is forwarded to that team's feed channel, once per team. Only a real role mention counts, not the team's name typed as text ("@Maple Leafs"); webhook and other bots' posts likewise. The bot's own posts are never forwarded, and editing a post doesn't forward it again. To mention a team's role, pick it from Discord's @ list: team roles are now mentionable (`/setup` turns that on for existing ones). Deleting the post also deletes its forwards (for posts up to 30 days old). In #news the link fixer always answers with a reply and never replaces the post, so every team still gets it.
 - The #moderators command reference lists `/bet-void` and `/bet-status` while betting is on.
 - New, temporary: `/setup-og` (administrators) creates the OG Blackjack role if it's missing (no permissions) and gives it to everyone in the server now, skipping bots, members who already have it and exiled members. It shows its progress, then a summary, with a line in #mod-log; running it again only fills in who's missing. If the role is deleted while it runs, it stops and says so. It will be removed in a later version.
 - The stocks and betting channel is now #the-books. Run `/setup` once: it renames the existing channel (the one in Stocks, never a same-named channel elsewhere), so its messages and pins stay, and updates its topic and guide in place (the old guide isn't left pinned beside a new one). Until then the bot keeps posting bet slips and the Three Stars in it under its old name.
@@ -113,7 +118,7 @@ Plain language for members and moderators, not programmers.
 - When a command fails, only you see the "something went wrong" message, also for commands that answer in the channel.
 - A game's summary is posted even when the NHL's data for one of its goalies is incomplete.
 - If an already-posted goal can't be updated, the game's later posts no longer wait for it.
-- The bot remembers which feed-channel forwards came from each #news-feed post (message numbers only) for 30 days, to delete them with the post.
+- The bot remembers which feed-channel forwards came from each #news post (message numbers only) for 30 days, to delete them with the post.
 - Who asked for `/updates` on which game is stored until the game ends (and survives a restart); it's deleted with a departed member's other data.
 - Bet page links are stored only as a fingerprint, never the link itself, and the bot's logs never show one, not even in the web server's error for a malformed request. Links that stopped working are deleted every hour, and a departed member's go with the rest of their data.
 
@@ -129,9 +134,10 @@ Plain language for members and moderators, not programmers.
 - 🤬 New: the Swear Jar! Every swear now counts. React with 🤬 in #role-select to watch #swear-jar fill up (it never shows the word), and `/swearers` to see who has the potty mouth, overall or for any word.
 - 🎞️ Team moderators: a refused `/teamgif` command no longer makes you wait a minute before trying again.
 - ✈️ New #planes channel in Other Sports for all things aviation.
-- 🎙️ Two new voice channels, freaks-1 and freaks-2, each with its own text chat.
+- 🎙️ Two new voice channels, freaks-1 and freaks-2, for OG Blackjack members.
+- 🧹 Tidier channels: #news-feed is now #news, in Information next to #team-select and #role-select. #help, #women-in-hockey and the voice channels' text chats are gone. Need help? `/feedback` reaches the moderators anonymously, and `/report` reports someone.
 - 🏒 Game channels are text only now: games no longer get a voice channel.
-- 📰 #news-feed posts that mention your team's role now show up in your team's feed channel too.
+- 📰 #news posts that mention your team's role now show up in your team's feed channel too.
 - 🃏 Everyone already here gets the new OG Blackjack role.
 - 📺 `/tv` in a game channel shows where to watch the game, and `/nextgame` shows any team's next game, where to watch it and its event.
 - 🚨 In a game channel, `/score` shows every goal so far, and `/updates` sends you the game's goals and the final by DM.

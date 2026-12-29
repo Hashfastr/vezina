@@ -15,7 +15,7 @@ never touched; if it is deleted later (by its author or a moderator), the
 
 Only posts every member can see are boarded: channels @everyone and the minor
 role may view, not NSFW, not private threads, not parked (Archive/Legacy) and
-not #boarding itself. Team categories, #women-in-hockey, staff and exile
+not #boarding itself. Team categories, #news, staff and exile
 channels are therefore never boarded, so nothing leaks to a wider audience.
 """
 

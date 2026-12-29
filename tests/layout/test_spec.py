@@ -10,11 +10,13 @@ from vezina.layout.spec import (
     SEND_FLAGS,
     Access,
     CategorySpec,
+    RoleSpec,
     ServerSpec,
     build_spec,
     overwrites,
 )
 from vezina.nhl.teams import TEAMS, team
+from vezina.roles.og_blackjack import OG_BLACKJACK
 
 ROLES = RolesConfig()
 SPEC = build_spec(Config())
@@ -48,8 +50,9 @@ def all_channels(spec: ServerSpec) -> list[str]:
 
 def test_roles_present():
     role_names = {r.name for r in SPEC.roles}
-    for name in (ROLES.moderator, ROLES.unverified, ROLES.minor, ROLES.news, ROLES.women_in_hockey):
+    for name in (ROLES.moderator, ROLES.unverified, ROLES.minor, ROLES.news):
         assert name in role_names
+    assert "Women in Hockey" not in role_names  # vezina-ll0: only its channel used it
     assert {t.name for t in TEAMS} <= role_names
     minor = next(r for r in SPEC.roles if r.name == ROLES.minor)
     assert not minor.hoist and not minor.mentionable
@@ -57,7 +60,7 @@ def test_roles_present():
 
 
 def test_team_roles_are_mentionable():
-    """vezina-gcm.5 (V-11): a moderator mentions a team role in #news-feed to
+    """vezina-gcm.5 (V-11): a moderator mentions a team role in #news to
     forward a post to its feed; Discord offers only mentionable roles to
     members who may not mention @everyone."""
     by_name = {r.name: r for r in SPEC.roles}
@@ -132,13 +135,14 @@ def test_staff_and_archive_mods_only():
     assert EVERYONE in overwrites(archive.access, ROLES)
 
 
-def test_special_and_news_restrictions():
-    assert not can(SPEC, "women-in-hockey", set())
-    assert can(SPEC, "women-in-hockey", {ROLES.women_in_hockey})
+def test_news_is_opt_in_and_read_only_in_information():
+    """vezina-ll0: #news-feed became #news, in Information, with the same access."""
+    assert home_category(SPEC, names.NEWS) == names.INFORMATION
     assert can(SPEC, names.FOOD, set())
-    assert not can(SPEC, names.NEWS_FEED, set())
-    assert can(SPEC, names.NEWS_FEED, {ROLES.news})
-    assert not can(SPEC, names.NEWS_FEED, {ROLES.news}, "send_messages")
+    assert not can(SPEC, names.NEWS, set())
+    assert can(SPEC, names.NEWS, {ROLES.news})
+    assert not can(SPEC, names.NEWS, {ROLES.news}, "send_messages")
+    assert not can(SPEC, names.NEWS, {ROLES.unverified})
 
 
 def test_swear_jar_is_opt_in_and_read_only():
@@ -166,11 +170,26 @@ def test_welcome_topic_promises_no_onboarding_questions():
     assert welcome.topic == "Start here: press Get started to unlock the server."
 
 
+def test_information_holds_the_select_channels_and_news():
+    """vezina-ll0: #help is gone; #team-select, #role-select and #news moved in."""
+    info = category(SPEC, names.INFORMATION)
+    assert [c.name for c in info.channels] == [
+        names.WELCOME,
+        names.ANNOUNCEMENTS,
+        names.RULES,
+        names.TEAM_SELECT,
+        names.ROLE_SELECT,
+        names.NEWS,
+    ]
+
+
 def test_role_select_sits_next_to_team_select_with_the_same_access():
     """vezina-fse: opt-in roles by reaction (cogs.role_select)."""
-    roles = category(SPEC, names.ROLES)
-    assert [c.name for c in roles.channels] == [names.TEAM_SELECT, names.ROLE_SELECT]
-    team_select, role_select = roles.channels
+    team_select, role_select = (
+        c
+        for c in category(SPEC, names.INFORMATION).channels
+        if c.name in (names.TEAM_SELECT, names.ROLE_SELECT)
+    )
     assert role_select.access == team_select.access
     assert role_select.topic and "🤬" in role_select.topic
     assert "If 🤬 doesn't match what you see, tap it twice." in role_select.topic
@@ -182,25 +201,50 @@ def test_role_select_sits_next_to_team_select_with_the_same_access():
     assert not can(SPEC, names.ROLE_SELECT, {ROLES.exiled})
 
 
-def test_voice_channels():
-    kinds = {c.name: c.kind for c in category(SPEC, names.VOICE).channels}
+def test_voice_channels_have_no_text_channel_beside_them():
+    """vezina-ll0: the <voice>-text channels left the layout (/setup archives them)."""
     voices = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2", "freaks-1", "freaks-2")
-    assert kinds == {
-        **dict.fromkeys(voices, "voice"),
-        **{f"{v}-text": "text" for v in voices},
-    }
-    assert can(SPEC, "gaming-1-text", set(), "send_messages")
-    assert not can(SPEC, "gaming-1-text", {ROLES.unverified})
-    # vezina-30e: freaks-1/freaks-2, each with its text channel, open like the others
-    assert [c.name for c in category(SPEC, names.VOICE).channels][-4:] == [
-        "freaks-1",
-        "freaks-1-text",
-        "freaks-2",
-        "freaks-2-text",
-    ]
-    assert can(SPEC, "freaks-2", set(), "connect")
-    assert can(SPEC, "freaks-2-text", set(), "send_messages")
-    assert not can(SPEC, "freaks-1-text", {ROLES.unverified})
+    voice = category(SPEC, names.VOICE)
+    assert [(c.name, c.kind) for c in voice.channels] == [(v, "voice") for v in voices]
+    assert names.RETIRED_CHANNELS[names.VOICE] == tuple(f"{v}-text" for v in voices)
+    assert can(SPEC, "gaming-2", set(), "connect")
+    assert not can(SPEC, "gaming-1", {ROLES.unverified})
+
+
+def test_freaks_voice_channels_only_for_og_blackjack():
+    """Only the OG Blackjack role (and moderators) may see and join freaks-1/2;
+    the other voice channels stay as public as their category."""
+    role = next(r for r in SPEC.roles if r.name == OG_BLACKJACK)
+    assert role == RoleSpec(OG_BLACKJACK)  # no permissions, not mentionable, no colour
+    voice = category(SPEC, names.VOICE)
+    assert names.OG_VOICE_CHANNELS == ("freaks-1", "freaks-2")
+    for ch in voice.channels:
+        if ch.name in names.OG_VOICE_CHANNELS:
+            assert voice.channel_access(ch) == Access(view=(OG_BLACKJACK,))
+            assert not can(SPEC, ch.name, set())
+            assert can(SPEC, ch.name, {OG_BLACKJACK})
+            assert can(SPEC, ch.name, {ROLES.moderator})
+            assert not can(SPEC, ch.name, {ROLES.exiled})
+            assert not can(SPEC, ch.name, {ROLES.unverified})
+        else:
+            assert voice.channel_access(ch) == voice.access == Access()
+            assert can(SPEC, ch.name, set())
+            assert not can(SPEC, ch.name, {ROLES.exiled})
+
+
+def test_retired_channels_and_categories_are_out_of_the_layout():
+    """vezina-ll0: what /setup archives or deletes is nothing the spec still
+    has, and the spec carries the lists reconcile reads."""
+    assert SPEC.retired_channels == names.RETIRED_CHANNELS
+    assert SPEC.retired_categories == names.RETIRED_CATEGORIES
+    assert set(names.RETIRED_CATEGORIES) == {"Roles", "News", "Special Zones"}
+    categories = {c.name for c in SPEC.categories}
+    assert not categories & set(names.RETIRED_CATEGORIES)
+    retired = {n for chans in names.RETIRED_CHANNELS.values() for n in chans}
+    assert {names.HELP, names.WOMEN_IN_HOCKEY, names.US_POLITICS, names.CA_POLITICS} <= retired
+    assert not retired & set(all_channels(SPEC))
+    former = {f for formers in names.FORMER_NAMES.values() for f in formers}
+    assert not retired & former
 
 
 def test_overwrites_translation():
@@ -317,12 +361,12 @@ def test_boarding_is_public_read_only_with_reactions():
     assert not can(SPEC, names.BOARDING, {ROLES.unverified})
 
 
-def test_only_moderators_and_the_bot_may_post_in_news_feed_threads_included():
-    """vezina-gcm.5: #news-feed (read-only) denies @everyone every way to post,
+def test_only_moderators_and_the_bot_may_post_in_news_threads_included():
+    """vezina-gcm.5: #news (read-only) denies @everyone every way to post,
     threads included; only the moderator role is allowed back in, and only its
     plain messages (no threads). The bot's own role gets its overwrite when
-    materialized (test_materialize_lets_the_bot_post_in_news_feed)."""
-    ow = channel_overwrites(SPEC, names.NEWS_FEED)
+    materialized (test_materialize_lets_the_bot_post_in_news)."""
+    ow = channel_overwrites(SPEC, names.NEWS)
     assert ow is not None
     assert set(SEND_FLAGS) <= ow[EVERYONE][1]
     posters = {role: allow & set(SEND_FLAGS) for role, (allow, _) in ow.items()}
@@ -331,8 +375,8 @@ def test_only_moderators_and_the_bot_may_post_in_news_feed_threads_included():
     }
 
 
-def test_materialize_lets_the_bot_post_in_news_feed():
-    ow = channel_overwrites(SPEC, names.NEWS_FEED)
+def test_materialize_lets_the_bot_post_in_news():
+    ow = channel_overwrites(SPEC, names.NEWS)
     assert ow is not None
     everyone, mod, news, bot = (
         fake_role(EVERYONE),

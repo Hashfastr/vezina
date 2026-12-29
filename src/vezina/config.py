@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 # {section: {removed key}}: ignored (with a warning) instead of rejected
 DEPRECATED: dict[str, frozenset[str]] = {
     "games": frozenset({"placeholder_gif"}),  # every GIF event has a built-in default
+    "roles": frozenset({"women_in_hockey"}),  # its channel left the layout in 1.2
 }
 
 # {section: {key: environment variable}}: secrets that only come from the
@@ -80,7 +81,6 @@ class RolesConfig:
     male: str = "Male"
     female: str = "Female"
     unspecified: str = "Unspecified"
-    women_in_hockey: str = "Women in Hockey"
     news: str = "News Feed"
     swear_jar: str = "Swear Jar"  # self-service: sees #swear-jar (🤬 in #role-select)
     team_moderator: str = "Team Moderator"  # cosmetic, no permissions: team mods hold it

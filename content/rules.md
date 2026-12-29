@@ -27,5 +27,6 @@ This server is rated **PG-13**: some things may not suit kids under 13, but noth
 - Moderators enforce the rules server-wide, whatever their team.
 - Team moderators run their team's channels.
 - Disagree with a call? Use `/feedback` (anonymous) or message a moderator.
+- Need help? Use `/feedback` (anonymous, to the moderators) or `/report @user` (report someone).
 
 -# Rules will change as we grow. Changes are announced, with reasons where we can.

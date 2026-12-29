@@ -8,7 +8,7 @@ It acts on messages moderation leaves up (`on_clean_message`), never on raw
            member's name marked "(fixed link)". Falls back to reply when that
            can't be done cleanly: replies and forwards, a thread's starter
            message, stickers or polls, big attachments, missing permissions,
-           too long once fixed, or a #news-feed post (cogs.feeds forwards it,
+           too long once fixed, or a #news post (cogs.feeds forwards it,
            which needs it to stay).
   reply  - reply with just the fixed links; the original's embeds are hidden
            when a link was proxied (its own preview would duplicate the fix).
@@ -32,7 +32,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina.bot import bot_of
-from vezina.feeds.mentions import is_news_feed
+from vezina.feeds.mentions import is_news_channel
 from vezina.linkfix import store
 from vezina.linkfix.rewrite import (
     FoundLink,
@@ -65,9 +65,9 @@ REASON = "Vezina link fixing"
 def can_repost(message: Any, perms: discord.Permissions, fixed_content: str) -> bool:
     if not (perms.manage_webhooks and perms.manage_messages):
         return False
-    # cogs.feeds forwards a #news-feed post to each team it mentions, one at a
+    # cogs.feeds forwards a #news post to each team it mentions, one at a
     # time: deleting it would make the later forwards fail
-    if is_news_feed(message.channel):
+    if is_news_channel(message.channel):
         return False
     # a webhook can't reply or forward; stickers and polls can't be re-sent
     if message.reference is not None or message.stickers or getattr(message, "poll", None):

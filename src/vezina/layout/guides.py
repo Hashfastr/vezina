@@ -67,7 +67,7 @@ League-wide hockey talk. Your team's own channels open once you pick it in {#tea
 `/nextgame`: a team's next game, where to watch it and its event
 `/tv`: in a game channel, where to watch that game
 `/contract`: a player's contract, cap hit, term and clauses
-`/newsfeed join`: show the NHL news feed channel
+`/newsfeed join`: show {#news}, the NHL news channel
 `/swearers`: who swears the most (everyone sees the answer)
 `/feedback`: an anonymous note to the moderators
 `/report`: report a member to the moderators (only they see it)
@@ -162,9 +162,10 @@ THE_BOOKS_NO_BETTING = Guide(
     _stocks(betting=False) + "\nAdd `public: True` to show everyone the answer.",
 )
 
-NEWS_FEED = Guide(
+# keeps its #news-feed title: an unchanged title lets /setup adopt the pinned guide
+NEWS = Guide(
+    names.INFORMATION,
     names.NEWS,
-    names.NEWS_FEED,
     "News feed: channel guide",
     """\
 NHL news headlines, posted by the bot.
@@ -188,17 +189,6 @@ Remove your 🤬 in {#role-select} to hide this channel; react with 🤬 there t
 If 🤬 doesn't match what you see, tap it twice.""",
 )
 
-WOMEN_IN_HOCKEY = Guide(
-    names.SPECIAL_ZONES,
-    names.WOMEN_IN_HOCKEY,
-    "Women in Hockey: channel guide",
-    """\
-A space for women hockey fans.
-
-The moderators give the Women in Hockey role that shows this channel: ask one to \
-join or leave.""",
-)
-
 
 def _moderators(betting: bool) -> str:
     """The moderators' command reference; the betting commands only with
@@ -214,7 +204,7 @@ def _moderators(betting: bool) -> str:
 `/skrum`: move up to 5 members' last 5 minutes to {{#skrum}}, muting them where they were
 `/exile add` · `/exile list`; let someone out by taking the Exiled role off them \
 (one listed in config.toml gets it back: take their ID out of `[exile] user_ids`)
-Gender (Male, Female, Unspecified) and Women in Hockey: give or take the roles by hand; \
+Gender (Male, Female, Unspecified): give or take the roles by hand; \
 the bot remembers a gender role you give
 
 **Team moderators**
@@ -251,9 +241,8 @@ def all_guides() -> tuple[Guide, ...]:
     return (
         HOCKEY_GENERAL,
         THE_BOOKS,
-        NEWS_FEED,
+        NEWS,
         SWEAR_JAR,
-        WOMEN_IN_HOCKEY,
         MODERATORS,
         *(team_guide(t) for t in TEAMS),
     )

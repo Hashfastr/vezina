@@ -3,7 +3,8 @@ the server when it ran. Who gets it and what the admin and #mod-log are told.
 
 The role grants no permission, isn't hoisted or mentionable and has no colour,
 so it sits at the bottom of the role order (roles.order puts uncoloured roles
-last, where Discord creates new ones).
+last, where Discord creates new ones). /setup creates it too (layout.spec):
+only its holders and moderators may see and join the freaks voice channels.
 """
 
 from __future__ import annotations

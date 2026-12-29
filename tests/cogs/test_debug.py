@@ -62,7 +62,7 @@ async def test_debug_on_registers_its_commands():
     ]
 
 
-MANAGED = (R.minor, R.female, R.women_in_hockey, R.news, R.team_moderator, "Toronto Maple Leafs")
+MANAGED = (R.minor, R.female, R.news, R.team_moderator, "Toronto Maple Leafs")
 
 
 @pytest.fixture

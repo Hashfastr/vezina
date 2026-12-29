@@ -86,12 +86,10 @@ GAME_CHOICES = [
 
 def managed_roles(roles: RolesConfig) -> set[str]:
     """The roles the bot or the moderators hand out (Unverified aside; gender
-    and Women in Hockey by hand): a wiped member loses them all, as a new
-    member holds none."""
+    by hand): a wiped member loses them all, as a new member holds none."""
     return {
         roles.minor,
         *gender_role_names(roles),
-        roles.women_in_hockey,
         roles.news,
         roles.swear_jar,
         roles.team_moderator,

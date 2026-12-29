@@ -120,6 +120,16 @@ def test_removed_keys_are_ignored_with_a_warning(tmp_path, caplog):
         load_config(p, env={})
 
 
+def test_removed_women_in_hockey_role_key_is_ignored_with_a_warning(tmp_path, caplog):
+    """vezina-ll0: the role left the layout with #women-in-hockey (1.2)."""
+    p = tmp_path / "c.toml"
+    p.write_text('[roles]\nwomen_in_hockey = "Women in Hockey"\nnews = "News"\n')
+    with caplog.at_level("WARNING", logger="vezina.config"):
+        cfg = load_config(p, env={})
+    assert cfg.roles.news == "News"
+    assert "women_in_hockey" in caplog.text
+
+
 def test_bad_poll_timezone_fails_at_load(tmp_path):
     p = tmp_path / "c.toml"
     p.write_text('[teammods]\npoll_timezone = "America/New_Yrok"\n')

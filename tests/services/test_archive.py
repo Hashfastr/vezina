@@ -128,6 +128,24 @@ async def test_archive_creates_category_and_records(db):
     assert row["name"] == "old-chat" and row["reason"] == "r"
 
 
+async def test_archive_to_keep_records_no_row_so_retention_never_prunes_it(db):
+    """vezina-ll0: a retired layout channel (#help, #women-in-hockey) is archived
+    to keep, like one dragged into Archive by hand: no row, so never pruned."""
+    archive = make_category(names.ARCHIVE)
+    guild = make_guild(categories=[archive])
+    ch = make_channel("help", category=make_category(names.INFORMATION), channel_id=42)
+    await db.execute(
+        "INSERT INTO archived_channels (channel_id, name, reason, archived_at) "
+        "VALUES (42, 'help', 'old', '2020-01-01T00:00:00+00:00')"
+    )
+    decision = await archive_channel(guild, ch, db, config=CFG, reason="r", keep=True)
+    assert decision == ArchiveIt()
+    assert ch.edit.await_args.kwargs["category"] is archive
+    assert await db.fetchall("SELECT * FROM archived_channels") == []
+    assert await prune_archive(guild, db, retain_days=1) == []
+    ch.delete.assert_not_awaited()
+
+
 async def test_archive_reuses_existing_category(db):
     archive = make_category(names.ARCHIVE)
     guild = make_guild(categories=[archive])

@@ -145,7 +145,7 @@ def test_each_guide_sits_in_its_spec_channel_once():
         assert (guide.category, guide.channel) in homes
         assert guide.body == guide.body.strip()
         assert len(guide.body) < EMBED_DESCRIPTION_MAX
-    assert len(guides) == 6 + len(TEAMS)
+    assert len(guides) == 5 + len(TEAMS)
 
 
 def test_every_spec_text_channel_has_a_one_sentence_topic():

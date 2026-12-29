@@ -21,9 +21,7 @@ also while the bot was offline if the audit log shows it
 (minor_roles_taken_offline). Moderators change a member's gender by giving
 the gender role by hand: it is stored too (store.set_gender, see
 flow.hand_given_gender), live or on startup for changes made while the bot was
-offline, so restores re-apply it instead of undoing it. Women in Hockey is
-given by hand as well; restores never take it off (flow.gender_roles), nor give
-it back: exile or a leave loses it.
+offline, so restores re-apply it instead of undoing it.
 A team role that grants permissions is never handed out here (see
 onboarding.gate.apply_roles).
 The other roles members get by themselves are handed out whatever they grant,
@@ -289,7 +287,7 @@ def welcome_fingerprint(embed: discord.Embed, view: discord.ui.View) -> str:
 async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
     """Give Unverified to every member who never finished onboarding and lacks it:
     joins while the bot was offline (on_member_join never ran) and members from
-    before the bot. Without it they skip onboarding. Team, Women in Hockey and News roles
+    before the bot. Without it they skip onboarding. Team, News and Swear Jar roles
     they hold are taken away too: each grants view access past Unverified's deny.
     Staff and bots are left alone. Returns how many members were newly gated."""
     unverified = discord.utils.get(guild.roles, name=bot.config.roles.unverified)
@@ -570,8 +568,7 @@ async def gate_step(bot: Any, guild: discord.Guild) -> str | None:
 
 async def self_service_roles_step(bot: Any, guild: discord.Guild) -> str | None:
     """/setup step: warn about each role ordinary members get (onboarding's
-    Unverified, minor and gender roles; Women in Hockey, given by hand;
-    /newsfeed, #role-select) that grants a dangerous permission
+    Unverified, minor and gender roles; /newsfeed, #role-select) that grants a dangerous permission
     (permissions.DANGEROUS_PERMS): every member who gets the role gets
     that too. Only reported, nothing changed or refused:
     hand-made roles from before the bot may still hold Discord's old defaults
@@ -580,7 +577,7 @@ async def self_service_roles_step(bot: Any, guild: discord.Guild) -> str | None:
     cogs.role_select)."""
     r = bot.config.roles
     self_service = {r.unverified, r.minor, *gender_role_names(r)}
-    self_service |= {r.women_in_hockey, r.news, r.swear_jar}
+    self_service |= {r.news, r.swear_jar}
     lines = []
     for role in guild.roles:
         if role.name in self_service and (flags := dangerous_flags(role.permissions)):

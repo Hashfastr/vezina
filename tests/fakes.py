@@ -376,6 +376,7 @@ def fake_category(name: str) -> MagicMock:
     cat.name = name
     cat.overwrites = {}
     cat.edit = AsyncMock()
+    cat.delete = AsyncMock()
     return cat
 
 

@@ -27,15 +27,16 @@ CFG = Config()
 R = CFG.roles
 
 
+HAND_GIVEN = "Women in Hockey"  # a server role the bot doesn't manage, given by hand
 HUB_ROLES = (
     R.unverified,
     R.minor,
     R.male,
     R.female,
     R.unspecified,
-    R.women_in_hockey,
     R.news,
     R.swear_jar,
+    HAND_GIVEN,
 )
 
 
@@ -1134,7 +1135,7 @@ async def test_a_minor_role_is_restored_without_audit_log_access(bot):
     assert (await profile_of(bot.db, 42)).is_minor is True
 
 
-# --- gender and Women in Hockey roles given by hand (vezina-hvd) --------------
+# --- gender roles (and roles the bot doesn't manage) given by hand (vezina-hvd)
 
 
 async def test_a_gender_role_given_by_hand_is_stored_and_the_others_go(bot):
@@ -1177,22 +1178,23 @@ async def test_a_gender_role_given_while_offline_survives_the_startup_restore(bo
     assert role_names(member) == {R.male}
 
 
-async def test_restores_keep_a_hand_given_women_in_hockey_role(bot):
-    """Moderators give Women in Hockey by hand, whatever the stored gender:
-    neither the startup restore nor a later gender change takes it off."""
+async def test_restores_keep_a_hand_given_role_the_bot_doesnt_manage(bot):
+    """A role moderators give by hand that the bot doesn't manage (Women in
+    Hockey, out of the layout since 1.2): neither the startup restore nor a
+    later gender change takes it off."""
     guild = hub_guild()
-    unspecified, wih = role_by(guild, R.unspecified), role_by(guild, R.women_in_hockey)
+    unspecified, wih = role_by(guild, R.unspecified), role_by(guild, HAND_GIVEN)
     male = role_by(guild, R.male)
     await finished_profile(bot.db, 1, minor=False, gender="unspecified", team=None)
     member = fake_member(1, guild=guild, roles=[unspecified, wih])
     guild.members = [member]
     bot.guilds = [guild]
     await ob.Onboarding(bot).on_ready()
-    assert role_names(member) == {R.unspecified, R.women_in_hockey}
+    assert role_names(member) == {R.unspecified, HAND_GIVEN}
     before = fake_member(1, guild=guild, roles=list(member.roles))
     member.roles.append(male)
     await ob.Onboarding(bot).on_member_update(before, member)
-    assert role_names(member) == {R.male, R.women_in_hockey}
+    assert role_names(member) == {R.male, HAND_GIVEN}
 
 
 async def test_a_gender_given_by_hand_during_a_restore_stands(bot, monkeypatch):

@@ -1,9 +1,11 @@
 from vezina import names
 from vezina.config import Config
 from vezina.layout.reconcile import (
+    ArchiveChannel,
     CreateCategory,
     CreateChannel,
     CreateRole,
+    DeleteCategory,
     GuildSnapshot,
     MoveChannel,
     RenameChannel,
@@ -100,7 +102,7 @@ def test_missing_pieces_created_and_extras_ignored():
     assert all(a.name != "edm-at-car" for a in actions)
 
 
-def test_never_deletes():
+def test_never_deletes_what_the_layout_never_had():
     snap = full_snapshot()
     snap.categories["Old"] = {"old-chat": "text"}
     snap.locations["old-chat"] = "Old"
@@ -188,3 +190,100 @@ def test_unmentionable_spec_mentionable_roles_are_made_mentionable_only():
     snap.unmentionable.update({tor, Config().roles.minor})
     synced = [a for a in reconcile(SPEC, snap) if isinstance(a, SyncRoleMentionable)]
     assert synced == [SyncRoleMentionable(tor)]
+
+
+def put(snap: GuildSnapshot, name: str, category: str, kind: ChannelKind = "text") -> None:
+    """Place channel `name` in `category` (taking it out of wherever it was)."""
+    old = snap.locations.get(name)
+    if old is not None:
+        del snap.categories[old][name]
+    snap.categories.setdefault(category, {})[name] = kind
+    snap.locations[name] = category
+
+
+def test_news_feed_is_renamed_and_moved_from_news_in_one_action():
+    """vezina-ll0: #news-feed in News becomes #news in Information, the same
+    channel (one edit), and News is deleted after it."""
+    snap = full_snapshot()
+    del snap.categories[names.INFORMATION][names.NEWS]
+    del snap.locations[names.NEWS]
+    [former] = names.FORMER_NAMES[names.NEWS]
+    put(snap, former, names.NEWS_CATEGORY)
+    actions = reconcile(SPEC, snap)
+    rename, delete = [a for a in actions if not isinstance(a, SyncOverwrites)]
+    info = next(c for c in SPEC.categories if c.name == names.INFORMATION)
+    [spec] = [ch for ch in info.channels if ch.name == names.NEWS]
+    assert rename == RenameChannel(
+        former,
+        names.NEWS,
+        names.INFORMATION,
+        overwrites(info.channel_access(spec), SPEC.role_names),
+        former_category=names.NEWS_CATEGORY,
+    )
+    assert delete == DeleteCategory(names.NEWS_CATEGORY)
+    assert actions[-1] == delete
+
+
+def test_news_feed_elsewhere_is_not_taken_over():
+    """Only the News category's #news-feed (or one already in Information) is
+    renamed: a namesake in another category isn't."""
+    snap = full_snapshot()
+    del snap.categories[names.INFORMATION][names.NEWS]
+    del snap.locations[names.NEWS]
+    [former] = names.FORMER_NAMES[names.NEWS]
+    put(snap, former, names.STAFF)
+    actions = reconcile(SPEC, snap)
+    assert not [a for a in actions if isinstance(a, RenameChannel)]
+    [create] = [a for a in actions if isinstance(a, CreateChannel)]
+    assert (create.name, create.category) == (names.NEWS, names.INFORMATION)
+
+
+def test_select_channels_move_to_information_and_roles_is_deleted_last():
+    snap = full_snapshot()
+    for name in (names.TEAM_SELECT, names.ROLE_SELECT):
+        put(snap, name, names.ROLES_CATEGORY)
+    actions = reconcile(SPEC, snap)
+    changes = [a for a in actions if not isinstance(a, SyncOverwrites)]
+    info = next(c for c in SPEC.categories if c.name == names.INFORMATION)
+    moved = [
+        MoveChannel(
+            ch.name, names.INFORMATION, overwrites(info.channel_access(ch), SPEC.role_names)
+        )
+        for ch in info.channels
+        if ch.name in (names.TEAM_SELECT, names.ROLE_SELECT)
+    ]
+    assert changes == [*moved, DeleteCategory(names.ROLES_CATEGORY)]
+    assert actions[-1] == DeleteCategory(names.ROLES_CATEGORY)
+
+
+def test_retired_text_channels_in_their_old_category_are_archived_before_deletes():
+    """vezina-ll0: #help, the politics and women's channels and the voice
+    channels' text chats are archived (never deleted); a namesake elsewhere and
+    a voice channel under a retired name are left alone."""
+    snap = full_snapshot()
+    put(snap, names.HELP, names.INFORMATION)
+    for name in (names.US_POLITICS, names.CA_POLITICS, names.WOMEN_IN_HOCKEY):
+        put(snap, name, names.SPECIAL_ZONES)
+    put(snap, "gaming-1-text", names.VOICE)
+    put(snap, "vc-chat-1-text", names.VOICE, "voice")  # not a text channel
+    put(snap, "gaming-2-text", names.STAFF)  # a namesake elsewhere
+    actions = reconcile(SPEC, snap)
+    retired = [a for a in actions if isinstance(a, (ArchiveChannel, DeleteCategory))]
+    assert retired == [
+        ArchiveChannel(names.HELP, names.INFORMATION),
+        ArchiveChannel(names.US_POLITICS, names.SPECIAL_ZONES),
+        ArchiveChannel(names.CA_POLITICS, names.SPECIAL_ZONES),
+        ArchiveChannel(names.WOMEN_IN_HOCKEY, names.SPECIAL_ZONES),
+        ArchiveChannel("gaming-1-text", names.VOICE),
+        DeleteCategory(names.SPECIAL_ZONES),
+    ]
+    assert actions[-len(retired) :] == retired
+
+
+def test_retired_category_without_channels_is_deleted_and_a_layout_without_them_isnt_touched():
+    snap = full_snapshot()
+    snap.categories[names.NEWS_CATEGORY] = {}
+    assert [a for a in reconcile(SPEC, snap) if not isinstance(a, SyncOverwrites)] == [
+        DeleteCategory(names.NEWS_CATEGORY)
+    ]
+    assert all(isinstance(a, SyncOverwrites) for a in reconcile(SPEC, full_snapshot()))

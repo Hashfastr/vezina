@@ -1,5 +1,5 @@
 """Feed subscriptions and seen-entry bookkeeping over the `feeds`/`feed_seen` tables,
-and the #news-feed forwards (`news_feed_forwards`) deleted with their post."""
+and the #news forwards (`news_feed_forwards`) deleted with their post."""
 
 from __future__ import annotations
 
@@ -187,7 +187,7 @@ async def poll_feed(db: Database, http: httpx.AsyncClient, feed: Feed) -> list[F
 
 
 async def add_forward(db: Database, message_id: int, original_id: int, channel_id: int) -> None:
-    """Record forward `message_id` (in `channel_id`) of #news-feed post `original_id`."""
+    """Record forward `message_id` (in `channel_id`) of #news post `original_id`."""
     await db.execute(
         "INSERT OR REPLACE INTO news_feed_forwards (message_id, original_id, channel_id) "
         "VALUES (?, ?, ?)",

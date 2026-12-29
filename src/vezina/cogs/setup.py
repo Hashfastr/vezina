@@ -30,9 +30,11 @@ from vezina.layout.materialize import (
 )
 from vezina.layout.reconcile import (
     Action,
+    ArchiveChannel,
     CreateCategory,
     CreateChannel,
     CreateRole,
+    DeleteCategory,
     GuildSnapshot,
     MoveChannel,
     RenameChannel,
@@ -45,7 +47,7 @@ from vezina.layout.reconcile import (
 from vezina.layout.spec import Overwrites, build_spec, settable_overwrites
 from vezina.modlog import record
 from vezina.permissions import ADMIN, permission_labels
-from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel
+from vezina.services.archive import MOVABLE_CHANNELS, MovableChannel, archive_channel
 from vezina.services.emojis import EmojiSlotsError, ensure_team_emojis
 from vezina.services.guild import cache_shows, live_channels
 from vezina.services.replies import reply_late
@@ -55,6 +57,7 @@ from vezina.services.text import join_lines
 if TYPE_CHECKING:
     from vezina.bot import Vezina
     from vezina.config import Config
+    from vezina.db import Database
 
 log = logging.getLogger(__name__)
 REASON = "Vezina /setup"
@@ -137,8 +140,10 @@ class Applier:
     The moderator name stands for every moderator role (`guild_roles`): its
     overwrites, permissions and colour go to each of them."""
 
-    def __init__(self, guild: discord.Guild, config: Config) -> None:
+    def __init__(self, guild: discord.Guild, config: Config, db: Database | None = None) -> None:
         self.guild = guild
+        self.config = config
+        self.db = db  # archive rows (ArchiveChannel)
         self.notes: list[str] = []  # what an admin must do by hand
         self.bot_flags = bot_flags(guild)
         # overwrite flags left out because the bot doesn't hold them
@@ -149,6 +154,10 @@ class Applier:
         self.channels: dict[str, MovableChannel] = {
             c.name: c for c in live_channels(guild) if isinstance(c, MOVABLE_CHANNELS)
         }
+        # ids of the channels this run moved, renamed into another category or
+        # archived: the guild cache shows them where they were until Discord's
+        # update arrives (DeleteCategory must not count them as left behind)
+        self.departed: set[int] = set()
 
     def _ow(self, mapping: Overwrites) -> PermissionOverwrites:
         # an install invited before the spec used a flag (Use External Apps) gets
@@ -212,8 +221,13 @@ class Applier:
                     overwrites=self._merged(channel, ow)[1],
                     reason=REASON,
                 )
+                self.departed.add(channel.id)
             case RenameChannel():
                 return await self._rename(action)
+            case ArchiveChannel():
+                return await self._archive(action)
+            case DeleteCategory(name):
+                return await self._delete_category(name)
             case SyncOverwrites(name, is_category, ow):
                 target = (self.categories if is_category else self.channels)[name]
                 changed, merged = self._merged(target, ow)
@@ -222,27 +236,86 @@ class Applier:
                 await target.edit(overwrites=merged, reason=REASON)
         return True
 
-    async def _rename(self, action: RenameChannel) -> bool:
-        """Rename the channel under its former name in the action's category
-        (`channels` keeps one channel per name: maybe a namesake elsewhere)."""
-        channel = next(
+    def _channel_in(self, name: str, category: str) -> MovableChannel | None:
+        """The live channel `name` in `category` (`channels` keeps one channel
+        per name: maybe a namesake elsewhere)."""
+        return next(
             (
                 c
                 for c in live_channels(self.guild)
                 if isinstance(c, MOVABLE_CHANNELS)
-                and c.name == action.former_name
-                and getattr(c.category, "name", None) == action.category
+                and c.name == name
+                and getattr(c.category, "name", None) == category
             ),
             None,
         )
+
+    async def _rename(self, action: RenameChannel) -> bool:
+        """Rename the channel under its former name where the action found it,
+        moving it into the action's category in the same edit when it moved."""
+        moved = bool(action.former_category) and action.former_category != action.category
+        channel = self._channel_in(action.former_name, action.former_category or action.category)
         if channel is None:  # gone since the snapshot
             return False
-        await channel.edit(
-            name=action.name, overwrites=self._merged(channel, action.overwrites)[1], reason=REASON
-        )
+        overwrites = self._merged(channel, action.overwrites)[1]
+        if moved:
+            await channel.edit(
+                name=action.name,
+                category=self.categories[action.category],
+                overwrites=overwrites,
+                reason=REASON,
+            )
+            self.departed.add(channel.id)
+        else:
+            await channel.edit(name=action.name, overwrites=overwrites, reason=REASON)
         if self.channels.get(action.former_name) is channel:
             del self.channels[action.former_name]
         self.channels[action.name] = channel
+        return True
+
+    async def _archive(self, action: ArchiveChannel) -> bool:
+        """Archive the retired channel in its old category, kept (never pruned)."""
+        channel = self._channel_in(action.name, action.category)
+        if channel is None:  # gone since the snapshot
+            return False
+        if self.db is None:
+            raise RuntimeError("ArchiveChannel needs the database (apply_actions db=)")
+        await archive_channel(
+            self.guild,
+            channel,
+            self.db,
+            config=self.config,
+            reason=f"{REASON}: #{action.name} is no longer in the layout",
+            keep=True,
+        )
+        self.departed.add(channel.id)
+        if self.channels.get(action.name) is channel:
+            del self.channels[action.name]
+        return True
+
+    async def _delete_category(self, name: str) -> bool:
+        """Delete the retired category `name` once nothing is left in it (what
+        this run moved or archived out of it counts as gone); otherwise note
+        what is left, for an admin to move or archive by hand."""
+        category = self.categories.get(name)
+        if category is None:
+            return False
+        left = [
+            c
+            for c in self.guild.channels
+            if not isinstance(c, discord.CategoryChannel)
+            and c.category is category
+            and c.id not in self.departed
+        ]
+        if left:
+            listed = ", ".join(f"#{c.name}" for c in left)
+            self.notes.append(
+                f"⚠️ The {name} category is no longer used but still holds {listed}: "
+                "move them elsewhere or into Archive, then rerun /setup to delete it."
+            )
+            return False
+        await category.delete(reason=f"{REASON}: the {name} category is no longer used")
+        del self.categories[name]
         return True
 
     async def _make_mentionable(self, name: str) -> bool:
@@ -326,12 +399,17 @@ class LayoutError(Exception):
 
 
 async def apply_actions(
-    guild: discord.Guild, actions: list[Action], config: Config, notes: list[str] | None = None
+    guild: discord.Guild,
+    actions: list[Action],
+    config: Config,
+    notes: list[str] | None = None,
+    *,
+    db: Database | None = None,
 ) -> Counter[str]:
     """Apply actions in order; count the ones that changed something by type name.
     Steps an admin must take by hand are appended to `notes`. A refused action
-    raises LayoutError naming it (with the counts so far)."""
-    applier = Applier(guild, config)
+    raises LayoutError naming it (with the counts so far). ArchiveChannel needs `db`."""
+    applier = Applier(guild, config, db)
     counts: Counter[str] = Counter()
     try:
         for action in actions:
@@ -440,7 +518,7 @@ async def run_setup(bot: Any, guild: discord.Guild, steps: list[SetupStep] | Non
     actions = reconcile(build_spec(bot.config), snapshot_guild(guild, bot.config))
     extra.extend(missing_moderator_notes(guild, bot.config))
     try:
-        counts = await apply_actions(guild, actions, bot.config, extra)
+        counts = await apply_actions(guild, actions, bot.config, extra, db=bot.db)
     except LayoutError as exc:  # the steps need the layout: rerun once fixed
         log.exception("/setup stopped")
         stop = f"⚠️ Setup stopped at {exc}. Fix that, then rerun /setup."

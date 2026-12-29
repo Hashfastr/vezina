@@ -1,4 +1,4 @@
-"""Which teams a #news-feed post mentions, so cogs.feeds can forward it to each
+"""Which teams a #news post mentions, so cogs.feeds can forward it to each
 team's `<slug>-feed` channel.
 
 A team counts only when the post mentions its team role (the role named for
@@ -19,12 +19,13 @@ from vezina import names
 from vezina.nhl.teams import BY_NAME, Team
 
 
-def is_news_feed(channel: Any) -> bool:
-    """The live #news-feed text channel: not a parked namesake, nor a thread (a
-    thread titled news-feed anywhere is no #news-feed)."""
+def is_news_channel(channel: Any) -> bool:
+    """The live #news text channel (or still under a former name, /setup hasn't
+    renamed it yet): not a parked namesake, nor a thread (a thread titled news
+    anywhere is no #news)."""
     return (
         isinstance(channel, discord.TextChannel)
-        and channel.name == names.NEWS_FEED
+        and channel.name in (names.NEWS, *names.FORMER_NAMES[names.NEWS])
         and not names.is_parked_category(getattr(channel.category, "name", None))
     )
 
