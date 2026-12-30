@@ -32,6 +32,7 @@ female = "Female"
 unspecified = "Unspecified"
 news = "News Feed"        # sees #news; members join or leave it with /newsfeed
 swear_jar = "Swear Jar"    # sees #swear-jar; members pick it with 🤬 in #role-select
+gambling = "Gambling"      # sees The Big Payday (#the-books, #tickers); members pick it with 💰 in #role-select
 team_moderator = "Team Moderator"  # cosmetic badge, no permissions: every team moderator holds it
 exiled = "Exiled"         # /exile list members: this role only, sees #exile only; taking it off by hand lets one out
 

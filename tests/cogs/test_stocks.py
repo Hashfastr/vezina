@@ -728,3 +728,13 @@ async def test_leaderboard_leaves_out_departed_members(env):
     await stocks.account(env.db, 6)
     await env.db.execute("UPDATE user_profile SET left_at = ? WHERE user_id = 6", ("2026-11-01",))
     assert [u for u, _ in await stocks.leaderboard(env.db, price)] == [5]
+
+
+async def test_payday_pays_everyone_silently_once(env):
+    """vezina-cn3: 25 points at 9:00 Mountain, no message to anyone."""
+    await stocks.account(env.db, 5)
+    payday = datetime(2027, 1, 10, 16, tzinfo=UTC)  # 9:00 MST
+    await env.cog.pay_income(payday)
+    await env.cog.pay_income(payday + timedelta(minutes=1))
+    assert (await stocks.account(env.db, 5)).cash == market.STARTING + market.DAILY_INCOME
+    env.channel.send.assert_not_awaited()

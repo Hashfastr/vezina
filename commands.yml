@@ -40,7 +40,6 @@ admin:
   post: "Post or update a document (content/*.md)"  # moderators
   refresh: "Refresh standings, tickers, games and feeds now"  # moderators
   setup: "Create or repair the server layout"  # admins
-  setup-og: "Give the OG Blackjack role to every member (temporary)"  # admins
   skrum: "Move members' last 5 minutes to #skrum"  # moderators
   team:  # team moderators
     mute: "Mute a member in this team category"

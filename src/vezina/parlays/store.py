@@ -5,8 +5,8 @@ Every write that moves points runs in one transaction with a conditional
 statement, so it happens at most once however many tasks (or restarts) try:
 `place` debits only `WHERE cash >= stake`; `settle` and `void` pay only when
 their `status = 'open'` update wins. Callers open the member's account first
-(vezina.stocks.store.account); the wallet's net worth and floor top-up count
-open stakes (`open_stakes`, `open_stakes_by_user`).
+(vezina.stocks.store.account); the wallet's net worth counts open stakes
+(`open_stakes`, `open_stakes_by_user`).
 
 Settlement (vezina-dp1.6): `pending_games` (games started with legs still to
 grade) -> `pending_legs` of a game -> `grade_leg` each -> `settle` each bet

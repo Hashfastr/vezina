@@ -102,7 +102,10 @@ def render(
     history: Sequence[tuple[datetime, int]],
     logo: Path | None = None,
     until: datetime | None = None,
+    delta: int | None = None,
 ) -> bytes:
+    """The chart; `delta` (default: the change since the previous price) is
+    shown under the latest value."""
     image = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 255))
     draw = ImageDraw.Draw(image)
     x = PAD
@@ -114,7 +117,7 @@ def render(
     draw.text((x, PAD + 42), name, font=font(FONT, 24), fill=MUTED)
 
     price = history[-1][1] if history else 0
-    delta = change(history)
+    delta = change(history) if delta is None else delta
     price_text = f"{price} pts"
     right = WIDTH - PAD
     draw.text(

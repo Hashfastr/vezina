@@ -1,3 +1,4 @@
+import io
 import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -394,6 +395,15 @@ async def test_betting_answers_come_by_dm(env, word, method, title, sent):
         assert called.await_args.args[1] == 1  # the newest page
     assert fan.send.await_args.kwargs["embed"].title == title
     assert replies(msg) == [sent]
+
+
+async def test_balance_by_dm_comes_with_its_chart(env):
+    chart = discord.File(io.BytesIO(b"png"), filename="balance.png")
+    env.parlays.balance_answer.return_value = (discord.Embed(title="Your balance"), chart)
+    author_ = author(10)
+    await say(env, "!balance", by=author_)
+    sent = author_.send.await_args.kwargs
+    assert sent["embed"].title == "Your balance" and sent["file"] is chart
 
 
 async def test_a_balance_refusal_comes_by_dm_too(env):

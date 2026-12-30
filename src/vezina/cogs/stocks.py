@@ -2,8 +2,7 @@
 
 Prices follow the standings (stocks.market.prices): every standings refresh
 (cogs.standings dispatches `standings_updated`) reprices the teams, records
-the ones that changed (members who sold out under the floor are topped up by
-stocks.store.account). Standings missing a team (a row the API sent malformed
+the ones that changed. Standings missing a team (a row the API sent malformed
 is skipped, see nhl.models.parse_standings) are ignored: without it the lowest
 points, and so every price, could jump for one refresh.
 Each team has one message in #tickers, stored in kv `stocks:ticker:<TEAM>` as
@@ -26,6 +25,11 @@ the standings can't be fetched, the window runs from the last standings seen
 instead of now, so a long outage keeps the game closed rather than reopening
 it at a price without its result. A game that ended before the bot ever saw
 the standings can't be told apart and doesn't close.
+
+The daily income (vezina-cn3): `income_loop` checks every INCOME_MINUTES
+whether a payday (9:00 Mountain time, stocks.market.paydays) is due and pays
+it (stocks.store.pay_income, once per day; days missed while offline are paid
+at the next start).
 """
 
 from __future__ import annotations
@@ -42,7 +46,7 @@ from typing import TYPE_CHECKING, Any
 import discord
 import httpx
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from vezina import names
 from vezina.db import Database
@@ -59,6 +63,7 @@ from vezina.services.choices import team_autocomplete
 from vezina.services.cogs import loaded_cog
 from vezina.services.cooldowns import per_member
 from vezina.services.guild import live_text_channel, main_guild
+from vezina.services.loops import survive
 from vezina.services.refs import format_ref, message_in
 from vezina.services.replies import answer, refuse
 from vezina.services.text import EMBED_FIELD_MAX, NHL_DOWN
@@ -80,6 +85,7 @@ ENDED_WINDOW = timedelta(hours=12)  # finished games are followed this long afte
 REDRAW_AFTER = timedelta(hours=24)  # redraw unchanged tickers this often anyway
 STALE_REDRAWS = 3  # unchanged tickers past REDRAW_AFTER redrawn per repricing, at most
 COLOUR = 0x4B5260
+INCOME_MINUTES = 1  # how often income_loop checks for a payday due
 # /leaderboard's footer: with [parlays] enabled; off, with open bets left on
 # the board (they wait in the database and count at their stake); off and none
 # (no betting words then)
@@ -205,6 +211,33 @@ class Stocks(commands.Cog):
         self.lock = asyncio.Lock()  # one repricing / ticker update at a time
         self.backfill_lock = asyncio.Lock()  # one backfill (it makes ~14 API calls)
         self.games_played_lock = asyncio.Lock()  # GAMES_PLAYED / PREGAME_GP updates
+
+    async def cog_load(self) -> None:
+        self.income_loop.start()
+
+    async def cog_unload(self) -> None:
+        self.income_loop.cancel()
+
+    # ---- the daily income ------------------------------------------------
+
+    @tasks.loop(minutes=INCOME_MINUTES)
+    @survive
+    async def income_loop(self) -> None:
+        await self.pay_income(datetime.now(UTC))
+
+    @income_loop.before_loop
+    async def _wait_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def pay_income(self, now: datetime) -> None:
+        """Pay every payday due by `now` (stocks.store.pay_income)."""
+        for day, accounts in await stocks.pay_income(self.bot.db, now):
+            log.info(
+                "daily income for %s: %d points to %d accounts",
+                day,
+                market.DAILY_INCOME,
+                accounts,
+            )
 
     # ---- prices and tickers ---------------------------------------------
 
@@ -488,8 +521,7 @@ class Stocks(commands.Cog):
             embed.add_field(name="Open bets", value=f"{acct.open_stakes} staked")
         embed.add_field(name="Shares", value="\n".join(lines)[:EMBED_FIELD_MAX], inline=False)
         embed.set_footer(
-            text=f"Sold out with under {market.FLOOR} cash and no open bets? You're topped "
-            f"back up to {market.FLOOR}."
+            text=f"Everyone gets {market.DAILY_INCOME} points every day at 9 AM Mountain time."
         )
         await answer(interaction, public, embed=embed)
 

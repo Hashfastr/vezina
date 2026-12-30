@@ -37,6 +37,7 @@ from vezina.layout.reconcile import (
     DeleteCategory,
     GuildSnapshot,
     MoveChannel,
+    RenameCategory,
     RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
@@ -197,6 +198,12 @@ class Applier:
                 self.categories[name] = await g.create_category(
                     name, overwrites=self._ow(ow), reason=REASON
                 )
+            case RenameCategory(former, name, ow):
+                category = self.categories.pop(former)
+                await category.edit(
+                    name=name, overwrites=self._merged(category, ow)[1], reason=REASON
+                )
+                self.categories[name] = category
             case CreateChannel(name, kind, category, topic, ow):
                 parent = self.categories[category]
                 if kind == "voice":

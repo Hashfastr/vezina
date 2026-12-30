@@ -92,6 +92,7 @@ def managed_roles(roles: RolesConfig) -> set[str]:
         *gender_role_names(roles),
         roles.news,
         roles.swear_jar,
+        roles.gambling,
         roles.team_moderator,
         roles.exiled,
         *(t.name for t in TEAMS),

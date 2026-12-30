@@ -265,6 +265,7 @@ class Macros(commands.Cog, name=COG_NAME):
         if parlays is None:
             return
         author = message.author
+        answer: str | discord.Embed | tuple[discord.Embed, discord.File]
         if action == Action.BALANCE:
             answer = await parlays.balance_answer(author, public=False)
         elif action == Action.OPEN_BETS:
@@ -275,6 +276,8 @@ class Macros(commands.Cog, name=COG_NAME):
         try:
             if isinstance(answer, str):
                 await author.send(answer)
+            elif isinstance(answer, tuple):  # /balance: with its chart
+                await author.send(embed=answer[0], file=answer[1])
             else:
                 await author.send(embed=answer)
         except discord.Forbidden:

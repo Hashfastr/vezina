@@ -344,31 +344,22 @@ async def test_profits_are_from_settled_bets_by_member(db):
 # ---- the stocks wallet ------------------------------------------------------
 
 
-async def test_an_open_bet_blocks_the_floor_top_up(db):
+async def test_a_lost_bet_costs_its_stake_with_no_top_up(db):
+    """vezina-cn3: a member at 100 who lost 50 used to be topped back up to 100."""
+    bet = await place(db, 1, 50)
+    acct = await stocks.account(db, 1)
+    assert (acct.cash, acct.open_stakes) == (market.STARTING - 50, 50)
+    await grade_all(db, bet.id, LOST)
+    await parlays.settle(db, bet.id)
+    acct = await stocks.account(db, 1)
+    assert (acct.cash, acct.open_stakes) == (market.STARTING - 50, 0)
+
+
+async def test_losing_everything_leaves_zero(db):
     bet = await place(db, 1, 100)  # all in
-    acct = await stocks.account(db, 1)
-    assert (acct.cash, acct.open_stakes) == (0, 100)  # no top-up while it is open
     await grade_all(db, bet.id, LOST)
     await parlays.settle(db, bet.id)
-    acct = await stocks.account(db, 1)
-    assert (acct.cash, acct.open_stakes) == (market.FLOOR, 0)  # lost: a fresh start
-
-
-async def test_a_lost_bet_with_another_still_open_is_not_topped_up(db):
-    first = await place(db, 1, 95, leg(1))
-    await place(db, 1, 5, leg(2))
-    await grade_all(db, first.id, LOST)
-    await parlays.settle(db, first.id)
     assert (await stocks.account(db, 1)).cash == 0
-
-
-async def test_shares_still_block_the_top_up_after_a_lost_bet(db):
-    await stocks.buy(db, 1, "CHI", 1, PRICE)
-    bet = await place(db, 1, 90)
-    await grade_all(db, bet.id, LOST)
-    await parlays.settle(db, bet.id)
-    acct = await stocks.account(db, 1)
-    assert (acct.cash, acct.holdings) == (0, {"CHI": 1})
 
 
 async def test_net_worth_and_the_stocks_leaderboard_count_open_stakes(db):

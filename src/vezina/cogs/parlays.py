@@ -80,6 +80,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -131,7 +132,7 @@ from vezina.services.loops import survive
 from vezina.services.refs import format_ref, parse_ref
 from vezina.services.replies import answer, refuse, reply
 from vezina.services.text import EMBED_FIELD_MAX, NHL_DOWN, NO_PINGS
-from vezina.stocks import market
+from vezina.stocks import chart, market, worth
 from vezina.stocks import store as stocks
 from vezina.web import links
 
@@ -148,6 +149,9 @@ SWEEP_MINUTES = 5
 OUTCOME_TRIES = 12
 ODDS_WINDOW = timedelta(hours=36)  # /odds shows the games starting this soon
 COLOUR = discord.Colour.blurple()
+BALANCE_CHART = "balance.png"  # /balance's net worth chart attachment
+BALANCE_RGB = (241, 196, 15)  # the chart's line: moneybag gold
+BALANCE_NAME_MAX = 24  # characters of the member's name on the chart
 PUBLIC = "Post it in the channel for everyone (default: only you)"
 PROPS_WINDOW = timedelta(hours=36)  # /props lists the games starting this soon
 PICK_GAME = "Pick a game from the list (type a team)."
@@ -1319,12 +1323,14 @@ class Parlays(commands.Cog):
         if isinstance(balance, str):
             await refuse(interaction, public, balance)
         else:
-            await answer(interaction, public, embed=balance)
+            embed, file = balance
+            await answer(interaction, public, embed=embed, file=file)
 
     async def balance_answer(
         self, member: discord.User | discord.Member, public: bool
-    ) -> str | discord.Embed:
-        """/balance's answer (the !balance macro's too): `member`'s wallet, or
+    ) -> str | tuple[discord.Embed, discord.File]:
+        """/balance's answer (the !balance macro's too): `member`'s wallet with
+        a chart of their net worth over the last 14 days (`balance_chart`), or
         why it can't be shown."""
         db, user = self.bot.db, member.id
         if (error := await onboarding_error(db, user, "playing")) is not None:
@@ -1353,9 +1359,45 @@ class Parlays(commands.Cog):
         )
         embed.add_field(name="Net worth", value=f"**{account.worth(price)}** points", inline=False)
         embed.set_footer(
-            text="One wallet for the stocks game and bets; open bets count at their stake."
+            text="One wallet for the stocks game and bets; open bets count at their stake. "
+            f"Everyone gets {market.DAILY_INCOME} points every day at 9 AM Mountain time."
         )
-        return embed
+        png = await self.balance_chart(member, account, price)
+        embed.set_image(url=f"attachment://{BALANCE_CHART}")
+        return embed, discord.File(io.BytesIO(png), filename=BALANCE_CHART)
+
+    async def balance_chart(
+        self, member: discord.User | discord.Member, account: stocks.Account, price: dict[str, int]
+    ) -> bytes:
+        """`member`'s net worth over the last stocks.worth.WINDOW (since the
+        account opened, if later) as a ticker-style chart (stocks.chart)."""
+        db, now = self.bot.db, datetime.now(UTC)
+        start = now - worth.WINDOW
+        opened = await stocks.created_at(db, member.id)
+        if opened is not None and opened > start:
+            start = min(opened, now)
+        history = worth.worth_history(
+            account.cash,
+            account.holdings,
+            account.open_stakes,
+            await stocks.changes_since(db, member.id, start),
+            await stocks.histories(db),
+            price,
+            start,
+            now,
+        )
+        days = (now - start).days
+        span = "today" if days < 1 else f"last {days} day{'s' if days > 1 else ''}"
+        return await asyncio.to_thread(
+            chart.render,
+            member.display_name[:BALANCE_NAME_MAX],
+            f"Net worth, {span}",
+            BALANCE_RGB,
+            history,
+            None,
+            now,
+            history[-1][1] - history[0][1],
+        )
 
     # ---- moderator commands ----------------------------------------------
 

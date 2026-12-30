@@ -85,8 +85,9 @@ def _stocks(betting: bool) -> str:
     profit = ", with their betting profit" if betting else ""
     return f"""\
 Trade fake points on team stocks. A team's price follows its standings points \
-(the lowest team is 1); everyone starts with 100 points, and a team can't be \
-traded while its game is on. Every chart: {{#tickers}}.
+(the lowest team is 1); everyone starts with 100 points and gets 25 more \
+every day at 9 AM Mountain time, and a team can't be traded while its game is \
+on. Every chart: {{#tickers}}.
 
 **Stocks**
 `/stocks buy` · `/stocks sell` (all your shares if no amount)

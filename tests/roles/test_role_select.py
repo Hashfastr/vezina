@@ -18,9 +18,10 @@ ENTRIES = opt_in_roles(ROLES)
 SWEAR = ENTRIES[0]
 
 
-def test_the_swear_jar_is_picked_with_face_with_symbols_over_mouth():
+def test_the_swear_jar_and_gambling_are_picked_by_emoji():
     assert (
         OptInRole("🤬", ROLES.swear_jar, "see {#swear-jar}, the live feed of who swore"),
+        OptInRole("💰", ROLES.gambling, "see {#the-books} and {#tickers}"),
     ) == ENTRIES
 
 
@@ -31,8 +32,8 @@ def test_the_table_fits_one_message():
 
 
 def test_the_table_follows_the_configured_role_name():
-    (entry,) = opt_in_roles(RolesConfig(swear_jar="Potty Mouths"))
-    assert entry.role == "Potty Mouths"
+    swear, gambling = opt_in_roles(RolesConfig(swear_jar="Potty Mouths", gambling="Bettors"))
+    assert (swear.role, gambling.role) == ("Potty Mouths", "Bettors")
 
 
 def test_description_lists_each_role_after_the_intro():
@@ -40,6 +41,7 @@ def test_description_lists_each_role_after_the_intro():
     assert description(two) == (
         f"{INTRO}\n\n"
         "🤬 **Swear Jar**: see {#swear-jar}, the live feed of who swore\n"
+        "💰 **Gambling**: see {#the-books} and {#tickers}\n"
         "🎮 **Gamers**: game night pings"
     )
 
@@ -56,9 +58,12 @@ def test_a_custom_emoji_named_like_a_table_emoji_is_not_one():
 
 def test_reaction_repairs_add_missing_and_clear_others():
     custom = discord.PartialEmoji(name="nhl_tor", id=5)
-    assert reaction_repairs(ENTRIES, []) == (["🤬"], [])
-    assert reaction_repairs(ENTRIES, ["🤬"]) == ([], [])
-    assert reaction_repairs(ENTRIES, ["🏒", "🤬", custom]) == ([], ["🏒", custom])
+    assert reaction_repairs(ENTRIES, []) == (["🤬", "💰"], [])
+    assert reaction_repairs(ENTRIES, ["💰"]) == (["🤬"], [])
+    assert reaction_repairs(ENTRIES, ["🏒", "🤬", custom, "💰"]) == ([], ["🏒", custom])
     # a generator is read once
     reactions = [SimpleNamespace(emoji="🏒")]
-    assert reaction_repairs(iter(ENTRIES), (r.emoji for r in reactions)) == (["🤬"], ["🏒"])
+    assert reaction_repairs(iter(ENTRIES), (r.emoji for r in reactions)) == (
+        ["🤬", "💰"],
+        ["🏒"],
+    )

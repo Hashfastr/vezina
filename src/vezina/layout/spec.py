@@ -33,9 +33,10 @@ from vezina import names
 from vezina.config import Config, RolesConfig
 from vezina.nhl.teams import TEAMS, Team
 from vezina.permissions import MODERATOR_ROLE_PERMS
-from vezina.roles.og_blackjack import OG_BLACKJACK
 
 EVERYONE = "@everyone"
+# opens the OG voice channels (names.OG_VOICE_CHANNELS); given by hand
+OG_BLACKJACK = "OG Blackjack"
 
 ChannelKind = Literal["text", "voice"]
 Flags = frozenset[str]
@@ -100,6 +101,9 @@ class CategorySpec:
     name: str
     channels: tuple[ChannelSpec, ...] = ()
     access: Access = field(default_factory=Access)
+    # names the category had before: /setup renames one still under one of them
+    # in place (layout.reconcile.RenameCategory), channels and all
+    former_names: tuple[str, ...] = ()
 
     def channel_access(self, channel: ChannelSpec) -> Access:
         return channel.access if channel.access is not None else self.access
@@ -200,9 +204,10 @@ def _roles(r: RolesConfig) -> tuple[RoleSpec, ...]:
         RoleSpec(r.unspecified),
         RoleSpec(r.news),
         RoleSpec(r.swear_jar),
+        RoleSpec(r.gambling),  # opens the stocks category (💰 in #role-select)
         RoleSpec(r.team_moderator, color=0x95A5A6),  # cosmetic badge for team mods
         RoleSpec(r.exiled),  # hidden: not hoisted, not mentionable
-        RoleSpec(OG_BLACKJACK),  # opens the OG voice channels; /setup-og hands it out
+        RoleSpec(OG_BLACKJACK),  # opens the OG voice channels
     )
     # team roles are mentionable: a post in #news mentioning one is forwarded
     # to the team's feed (cogs.feeds), and Discord only offers a role nobody may
@@ -261,7 +266,8 @@ def build_spec(config: Config) -> ServerSpec:
                 ),
                 ChannelSpec(
                     names.ROLE_SELECT,
-                    topic="React to pick opt-in roles, like 🤬 for the Swear Jar; "
+                    topic="React to pick opt-in roles, like 🤬 for the Swear Jar or 💰 "
+                    "for Gambling; "
                     "remove your reaction to drop one. "
                     "If 🤬 doesn't match what you see, tap it twice.",
                     access=Access(read_only=True, allow_reactions=True),
@@ -340,7 +346,7 @@ def build_spec(config: Config) -> ServerSpec:
                 (names.OTHER_SPORTS, "Every other sport that isn't hockey."),
             ),
         ),
-        CategorySpec(
+        CategorySpec(  # opt-in: 💰 in #role-select (cogs.role_select)
             names.STOCKS,
             (
                 ChannelSpec(
@@ -357,9 +363,11 @@ def build_spec(config: Config) -> ServerSpec:
                 ChannelSpec(
                     names.TICKERS,
                     topic="Every team's stock chart, redrawn with the standings.",
-                    access=read_only,
+                    access=Access(view=(r.gambling,), read_only=True),
                 ),
             ),
+            Access(view=(r.gambling,)),
+            former_names=names.FORMER_NAMES[names.STOCKS],
         ),
         CategorySpec(
             names.VOICE,

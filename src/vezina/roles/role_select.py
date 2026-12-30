@@ -30,7 +30,10 @@ class OptInRole:
 
 def opt_in_roles(roles: RolesConfig) -> tuple[OptInRole, ...]:
     """The roles #role-select offers, in display and reaction order."""
-    return (OptInRole("🤬", roles.swear_jar, "see {#swear-jar}, the live feed of who swore"),)
+    return (
+        OptInRole("🤬", roles.swear_jar, "see {#swear-jar}, the live feed of who swore"),
+        OptInRole("💰", roles.gambling, "see {#the-books} and {#tickers}"),
+    )
 
 
 def description(entries: Iterable[OptInRole]) -> str:

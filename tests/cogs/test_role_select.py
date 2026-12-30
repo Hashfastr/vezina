@@ -20,6 +20,7 @@ from vezina.services import pick_limit
 CFG = Config()
 CHANNEL_ID, MESSAGE_ID, SWEAR_JAR_ID = 600, 6001, 50
 SWEAR = "🤬"
+MONEY = "💰"  # Gambling
 
 
 def permissionless(r) -> Any:
@@ -70,7 +71,8 @@ def test_registered_as_a_setup_step():
 async def test_ensure_posts_the_message_and_stores_its_ref(db):
     channel = role_select_channel()
     swear_jar = FakeChannel(names.SWEAR_JAR, SWEAR_JAR_ID)
-    guild = fake_guild(channel, swear_jar)
+    books, tickers = FakeChannel(names.THE_BOOKS, 701), FakeChannel(names.TICKERS, 702)
+    guild = fake_guild(channel, swear_jar, books, tickers)
     bot = bot_with(db, guild)
     assert await cog_mod.ensure_role_select_message(bot, guild) == "Role select message posted"
     assert await db.kv_get(KV_KEY) == f"{CHANNEL_ID}:7000"
@@ -78,16 +80,19 @@ async def test_ensure_posts_the_message_and_stores_its_ref(db):
     embed = message.embeds[0]
     assert embed.title == TITLE
     assert embed.description == (
-        f"{INTRO}\n\n🤬 **Swear Jar**: see <#{SWEAR_JAR_ID}>, the live feed of who swore"
+        f"{INTRO}\n\n🤬 **Swear Jar**: see <#{SWEAR_JAR_ID}>, the live feed of who swore\n"
+        "💰 **Gambling**: see <#701> and <#702>"
     )
-    message.add_reaction.assert_awaited_once_with(SWEAR)
+    assert message.add_reaction.await_args_list == [((SWEAR,),), ((MONEY,),)]
 
     # second run: nothing reposted, edited or re-reacted
-    message.reactions = [reaction(SWEAR, member(1, bot=True))]  # the bot's own 🤬
+    message.reactions = [
+        reaction(emoji, member(1, bot=True)) for emoji in (SWEAR, MONEY)
+    ]  # the bot's own
     assert await cog_mod.ensure_role_select_message(bot, guild) is None
     assert len(channel.sent) == 1
     message.edit.assert_not_awaited()
-    message.add_reaction.assert_awaited_once()
+    assert message.add_reaction.await_count == 2
 
 
 async def test_ensure_repairs_text_and_reactions(db):
@@ -101,7 +106,7 @@ async def test_ensure_repairs_text_and_reactions(db):
     # no #swear-jar: the name stays plain text
     assert "see #swear-jar, the live feed" in stale.embeds[0].description
     stale.clear_reaction.assert_awaited_once_with("🏒")
-    stale.add_reaction.assert_awaited_once_with(SWEAR)
+    assert stale.add_reaction.await_args_list == [((SWEAR,),), ((MONEY,),)]
 
 
 async def test_ensure_takes_back_reactions_without_their_role(db):
@@ -111,7 +116,7 @@ async def test_ensure_takes_back_reactions_without_their_role(db):
     stale = FakeMessage(MESSAGE_ID, embed=discord.Embed(title=TITLE, description="old"))
     reset, holder, bot_user = member(7), member(8), member(1, bot=True)
     gone = SimpleNamespace(id=9, bot=False)  # left the server
-    stale.reactions = [reaction(SWEAR, bot_user, reset, holder, gone)]
+    stale.reactions = [reaction(SWEAR, bot_user, reset, holder, gone), reaction(MONEY, bot_user)]
     channel = role_select_channel([stale])
     guild = fake_guild(channel, members=[reset, holder, bot_user])
     holder.roles = [swear_jar_role(guild)]

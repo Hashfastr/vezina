@@ -77,9 +77,12 @@ def configured_guide(guide: Guide, config: Any) -> Guide:
 
 
 def layout_channel(guild: Any, category: str, name: str) -> Any | None:
-    """The text channel `name` in its spec category (never a parked namesake)."""
+    """The text channel `name` in its spec category (never a parked namesake),
+    or in it under a former name (names.FORMER_NAMES) the cache still shows
+    right after /setup renamed it."""
+    places = (category, *names.FORMER_NAMES.get(category, ()))
     for channel in guild.text_channels:
-        if channel.name == name and getattr(channel.category, "name", None) == category:
+        if channel.name == name and getattr(channel.category, "name", None) in places:
             return channel
     return None
 

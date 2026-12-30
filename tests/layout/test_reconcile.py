@@ -8,6 +8,7 @@ from vezina.layout.reconcile import (
     DeleteCategory,
     GuildSnapshot,
     MoveChannel,
+    RenameCategory,
     RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
@@ -179,6 +180,31 @@ def test_former_name_is_left_alone_once_the_channel_has_its_name():
     actions = reconcile(SPEC, snap)
     assert all(isinstance(a, SyncOverwrites) for a in actions)
     assert former not in {a.name for a in actions}
+
+
+def test_category_under_a_former_name_is_renamed_with_its_channels_in_place():
+    """The Stocks category became The Big Payday: renamed, its channels kept
+    (synced where they are, not moved or created)."""
+    [former] = names.FORMER_NAMES[names.STOCKS]
+    snap = full_snapshot()
+    snap.categories[former] = snap.categories.pop(names.STOCKS)
+    for channel in snap.categories[former]:
+        snap.locations[channel] = former
+    actions = reconcile(SPEC, snap)
+    [rename] = [a for a in actions if not isinstance(a, SyncOverwrites)]
+    stocks = next(c for c in SPEC.categories if c.name == names.STOCKS)
+    assert rename == RenameCategory(
+        former, names.STOCKS, overwrites(stocks.access, SPEC.role_names)
+    )
+    synced = {a.name for a in actions if isinstance(a, SyncOverwrites) and not a.is_category}
+    assert {names.THE_BOOKS, names.TICKERS} <= synced
+
+
+def test_a_former_category_name_is_left_alone_once_the_category_has_its_name():
+    [former] = names.FORMER_NAMES[names.STOCKS]
+    snap = full_snapshot()
+    snap.categories[former] = {}
+    assert all(isinstance(a, SyncOverwrites) for a in reconcile(SPEC, snap))
 
 
 def test_unmentionable_spec_mentionable_roles_are_made_mentionable_only():

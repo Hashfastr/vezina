@@ -21,6 +21,7 @@ from vezina.layout.reconcile import (
     CreateRole,
     DeleteCategory,
     MoveChannel,
+    RenameCategory,
     RenameChannel,
     SyncOverwrites,
     SyncRoleColour,
@@ -28,8 +29,7 @@ from vezina.layout.reconcile import (
     SyncRolePermissions,
     reconcile,
 )
-from vezina.layout.spec import EVERYONE, build_spec
-from vezina.roles.og_blackjack import OG_BLACKJACK
+from vezina.layout.spec import EVERYONE, OG_BLACKJACK, build_spec
 from vezina.services import guild as guild_service
 from vezina.services.guild import live_channels
 from vezina.services.setup_lock import SETUP_RUNNING
@@ -778,6 +778,27 @@ async def test_apply_rename_edits_name_and_overwrites_in_one_edit():
     first = books.edit.await_args_list[0].kwargs
     assert first["name"] == names.THE_BOOKS
     assert first["overwrites"][guild.default_role].view_channel is False
+
+
+async def test_apply_category_rename_edits_name_and_overwrites_in_one_edit():
+    [former] = names.FORMER_NAMES[names.STOCKS]
+    old = fake_category(former)
+    books = fake_channel(names.THE_BOOKS, old, channel_id=77)
+    guild = fake_guild(categories=[old], channels=[books])
+    deny_all = {EVERYONE: (frozenset(), frozenset({"view_channel"}))}
+    counts = await setup_cog.apply_actions(
+        guild,
+        [
+            RenameCategory(former, names.STOCKS, deny_all),
+            SyncOverwrites(names.STOCKS, True, deny_all),  # tracked by its new name
+        ],
+        CFG,
+    )
+    assert counts["RenameCategory"] == 1
+    first = old.edit.await_args_list[0].kwargs
+    assert first["name"] == names.STOCKS
+    assert first["overwrites"][guild.default_role].view_channel is False
+    books.edit.assert_not_awaited()  # its channels go with it
 
 
 @pytest.mark.parametrize("namesake_first", [False, True])

@@ -83,6 +83,7 @@ class RolesConfig:
     unspecified: str = "Unspecified"
     news: str = "News Feed"
     swear_jar: str = "Swear Jar"  # self-service: sees #swear-jar (🤬 in #role-select)
+    gambling: str = "Gambling"  # self-service: sees the stocks category (💰 in #role-select)
     team_moderator: str = "Team Moderator"  # cosmetic, no permissions: team mods hold it
     exiled: str = "Exiled"  # sees only #exile (see cogs.exile)
 

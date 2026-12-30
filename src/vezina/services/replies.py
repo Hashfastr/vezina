@@ -38,6 +38,7 @@ async def answer(
     content: str | None = None,
     *,
     embed: discord.Embed | None = None,
+    file: discord.File | None = None,
 ) -> None:
     """Follow up a command deferred with `defer(ephemeral=not public)`: posted
     in the channel for everyone (mentioning no one), or only for the caller."""
@@ -46,6 +47,8 @@ async def answer(
         kwargs["content"] = content
     if embed is not None:
         kwargs["embed"] = embed
+    if file is not None:
+        kwargs["file"] = file
     if public:
         kwargs["allowed_mentions"] = NO_PINGS
     await interaction.followup.send(**kwargs)

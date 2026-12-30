@@ -5,7 +5,9 @@ ordered roles -> categories -> channels -> retired channels and categories,
 which the setup cog applies.
 
 Guarantees:
-- Never deletes a role or channel; unknown roles/channels are left alone. The one
+- Never deletes a role or channel; unknown roles/channels are left alone. A spec
+  category missing under its name takes over one under a former name
+  (CategorySpec.former_names: RenameCategory), its channels with it. The other
   rename is a spec channel's (RenameChannel): missing under its name, it takes over
   a channel under one of its former names (ChannelSpec.former_names) in its
   category, or in the one it moved from (ChannelSpec.former_category), keeping its
@@ -29,7 +31,7 @@ Guarantees:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from vezina.layout.spec import ChannelKind, Overwrites, ServerSpec, overwrites
 
@@ -84,6 +86,16 @@ class SyncRolePermissions:
 
 @dataclass(frozen=True)
 class CreateCategory:
+    name: str
+    overwrites: Overwrites
+
+
+@dataclass(frozen=True)
+class RenameCategory:
+    """Rename the category still under a former name, setting its overwrites in
+    the same edit; its channels stay in it."""
+
+    former_name: str
     name: str
     overwrites: Overwrites
 
@@ -149,6 +161,7 @@ Action = (
     | SyncRoleMentionable
     | SyncRolePermissions
     | CreateCategory
+    | RenameCategory
     | CreateChannel
     | MoveChannel
     | RenameChannel
@@ -159,12 +172,29 @@ Action = (
 
 
 def reconcile(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
+    categories = _category_actions(spec, snapshot)
+    # the channels are matched as they will be once the categories are renamed
+    renamed = {a.former_name: a.name for a in categories if isinstance(a, RenameCategory)}
+    after = _with_renamed_categories(snapshot, renamed)
     return [
         *_role_actions(spec, snapshot),
-        *_category_actions(spec, snapshot),
-        *_channel_actions(spec, snapshot),
-        *_retired_actions(spec, snapshot),
+        *categories,
+        *_channel_actions(spec, after),
+        *_retired_actions(spec, after),
     ]
+
+
+def _with_renamed_categories(snapshot: GuildSnapshot, renamed: dict[str, str]) -> GuildSnapshot:
+    if not renamed:
+        return snapshot
+    return replace(
+        snapshot,
+        categories={renamed.get(n, n): chans for n, chans in snapshot.categories.items()},
+        locations={
+            ch: renamed.get(cat, cat) if cat is not None else None
+            for ch, cat in snapshot.locations.items()
+        },
+    )
 
 
 def _role_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]:
@@ -197,8 +227,11 @@ def _category_actions(spec: ServerSpec, snapshot: GuildSnapshot) -> list[Action]
     actions: list[Action] = []
     for cat in spec.categories:
         ow = overwrites(cat.access, spec.role_names)
+        former = next((n for n in cat.former_names if n in snapshot.categories), None)
         if cat.name in snapshot.categories:
             actions.append(SyncOverwrites(cat.name, True, ow))
+        elif former is not None:
+            actions.append(RenameCategory(former, cat.name, ow))
         else:
             actions.append(CreateCategory(cat.name, ow))
     return actions

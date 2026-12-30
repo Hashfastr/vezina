@@ -319,3 +319,13 @@ async def test_topics_skip_channels_outside_their_spec_category(env):
     env.general.category = SimpleNamespace(name=names.ARCHIVE)
     await cog_mod.topics_step(env.bot, env.guild)
     env.general.edit.assert_not_awaited()
+
+
+def test_layout_channel_finds_it_in_its_category_under_a_former_name():
+    """Right after /setup renamed Stocks, the cache may still show the old name."""
+    [former] = names.FORMER_NAMES[names.STOCKS]
+    books = SimpleNamespace(name=names.THE_BOOKS, category=SimpleNamespace(name=former))
+    elsewhere = SimpleNamespace(name=names.THE_BOOKS, category=HOCKEY)
+    guild = SimpleNamespace(text_channels=[elsewhere, books])
+    assert cog_mod.layout_channel(guild, names.STOCKS, names.THE_BOOKS) is books
+    assert cog_mod.layout_channel(guild, names.GAMES, names.THE_BOOKS) is None

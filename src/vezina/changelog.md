@@ -9,9 +9,26 @@ Plain language for members and moderators, not programmers.
 - The baseline marker below names the last tagged release: /change-log shows
   every section above it. On tagging a release, point it at that version.
 -->
-<!-- baseline: 1.1 -->
+<!-- baseline: 1.2 -->
 
 # Vezina change log
+
+## 1.2.1 (2026-12-30)
+
+### New for everyone
+- Everyone gets 25 points every day at 9 AM Mountain time, for stocks and bets. It just shows up in your cash: no message.
+- Lost points stay lost: there is no more top-up back to 100 when you have no shares and no open bets, so your cash can run down to 0 until the next daily 25.
+- `/balance` now comes with a chart of your net worth over the last 14 days, drawn like the team tickers.
+- The stocks and betting category is now called **The Big Payday**, and it's opt-in: react with 💰 in #role-select to get the Gambling role and see #the-books and #tickers. Remove the reaction to hide them again. The commands (`/stocks`, `/bet`, `/balance`, ...) work for everyone either way.
+
+### For moderators
+- `/setup-og` is gone: the OG Blackjack role stays (it still opens the freaks voice channels), give it by hand.
+- Rerun `/setup` once: it renames the Stocks category to The Big Payday in place (channels, history and pins kept), limits it to the Gambling role, adds 💰 to the #role-select message and updates the #the-books guide.
+
+### Announcement
+- 💰 **The Big Payday**: everyone now gets **25 points every day at 9 AM Mountain time**. In exchange, the automatic top-up back to 100 is gone: lost bets and stock losses now really cost you, down to 0.
+- The stocks and betting channels are now opt-in: react with 💰 in #role-select to see #the-books and #tickers.
+- `/balance` shows a chart of your net worth over the last 14 days.
 
 ## 1.2 (2026-12-29)
 

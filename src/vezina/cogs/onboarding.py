@@ -577,7 +577,7 @@ async def self_service_roles_step(bot: Any, guild: discord.Guild) -> str | None:
     cogs.role_select)."""
     r = bot.config.roles
     self_service = {r.unverified, r.minor, *gender_role_names(r)}
-    self_service |= {r.news, r.swear_jar}
+    self_service |= {r.news, r.swear_jar, r.gambling}
     lines = []
     for role in guild.roles:
         if role.name in self_service and (flags := dangerous_flags(role.permissions)):

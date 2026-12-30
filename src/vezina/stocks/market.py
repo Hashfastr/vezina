@@ -4,12 +4,12 @@ Price of a team: its standings points over the league average, shifted so the
 lowest team is worth exactly 1 (so no price is ever below 1). The average
 cancels out of that shift, so it equals `points - lowest points + 1`.
 
-Every member starts with STARTING points of cash. A member who holds no shares
-and no open bet (vezina.parlays) and has less than FLOOR cash (they sold out
-at a loss, or a bet lost) is topped back up to FLOOR. Shares held and open
-bets are never covered: an account rides its stocks down and up like anyone
-else's, so the top-up is a fresh start, not insurance. Net worth counts open
-bets at their stake (cost), so placing one doesn't drop a member's worth.
+Every member starts with STARTING points of cash, and cash can run down to 0
+(shares sold at a loss, bets lost: nothing tops it back up). Every day at
+INCOME_AT Mountain time (INCOME_ZONE) every account gets DAILY_INCOME points
+(`payday`, `paydays`; paid by stocks.store.pay_income). Net worth counts open
+bets (vezina.parlays) at their stake (cost), so placing one doesn't drop a
+member's worth.
 
 A team's stock trades before its puck drop and once the standings count the
 result (the team's standings games_played went past its count before the
@@ -29,8 +29,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 from vezina.games.lifecycle import State
 from vezina.nhl.models import FINAL_STATES, PRE_GAME_STATES, REGULAR_SEASON, PlayByPlay, StandingRow
@@ -40,7 +41,9 @@ if TYPE_CHECKING:
     from vezina.games.store import GameRow
 
 STARTING = 100
-FLOOR = 100
+DAILY_INCOME = 25  # points every account gets each day at INCOME_AT
+INCOME_ZONE = ZoneInfo("America/Denver")  # Mountain time, daylight saving included
+INCOME_AT = time(9)  # 9:00 in INCOME_ZONE
 # Standings seen at most this long before a puck drop count the teams' games before
 # it: no team plays two games that close together (see note_pregame).
 SNAPSHOT_TRUSTED = timedelta(hours=6)
@@ -80,13 +83,21 @@ def net_worth(
     return cash + holdings_value(holdings, price) + open_stakes
 
 
-def top_up(cash: int, holdings: Mapping[str, int], open_stakes: int = 0) -> int:
-    """Cash to add to an account holding no shares and no open bet so it has
-    FLOOR cash; 0 while any shares are held or a bet is open (their value is
-    the member's risk) or cash is enough."""
-    if open_stakes > 0 or any(shares > 0 for shares in holdings.values()):
-        return 0
-    return max(0, FLOOR - cash)
+def payday(now: datetime) -> date:
+    """The latest day (Mountain time) whose INCOME_AT has come by `now`."""
+    local = now.astimezone(INCOME_ZONE)
+    day = local.date()
+    return day if local.time() >= INCOME_AT else day - timedelta(days=1)
+
+
+def paydays(last_paid: date | None, now: datetime) -> list[date]:
+    """The paydays due by `now` after `last_paid`, oldest first: the ones
+    missed while the bot was offline are paid too. Never paid before: only
+    the latest (no back pay from before the income existed)."""
+    due = payday(now)
+    if last_paid is None:
+        return [due]
+    return [last_paid + timedelta(days=n) for n in range(1, (due - last_paid).days + 1)]
 
 
 @dataclass(frozen=True)

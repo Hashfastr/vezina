@@ -17,7 +17,7 @@ COMMUNITY = "Community"
 VOICE = "Voice"
 STAFF = "Staff"
 ARCHIVE = "Archive"
-STOCKS = "Stocks"
+STOCKS = "The Big Payday"  # the stocks and betting category (was "Stocks")
 OTHER_SPORTS_CATEGORY = "Other Sports"
 EXILE_CATEGORY = "Exile"
 # Old channels an earlier /cutover set aside (mods only, never pruned): "Legacy", "Legacy 2", ...
@@ -60,10 +60,12 @@ HOBBIES = "hobbies"
 OG_VOICE_CHANNELS = ("freaks-1", "freaks-2")
 VOICE_CHANNELS = ("vc-chat-1", "vc-chat-2", "gaming-1", "gaming-2", *OG_VOICE_CHANNELS)
 
-# A renamed channel's former names: /setup renames a channel still under one of
-# them in place (layout.spec ChannelSpec.former_names), and until it has,
-# services.guild.live_text_channel finds the channel by them.
+# A renamed channel's or category's former names: /setup renames one still under
+# one of them in place (layout.spec ChannelSpec/CategorySpec.former_names), and
+# until it has, services.guild.live_text_channel finds a channel by them and
+# cogs.channel_guides.layout_channel a category.
 FORMER_NAMES: dict[str, tuple[str, ...]] = {
+    STOCKS: ("Stocks",),
     THE_BOOKS: ("stocks-chat",),
     NEWS: ("news-feed",),
 }

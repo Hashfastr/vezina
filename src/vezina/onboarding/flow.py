@@ -94,5 +94,6 @@ def gated_roles(roles: RolesConfig) -> RoleChange:
             *(t.name for t in teams.TEAMS),
             roles.news,
             roles.swear_jar,
+            roles.gambling,
         )
     )

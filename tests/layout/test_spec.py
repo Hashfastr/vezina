@@ -7,6 +7,7 @@ from vezina.config import Config, RolesConfig
 from vezina.layout.materialize import materialize
 from vezina.layout.spec import (
     EVERYONE,
+    OG_BLACKJACK,
     SEND_FLAGS,
     Access,
     CategorySpec,
@@ -16,7 +17,6 @@ from vezina.layout.spec import (
     overwrites,
 )
 from vezina.nhl.teams import TEAMS, team
-from vezina.roles.og_blackjack import OG_BLACKJACK
 
 ROLES = RolesConfig()
 SPEC = build_spec(Config())
@@ -324,15 +324,17 @@ def test_unique_channel_names_and_discord_limits():
 
 
 def test_former_names_belong_to_spec_channels_and_name_none_of_them():
-    """Every names.FORMER_NAMES entry is on its spec channel, and no former name
-    is a channel the spec still has (/setup would rename it away)."""
+    """Every names.FORMER_NAMES entry is on its spec channel or category, and no
+    former name is a channel or category the spec still has (/setup would
+    rename it away)."""
     specs = {ch.name: ch for c in SPEC.categories for ch in c.channels}
-    assert {n: specs[n].former_names for n in names.FORMER_NAMES} == names.FORMER_NAMES
-    assert {n: ch.former_names for n, ch in specs.items() if ch.former_names} == (
-        names.FORMER_NAMES
-    )
+    categories = {c.name: c for c in SPEC.categories}
+    owners = {**specs, **categories}
+    assert {n: owners[n].former_names for n in names.FORMER_NAMES} == names.FORMER_NAMES
+    renamed = [*specs.items(), *categories.items()]
+    assert {n: s.former_names for n, s in renamed if s.former_names} == names.FORMER_NAMES
     former = {f for formers in names.FORMER_NAMES.values() for f in formers}
-    assert not former & set(specs)
+    assert not former & (set(specs) | set(categories))
 
 
 def test_channel_overwrites_are_the_channels_own():
@@ -389,3 +391,16 @@ def test_materialize_lets_the_bot_post_in_news():
     may_post = [role for role, o in result.items() if any(getattr(o, f) for f in SEND_FLAGS)]
     assert may_post == [mod, bot]
     assert not any(getattr(result[everyone], flag) is not False for flag in SEND_FLAGS)
+
+
+def test_the_big_payday_is_seen_only_with_the_gambling_role():
+    """💰 in #role-select (cogs.role_select) opens the stocks category."""
+    gambling = SPEC.role_names.gambling
+    assert RoleSpec(gambling) in SPEC.roles  # no permissions, not mentionable
+    for channel in (names.THE_BOOKS, names.TICKERS):
+        assert can(SPEC, channel, {gambling})
+        assert not can(SPEC, channel, set())
+        assert can(SPEC, channel, {SPEC.role_names.moderator})
+    assert can(SPEC, names.THE_BOOKS, {gambling}, "send_messages")
+    assert not can(SPEC, names.TICKERS, {gambling}, "send_messages")  # read-only board
+    assert names.STOCKS == "The Big Payday"

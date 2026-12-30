@@ -1,18 +1,19 @@
 """Stocks game persistence: prices, accounts, holdings and trades.
 
 The account's cash is also the parlays wallet (vezina.parlays.store): open
-bets count in net worth at their stake and block the floor top-up.
+bets count in net worth at their stake. `pay_income` pays the daily income
+(market.paydays) to every account.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 
 from vezina.db import Database, utcnow
 from vezina.parlays import store as parlays
-from vezina.stocks import market
+from vezina.stocks import market, worth
 
 
 class TradeError(Exception):
@@ -126,14 +127,12 @@ async def _load(db: Database, user_id: int) -> Account | None:
 
 
 async def account(db: Database, user_id: int) -> Account:
-    """The member's account (opened with STARTING cash on first use), topped up
-    to FLOOR if it holds no shares and no open bet (market.top_up)."""
+    """The member's account (opened with STARTING cash on first use)."""
     async with db.transaction():
         await db.execute(
             "INSERT OR IGNORE INTO stock_accounts (user_id, cash, created_at) VALUES (?, ?, ?)",
             (user_id, market.STARTING, utcnow()),
         )
-        await _apply_floor(db, user_id)
         acct = await _load(db, user_id)
     assert acct is not None
     return acct
@@ -142,35 +141,69 @@ async def account(db: Database, user_id: int) -> Account:
 async def adjust_cash(db: Database, user_id: int, amount: int) -> tuple[int, int]:
     """Add `amount` to the member's cash (negative takes away, never below 0;
     /debug give-points), the account opened first as by `account`. Returns
-    (the change made, the cash now); the FLOOR top-up applies at its next use."""
+    (the change made, the cash now)."""
     await account(db, user_id)
     async with db.transaction():
         row = await db.fetchone("SELECT cash FROM stock_accounts WHERE user_id = ?", (user_id,))
         assert row is not None
         cash = max(0, row["cash"] + amount)
         await db.execute("UPDATE stock_accounts SET cash = ? WHERE user_id = ?", (cash, user_id))
+        if cash != row["cash"]:
+            await _log_cash(db, user_id, cash - row["cash"], utcnow())
     return cash - row["cash"], cash
 
 
-async def _apply_floor(db: Database, user_id: int) -> None:
-    acct = await _load(db, user_id)
-    if acct is None:
-        return
-    add = market.top_up(acct.cash, acct.holdings, acct.open_stakes)
-    if add:
-        await db.execute(
-            "UPDATE stock_accounts SET cash = cash + ? WHERE user_id = ?", (add, user_id)
-        )
-        await db.execute(
-            "INSERT INTO stock_trades (user_id, team, shares, price, at) VALUES (?, NULL, 0, ?, ?)",
-            (user_id, add, utcnow()),
-        )
+async def _log_cash(db: Database, user_id: int, points: int, at: str) -> None:
+    """Log cash given or taken outside a trade or bet (stock_trades, team NULL,
+    shares 0, price = the points), so `history` can work the wallet back."""
+    await db.execute(
+        "INSERT INTO stock_trades (user_id, team, shares, price, at) VALUES (?, NULL, 0, ?, ?)",
+        (user_id, points, at),
+    )
+
+
+_PRESENT = "user_id NOT IN (SELECT user_id FROM user_profile WHERE left_at IS NOT NULL)"
+
+
+async def pay_income(db: Database, now: datetime) -> list[tuple[date, int]]:
+    """Pay DAILY_INCOME to every account of a member still in the server for
+    each payday due by `now` and not paid yet (market.paydays), each day in
+    one transaction with its stock_income_days row, so it is paid once, and
+    logged per member in stock_trades (`_log_cash`). Nobody is notified.
+    Returns [(day, accounts paid)] for the days paid now."""
+    row = await db.fetchone("SELECT MAX(day) AS day FROM stock_income_days")
+    last = date.fromisoformat(row["day"]) if row and row["day"] else None
+    paid: list[tuple[date, int]] = []
+    for day in market.paydays(last, now):
+        async with db.transaction():
+            claimed = await db.execute_count(
+                "INSERT OR IGNORE INTO stock_income_days (day, paid_at, amount, accounts) "
+                "VALUES (?, ?, ?, 0)",
+                (day.isoformat(), now.isoformat(), market.DAILY_INCOME),
+            )
+            if not claimed:
+                continue
+            accounts = await db.execute_count(
+                f"UPDATE stock_accounts SET cash = cash + ? WHERE {_PRESENT}",
+                (market.DAILY_INCOME,),
+            )
+            await db.execute(
+                "INSERT INTO stock_trades (user_id, team, shares, price, at) "
+                f"SELECT user_id, NULL, 0, ?, ? FROM stock_accounts WHERE {_PRESENT}",
+                (market.DAILY_INCOME, now.isoformat()),
+            )
+            await db.execute(
+                "UPDATE stock_income_days SET accounts = ? WHERE day = ?",
+                (accounts, day.isoformat()),
+            )
+        paid.append((day, accounts))
+    return paid
 
 
 async def _accounts(db: Database) -> list[Account]:
     """Every account with its holdings and open stakes, in three queries;
     members who left the server (user_profile.left_at set) are left out."""
-    present = " WHERE user_id NOT IN (SELECT user_id FROM user_profile WHERE left_at IS NOT NULL)"
+    present = f" WHERE {_PRESENT}"
     holdings: dict[int, dict[str, int]] = {}
     for r in await db.fetchall(f"SELECT user_id, team, shares FROM stock_holdings{present}"):
         holdings.setdefault(r["user_id"], {})[r["team"]] = r["shares"]
@@ -250,6 +283,38 @@ async def sell(
             (user_id, team, -count, price[team], utcnow()),
         )
     return count, await account(db, user_id)
+
+
+async def created_at(db: Database, user_id: int) -> datetime | None:
+    row = await db.fetchone("SELECT created_at FROM stock_accounts WHERE user_id = ?", (user_id,))
+    return datetime.fromisoformat(row["created_at"]) if row else None
+
+
+async def changes_since(db: Database, user_id: int, since: datetime) -> list[worth.Change]:
+    """The member's wallet ledger after `since` (stocks.worth): trades and
+    cash grants (stock_trades), bets placed and settled (parlays)."""
+    out: list[worth.Change] = []
+    for r in await db.fetchall(
+        "SELECT team, shares, price, at FROM stock_trades WHERE user_id = ?", (user_id,)
+    ):
+        at = datetime.fromisoformat(r["at"])
+        if at <= since:
+            continue
+        if r["team"] is None:  # income, an old floor top-up, /debug give-points
+            out.append(worth.Change(at, cash=r["price"]))
+        else:
+            cost = r["shares"] * r["price"]
+            out.append(worth.Change(at, cash=-cost, team=r["team"], shares=r["shares"]))
+    for r in await db.fetchall(
+        "SELECT stake, payout, placed_at, settled_at FROM parlays WHERE user_id = ?", (user_id,)
+    ):
+        placed = datetime.fromisoformat(r["placed_at"])
+        if placed > since:
+            out.append(worth.Change(placed, cash=-r["stake"], open_stakes=r["stake"]))
+        if r["settled_at"] and (settled := datetime.fromisoformat(r["settled_at"])) > since:
+            payout = r["payout"] or 0
+            out.append(worth.Change(settled, cash=payout, open_stakes=-r["stake"]))
+    return out
 
 
 async def leaderboard(

@@ -751,6 +751,11 @@ async def test_balance_is_the_one_wallet(cmd):
     assert fields["Shares"] == "70 points at current prices"
     assert fields["Open bets"] == "1 open, 10 staked, paying up to 16"
     assert fields["Net worth"] == f"**{cash_left + 70 + 10}** points"
+    # with the chart of their net worth (stocks.worth) as the embed's image
+    file = call.kwargs["file"]
+    assert file.filename == "balance.png"
+    assert call.kwargs["embed"].image.url == "attachment://balance.png"
+    assert file.fp.read().startswith(b"\x89PNG")
 
 
 async def test_balance_counts_an_open_bet_after_a_void_at_what_its_other_legs_pay(cmd):

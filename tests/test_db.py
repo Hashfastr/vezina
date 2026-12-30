@@ -353,6 +353,7 @@ MIGRATION_SHA256 = {
         "068_lock_placed_bets.sql": "65542ab581d86f2f",
         "069_news_feed_forwards.sql": "603d70ccf2ed81f2",
         "070_game_updates.sql": "86d54275dd455d20",
+        "071_stock_income.sql": "f54bcf230f8d4b13",
     },
     "vezina.odds.migrations": {
         "001_odds_cache.sql": "4c21e0f9f6e85d21",

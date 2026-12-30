@@ -112,11 +112,11 @@ def test_the_change_log_ships_inside_the_package():
     shipped = resources.files("vezina").joinpath(changelog.RESOURCE)
     assert shipped.is_file()
     log = changelog.load()
-    assert log.baseline == "1.1"  # the last tagged release (v1.1)
+    assert log.baseline == "1.2"  # the last tagged release (v1.2)
     assert log.baseline in log.versions()
-    assert log.versions()[:3] == ["1.2", "1.1", "1.0"]
-    assert [s.version for s in log.since_baseline()] == ["1.2"]  # the release in progress
-    current, tagged = log.find("1.2"), log.find("1.1")
+    assert log.versions()[:3] == ["1.2.1", "1.2", "1.1"]
+    assert [s.version for s in log.since_baseline()] == ["1.2.1"]  # the newest release
+    current, tagged = log.find("1.2.1"), log.find("1.2")
     assert current is not None and current.announcement
     assert tagged is not None and tagged.announcement
     for section in [current, tagged]:

@@ -1,5 +1,5 @@
 import dataclasses
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from vezina.games.store import GameRow
 from vezina.nhl.models import GameClock, PlayByPlay, parse_standings
@@ -18,20 +18,31 @@ def test_price_is_points_over_average_shifted_to_one(nhl_fixture):
     assert market.prices([]) == {}
 
 
-def test_floor_tops_up_only_accounts_without_shares():
-    price = {"CHI": 5, "TOR": 2}
-    assert market.net_worth(10, {"CHI": 3, "TOR": 4}, price) == 33
-    assert market.top_up(10, {"CHI": 3, "TOR": 4}) == 0  # holding shares: their risk
-    assert market.top_up(10, {}) == 90  # sold out at a loss: back to 100
-    assert market.top_up(10, {"CHI": 0}) == 90
-    assert market.top_up(100, {}) == 0
-    assert market.top_up(250, {}) == 0
-
-
-def test_an_open_bet_blocks_the_top_up_and_counts_in_net_worth_at_cost():
-    assert market.top_up(0, {}, open_stakes=100) == 0  # all in on a bet: its risk
-    assert market.top_up(0, {}, open_stakes=0) == 100
+def test_net_worth_counts_shares_and_open_bets_at_cost():
+    assert market.net_worth(10, {"CHI": 3, "TOR": 4}, {"CHI": 5, "TOR": 2}) == 33
     assert market.net_worth(10, {"CHI": 3}, {"CHI": 5}, open_stakes=30) == 55
+
+
+def test_payday_is_the_last_day_whose_9am_mountain_has_come():
+    # winter: Mountain Standard Time is UTC-7, so 9:00 MST is 16:00 UTC
+    assert market.payday(datetime(2027, 1, 10, 15, 59, tzinfo=UTC)) == date(2027, 1, 9)
+    assert market.payday(datetime(2027, 1, 10, 16, 0, tzinfo=UTC)) == date(2027, 1, 10)
+    # summer: Mountain Daylight Time is UTC-6, so 9:00 MDT is 15:00 UTC
+    assert market.payday(datetime(2027, 7, 10, 14, 59, tzinfo=UTC)) == date(2027, 7, 9)
+    assert market.payday(datetime(2027, 7, 10, 15, 0, tzinfo=UTC)) == date(2027, 7, 10)
+    # past midnight UTC it is still the evening before in Mountain time
+    assert market.payday(datetime(2027, 1, 11, 3, tzinfo=UTC)) == date(2027, 1, 10)
+
+
+def test_paydays_catch_up_missed_days_but_never_back_pay_the_first():
+    now = datetime(2027, 1, 10, 16, tzinfo=UTC)  # 9:00 MST on the 10th
+    assert market.paydays(None, now) == [date(2027, 1, 10)]
+    assert market.paydays(date(2027, 1, 10), now) == []
+    assert market.paydays(date(2027, 1, 7), now) == [
+        date(2027, 1, 8),
+        date(2027, 1, 9),
+        date(2027, 1, 10),
+    ]
 
 
 def pbp(nhl_fixture, state="LIVE", **clock):
