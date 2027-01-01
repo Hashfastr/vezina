@@ -15,6 +15,7 @@ from vezina.swearjar.rules import (
     counted_message,
     family,
     feed_line,
+    hidden_channel_name,
     offered,
     swears_in,
 )
@@ -32,6 +33,36 @@ def test_feed_line_without_a_channel_says_a_private_one():
     line = feed_line(7, None, AT, 2, 9)
     stamp = f"<t:{int(AT.timestamp())}:t>"
     assert line == f"<@7> swore in a private channel · {stamp} · total **9** · +2"
+
+
+def test_feed_line_with_a_channel_name_shows_it_unlinked():
+    line = feed_line(7, "penguins-general", AT, 1, 9)
+    assert line.startswith("<@7> swore in #penguins-general · ")
+
+
+def _channel(name, category):
+    return SimpleNamespace(name=name, category=SimpleNamespace(name=category), parent=None)
+
+
+@pytest.mark.parametrize(
+    ("category", "shown"),
+    [
+        ("Pittsburgh Penguins", "room"),
+        (names.HOCKEY, "room"),
+        (names.STAFF, None),
+        (names.ARCHIVE, None),
+        ("Legacy 2", None),
+    ],
+)
+def test_hidden_channel_name_names_all_but_staff_channels(category, shown):
+    assert hidden_channel_name(_channel("room", category)) == shown
+
+
+def test_hidden_channel_name_names_a_thread_by_its_parent():
+    thread = SimpleNamespace(name="trade talk", parent=_channel("room", names.HOCKEY))
+    assert hidden_channel_name(thread) == "room"
+    staff = SimpleNamespace(name="t", parent=_channel(names.MODERATORS, names.STAFF))
+    assert hidden_channel_name(staff) is None
 
 
 def test_feed_line_shows_several_in_one_message():

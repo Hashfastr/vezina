@@ -9,9 +9,29 @@ Plain language for members and moderators, not programmers.
 - The baseline marker below names the last tagged release: /change-log shows
   every section above it. On tagging a release, point it at that version.
 -->
-<!-- baseline: 1.2 -->
+<!-- baseline: 1.2.1 -->
 
 # Vezina change log
+
+## 1.2.2 (2026-12-31)
+
+### New for everyone
+- `/score` now shows the game as a picture, in the same style as the pre-game image: the score between the two logos, the period and shots, every goal with its scorer, assists and the score it made, and the shootout's shooters.
+- `!score` posts that picture in the channel as a spoiler: it stays blurred until you click it, so nobody sees the score by accident.
+- `!updates` and `!update` now work like `!scoreupdates`: they turn a game's updates by DM on or off, as `/updates` does.
+- The end of each period gets a picture too, added to the "End of 2nd" post: the score and shots, that period's goals, when the next period starts, and each team's three forward lines and two defence pairs that played the most together in it. It's added once the NHL has the period's ice time, usually a few minutes in; until then the post is just text.
+- The game ends with a game summary picture instead of "End of 3rd": the final score and shots, the three stars with their photos, the goalies, each team's leaders in shots on goal and blocked shots, and the box score, every goal with its assists. When the winner was a real underdog by the pre-game odds, a red "Underdog win" line says so. It's posted once the NHL has published all of it, which can take a while after the final; the game channel stays open until then. If it never all comes in, no summary is posted rather than a half-empty one.
+- New, sharper team logos, and every game picture now shows teams by their logos instead of their abbreviations.
+- The game pictures end with the server's name and invite link.
+
+### For moderators
+- New members no longer skip Discord's rule agreement and phone verification. The bot used to give them a role the moment they joined, and a member with a role skips both. Now it waits: no role until they accept the rules, then Unverified and "Get started" as before (a returning member gets their roles back at that point). Until then they see what everyone can see, read-only. This needs Discord's Rules Screening turned on (Server Settings → Safety Setup) along with the verification level you want.
+- `/gamesim` replays a game with the same pictures: the period pictures, and the game summary in place of the end of the 3rd.
+- New settings: `SERVER_NAME` and `INVITE_LINK` in `.env` (the name and link on the game pictures), `[games] underdog_max_chance` (how big an underdog the winner must have been for the red line; 0.40, needs betting on) and `[games] summary_max_wait_minutes` (how long the game summary, and the channel's archive, wait for the NHL; 180).
+
+### Announcement
+- 📸 `/score` is now a picture of the game: score, shots, every goal and the shootout. `!score` posts it as a spoiler, so click it to see the score.
+- 🏒 Every period now ends with a picture of the top lines and pairs, and every game with a summary picture: three stars, goalies, leaders, the box score, and a shout-out when the underdog wins.
 
 ## 1.2.1 (2026-12-30)
 
@@ -19,6 +39,7 @@ Plain language for members and moderators, not programmers.
 - Everyone gets 25 points every day at 9 AM Mountain time, for stocks and bets. It just shows up in your cash: no message.
 - Lost points stay lost: there is no more top-up back to 100 when you have no shares and no open bets, so your cash can run down to 0 until the next daily 25.
 - `/balance` now comes with a chart of your net worth over the last 14 days, drawn like the team tickers.
+- #swear-jar now names channels not everyone can see (for example #penguins-general) instead of saying "a private channel". Only staff channels still say "a private channel".
 - The stocks and betting category is now called **The Big Payday**, and it's opt-in: react with 💰 in #role-select to get the Gambling role and see #the-books and #tickers. Remove the reaction to hide them again. The commands (`/stocks`, `/bet`, `/balance`, ...) work for everyone either way.
 
 ### For moderators

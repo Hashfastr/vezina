@@ -13,9 +13,12 @@ the message that ping no one, skipped once the message is gone (deleted, or
 removed by moderation after it was left up).
 
 What a plain message can't have is an answer only its author sees, so:
-- !period, !score, !tv and !leaderboard answer in the channel, with what
-  their slash command shows (the cogs' own answer methods); !period also
-  keeps /period's per-channel pacing, silently;
+- !period, !tv and !leaderboard answer in the channel, with what their slash
+  command shows (the cogs' own answer methods); !period also keeps /period's
+  per-channel pacing, silently;
+- !score answers in the channel with /score's image as a spoiler, blurred
+  until each reader clicks it, so the channel doesn't see the score at a
+  glance (when the image can't be drawn: its text, inside spoiler bars);
 - !scoreupdates turns /updates on or off and says so in the channel (the
   updates themselves come by DM);
 - !bal/!balance, !bets/!placedbets and !bethistory DM the member their
@@ -30,6 +33,7 @@ The betting macros work only with [parlays] enabled (find_macro).
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 from datetime import datetime, timedelta
@@ -48,6 +52,8 @@ from vezina.games.command_texts import (
     TV_ELSEWHERE,
     UPDATES_ELSEWHERE,
 )
+from vezina.games.live_render import ScoreAnswer, spoiler_text
+from vezina.games.score_image import FILENAME as SCORE_FILENAME
 from vezina.macros.table import Action, Macro, find_macro
 from vezina.services.cogs import loaded_cog
 from vezina.services.cooldowns import COOLDOWN_SECONDS, Cooldown, wait_text
@@ -65,6 +71,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 COG_NAME = "Macros"
 BET_BUTTON_ID = "macro:bet"
+SCORE_ALT = "Score (spoiler)"  # !score's image alt text: no score, it's hidden
 # a public answer the same for everyone: once per channel and macro every PUBLIC_PACING
 PUBLIC_PACING = timedelta(seconds=10)
 PACED_ACTIONS = frozenset(
@@ -231,7 +238,7 @@ class Macros(commands.Cog, name=COG_NAME):
             live = loaded_cog(self.bot, "Live")
             if live is not None:
                 answer = SCORE_ELSEWHERE if row is None else await live.score_answer(row.game_id)
-                await self.reply(message, answer)
+                await self.reply_score(message, answer)
         elif action == Action.TV:
             schedule: Schedule | None = loaded_cog(self.bot, "Schedule")
             if schedule is not None:
@@ -247,6 +254,20 @@ class Macros(commands.Cog, name=COG_NAME):
             author = message.author
             text = await updates.toggle_at_once(row, author.id)
             await self.reply(message, text or await updates.start(row, author))
+
+    async def reply_score(self, message: discord.Message, answer: str | ScoreAnswer) -> None:
+        """!score: /score's image as a spoiler (Discord blurs a SPOILER_ file
+        until each reader clicks it; its alt text names no score either), or,
+        when it couldn't be drawn, its text inside spoiler bars (an embed can't
+        be a spoiler). A text answer (not a game channel, the NHL down) as is."""
+        if isinstance(answer, str):
+            await self.reply(message, answer)
+        elif answer.png is None:
+            await self.reply(message, spoiler_text(answer.embed))
+        else:
+            image = io.BytesIO(answer.png)
+            file = discord.File(image, filename=SCORE_FILENAME, spoiler=True, description=SCORE_ALT)
+            await self.reply(message, None, file=file)
 
     async def leaderboard(self, message: discord.Message) -> None:
         game: Stocks | None = loaded_cog(self.bot, "Stocks")
@@ -292,13 +313,15 @@ class Macros(commands.Cog, name=COG_NAME):
     async def reply(
         self,
         message: discord.Message,
-        answer: str | discord.Embed,
+        answer: str | discord.Embed | None,
         *,
         view: discord.ui.View | None = None,
+        file: discord.File | None = None,
     ) -> None:
-        """Reply to `message`, pinging no one; skipped if the message is gone
-        (deleted, or removed by moderation, while the answer was built). What
-        else Discord refuses is logged."""
+        """Reply to `message` (text, an embed, or None with just `file`),
+        pinging no one; skipped if the message is gone (deleted, or removed by
+        moderation, while the answer was built). What else Discord refuses is
+        logged."""
         content, embed = (answer, None) if isinstance(answer, str) else (None, answer)
         reference = discord.MessageReference(
             message_id=message.id,
@@ -309,6 +332,8 @@ class Macros(commands.Cog, name=COG_NAME):
         kwargs: dict[str, Any] = {"embed": embed} if embed is not None else {}
         if view is not None:
             kwargs["view"] = view
+        if file is not None:
+            kwargs["file"] = file
         try:
             await message.channel.send(
                 content, allowed_mentions=NO_PINGS, reference=reference, **kwargs

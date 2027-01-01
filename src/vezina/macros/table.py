@@ -48,8 +48,12 @@ class Macro:
 
 MACROS: tuple[Macro, ...] = (
     Macro(("!period",), Action.PERIOD, "/period, answered in the channel (game channels)"),
-    Macro(("!score",), Action.SCORE, "/score, answered in the channel (game channels)"),
-    Macro(("!scoreupdates",), Action.UPDATES, "/updates: the game's posts by DM (game channels)"),
+    Macro(("!score",), Action.SCORE, "/score's image, as a spoiler in the channel (game channels)"),
+    Macro(
+        ("!scoreupdates", "!updates", "!update"),
+        Action.UPDATES,
+        "/updates: the game's posts by DM (game channels)",
+    ),
     Macro(("!tv",), Action.TV, "/tv, answered in the channel (game channels)"),
     Macro(
         ("!bet",),

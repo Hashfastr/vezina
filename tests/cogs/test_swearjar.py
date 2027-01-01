@@ -25,6 +25,7 @@ from vezina.cogs import swearjar as cog_mod
 from vezina.cogs.cutover import Cutover
 from vezina.config import Config
 from vezina.moderation.wordlists import Wordlists
+from vezina.nhl.teams import team as team_of
 from vezina.services.choices import CHOICE_NAME_MAX
 from vezina.swearjar import store
 
@@ -161,23 +162,42 @@ async def test_a_thread_counts_like_its_channel_and_links_the_thread(env):
 
 
 @pytest.mark.parametrize(
-    "channel",
+    ("channel", "shown"),
     [
-        channel_seen_by(names.NEWS, 30, everyone=False),
-        channel_seen_by("freaky-memes", 31, minors=False),
-        channel_seen_by("nsfw", 32, nsfw=True),
-        thread_in(channel_seen_by("hidden", 33, everyone=False), 330),
-        thread_in(channel_seen_by("hockey-general", 8), 80, discord.ChannelType.private_thread),
+        (channel_seen_by(names.NEWS, 30, everyone=False), names.NEWS),
+        (channel_seen_by("freaky-memes", 31, minors=False), "freaky-memes"),
+        (channel_seen_by("nsfw", 32, nsfw=True), "nsfw"),
+        (thread_in(channel_seen_by("hidden", 33, everyone=False), 330), "hidden"),
+        (
+            thread_in(channel_seen_by("hockey-general", 8), 80, discord.ChannelType.private_thread),
+            "hockey-general",
+        ),
     ],
 )
-async def test_a_channel_not_everyone_sees_is_counted_but_not_named(env, channel):
-    """#swear-jar is for everyone, minors too: the rule #boarding reposts by."""
+async def test_a_channel_not_everyone_sees_is_named_unlinked(env, channel, shown):
+    """#swear-jar is for everyone, minors too: the rule #boarding reposts by
+    decides the link; a link to a hidden channel would read 'No Access'."""
     env.guild.roles.append(fake_role(CFG.roles.minor, 4))
     await env.cog.on_clean_message(message(env, "shit damn", channel=channel))
     assert await store.total(env.bot.db, 7) == 2
     (line,) = env.cog.pending
-    assert line.startswith("<@7> swore in a private channel · ")
-    assert "<#" not in line
+    assert line.startswith(f"<@7> swore in #{shown} · ")
+    assert "<#" not in line and "trade talk" not in line
+
+
+@pytest.mark.parametrize("in_thread", [False, True])
+async def test_a_hidden_team_channel_is_named_in_plain_text(env, in_thread):
+    team = fake_channel(
+        "penguins-general", fake_category(names.team_category(team_of("PIT"))), channel_id=34
+    )
+    team.nsfw = False
+    team.permissions_for = MagicMock(return_value=discord.Permissions(view_channel=False))
+    channel = thread_in(team, 340, discord.ChannelType.private_thread) if in_thread else team
+    env.guild.roles.append(fake_role(CFG.roles.minor, 4))
+    await env.cog.on_clean_message(message(env, "shit", channel=channel))
+    (line,) = env.cog.pending
+    assert line.startswith("<@7> swore in #penguins-general · ")
+    assert "<#" not in line and "trade talk" not in line
 
 
 async def test_a_channel_every_member_and_minor_sees_is_named(env):

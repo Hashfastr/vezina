@@ -31,6 +31,7 @@ class GameRow:
     last_sort_order: int
     final_at: datetime | None
     game_type: int | None = None  # the NHL gameType (nhl.models.REGULAR_SEASON); None: unknown
+    summary_posted: bool = False  # the game summary posted (or given up on)
 
     @classmethod
     def from_row(cls, r: Row) -> GameRow:
@@ -45,6 +46,7 @@ class GameRow:
             webhook_url=r["webhook_url"],
             last_sort_order=r["last_sort_order"],
             final_at=datetime.fromisoformat(r["final_at"]) if r["final_at"] else None,
+            summary_posted=bool(r["summary_posted"]),
             game_type=r["game_type"],
         )
 

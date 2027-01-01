@@ -17,11 +17,12 @@ import discord
 from vezina.games.brief import FILENAME as BRIEF_FILENAME
 from vezina.games.brief import Brief, TeamBrief
 from vezina.games.brief import render as render_brief
+from vezina.games.card import NO_INVITE, Invite
 from vezina.games.live_render import team_colour
 from vezina.games.standings import format_pct
 from vezina.nhl.models import StandingRow
 from vezina.nhl.teams import BY_ABBREV
-from vezina.services.emojis import DEFAULT_LOGO_DIR as LOGO_DIR
+from vezina.services.emojis import IMAGE_LOGO_DIR as LOGO_DIR
 from vezina.services.text import clip
 
 log = logging.getLogger(__name__)
@@ -368,14 +369,16 @@ def pregame_post(
     start_utc: datetime,
     standings: Mapping[str, StandingRow],
     landing: Mapping[str, Any] | None,
+    invite: Invite = NO_INVITE,
 ) -> tuple[discord.Embed, discord.File | None]:
-    """The pre-game post: the stats drawn as an image (games.brief), with
+    """The pre-game post: the stats drawn as an image (games.brief; `invite`,
+    the server's name and link, at its bottom), with
     only the title and puck drop as text (a Discord timestamp shows each reader
     their own time zone). Falls back to the text embed if drawing fails, and to
     the bare title and puck drop if that fails too: it never raises, so odd
     landing data can't hold up opening the game's channels."""
     try:
-        png = render_brief(pregame_brief(away, home, standings, landing))
+        png = render_brief(pregame_brief(away, home, standings, landing), invite)
     except Exception:
         log.exception("pre-game image for %s @ %s failed; posting text", away, home)
         try:

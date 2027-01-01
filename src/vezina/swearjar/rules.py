@@ -4,7 +4,9 @@ autocomplete, the board's lines and the /cutover swears report.
 
 The feed line never holds the word, a quote or a message link (the link would
 show the word): who, where, when and the member's overall total. "Where" is
-"a private channel" when not every member, minors included, can see it.
+a link to the channel when every member, minors included, can see it, else
+its name in plain text ("#penguins-general"; a link would read 'No Access'),
+but "a private channel" for a staff channel.
 
 Plain terms are compared in normalized form (leetspeak and all, as the matcher
 reads them): "pr1ck" and "prick" are one word, counted under the first in
@@ -56,6 +58,17 @@ def counted_in(channel: Any) -> bool:
     return counted_channel(getattr(channel, "name", None), category)
 
 
+def hidden_channel_name(channel: Any) -> str | None:
+    """The name to show for `channel` when not everyone sees it: its own (for
+    a thread: its parent's, whose name holds no member's words), or None for a
+    staff channel (Staff, Archive, Legacy: mods only), which stays unnamed."""
+    channel = getattr(channel, "parent", None) or channel
+    category = getattr(getattr(channel, "category", None), "name", None)
+    if category == names.STAFF or names.is_parked_category(category):
+        return None
+    return getattr(channel, "name", None)
+
+
 def counted_message(message: Any) -> bool:
     """Whether `message` is one whose swearing counts, its channel aside: a
     server message its author wrote, not a bot's, a webhook's (the link
@@ -83,12 +96,19 @@ def swears_in(message: Any, matcher: WordMatcher) -> MessageSwears | None:
     )
 
 
-def feed_line(user_id: int, channel_id: int | None, at: datetime, added: int, total: int) -> str:
+def feed_line(user_id: int, channel: int | str | None, at: datetime, added: int, total: int) -> str:
     """'<@member> swore in <#channel> · <t:…:t> · total **142**', plus ' · +3'
     when the message held several; never the word. The member is a clickable
-    mention that never pings: #swear-jar is sent with NO_PINGS. Without a
-    `channel_id` (a channel not everyone sees) it is 'in a private channel'."""
-    where = "a private channel" if channel_id is None else f"<#{channel_id}>"
+    mention that never pings: #swear-jar is sent with NO_PINGS. `channel` is
+    an id (linked), a name (a channel not everyone sees: plain '#name', a
+    link to it would read 'No Access') or None (a staff channel: 'in a
+    private channel')."""
+    if channel is None:
+        where = "a private channel"
+    elif isinstance(channel, str):
+        where = f"#{channel}"
+    else:
+        where = f"<#{channel}>"
     line = f"<@{user_id}> swore in {where} · <t:{int(at.timestamp())}:t>"
     line += f" · total **{total}**"
     return f"{line} · +{added}" if added > 1 else line

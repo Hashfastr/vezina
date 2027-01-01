@@ -90,8 +90,10 @@ public:
 
 macros:
   "!period": "/period, answered in the channel (game channels)"
-  "!score": "/score, answered in the channel (game channels)"
+  "!score": "/score's image, as a spoiler in the channel (game channels)"
   "!scoreupdates": "/updates: the game's posts by DM (game channels)"
+  "!updates": "/updates: the game's posts by DM (game channels)"
+  "!update": "/updates: the game's posts by DM (game channels)"
   "!tv": "/tv, answered in the channel (game channels)"
   "!bet": "A button that opens the clicker's own /bet slip"  # only when [parlays] enabled = true
   "!bal": "Your /balance by DM"  # only when [parlays] enabled = true

@@ -133,6 +133,9 @@ async def test_full_lifecycle_is_idempotent(env, db):
     await cog.schedule_tick(at(179))
     m.archive.assert_not_awaited()
     await cog.schedule_tick(at(180))
+    m.archive.assert_not_awaited()  # held: the game summary isn't posted yet
+    await store.mark_summary_posted(db, 1)
+    await cog.schedule_tick(at(180))
     await cog.schedule_tick(at(200))
     await cog.live_tick(at(200))
     archived = [c.args[1].id for c in m.archive.await_args_list]
@@ -343,6 +346,7 @@ async def test_archiving_drops_live_posts(env, db):
     m.nhl.schedule.return_value = scheduled("OFF")
     await cog.schedule_tick(at(150))
     m.live.forget.assert_not_called()
+    await store.mark_summary_posted(db, 1)
     await cog.schedule_tick(at(300))
     assert (await get_row(db, 1)).state == "archived"
     assert await db.fetchall("SELECT * FROM live_posts") == []
@@ -394,6 +398,7 @@ async def test_an_old_voice_channel_goes_with_the_game_archive(env, db):
     text_id, voice_id = await open_with_old_voice_channel(cog, m, db)
     m.nhl.schedule.return_value = scheduled("OFF")
     await cog.schedule_tick(at(150))
+    await store.mark_summary_posted(db, 1)
     await cog.schedule_tick(at(300))
     assert [c.args[1].id for c in m.archive.await_args_list] == [text_id, voice_id]
     row = await get_row(db, 1)
@@ -446,6 +451,7 @@ async def test_archive_waits_for_the_guild_instead_of_orphaning_channels(env, db
     await cog.schedule_tick(at(1))
     m.nhl.schedule.return_value = scheduled("OFF")
     await cog.schedule_tick(at(150))
+    await store.mark_summary_posted(db, 1)
     cog.bot.guilds = []  # e.g. a guild outage
     await cog.schedule_tick(at(200))
     assert (await get_row(db, 1)).state == "final"

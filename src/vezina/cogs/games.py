@@ -37,7 +37,7 @@ import httpx
 from discord.ext import commands, tasks
 
 from vezina import names
-from vezina.games import store
+from vezina.games import card_posts, store
 from vezina.games.lifecycle import (
     Action,
     Archive,
@@ -226,7 +226,14 @@ class Games(commands.Cog):
         cfg = self.bot.config.games
         for _ in range(MAX_STEPS):
             action = next_action(
-                row.state, api_state, row.start_utc, row.final_at, now, cfg, postponed=postponed
+                row.state,
+                api_state,
+                row.start_utc,
+                row.final_at,
+                now,
+                cfg,
+                postponed=postponed,
+                summary_pending=not row.summary_posted and row.webhook_url is not None,
             )
             if action is None:
                 break
@@ -337,8 +344,9 @@ class Games(commands.Cog):
             log.warning("landing unavailable for game %s", row.game_id, exc_info=True)
             landing = None
         # drawing the image takes ~0.1 s of CPU: keep it off the event loop
+        invite = card_posts.invite(self.bot)
         return await asyncio.to_thread(
-            pregame_post, row.away, row.home, row.start_utc, standings, landing
+            pregame_post, row.away, row.home, row.start_utc, standings, landing, invite
         )
 
     async def archive_game(self, row: GameRow) -> None:

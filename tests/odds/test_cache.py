@@ -329,3 +329,14 @@ async def test_a_prop_priced_twice_is_kept_once(odds_db):
     twice = props()[:1] * 2
     await save_props(odds_db, twice)
     assert len(await cache.upcoming_props(odds_db, NOW)) == 1
+
+
+async def test_moneylines_are_the_pre_game_prices_per_bookmaker(odds_db):
+    await save(odds_db, events=[event()], rows=prices())
+    assert await cache.moneylines(odds_db, 2026020500) == {
+        "theoddsapi/draftkings": {"TOR": 1909, "BOS": 2000}
+    }
+    assert await cache.moneylines(odds_db, 1) == {}
+    # an in-play fetch after puck drop replaces them: no closing line left
+    await save(odds_db, at=NOW + timedelta(hours=5), events=[event()], rows=prices(ml=1100))
+    assert await cache.moneylines(odds_db, 2026020500) == {}

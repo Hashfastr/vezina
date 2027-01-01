@@ -23,6 +23,7 @@ from vezina.nhl.models import (
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://api-web.nhle.com/v1"
+SHIFT_CHARTS_URL = "https://api.nhle.com/stats/rest/en/shiftcharts"  # the stats API's host
 PBP_CACHE_SECONDS = 4.0  # under the 5 s live poll, so live posts stay current
 # How long parsed responses are reused (seconds, from the request's start).
 STANDINGS_TTL = 60.0
@@ -30,6 +31,9 @@ PAST_STANDINGS_TTL = 24 * 3600.0  # standings as of a past day never change
 SCHEDULE_TTL = 60.0
 CLUB_SCHEDULE_TTL = 300.0
 LANDING_TTL = 60.0  # landing(cached=True): /tv and !tv
+HEADSHOT_HOST = "assets.nhle.com"  # player photos (landing threeStars.headshot)
+HEADSHOT_MAX_BYTES = 2_000_000
+HEADSHOTS_KEPT = 64  # photos kept in memory (a few games' stars)
 T = TypeVar("T")
 
 
@@ -51,12 +55,14 @@ class NHLClient:
         # path -> (expires at, request): the standings/schedule loops, /refresh and
         # the slash commands share one request per path while it is fresh
         self._cache: dict[str, tuple[float, asyncio.Future[Any]]] = {}
+        self._headshots: dict[str, bytes] = {}  # url -> photo, oldest first
 
     async def close(self) -> None:
         await self.http.aclose()
 
     async def get_json(self, path: str, retries: int | None = None) -> dict[str, Any]:
-        """GET a path, retrying transport errors and 5xx with linear backoff
+        """GET a path (or an absolute URL, such as another NHL API host's),
+        retrying transport errors and 5xx with linear backoff
         (`retries` times, default the client's). Errors are logged by repr: a
         timeout's str() is empty."""
         retries = self.retries if retries is None else retries
@@ -148,6 +154,38 @@ class NHLClient:
     async def boxscore(self, game_id: int) -> dict[str, Any]:
         """Raw gamecenter boxscore (per-player game stats, incl. goalies)."""
         return await self.get_json(f"/gamecenter/{game_id}/boxscore")
+
+    async def shift_charts(self, game_id: int) -> dict[str, Any]:
+        """Raw shift chart: a row per player shift (and per goal); read it with
+        nhl.toi.parse_shifts. Uncached."""
+        return await self.get_json(f"{SHIFT_CHARTS_URL}?cayenneExp=gameId={game_id}")
+
+    async def headshot(self, url: str) -> bytes | None:
+        """A player's photo (a three stars' `headshot` URL), or None: not an
+        https URL on HEADSHOT_HOST, too big, or the fetch failed (logged).
+        Kept in memory (HEADSHOTS_KEPT), one try, no retry: a card without
+        the photo still posts."""
+        if url in self._headshots:
+            return self._headshots[url]
+        parsed = httpx.URL(url) if url else None
+        if parsed is None or parsed.scheme != "https" or parsed.host != HEADSHOT_HOST:
+            return None
+        try:
+            resp = await self.http.get(url)
+            resp.raise_for_status()
+        except httpx.HTTPError as exc:
+            log.warning("headshot %s failed: %r", url, exc)
+            return None
+        if resp.url.host != HEADSHOT_HOST:  # redirected elsewhere
+            log.warning("headshot %s redirected to %s", url, resp.url.host)
+            return None
+        if len(resp.content) > HEADSHOT_MAX_BYTES:
+            log.warning("headshot %s too big (%d bytes)", url, len(resp.content))
+            return None
+        self._headshots[url] = resp.content
+        while len(self._headshots) > HEADSHOTS_KEPT:
+            del self._headshots[next(iter(self._headshots))]
+        return resp.content
 
     async def play_by_play(self, game_id: int, retries: int | None = None) -> PlayByPlay:
         """The game's play-by-play (cached PBP_CACHE_SECONDS). The live loop passes

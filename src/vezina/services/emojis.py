@@ -1,7 +1,8 @@
 """Team logo guild emojis: upload missing ones and map emojis <-> teams.
 
 Emoji names come from `Team.emoji_name` (e.g. `nhl_tor`); images are the PNGs
-produced by scripts/fetch_logos.py under data/logos/{ABBR}.png.
+produced by scripts/fetch_logos.py under data/logos/{ABBR}.png (the images use
+its larger copies, IMAGE_LOGO_DIR).
 """
 
 from __future__ import annotations
@@ -15,6 +16,9 @@ from vezina.nhl.teams import BY_ABBREV, TEAMS, Team
 # data/logos at the repository root (scripts/fetch_logos.py), wherever the bot
 # is started from
 DEFAULT_LOGO_DIR = Path(__file__).resolve().parents[3] / "data" / "logos"
+# the same logos at 512 px, for the images the bot draws (pre-game, /score,
+# standings, the game cards); DEFAULT_LOGO_DIR's 128 px PNGs are the emojis
+IMAGE_LOGO_DIR = DEFAULT_LOGO_DIR / "large"
 _BY_EMOJI_NAME: dict[str, Team] = {t.emoji_name: t for t in TEAMS}
 
 

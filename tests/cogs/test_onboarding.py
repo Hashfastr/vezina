@@ -98,6 +98,78 @@ async def test_join_gives_unverified_and_creates_profile(bot, member):
     assert await store.get_profile(bot.db, member.id) is not None
 
 
+# --- Discord's own gates first (gate.awaiting_discord: Member.pending) -------------
+# A role exempts a member from the server's verification level (phone, account
+# age) and completes a pending member's rules screening: no role until both pass.
+
+
+def pending_member(uid: int = 42, guild=None) -> Any:
+    m = fake_member(uid, guild=guild or hub_guild())
+    m.pending = True  # joined, rules screening not yet accepted
+    return m
+
+
+def cleared(m: Any) -> tuple[Any, Any]:
+    """(before, after) of the member update Discord sends when they pass screening."""
+    before = SimpleNamespace(**{k: getattr(m, k) for k in ("id", "bot", "roles")}, pending=True)
+    m.pending = False
+    return before, m
+
+
+async def test_join_while_pending_gives_no_role_until_discord_clears(bot):
+    joiner = pending_member()
+    cog = ob.Onboarding(bot)
+    await cog.on_member_join(joiner)
+    assert role_names(joiner) == set()  # no role: Discord's screening and verification apply
+    joiner.add_roles.assert_not_awaited()
+    joiner.edit.assert_not_awaited()
+    await cog.on_member_update(*cleared(joiner))
+    assert role_names(joiner) == {R.unverified}  # then the usual flow: #welcome, Get started
+    assert await store.get_profile(bot.db, joiner.id) is not None
+
+
+async def test_a_pending_rejoin_gets_its_roles_back_only_once_cleared(bot):
+    guild = hub_guild()
+    guild.roles.append(team_role(TOR))
+    await finished_profile(bot.db, 42)
+    back = pending_member(guild=guild)
+    guild.members = [back]
+    cog = ob.Onboarding(bot)
+    await cog.on_member_join(back)
+    assert await ob.restore_onboarded(bot, guild) == 0  # the startup catch-up waits too
+    assert role_names(back) == set()
+    await cog.on_member_update(*cleared(back))
+    assert role_names(back) == {R.minor, R.female, TOR}
+
+
+async def test_an_update_without_screening_change_admits_no_one(bot, member):
+    before: Any = SimpleNamespace(id=member.id, bot=False, roles=list(member.roles), pending=False)
+    await ob.Onboarding(bot).on_member_update(before, member)
+    member.add_roles.assert_not_awaited()
+    member.edit.assert_not_awaited()
+
+
+async def test_sweeps_skip_members_discord_still_holds(bot, new_bot):
+    guild = hub_guild()
+    waiting = pending_member(1, guild)
+    waiting.guild_permissions = staff_perms()
+    guild.members = [waiting]
+    assert await ob.gate_unonboarded(bot, guild) == 0  # no Unverified while pending
+    assert role_names(waiting) == set()
+    guild.chunked = True
+    await ob.grandfather_existing(new_bot, guild, setup=True)
+    assert 1 not in await store.onboarded_profiles(bot.db)  # not let in without the rules
+
+
+async def test_a_retry_stops_once_the_member_is_pending(bot):
+    guild = hub_guild()
+    joiner = pending_member(guild=guild)
+    guild.members = [joiner]
+    assert await gate.still_ungated(bot, joiner) is False
+    joiner.pending = False
+    assert await gate.still_ungated(bot, joiner) is True
+
+
 async def test_join_ignores_bots(bot, member):
     member.bot = True
     await ob.Onboarding(bot).on_member_join(member)

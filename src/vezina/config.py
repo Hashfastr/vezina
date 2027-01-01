@@ -51,6 +51,10 @@ def _discord_ids(values: Iterable[Any], where: str, what: str) -> tuple[int, ...
     return ids
 
 
+SERVER_NAME_MAX = 100  # [bot] server_name / invite_link: drawn on one line each
+INVITE_LINK_MAX = 200
+
+
 @dataclass(frozen=True)
 class BotConfig:
     guild_id: int = 0
@@ -60,8 +64,18 @@ class BotConfig:
     # on, the example games (vezina.parlays.example); off in production
     debug: bool = False
     setup: bool = False  # registers /cutover (cogs.cutover): on for a server migration only
+    # shown large under the end-of-game card's boxscore ("" = left out); env
+    # SERVER_NAME / INVITE_LINK win
+    server_name: str = ""
+    invite_link: str = ""
 
     def __post_init__(self) -> None:
+        for key, most in (("server_name", SERVER_NAME_MAX), ("invite_link", INVITE_LINK_MAX)):
+            value = getattr(self, key)
+            if isinstance(value, str) and len(value) > most:
+                raise ValueError(
+                    f"[bot] {key} / {key.upper()}: at most {most} characters, got {len(value)}"
+                )
         # an unknown name would fail in logging.basicConfig at every start
         levels = logging.getLevelNamesMapping()
         if isinstance(self.log_level, str) and self.log_level.upper() not in levels:
@@ -111,8 +125,21 @@ class GamesConfig:
     events_sync_minutes: float = 15.0
     # of the guild's 100 event slots (EVENT_CAP), keep this many free for the server's own
     events_reserve: int = 10
+    # the end-of-game card calls a win an upset when the winner's closing
+    # moneyline chance (margin removed) was at most this; needs [parlays] odds
+    underdog_max_chance: float = 0.40
+    # the game summary (end-of-game card) waits for the NHL's data this long
+    # after the final, holding the channel's archive meanwhile; past it, nothing
+    # is posted (never an incomplete card)
+    summary_max_wait_minutes: int = 180
 
     def __post_init__(self) -> None:
+        wait = self.summary_max_wait_minutes
+        if isinstance(wait, int) and not isinstance(wait, bool) and wait <= 0:
+            raise ValueError(f"[games] summary_max_wait_minutes: more than 0, got {wait}")
+        chance = self.underdog_max_chance
+        if isinstance(chance, bool) or not isinstance(chance, int | float) or not 0 < chance < 0.5:
+            raise ValueError(f"[games] underdog_max_chance: above 0 and under 0.5, got {chance!r}")
         if (
             self.events_enabled
             and isinstance(self.events_reserve, int)
@@ -754,7 +781,8 @@ def load_config(
     container sets VEZINA_DB_PATH so the database lands on its volume whatever
     config.toml says) / VIRUSTOTAL_API_KEY (overrides [virustotal] api_key) /
     ODDS_API_KEY ([odds] api_key: environment only) / VEZINA_WEB_HOST
-    (overrides [web] host: the container listens on its own interface).
+    (overrides [web] host: the container listens on its own interface) /
+    SERVER_NAME / INVITE_LINK (override [bot] server_name / invite_link).
 
     Secrets come from the process environment, falling back to `env_file`
     (real environment variables win). Passing `env` skips both, for tests.
@@ -791,6 +819,10 @@ def load_config(
         built["odds"] = replace(built["odds"], api_key=odds_key)
     if web_host := env.get("VEZINA_WEB_HOST", "").strip():
         built["web"] = replace(built["web"], host=web_host)
+    if server_name := env.get("SERVER_NAME", "").strip():
+        built["bot"] = replace(built["bot"], server_name=server_name)
+    if invite_link := env.get("INVITE_LINK", "").strip():
+        built["bot"] = replace(built["bot"], invite_link=invite_link)
     config = Config(token=env.get("DISCORD_TOKEN", ""), **built)
     odds_cache_path(config)  # raises when the odds cache would be the main database
     return config

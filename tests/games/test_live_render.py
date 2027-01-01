@@ -235,6 +235,20 @@ def test_score_embed_adds_the_shootout(nhl_fixture):
     assert all("shootout" in n for n in names[1:])
 
 
+def test_spoiler_text_hides_the_whole_answer(nhl_fixture):
+    from vezina.games.live_render import score_embed, spoiler_text
+    from vezina.nhl.models import PlayByPlay
+    from vezina.services.text import MESSAGE_MAX
+
+    text = spoiler_text(score_embed(PlayByPlay.from_api(nhl_fixture("pbp_shootout"))))
+    assert text.startswith("||COL 4 - 3 MIN\n") and text.endswith("||")
+    assert text.count("||") == 2  # one spoiler: nothing shows until clicked
+    assert "Shots" in text and "MIN shootout" in text
+    long = discord.Embed(title="T", description="x" * 5000)
+    clipped = spoiler_text(long)
+    assert len(clipped) <= MESSAGE_MAX and clipped.endswith("…||")
+
+
 @pytest.mark.parametrize(
     ("fingerprint", "signature", "note"),
     [
@@ -249,3 +263,13 @@ def test_score_embed_adds_the_shootout(nhl_fixture):
 def test_overturned_note(fingerprint, signature, note):
     """The /updates DM for a goal taken back (its post stores no scoring team)."""
     assert overturned_note("EDM", "CAR", fingerprint, signature) == note
+
+
+def test_period_end_with_its_card_drops_the_score_text():
+    from vezina.games.events import PeriodEnd, Score
+    from vezina.games.live_render import period_end_image_embed
+
+    event = PeriodEnd(0, 2, "REG", Score("EDM", "CAR", 1, 2))
+    embed = period_end_image_embed(event, "attachment://period.png")
+    assert embed.title == "End of 2nd" and embed.description is None
+    assert embed.image.url == "attachment://period.png"

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import discord
 
 from vezina.games.events import (
@@ -19,7 +21,7 @@ from vezina.games.events import (
 )
 from vezina.nhl.models import FINAL_STATES, LIVE_STATES, PlayByPlay
 from vezina.nhl.teams import BY_ABBREV
-from vezina.services.text import EMBED_DESCRIPTION_MAX, EMBED_FIELD_MAX, clip
+from vezina.services.text import EMBED_DESCRIPTION_MAX, EMBED_FIELD_MAX, MESSAGE_MAX, clip
 
 STRENGTH_LABELS = {"PP": "Power-play goal", "SH": "Short-handed goal", "EV": "Even strength"}
 
@@ -73,6 +75,14 @@ def _period_start(e: PeriodStart) -> discord.Embed:
     return discord.Embed(
         title=f"🏒 Start of {period_label(e.period, e.period_type)}", description=str(e.score)
     )
+
+
+def period_end_image_embed(e: PeriodEnd, image_url: str) -> discord.Embed:
+    """The period-end post once its card is in: the title over the image,
+    which shows the score (so the text doesn't repeat it)."""
+    embed = event_embed(e, image_url)
+    embed.description = None
+    return embed
 
 
 def _period_end(e: PeriodEnd) -> discord.Embed:
@@ -237,3 +247,24 @@ def score_embed(pbp: PlayByPlay) -> discord.Embed:
     if attempts:
         add_shootout(embed, attempts, [pbp.away.abbrev, pbp.home.abbrev])
     return embed
+
+
+@dataclass(frozen=True)
+class ScoreAnswer:
+    """/score's answer for a game (the !score macro's too): the score drawn as an
+    image (games.score_image), with its alt text, and the text embed to answer
+    with when the image couldn't be drawn (`png` None)."""
+
+    embed: discord.Embed
+    png: bytes | None
+    alt: str
+
+
+def spoiler_text(embed: discord.Embed) -> str:
+    """An embed's text as one spoiler (||...||), blurred until each reader
+    clicks it: a public answer that mustn't show the score at a glance (!score
+    when its image couldn't be drawn; an embed can't be a spoiler). Clipped to
+    one message."""
+    parts = [embed.title, embed.description, *(f"{f.name}\n{f.value}" for f in embed.fields)]
+    text = "\n\n".join(p for p in parts if p)
+    return f"||{clip(text, MESSAGE_MAX - 4)}||"

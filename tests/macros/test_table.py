@@ -15,6 +15,8 @@ COMMANDS = {
     "!period": Action.PERIOD,
     "!score": Action.SCORE,
     "!scoreupdates": Action.UPDATES,
+    "!updates": Action.UPDATES,
+    "!update": Action.UPDATES,
     "!tv": Action.TV,
     "!leaderboard": Action.LEADERBOARD,
 }

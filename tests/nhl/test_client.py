@@ -2,7 +2,7 @@ import httpx
 import pytest
 import respx
 
-from vezina.nhl.client import BASE_URL, LANDING_TTL, NHLClient
+from vezina.nhl.client import BASE_URL, LANDING_TTL, SHIFT_CHARTS_URL, NHLClient
 
 
 @pytest.fixture
@@ -241,3 +241,44 @@ async def test_club_schedule_skips_malformed_games(client, nhl_fixture):
     data["games"].append({"id": 5, "awayTeam": {"abbrev": "CHI"}})
     respx.get(f"{BASE_URL}/club-schedule-season/CHI/now").respond(json=data)
     assert len(await client.club_schedule("CHI")) == good
+
+
+@respx.mock
+async def test_shift_charts_gets_the_stats_host_uncached_with_retries(client, nhl_fixture):
+    """Shift charts live on api.nhle.com, not BASE_URL; each call is a new request,
+    retried like the rest."""
+    route = respx.get(SHIFT_CHARTS_URL, params={"cayenneExp": "gameId=2026020359"}).mock(
+        side_effect=[
+            httpx.Response(503),
+            httpx.Response(200, json=nhl_fixture("shiftcharts_final")),
+            httpx.Response(200, json={"data": [], "total": 0}),
+        ]
+    )
+    assert (await client.shift_charts(2026020359))["total"] == 810
+    assert await client.shift_charts(2026020359) == {"data": [], "total": 0}
+    assert route.call_count == 3
+
+
+HEADSHOT = "https://assets.nhle.com/mugs/nhl/20262027/CAR/8480830.png"
+
+
+@respx.mock
+async def test_headshot_is_fetched_once_and_kept(client):
+    route = respx.get(HEADSHOT).mock(return_value=httpx.Response(200, content=b"png"))
+    assert await client.headshot(HEADSHOT) == b"png"
+    assert await client.headshot(HEADSHOT) == b"png"
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_headshot_refuses_other_hosts_and_failures(client):
+    other = respx.get("https://example.com/a.png").mock(return_value=httpx.Response(200))
+    assert await client.headshot("https://example.com/a.png") is None
+    assert await client.headshot("http://assets.nhle.com/a.png") is None
+    assert await client.headshot("") is None
+    assert other.call_count == 0
+    respx.get(HEADSHOT).mock(return_value=httpx.Response(404))
+    assert await client.headshot(HEADSHOT) is None
+    big = HEADSHOT.replace("8480830", "1")
+    respx.get(big).mock(return_value=httpx.Response(200, content=b"x" * 2_000_001))
+    assert await client.headshot(big) is None

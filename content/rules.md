@@ -4,29 +4,28 @@ Same format as announcement.md (three dashes = new message).
 Source for section 1: MPA Classification and Rating Rules, PG-13
 https://www.filmratings.com/wp-content/uploads/2025/08/rating_rules.pdf
 -->
-# Rules
-This server is rated **PG-13**: some things may not suit kids under 13, but nothing that would earn an R.
+## Rules
 
-**1. Content (PG-13)**
-- Mature themes: OK to discuss.
-- Violence: OK, but not realistic and extreme, or nonstop. No gore.
-- Nudity: nothing sexual, no explicit images.
-- Drugs: can come up; don't glorify them.
-- Language: swearing is fine. The harshest sexual words only rarely, as an exclamation, never in a sexual way.
-- Not sure? If it would earn an R, it's not for here.
+### 1. Sportsmanship
+Be respectful towards other members and help promote a fun environment, banter creates fun, but it can also be harmful.
 
-**2. People**
-- No slurs, hate or harassment. Vezina removes slurs on its own.
-- Chirp rival teams, not people.
-- No spam, scams or ban-dodging alts.
+This extends to players, although we don't know them and they will never know us, wishing for harm on a player, team, or anyone else is forbidden.
+### 2. AI and Spam
+Repeated posting of messages, images, stickers, etc that impedes conversation or functionality of this server will result in a muting. AI posts are enforced to a similar standard, AI is allowable but do not post so called 'slop' that would impede conversation or the functionality of the server.
 
-**3. Channels**
-- Stay on topic.
+Some conversations with merit but are clogging the main chat will result in being exiled to the #skrum channel.
+### 3. Allowable Content - PG-13
+Please follow a PG-13 maturity for this server. Mature themes are allowed as long as they are not explicit or graphic. This includes violence, nudity/sexual content, drug, language, etc. You may speak freely of your life, but for some things there are other servers and DMs.
+### 4. Do not impersonate staff members
+### 5. Politics
+Please keep any serious or long running political discussions elsewhere.
+### 7. No Advertising
+Please do not promote yourself in this server, sharing fun posts or projects is fine, but linking yours or others discord servers is against the rules.
+### 8. Channels
+This server has a bunch of channels, please find the right one for your conversation.
+### 9. Respect Team Moderators
+Unsure of what a team moderator is? Check the pinned post in your team's chat! In short they are other normal members of this chat that have been elected by their team. They help manage your team and the community so please give them your respect.
 
-**4. Moderation**
-- Moderators enforce the rules server-wide, whatever their team.
-- Team moderators run their team's channels.
-- Disagree with a call? Use `/feedback` (anonymous) or message a moderator.
-- Need help? Use `/feedback` (anonymous, to the moderators) or `/report @user` (report someone).
+Feedback? Please use **/feedback** to send an anonymous message to the moderators.
 
--# Rules will change as we grow. Changes are announced, with reasons where we can.
+Thank you for joining Hocket Freaks! We hope you have a great time here!

@@ -55,6 +55,7 @@ GOAL = "goal"
 POWERPLAY = "powerplay"
 PERIOD_START = "period_start"
 PERIOD_END = "period_end"
+REGULATION_PERIODS = 3
 WIN = "win"
 # Events posted with a GIF; these are the keys team_gifs.event may hold.
 GIF_EVENT_KEYS: tuple[str, ...] = (GOAL, POWERPLAY, WIN)
@@ -182,6 +183,13 @@ class PeriodEnd:
     @property
     def team(self) -> str | None:
         return self.score.leader
+
+    @property
+    def ends_game(self) -> bool:
+        """From the 3rd on, a period that ends with a team ahead ends the game
+        (a tied one goes to overtime or the shootout): its post is the game
+        summary's (cogs.live), not a period end's."""
+        return self.period >= REGULATION_PERIODS and self.score.leader is not None
 
     @property
     def fingerprint(self) -> str:

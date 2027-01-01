@@ -74,8 +74,9 @@ League-wide hockey talk. Your team's own channels open once you pick it in {#tea
 
 Game channels open before puck drop; there `/period` shows the clock and score, \
 `/score` every goal so far, and `/updates` DMs you the game's posts. Typed \
-as a message there, `!period`, `!score` and `!tv` answer for everyone and \
-`!scoreupdates` works like `/updates`. Stock trading lives in {#the-books}.""",
+as a message there, `!period` and `!tv` answer for everyone, `!score` posts \
+the score as a spoiler and `!updates` works like `/updates`. Stock \
+trading lives in {#the-books}.""",
 )
 
 

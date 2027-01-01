@@ -316,6 +316,7 @@ def fake_member(
     m.top_role = top
     m.guild_permissions = perms or discord.Permissions.none()
     m.created_at = created_at
+    m.pending = False  # past the server's rules screening (a MagicMock would be truthy)
     m.timeout = AsyncMock()
     m.send = AsyncMock()
     m.add_roles = AsyncMock(side_effect=lambda *rs, **kw: m.roles.extend(rs))

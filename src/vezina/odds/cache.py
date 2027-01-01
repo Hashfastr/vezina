@@ -33,6 +33,7 @@ OK = "ok"  # odds_fetches.status of a successful fetch
 LINES = "lines"  # the game markets (moneyline, puck line, total)
 PROPS = "props"  # one event's player props
 EVENTS = "events"  # the provider's list of events (their ids)
+MONEYLINE = "moneyline"  # odds_prices.market (vezina.parlays.rules.MONEYLINE)
 
 
 def cache_path(config: Config) -> str:
@@ -295,6 +296,26 @@ async def upcoming_quotes(db: Database, now: datetime) -> list[Quote]:
         )
         for r in rows
     ]
+
+
+async def moneylines(db: Database, nhl_game_id: int) -> dict[str, dict[str, int]]:
+    """The last moneyline each bookmaker quoted for an NHL game, as
+    "provider/bookmaker" -> team abbrev -> odds_milli. Prices stop refreshing
+    at puck drop, so after the game this is the closing line (until `prune`).
+    A price fetched after the start (an in-play line) is left out: it says
+    nothing about who was the underdog."""
+    rows = await db.fetchall(
+        "SELECT p.provider, p.bookmaker, p.outcome, p.odds_milli "
+        "FROM odds_events e JOIN odds_prices p "
+        "ON p.provider = e.provider AND p.event_id = e.event_id "
+        "WHERE e.nhl_game_id = ? AND p.market = ? AND p.fetched_at <= e.commence_time",
+        (nhl_game_id, MONEYLINE),
+    )
+    books: dict[str, dict[str, int]] = {}
+    for r in rows:
+        book = books.setdefault(f"{r['provider']}/{r['bookmaker']}", {})
+        book[r["outcome"]] = r["odds_milli"]
+    return books
 
 
 async def upcoming_props(

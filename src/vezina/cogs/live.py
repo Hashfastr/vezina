@@ -35,19 +35,31 @@ Each live tick notes the game's period (games.topic.clock_text) and
 limit allows). Topic edits happen outside the Games lock so a rate-limit wait never
 stalls live posts.
 
-After a game is final, `summary_loop` posts one post-game summary (three stars
-+ goalies) once the NHL publishes the stars; see games.postgame.should_post.
+After a game is final, `summary_loop` posts one game summary, the end-of-game
+card (games.final_card: stars with photos, goalies, leaders, the boxscore, the
+underdog line from the closing odds), once the NHL has published all it shows;
+never an incomplete one, and nothing past [games] summary_max_wait_minutes.
+
+A period-end post is edited, in the background, to carry the end-of-period card
+(games.period_card: the period's goals, lines and pairs by time on ice) once
+the NHL's shift charts cover the period, see PERIOD_CARD_RETRY; an incomplete
+card is never shown. The end of the period that ends the game isn't posted:
+the game summary takes its place.
 
 Every new event post is also queued as a DM to the game's /updates
 subscribers (`mirror`, cogs.game_updates), and so is a short note when a goal
 is taken back (`mark_overturned`); other edits to posted messages aren't.
 
-/period: the clock and score; /score: the same plus every goal so far.
+/period: the clock and score; /score: the same plus every goal so far, drawn
+as an image (games.score_image; its text embed if drawing fails). The last
+image drawn for each game is kept with what it shows, so a burst of /score and
+!score at a goal draws it once.
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import math
 import time
@@ -61,13 +73,14 @@ import httpx
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from vezina.games import live_posts, store, topic
+from vezina.games import card_posts, live_posts, store, topic
 from vezina.games.command_texts import PERIOD_ELSEWHERE, SCORE_ELSEWHERE
 from vezina.games.events import (
     GameEnd,
     GameEvent,
     Goal,
     Once,
+    PeriodEnd,
     Plan,
     PowerPlay,
     Tracked,
@@ -80,21 +93,26 @@ from vezina.games.events import (
 from vezina.games.lifecycle import State
 from vezina.games.live_posts import LivePost
 from vezina.games.live_render import (
+    ScoreAnswer,
     catch_up_embed,
     event_embed,
     offsetting_embed,
     overturned_embed,
     overturned_note,
+    period_end_image_embed,
     rescinded_embed,
     score_embed,
     status_embed,
 )
-from vezina.games.postgame import postgame_embed, should_post
+from vezina.games.score_image import FILENAME as SCORE_FILENAME
+from vezina.games.score_image import ScoreCard, alt_text, score_card
+from vezina.games.score_image import render as render_score
 from vezina.games.store import GameRow
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.services import emojis
 from vezina.services.cogs import loaded_cog
 from vezina.services.cooldowns import per_member
+from vezina.services.emojis import IMAGE_LOGO_DIR as LOGO_DIR
 from vezina.services.gifs import default_for, is_url, media
 from vezina.services.guild import main_guild
 from vezina.services.loops import survive
@@ -119,6 +137,13 @@ OVERTURN_POLLS = 3
 # it post in the meantime, so a play that stays malformed delays nothing.
 SKIPPED_HOLD_POLLS = 60
 monotonic = time.monotonic  # module attribute so tests can fake elapsed time
+sleep = asyncio.sleep  # ...and the waits between end-of-period card redraws
+# The end-of-period card (games.period_card) is edited into the "End of 2nd" post
+# once complete; the NHL's shift charts lag, so it is tried every
+# PERIOD_CARD_RETRY seconds until they cover the whole period (or
+# PERIOD_CARD_WINDOW passes: the intermission is ~18 min; the post keeps its text).
+PERIOD_CARD_RETRY = 60.0
+PERIOD_CARD_WINDOW = 15 * 60.0
 
 
 async def siren_step(bot: Any, guild: Any) -> str | None:
@@ -154,6 +179,9 @@ class Live(commands.Cog):
         # (game, sort order of a play skipped as malformed) -> polls seen skipped
         self.skipped_polls: dict[tuple[int, int], int] = {}
         self.period_used: dict[int, float] = {}  # channel id -> last /period (monotonic)
+        # game_id -> the last /score image drawn and what it shows
+        self.score_images: dict[int, tuple[ScoreCard, bytes]] = {}
+        self.card_tasks: set[asyncio.Task[None]] = set()  # end-of-period cards being drawn
 
     async def cog_load(self) -> None:
         self.summary_loop.start()
@@ -162,6 +190,8 @@ class Live(commands.Cog):
     async def cog_unload(self) -> None:
         self.summary_loop.cancel()
         self.topic_loop.cancel()
+        for task in self.card_tasks:
+            task.cancel()
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
@@ -235,40 +265,107 @@ class Live(commands.Cog):
         """Drop the in-memory state of a game that is over (archived or gone)."""
         self.clock_texts.pop(game_id, None)
         self.topics.pop(game_id, None)
+        self.score_images.pop(game_id, None)
         self.catching_up.pop(game_id, None)
         self.missing_goals = {k: v for k, v in self.missing_goals.items() if k[0] != game_id}
         self.skipped_polls = {k: v for k, v in self.skipped_polls.items() if k[0] != game_id}
 
     async def post_summary(self, game_id: int, now: datetime | None = None) -> bool:
-        """Post the summary if it's time; True when posted (or given up on)."""
+        """Post the game summary once the NHL has published all of it; True when
+        posted or given up on (summary_loop then stops asking).
+
+        The summary is the end-of-game card (games.final_card), never an
+        incomplete one: until final_card.missing finds nothing left, it waits
+        (the game's archive waits with it, lifecycle.next_action). Past
+        [games] summary_max_wait_minutes nothing is posted at all."""
         row = await store.get(self.bot.db, game_id)
         if row is None or row.final_at is None:
             return False
+        now = now or discord.utils.utcnow()
+        if await self.try_summary(row):
+            return True
+        wait = timedelta(minutes=self.bot.config.games.summary_max_wait_minutes)
+        if now - row.final_at < wait:
+            return False
+        log.warning("game %s: no complete summary after %s; posting none", game_id, wait)
+        await store.mark_summary_posted(self.bot.db, game_id)
+        return True
+
+    async def try_summary(self, row: GameRow) -> bool:
+        """Post the end-of-game card if the NHL has published all it shows
+        (True: posted, or the webhook is gone); False to try again later."""
+        game_id = row.game_id
         try:
             stars = parse_three_stars(await self.bot.nhl.landing(game_id))
-            archive_after = timedelta(minutes=self.bot.config.games.archive_after_minutes)
-            if not should_post(
-                bool(stars), row.final_at, now or discord.utils.utcnow(), archive_after
-            ):
-                return False
-            goalies = parse_goalies(await self.bot.nhl.boxscore(game_id))
+            if not stars:
+                return False  # no card without them: don't fetch the rest yet
+            boxscore = await self.bot.nhl.boxscore(game_id)
         except httpx.HTTPError as exc:
             log.warning("post-game data for %s unavailable: %s", game_id, exc)
             return False
+        goalies = parse_goalies(boxscore)
+        card, gaps = await card_posts.build_final_card(self.bot, game_id, stars, goalies, boxscore)
+        if card is None or gaps:
+            log.info("game %s summary waits for the NHL: %s", game_id, ", ".join(gaps))
+            return False
+        file = await card_posts.final_card_file(card)
+        if file is None:
+            return False  # drawing failed (logged): tried again next minute
         games = self.games()
         if games is None:
             return False
         async with games.lock:  # don't race the archive step deleting the webhook
-            row = await store.get(self.bot.db, game_id)
-            if row is None or row.state != State.FINAL or not row.webhook_url:
+            fresh = await store.get(self.bot.db, game_id)
+            if fresh is None or fresh.state != State.FINAL or not fresh.webhook_url:
                 return False
             try:
-                embed = postgame_embed(row.away, row.home, stars, goalies)
-                await send_webhook(self.bot, row.webhook_url, embed=embed)
+                embed = card_posts.final_embed(card)
+                await send_webhook(self.bot, fresh.webhook_url, embed=embed, file=file)
             except discord.NotFound:
                 log.warning("webhook for game %s is gone; skipping summary", game_id)
             await store.mark_summary_posted(self.bot.db, game_id)
         return True
+
+    async def underdog(self, pbp: PlayByPlay) -> str:
+        """The underdog line for a final game (games.card_posts.underdog)."""
+        return await card_posts.underdog(self.bot, pbp)
+
+    def start_period_card(self, row: GameRow, event: PeriodEnd, message_id: int) -> None:
+        """Draw the period's card and edit it into its post, in the background
+        (the live loop doesn't wait on the extra NHL calls)."""
+        task = asyncio.create_task(self.period_card(row.game_id, event, message_id))
+        self.card_tasks.add(task)
+        task.add_done_callback(self.card_tasks.discard)
+
+    async def period_card(self, game_id: int, event: PeriodEnd, message_id: int) -> None:
+        """Edit the end-of-period card into the period's post once it is
+        complete: the shift charts lag the game, so it is tried every
+        PERIOD_CARD_RETRY until they cover the period (or PERIOD_CARD_WINDOW
+        passes: the post keeps its text). An incomplete card is never shown."""
+        deadline = monotonic() + PERIOD_CARD_WINDOW
+        while True:
+            card = await card_posts.build_period_card(
+                self.bot, game_id, event, discord.utils.utcnow()
+            )
+            row = await store.get(self.bot.db, game_id)
+            if row is None or not row.webhook_url:
+                return
+            if card is not None and card.ice is not None:
+                try:
+                    file = await card_posts.period_card_file(card, self.bot)
+                    embed = period_end_image_embed(event, card_posts.period_image_url())
+                    await edit_webhook_message(
+                        self.bot, row.webhook_url, message_id, embed=embed, file=file
+                    )
+                    return
+                except discord.NotFound:  # the post or its webhook is gone
+                    return
+                except Exception:  # retried until the deadline
+                    log.exception("end-of-period card for %s failed", game_id)
+            if monotonic() >= deadline:
+                log.warning("game %s: no complete card for %s", game_id, event.fingerprint)
+                return
+            await sleep(PERIOD_CARD_RETRY)
 
     @app_commands.command(name="period", description="Current period, clock and score of this game")
     @app_commands.guild_only()
@@ -332,20 +429,51 @@ class Live(commands.Cog):
         answer = await self.score_answer(game_id)
         if isinstance(answer, str):
             await interaction.followup.send(answer)
+        elif answer.png is None:
+            await interaction.followup.send(embed=answer.embed)
         else:
-            await interaction.followup.send(embed=answer)
+            file = discord.File(
+                io.BytesIO(answer.png), filename=SCORE_FILENAME, description=answer.alt
+            )
+            await interaction.followup.send(file=file)
 
-    async def score_answer(self, game_id: int) -> str | discord.Embed:
+    async def score_answer(self, game_id: int) -> str | ScoreAnswer:
         """/score's answer for a game (the !score macro's too): its score and
-        goals, or why there are none."""
+        goals drawn as an image (with the text embed, for when it couldn't be
+        drawn), or why there are none."""
         try:
-            return score_embed(await self.bot.nhl.play_by_play(game_id))
+            pbp = await self.bot.nhl.play_by_play(game_id)
+            embed = score_embed(pbp)
         except httpx.HTTPError as exc:
             log.warning("score lookup for %s failed: %s", game_id, exc)
             return NHL_DOWN
         except Exception:  # unexpected feed shape: still answer
             log.exception("score lookup for %s failed", game_id)
             return NHL_UNREADABLE
+        png, alt = await self.score_image(pbp)
+        return ScoreAnswer(embed, png, alt)
+
+    async def score_image(self, pbp: PlayByPlay) -> tuple[bytes | None, str]:
+        """The game's score image and its alt text; (None, "") if it couldn't
+        be drawn. The last image drawn for each game is reused while what it
+        shows (its ScoreCard) is unchanged."""
+        try:
+            card = score_card(pbp, LOGO_DIR)
+        except Exception:  # unexpected feed shape: the text embed still answers
+            log.exception("score image for %s failed; answering with text", pbp.game_id)
+            return None, ""
+        alt = alt_text(card)
+        cached = self.score_images.get(pbp.game_id)
+        if cached is not None and cached[0] == card:
+            return cached[1], alt
+        try:
+            # drawing takes ~0.1 s of CPU: keep it off the event loop
+            png = await asyncio.to_thread(render_score, card, card_posts.invite(self.bot))
+        except Exception:
+            log.exception("score image for %s failed; answering with text", pbp.game_id)
+            return None, alt
+        self.score_images[pbp.game_id] = (card, png)
+        return png, alt
 
     async def handle(self, row: GameRow, pbp: PlayByPlay) -> None:
         """One live tick of a game (Games.live_tick calls it, under its lock)."""
@@ -441,6 +569,10 @@ class Live(commands.Cog):
             for event in todo.events:
                 # never past a play held as malformed (todo.through stops below it)
                 reached = min(event.sort_order, todo.through)
+                if isinstance(event, PeriodEnd) and event.ends_game:
+                    # the game summary (post_summary) takes its place
+                    await store.save_sort_order(db, row.game_id, reached)
+                    continue
                 post = posted.get(event.fingerprint)
                 if post is None:
                     post = await self.send_event(row, url, event)
@@ -492,6 +624,8 @@ class Live(commands.Cog):
         signature = event.signature if isinstance(event, Goal | PowerPlay) else event.fingerprint
         post = LivePost(msg.id, signature, gif)
         await live_posts.save(self.bot.db, row.game_id, event.fingerprint, post)
+        if isinstance(event, PeriodEnd):
+            self.start_period_card(row, event, msg.id)
         return post
 
     def mirror(self, row: GameRow, event: GameEvent, gif: str | None, msg: Any) -> None:

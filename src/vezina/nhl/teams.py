@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass
+
+LOGO_SOURCE = "https://www.footylogos.com/sports-assets/logos"
 
 
 @dataclass(frozen=True)
@@ -31,7 +35,15 @@ class Team:
 
     @property
     def logo_url(self) -> str:
-        return f"https://assets.nhle.com/logos/nhl/svg/{self.abbrev}_light.svg"
+        """The team's logo (SVG) on footylogos.com (scripts/fetch_logos.py)."""
+        return f"{LOGO_SOURCE}/{self.logo_slug}/{self.logo_slug}-logo-footylogos.svg"
+
+    @property
+    def logo_slug(self) -> str:
+        """The full name as footylogos.com spells it: 'montreal-canadiens',
+        'st-louis-blues' (accents dropped, anything else a hyphen)."""
+        plain = unicodedata.normalize("NFKD", self.name).encode("ascii", "ignore").decode()
+        return re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")
 
     @property
     def rgb(self) -> tuple[int, int, int]:

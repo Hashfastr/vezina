@@ -284,9 +284,13 @@ class Star:
     goals: int
     assists: int
     save_pct: float | None  # goalies only
+    player_id: int | None = None
+    headshot: str = ""  # the NHL's photo URL (assets.nhle.com/mugs/...)
 
     @classmethod
     def from_api(cls, s: dict[str, Any]) -> Star:
+        player_id = s.get("playerId")
+        headshot = s.get("headshot")
         return cls(
             star=s["star"],
             name=_name(s),
@@ -295,6 +299,8 @@ class Star:
             goals=s.get("goals") or 0,
             assists=s.get("assists") or 0,
             save_pct=s.get("savePctg"),
+            player_id=player_id if isinstance(player_id, int) else None,
+            headshot=headshot if isinstance(headshot, str) else "",
         )
 
 

@@ -306,6 +306,14 @@ async def test_personal_macros_are_not_paced(env, word):
         fan.send.assert_awaited_once()
 
 
+@pytest.mark.parametrize("word", ["!updates", "!update", "!UPDATES"])
+async def test_updates_aliases_work_like_scoreupdates(env, db, word):
+    fan = author(10)
+    msg = await say(env, word, channel_id=GAME_CHANNEL, by=fan)
+    assert await update_subs.subscribers(db, GAME) == [10]
+    assert len(replies(msg)) == 1
+
+
 async def test_scoreupdates_is_not_paced(env, db):
     for uid in (1, 2):
         await say(env, "!scoreupdates", channel_id=GAME_CHANNEL, by=author(uid))
@@ -318,11 +326,34 @@ async def test_period_when_the_nhl_is_down(env):
     assert replies(msg) == [NHL_DOWN]
 
 
-async def test_score_answers_in_the_game_channel(env):
+async def test_score_answers_with_a_spoiler_image(env):
+    """/score's image, but blurred until each reader clicks it: no score in
+    the reply's text, embed or alt text."""
     msg = await say(env, "!score", channel_id=GAME_CHANNEL)
-    [embed] = replies(msg)
-    assert embed.title == "EDM 4 - 7 CAR"  # /score's embed: the goals listed
-    assert embed.description.splitlines()[-1].endswith("· PP · EDM 4 - 7 CAR")
+    [sent] = msg.channel.messages.values()
+    assert msg.channel.sent == [None] and sent.embed is None
+    assert sent.file.filename == "SPOILER_score.png" and sent.file.spoiler
+    assert sent.file.description == mod.SCORE_ALT == "Score (spoiler)"
+    assert sent.file.fp.getvalue().startswith(b"\x89PNG")
+
+
+async def test_score_spoiler_text_when_the_image_fails(env, monkeypatch):
+    """An embed can't be a spoiler: the score text goes inside spoiler bars."""
+    from vezina.cogs import live as live_mod
+
+    def broken(card, *_):
+        raise ValueError("bad font")
+
+    monkeypatch.setattr(live_mod, "render_score", broken)
+    msg = await say(env, "!score", channel_id=GAME_CHANNEL)
+    [text] = replies(msg)
+    assert text.startswith("||EDM 4 - 7 CAR\n") and text.endswith("||")
+    assert text.count("||") == 2
+
+
+async def test_score_when_the_nhl_is_down(env):
+    env.nhl.play_by_play.side_effect = httpx.HTTPError("down")
+    assert replies(await say(env, "!score", channel_id=GAME_CHANNEL)) == [NHL_DOWN]
 
 
 async def test_tv_answers_in_the_game_channel(env):

@@ -145,7 +145,7 @@ uv run python -m vezina      # run the bot (needs DISCORD_TOKEN, see README)
 ## Running / Restarting the Bot
 
 The live bot is the rootless podman compose container `vezina` (`compose.yaml`
-`container_name`), mounting this checkout's `config.toml`, `var/` and `data/`.
+`container_name`, from `.env` `VEZINA_CONTAINER`), mounting this checkout's `config.toml`, `var/` and `data/`.
 Restart it (picks up config and code changes) from the repo root. Build first,
 while the bot keeps running, so it is only down for the stop and start:
 

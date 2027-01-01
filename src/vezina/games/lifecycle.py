@@ -87,12 +87,15 @@ def next_action(
     cfg: GamesConfig,
     *,
     postponed: bool = False,
+    summary_pending: bool = False,
 ) -> Action | None:
     """The next lifecycle step for a game, or None if nothing is due.
 
     `api_state` is None when the API did not report the game this time; only
     the time-based final -> archived step can happen then. `final_at` is when
-    the game was first seen final (None if not yet).
+    the game was first seen final (None if not yet). While its game summary
+    is `summary_pending`, a final game isn't archived (its channel and webhook
+    stay for the summary), for up to `summary_max_wait_minutes`.
     """
     state = State(row_state)
     if state is State.ARCHIVED or (api_state is None and state is not State.FINAL):
@@ -107,8 +110,12 @@ def next_action(
         return MarkLive()
     if state is State.FINAL:
         # A missing final_at should not happen; archive rather than keep channels forever.
-        due = final_at is None or now >= final_at + timedelta(minutes=cfg.archive_after_minutes)
-        return Archive() if due else None
+        if final_at is None:
+            return Archive()
+        waited = now - final_at
+        due = waited >= timedelta(minutes=cfg.archive_after_minutes)
+        held = summary_pending and waited < timedelta(minutes=cfg.summary_max_wait_minutes)
+        return Archive() if due and not held else None
     return None
 
 

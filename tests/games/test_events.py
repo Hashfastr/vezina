@@ -602,3 +602,15 @@ def test_shootout_start_below_the_cursor_is_recovered_while_it_runs(shootout_pbp
     assert plan(running, cursor, {"end:4", "start:5", *goals}).events == ()
     ot = dataclasses.replace(running, clock=GameClock(4, "OT", "03:00", True, False))
     assert events.missed(ot, cursor, goals) == []  # only while the shootout runs
+
+
+def test_a_period_ending_with_a_team_ahead_from_the_3rd_on_ends_the_game():
+    from vezina.games.events import PeriodEnd, Score
+
+    def end(period: int, away: int, home: int, kind: str = "REG") -> PeriodEnd:
+        return PeriodEnd(0, period, kind, Score("EDM", "CAR", away, home))
+
+    assert end(3, 2, 3).ends_game and end(4, 3, 2, "OT").ends_game
+    assert not end(3, 2, 2).ends_game  # tied: overtime next
+    assert not end(4, 2, 2, "OT").ends_game  # tied after OT: the shootout, or another OT
+    assert not end(2, 1, 4).ends_game  # a lead after the 2nd isn't the end

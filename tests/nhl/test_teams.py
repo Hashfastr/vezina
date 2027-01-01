@@ -37,7 +37,10 @@ def test_derived_names():
     t = team("VGK")
     assert t.slug == "golden-knights"
     assert t.emoji_name == "nhl_vgk"
-    assert t.logo_url.endswith("/VGK_light.svg")
+    assert t.logo_url == (
+        "https://www.footylogos.com/sports-assets/logos/"
+        "vegas-golden-knights/vegas-golden-knights-logo-footylogos.svg"
+    )
     assert t.site == "goldenknights"
     assert team("UTA").site == "utah"
 
@@ -68,3 +71,11 @@ def test_matches_api_standings(nhl_fixture):
     rows = nhl_fixture("standings")["standings"]
     api = {r["teamAbbrev"]["default"]: r["divisionName"] for r in rows}
     assert api == {t.abbrev: t.division for t in TEAMS}
+
+
+def test_logo_slugs_drop_accents_and_punctuation():
+    from vezina.nhl.teams import BY_ABBREV
+
+    assert BY_ABBREV["MTL"].logo_slug == "montreal-canadiens"
+    assert BY_ABBREV["STL"].logo_slug == "st-louis-blues"
+    assert BY_ABBREV["UTA"].logo_slug == "utah-mammoth"

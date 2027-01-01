@@ -15,6 +15,16 @@ from vezina.games import store
 from vezina.nhl.models import PlayByPlay, ScheduledGame
 
 
+def _photo() -> bytes:
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGBA", (40, 40), (200, 200, 200, 255)).save(out, format="PNG")
+    return out.getvalue()
+
+
 @pytest.fixture
 async def env(db, nhl_fixture, monkeypatch):
     pbp = PlayByPlay.from_api(nhl_fixture("pbp_final"))
@@ -35,8 +45,10 @@ async def env(db, nhl_fixture, monkeypatch):
         boxscore=AsyncMock(return_value=nhl_fixture("boxscore_final")),
         standings=AsyncMock(side_effect=httpx.HTTPError("down")),
         club_stats=AsyncMock(side_effect=lambda team: nhl_fixture(f"club_stats_{team}")),
+        shift_charts=AsyncMock(return_value=nhl_fixture("shiftcharts_final")),
+        headshot=AsyncMock(return_value=_photo()),
     )
-    bot = SimpleNamespace(db=db, nhl=nhl, config=Config())
+    bot = SimpleNamespace(db=db, nhl=nhl, config=Config(), odds_db=None)
     send = AsyncMock()
     monkeypatch.setattr(cog_mod, "send_webhook", send)
     return SimpleNamespace(
@@ -66,13 +78,15 @@ async def test_full_simulation(env, monkeypatch):
 
     briefs = []
     real = render.render_brief
-    monkeypatch.setattr(render, "render_brief", lambda b: briefs.append(b) or real(b))
+    monkeypatch.setattr(render, "render_brief", lambda b, *a: briefs.append(b) or real(b, *a))
     inter = interaction(env)
     await env.cog.start.callback(env.cog, inter, game_id=42, delay=0)
     await env.cog.task
-    env.nhl.play_by_play.assert_awaited_once_with(42)
-    embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
-    assert len(embeds) == 1 + 29 + 1  # pre-game, every event, summary
+    assert env.nhl.play_by_play.await_args_list[0].args == (42,)
+    calls = env.send.await_args_list
+    embeds = [c.kwargs["embed"] for c in calls]
+    # pre-game, every event but the game-ending end of the 3rd, the summary
+    assert len(embeds) == 1 + 28 + 1
     assert embeds[0].title == "Edmonton Oilers @ Carolina Hurricanes"  # pre-game, no standings
     # the stats are drawn as an image, attached to the pre-game post
     assert env.send.await_args_list[0].kwargs["file"].filename == "pregame.png"
@@ -83,7 +97,15 @@ async def test_full_simulation(env, monkeypatch):
     assert brief.away.goalies and brief.home.goalies
     assert embeds[1].title == "🏒 Start of 1st"
     assert any("GOAL!" in (e.description or "") for e in embeds)
+    # the 1st's and 2nd's ends carry their cards, with the period's time on ice
+    ends = [c for c in calls if (c.kwargs["embed"].title or "").startswith("End of")]
+    assert [c.kwargs["embed"].title for c in ends] == ["End of 1st", "End of 2nd"]
+    assert [c.kwargs["embed"].image.url for c in ends] == ["attachment://period.png"] * 2
+    assert all(c.kwargs["embed"].description is None for c in ends)  # the image has the score
+    assert all("time on ice" in c.kwargs["file"].description for c in ends)
+    # the summary is the end-of-game card, in place of the end of the 3rd
     assert embeds[-1].title == "Game summary: EDM at CAR"
+    assert calls[-1].kwargs["file"].filename == "final.png"
     assert all(c.args[1] == "https://hook/sim" for c in env.send.await_args_list)
     sent = [c.args[0] for c in env.channel.send.await_args_list]
     assert sent[0].startswith("🧪 **Simulation**") and sent[-1] == "🧪 Simulation finished."
@@ -98,7 +120,7 @@ async def test_defaults_to_latest_finished_game(env):
     assert await cog_mod.default_game(env.db) == 5
     await env.cog.start.callback(env.cog, interaction(env), game_id=None, delay=0)
     await env.cog.task
-    env.nhl.play_by_play.assert_awaited_once_with(5)
+    assert env.nhl.play_by_play.await_args_list[0].args == (5,)
 
 
 async def test_refusals(env):
@@ -192,7 +214,7 @@ async def test_sim_without_club_stats_still_posts_pregame(env, monkeypatch):
 
     briefs = []
     real = render.render_brief
-    monkeypatch.setattr(render, "render_brief", lambda b: briefs.append(b) or real(b))
+    monkeypatch.setattr(render, "render_brief", lambda b, *a: briefs.append(b) or real(b, *a))
     env.nhl.club_stats.side_effect = httpx.HTTPError("down")
     await env.cog.play(env.channel, env.pbp, 0)
     pre = env.send.await_args_list[0].kwargs["embed"]
@@ -227,7 +249,7 @@ async def test_deleted_webhook_is_forgotten_so_the_next_run_makes_one(env):
     env.send.reset_mock()
     await env.cog.run(env.channel, env.pbp, 0)
     assert env.channel.create_webhook.await_count == 2
-    assert env.send.await_count == 1 + 29 + 1
+    assert env.send.await_count == 1 + 28 + 1  # the end of the 3rd: the summary instead
 
 
 async def loaded_commands(config: Config) -> set[str]:
@@ -247,3 +269,15 @@ async def test_gamesim_is_registered_only_in_debug_mode():
     assert cfg.bot.debug is False
     assert "gamesim" not in await loaded_commands(cfg)
     assert "gamesim" in await loaded_commands(replace(cfg, bot=replace(cfg.bot, debug=True)))
+
+
+async def test_an_incomplete_summary_is_not_posted(env):
+    """As live: no text summary in place of an incomplete card; the note is
+    for the moderators running the simulation."""
+    env.nhl.headshot.return_value = None  # the stars' photos unavailable
+    await env.cog.start.callback(env.cog, interaction(env), game_id=42, delay=0)
+    await env.cog.task
+    titles = [c.kwargs["embed"].title or "" for c in env.send.await_args_list]
+    assert not any(t.startswith("Game summary") for t in titles)
+    last = env.channel.send.await_args_list[-1].args[0]
+    assert last == "🧪 Simulation finished (no game summary: missing star photos)."

@@ -137,3 +137,19 @@ def test_merge_schedules_dedupes_and_the_later_schedule_wins():
     merged = merge_schedules([old, other], [new])
     assert merged == {1: new, 2: other}
     assert merge_schedules([], []) == {}
+
+
+def test_a_pending_summary_holds_the_archive_up_to_its_max_wait():
+    cfg = GamesConfig(archive_after_minutes=30, summary_max_wait_minutes=180)
+    final = at(150)
+    # posted (or no webhook to post with): archived after 30 min as before
+    assert next_action("final", "OFF", START, final, at(180), cfg) == Archive()
+    # pending: held past the 30 min, until the summary's max wait
+    assert next_action("final", "OFF", START, final, at(180), cfg, summary_pending=True) is None
+    assert next_action("final", "OFF", START, final, at(329), cfg, summary_pending=True) is None
+    assert (
+        next_action("final", "OFF", START, final, at(330), cfg, summary_pending=True) == Archive()
+    )
+    # never before the usual 30 min, even with a shorter max wait
+    short = GamesConfig(archive_after_minutes=30, summary_max_wait_minutes=10)
+    assert next_action("final", "OFF", START, final, at(170), short, summary_pending=True) is None

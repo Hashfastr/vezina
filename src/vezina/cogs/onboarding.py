@@ -63,6 +63,7 @@ from vezina.onboarding.gate import (
     UNVERIFIED_RETRY_DELAYS,
     admit,
     apply_roles,
+    awaiting_discord,
     restore_member,
     still_ungated,
 )
@@ -299,7 +300,9 @@ async def gate_unonboarded(bot: Any, guild: discord.Guild) -> int:
     forbidden = set(gated_roles(bot.config.roles).remove)
     gated = 0
     for member in guild.members:
-        skip = member.id in onboarded or member.id in exiled
+        # one Discord still holds at its rules screening gets no role yet
+        # (gate.awaiting_discord): on_member_update admits them once it clears
+        skip = member.id in onboarded or member.id in exiled or awaiting_discord(member)
         if member.bot or skip or is_server_mod(member, bot.config):
             continue
         newly = unverified not in member.roles
@@ -354,6 +357,8 @@ async def grandfather_existing(bot: Any, guild: discord.Guild, *, setup: bool) -
     for member in guild.members:
         if member.bot or member.id in onboarded or unverified in member.roles:
             continue
+        if awaiting_discord(member):  # hasn't even accepted the rules: not let in
+            continue
         await store.grandfather(bot.db, member.id, held_team(member))
         count += 1
     await bot.db.kv_set(GRANDFATHERED_KEY, utcnow())
@@ -378,6 +383,9 @@ async def restore_onboarded(bot: Any, guild: discord.Guild) -> int:
         for m in guild.members
         if not (m.bot or m.id in exiled or (exiled_role is not None and exiled_role in m.roles))
         and m.id in profiles
+        # a rejoin Discord still holds at its rules screening: on_member_update
+        # restores them once it clears (a role now would skip it)
+        and not awaiting_discord(m)
     ]
     await minor_roles_taken_offline(bot, guild, members, profiles)
     restored = 0
@@ -677,8 +685,15 @@ class Onboarding(commands.Cog):
         """A minor role added (by a moderator, usually) is remembered: Discord
         drops roles on leave, and a rejoin restores them from the profile. One
         a moderator takes off is forgotten (see minor_role_taken). So is a
-        gender role a moderator gives (gender_role_given)."""
+        gender role a moderator gives (gender_role_given).
+
+        A member Discord held at its rules screening (gate.awaiting_discord)
+        who just passed it is admitted now, as on_member_join admits everyone
+        else: Unverified, or a returning member's roles."""
         if after.bot:
+            return
+        if awaiting_discord(before) and not awaiting_discord(after):
+            await admit(self.bot, after, UNVERIFIED_RETRY_DELAYS)
             return
         await gender_role_given(self.bot, before, after)
         minor = self.bot.config.roles.minor

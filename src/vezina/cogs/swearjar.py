@@ -21,10 +21,10 @@ message live counting already counted, adds nothing; #swear-jar gets no line.
 
 #swear-jar gets one line per swearing message: who (a mention that never
 pings), where, when and their total, never the word
-(vezina.swearjar.rules.feed_line). "Where" is "a private
-channel" for a channel #boarding wouldn't repost from (cogs.boarding.boardable:
-not every member, minors included, sees it; a private thread), so #swear-jar
-shows no one which hidden channel a member swore in. Lines are batched every
+(vezina.swearjar.rules.feed_line). "Where" links the channel, but one #boarding
+wouldn't repost from (cogs.boarding.boardable: not every member, minors
+included, sees it; a private thread) is named in plain text, a thread by its
+parent ("#penguins-general"), and a staff channel is "a private channel". Lines are batched every
 FLUSH_SECONDS into as few messages as fit (like #mod-log), ping no one, and are
 dropped, not kept, while the channel is missing.
 
@@ -68,6 +68,7 @@ from vezina.swearjar.rules import (
     counted_in,
     family,
     feed_line,
+    hidden_channel_name,
     offered,
     swears_in,
 )
@@ -146,9 +147,10 @@ class SwearJar(commands.Cog, name=COG_NAME):
         added, total = await store.count_message(self.bot.db, swears)
         if await self.retract_deleted([message.id]) or not added:
             return
-        # a channel #boarding keeps private stays unnamed (a thread: its parent decides)
+        # a channel #boarding keeps private is named unlinked (a thread: its
+        # parent), a staff channel not at all
         public = boardable(message.channel, message.guild, self.bot.config.roles.minor)
-        where = message.channel.id if public else None
+        where = message.channel.id if public else hidden_channel_name(message.channel)
         self.queue(feed_line(message.author.id, where, swears.at, added, total))
 
     @commands.Cog.listener()

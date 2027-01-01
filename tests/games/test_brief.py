@@ -80,3 +80,13 @@ def test_content_is_centred_horizontally():
     assert box is not None
     left, right = box[0], brief.WIDTH - box[2]
     assert abs(left - right) <= 2
+
+
+def test_render_puts_the_invite_at_the_bottom():
+    from vezina.games.card import Invite
+
+    data = Brief(away=team("AAA"), home=team("BBB"))
+    with Image.open(io.BytesIO(brief.render(data))) as img:
+        plain = img.height
+    with Image.open(io.BytesIO(brief.render(data, Invite("Hockey Freaks", "https://x/1")))) as img:
+        assert img.height > plain

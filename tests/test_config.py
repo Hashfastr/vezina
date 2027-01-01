@@ -166,6 +166,8 @@ def test_links_off_by_default_and_choices_checked(tmp_path):
         ("[games]\nlive_poll_seconds = 0\n", "greater than 0"),
         ("[feeds]\npoll_minutes = 0\n", "greater than 0"),
         ("[games]\nevents_reserve = 100\n", "events_reserve: must be under 100"),
+        ("[games]\nunderdog_max_chance = 0.5\n", "underdog_max_chance: above 0 and under 0.5"),
+        ("[games]\nunderdog_max_chance = 0\n", "underdog_max_chance: above 0 and under 0.5"),
         ("bot = 5\n", r"\[bot\] must be a table"),
     ],
 )
@@ -634,4 +636,31 @@ def test_bad_web_settings_fail_at_load(tmp_path, toml, match):
     p = tmp_path / "c.toml"
     p.write_text(toml)
     with pytest.raises(ValueError, match=match):
+        load_config(p, env={})
+
+
+def test_server_name_and_invite_link_from_config_or_the_environment(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[bot]\nserver_name = "From config"\ninvite_link = "https://x/1"\n')
+    bare = load_config(tmp_path / "none.toml", env={}).bot
+    assert (bare.server_name, bare.invite_link) == ("", "")
+    bot = load_config(p, env={}).bot
+    assert (bot.server_name, bot.invite_link) == ("From config", "https://x/1")
+    link = "https://discord.gg/UWJE4Jwa6t"
+    env = {"SERVER_NAME": " Hockey Freaks ", "INVITE_LINK": f" {link} "}
+    bot = load_config(p, env=env).bot
+    assert (bot.server_name, bot.invite_link) == ("Hockey Freaks", link)
+    blank = load_config(p, env={"SERVER_NAME": "  ", "INVITE_LINK": ""}).bot
+    assert (blank.server_name, blank.invite_link) == ("From config", "https://x/1")
+    with pytest.raises(ValueError, match="invite_link / INVITE_LINK: at most 200"):
+        load_config(p, env={"INVITE_LINK": "x" * 201})
+    with pytest.raises(ValueError, match="server_name / SERVER_NAME: at most 100"):
+        load_config(p, env={"SERVER_NAME": "x" * 101})
+
+
+def test_summary_max_wait_must_be_positive(tmp_path):
+    p = tmp_path / "c.toml"
+    assert load_config(tmp_path / "none.toml", env={}).games.summary_max_wait_minutes == 180
+    p.write_text("[games]\nsummary_max_wait_minutes = 0\n")
+    with pytest.raises(ValueError, match="summary_max_wait_minutes: more than 0"):
         load_config(p, env={})

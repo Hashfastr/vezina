@@ -38,10 +38,12 @@ async def env(db, monkeypatch):
     edit = AsyncMock()
     monkeypatch.setattr(live_mod, "send_webhook", send)
     monkeypatch.setattr(live_mod, "edit_webhook_message", edit)
+    cards = MagicMock()  # end-of-period cards: drawn in the background, tested on their own
+    monkeypatch.setattr(live_mod.Live, "start_period_card", cards)
     await store.upsert(db, ScheduledGame(1, "EDM", "CAR", START, "LIVE"))
     await store.update(db, 1, webhook_url="https://hook/1")
     return SimpleNamespace(
-        cog=live_mod.Live(cast(Vezina, bot)), games=games, send=send, edit=edit, db=db
+        cog=live_mod.Live(cast(Vezina, bot)), games=games, send=send, edit=edit, db=db, cards=cards
     )
 
 
@@ -69,16 +71,16 @@ async def test_handler_posts_and_persists(env, pbp):
         "INSERT INTO team_gifs (team, event, url) VALUES ('CAR', 'win', 'https://gif/car-win')"
     )
     await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
-    # 713, 773, 783 power plays; 804 goal; 835 period end; 839 game end
-    assert env.send.await_count == 6
+    # 713, 773, 783 power plays; 804 goal; 839 game end. The 3rd's end (835)
+    # ends the game: not posted, the game summary takes its place
+    assert env.send.await_count == 5
     assert env.send.await_args_list[0].args[1] == "https://hook/1"
     embeds = [c.kwargs["embed"] for c in env.send.await_args_list]
     assert embeds[3].description.startswith("### 🚨 CAR PP GOAL! 🚨")
     assert embeds[3].image.url == "attachment://goal.gif"  # built-in default, uploaded
     assert env.send.await_args_list[3].kwargs["file"].filename == "goal.gif"
-    assert env.send.await_args_list[4].kwargs["file"] is None
-    assert embeds[4].title.startswith("End of")  # period end: no GIF
-    assert embeds[4].image.url is None
+    assert not any((e.title or "").startswith("End of") for e in embeds)
+    env.cards.assert_not_called()
     assert embeds[-1].description.startswith("### 🚨 CAR WIN! 🚨")
     assert embeds[-1].image.url == "https://gif/car-win"
     assert await last(env.db) == pbp.plays[-1].sort_order
@@ -86,6 +88,17 @@ async def test_handler_posts_and_persists(env, pbp):
     env.send.reset_mock()
     await env.cog.handle(await get_row(env.db, 1), pbp)
     env.send.assert_not_awaited()
+
+
+async def test_a_period_end_mid_game_is_posted_and_gets_its_card(env, pbp):
+    import dataclasses
+
+    upto = dataclasses.replace(pbp, plays=tuple(p for p in pbp.plays if p.sort_order <= 550))
+    await env.cog.handle(await resume_from(env.db, 540, pbp), upto)
+    titles = [c.kwargs["embed"].title for c in env.send.await_args_list]
+    assert titles[-1] == "End of 2nd"
+    (row, period_end, message_id), _ = env.cards.call_args
+    assert (row.game_id, period_end.period, message_id) == (1, 2, 5000)
 
 
 async def test_failed_post_stops_advancing(env, pbp):
@@ -96,7 +109,7 @@ async def test_failed_post_stops_advancing(env, pbp):
     env.send.side_effect = None
     env.send.reset_mock()
     await env.cog.handle(await get_row(env.db, 1), pbp)
-    assert env.send.await_count == 4  # resumes at 783, nothing repeated
+    assert env.send.await_count == 3  # resumes at 783 (783, 804, 839), nothing repeated
 
 
 async def test_catch_up_posts_summary_and_goals(env, pbp):
@@ -207,7 +220,7 @@ async def test_failed_edit_of_a_republished_goal_does_not_hold_later_events(env,
     env.edit.side_effect = error
     moved = _with_goal(pbp, 804, new_sort_order=806)  # republished, with its assists
     await env.cog.handle(await get_row(env.db, 1), moved)
-    assert env.send.await_count == 2  # 835 period end, 839 game end
+    assert env.send.await_count == 1  # 839 game end (835 ends the game: not posted)
     assert await last(env.db) == pbp.plays[-1].sort_order
 
     env.edit.side_effect = None
@@ -235,8 +248,8 @@ async def test_webhook_deleted_mid_game_is_replaced_and_nothing_posts_twice(env,
     env.send.side_effect = None
     env.send.reset_mock()
     await env.cog.handle(await get_row(env.db, 1), pbp)
-    # 783, 804, 835, 839 through the new webhook; 713 and 773 not again
-    assert env.send.await_count == 4
+    # 783, 804, 839 through the new webhook; 713 and 773 not again
+    assert env.send.await_count == 3
     assert {c.args[1] for c in env.send.await_args_list} == {"https://hook/2"}
     assert await last(env.db) == pbp.plays[-1].sort_order
     env.games.replace_webhook.assert_awaited_once()
@@ -295,7 +308,7 @@ async def test_period_command_by_channel(db, pbp):
     await store.upsert(db, game)
     await store.update(db, pbp.game_id, text_channel_id=999)
     nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
-    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl, config=Config())))
     inter = _interaction(999)
     await invoke(cog.period, cog, inter)
     nhl.play_by_play.assert_awaited_once_with(pbp.game_id)
@@ -310,7 +323,7 @@ async def test_period_command_api_error(db):
         db, ScheduledGame(42, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "LIVE")
     )
     await store.update(db, 42, text_channel_id=999)
-    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl, config=Config())))
     inter = _interaction(999)
     await invoke(cog.period, cog, inter)
     assert inter.followup.send.await_args.args[0] == NHL_DOWN
@@ -350,9 +363,9 @@ async def test_new_posts_are_queued_for_dm_updates(env, pbp):
     env.send.return_value = SimpleNamespace(id=5000, attachments=[upload])
     await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
     calls = updates.queue.call_args_list
-    assert len(calls) == env.send.await_count == 6
+    assert len(calls) == env.send.await_count == 5
     assert all(c.args[0].game_id == 1 for c in calls)
-    assert [c.kwargs["final"] for c in calls] == [False] * 5 + [True]
+    assert [c.kwargs["final"] for c in calls] == [False] * 4 + [True]
     posted = [c.kwargs["embed"] for c in env.send.await_args_list]
     dms = [c.args[1] for c in calls]
     assert [e.to_dict().get("description") for e in dms] == [
@@ -389,7 +402,7 @@ async def test_a_failing_mirror_never_costs_the_post_its_save(env, pbp, caplog):
     updates = _with_updates(env)
     updates.queue.side_effect = RuntimeError("queue broke")
     await env.cog.handle(await resume_from(env.db, 700, pbp), pbp)
-    assert env.send.await_count == 6
+    assert env.send.await_count == 5
     assert "queueing DM updates of game 1 failed" in caplog.text
     env.send.reset_mock()
     await env.cog.handle(await get_row(env.db, 1), pbp)
@@ -420,19 +433,66 @@ async def test_score_command_outside_game_channel(db):
     assert inter.response.send_message.await_args.kwargs["ephemeral"] is True
 
 
-async def test_score_command_lists_the_goals(db, pbp):
+async def test_score_command_draws_the_goals(db, pbp):
     game = ScheduledGame(pbp.game_id, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "OFF")
     await store.upsert(db, game)
     await store.update(db, pbp.game_id, text_channel_id=999)
     nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
-    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl, config=Config())))
     inter = _interaction(999)
     await invoke(cog.score, cog, inter)
     nhl.play_by_play.assert_awaited_once_with(pbp.game_id)
     assert inter.response.defer.await_args.kwargs["ephemeral"] is True
+    file = inter.followup.send.await_args.kwargs["file"]  # the score drawn as an image
+    assert file.filename == "score.png" and not file.spoiler
+    assert file.description == "EDM 4 - 7 CAR, Final; 11 goals listed"  # alt text
+    assert file.fp.read().startswith(b"\x89PNG")
+
+
+async def test_score_command_falls_back_to_the_embed(db, pbp, monkeypatch):
+    """An image that can't be drawn: /score answers with its text embed."""
+
+    def broken(card, *_):
+        raise ValueError("bad font")
+
+    monkeypatch.setattr(live_mod, "render_score", broken)
+    game = ScheduledGame(pbp.game_id, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "OFF")
+    await store.upsert(db, game)
+    await store.update(db, pbp.game_id, text_channel_id=999)
+    nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl, config=Config())))
+    inter = _interaction(999)
+    await invoke(cog.score, cog, inter)
     embed = inter.followup.send.await_args.kwargs["embed"]
     assert embed.title == "EDM 4 - 7 CAR"
     assert embed.description.splitlines()[-1].endswith("· PP · EDM 4 - 7 CAR")
+
+
+async def test_score_image_is_drawn_once_per_feed_state(db, pbp, monkeypatch):
+    """A burst of /score and !score at a goal draws the image once; a changed
+    feed draws it again; a forgotten game's image is dropped."""
+    import dataclasses
+
+    drawn = []
+
+    def render(card, *_):
+        drawn.append(card)
+        return b"png"
+
+    monkeypatch.setattr(live_mod, "render_score", render)
+    nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl, config=Config())))
+    first = await cog.score_answer(pbp.game_id)
+    second = await cog.score_answer(pbp.game_id)
+    assert not isinstance(first, str) and not isinstance(second, str)
+    assert first.png == second.png == b"png" and len(drawn) == 1
+    nhl.play_by_play.return_value = dataclasses.replace(
+        pbp, home=dataclasses.replace(pbp.home, sog=pbp.home.sog + 1)
+    )
+    await cog.score_answer(pbp.game_id)
+    assert len(drawn) == 2
+    cog.forget(pbp.game_id)
+    assert pbp.game_id not in cog.score_images
 
 
 async def test_score_command_api_error(db):
@@ -443,7 +503,7 @@ async def test_score_command_api_error(db):
         db, ScheduledGame(42, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "LIVE")
     )
     await store.update(db, 42, text_channel_id=999)
-    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl, config=Config())))
     inter = _interaction(999)
     await invoke(cog.score, cog, inter)
     assert inter.followup.send.await_args.args[0] == NHL_DOWN
@@ -470,25 +530,49 @@ def _summary_cog(db, nhl_fixture, stars=True):
     nhl = SimpleNamespace(
         landing=AsyncMock(return_value=landing),
         boxscore=AsyncMock(return_value=nhl_fixture("boxscore_final")),
+        play_by_play=AsyncMock(return_value=PlayByPlay.from_api(nhl_fixture("pbp_final"))),
+        headshot=AsyncMock(return_value=_photo()),
     )
     games = SimpleNamespace(lock=asyncio.Lock())
-    bot = SimpleNamespace(db=db, nhl=nhl, config=Config(), get_cog=lambda name: games, guilds=[])
+    bot = SimpleNamespace(
+        db=db, nhl=nhl, config=Config(), get_cog=lambda name: games, guilds=[], odds_db=None
+    )
     return live_mod.Live(cast(Vezina, bot))
 
 
+def _photo() -> bytes:
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGBA", (40, 40), (200, 200, 200, 255)).save(out, format="PNG")
+    return out.getvalue()
+
+
+SOON = datetime(2026, 11, 21, 21, 1, tzinfo=UTC)  # a minute after the final
+LATE = datetime(2026, 11, 21, 21, 40, tzinfo=UTC)  # past the usual 30 min archive
+GIVE_UP = datetime(2026, 11, 22, 0, 0, tzinfo=UTC)  # 180 min: summary_max_wait_minutes
+
+
 async def test_post_summary_when_stars_out(db, nhl_fixture, monkeypatch):
+    """Everything published: the end-of-game card, under a title (no score text)."""
     await _final_game(db)
     sent = AsyncMock()
     monkeypatch.setattr(live_mod, "send_webhook", sent)
     cog = _summary_cog(db, nhl_fixture)
-    now = datetime(2026, 11, 21, 21, 1, tzinfo=UTC)
-    assert await cog.post_summary(7, now=now) is True
-    embed = sent.await_args_list[-1].kwargs["embed"]
-    assert "Svechnikov" in embed.fields[0].value
+    assert await cog.post_summary(7, now=SOON) is True
+    kwargs = sent.await_args_list[-1].kwargs
+    assert kwargs["embed"].title == "Game summary: EDM at CAR"
+    assert kwargs["embed"].description is None
+    assert kwargs["embed"].image.url == "attachment://final.png"
+    assert kwargs["file"].filename == "final.png"
     assert await store.summary_pending(db) == []
 
 
-async def test_post_summary_skips_a_malformed_goalie(db, nhl_fixture, monkeypatch):
+async def test_post_summary_never_posts_an_incomplete_card(db, nhl_fixture, monkeypatch):
+    """A goalie the feed can't read leaves the card incomplete (no loser's
+    decision): it waits, however long, and past the max wait posts nothing."""
     await _final_game(db)
     sent = AsyncMock()
     monkeypatch.setattr(live_mod, "send_webhook", sent)
@@ -496,10 +580,12 @@ async def test_post_summary_skips_a_malformed_goalie(db, nhl_fixture, monkeypatc
     box = nhl_fixture("boxscore_final")
     box["playerByGameStats"]["awayTeam"]["goalies"] = [None]
     cast(AsyncMock, cog.bot.nhl.boxscore).return_value = box
-    now = datetime(2026, 11, 21, 21, 1, tzinfo=UTC)
-    assert await cog.post_summary(7, now=now) is True
-    goalies = sent.await_args_list[-1].kwargs["embed"].fields[1].value
-    assert "Kochetkov" in goalies and "Levi" not in goalies
+    assert await cog.post_summary(7, now=SOON) is False
+    assert await cog.post_summary(7, now=LATE) is False  # still waiting: no text instead
+    assert await store.summary_pending(db) == [7]
+    assert await cog.post_summary(7, now=GIVE_UP) is True  # given up on
+    sent.assert_not_awaited()  # nothing said at all
+    assert await store.summary_pending(db) == []
 
 
 async def test_post_summary_waits_for_stars(db, nhl_fixture, monkeypatch):
@@ -507,13 +593,11 @@ async def test_post_summary_waits_for_stars(db, nhl_fixture, monkeypatch):
     sent = AsyncMock()
     monkeypatch.setattr(live_mod, "send_webhook", sent)
     cog = _summary_cog(db, nhl_fixture, stars=False)
-    early = datetime(2026, 11, 21, 21, 5, tzinfo=UTC)
-    assert await cog.post_summary(7, now=early) is False
-    sent.assert_not_awaited()
-    cast(AsyncMock, cog.bot.nhl.boxscore).assert_not_awaited()
-    late = datetime(2026, 11, 21, 21, 21, tzinfo=UTC)
-    assert await cog.post_summary(7, now=late) is True
-    assert sent.await_args_list[-1].kwargs["embed"].fields[0].value == "Not announced yet."
+    assert await cog.post_summary(7, now=SOON) is False
+    assert await cog.post_summary(7, now=LATE) is False
+    cast(AsyncMock, cog.bot.nhl.boxscore).assert_not_awaited()  # nothing to post without them
+    assert await cog.post_summary(7, now=GIVE_UP) is True
+    sent.assert_not_awaited()  # never "Not announced yet"
 
 
 async def test_post_summary_skips_archived_and_gone_webhook(db, nhl_fixture, monkeypatch):
@@ -787,7 +871,7 @@ async def test_goal_republished_past_a_stuck_cursor_is_not_overturned(env, pbp):
     await env.cog.handle(await resume_from(env.db, 800, upto), upto)
     assert await last(env.db) == 804
 
-    env.send.side_effect = RuntimeError("discord down")  # the period end won't post
+    env.send.side_effect = RuntimeError("discord down")  # the game end won't post
     moved = dataclasses.replace(goal, sort_order=990)
     feed = dataclasses.replace(
         pbp,
@@ -795,7 +879,7 @@ async def test_goal_republished_past_a_stuck_cursor_is_not_overturned(env, pbp):
     )
     for _ in range(live_mod.OVERTURN_POLLS + 1):
         await env.cog.handle(await get_row(env.db, 1), feed)
-    assert await last(env.db) == 804  # still stuck
+    assert await last(env.db) == 835  # still stuck (past the game-ending period end)
     assert not any(c.kwargs["embed"].title == "❌ No goal" for c in env.edit.await_args_list)
 
 
@@ -864,7 +948,7 @@ async def test_period_command_has_a_per_channel_cooldown(db, pbp, monkeypatch):
     await store.upsert(db, ScheduledGame(2, "NYR", "BOS", START, "OFF"))
     await store.update(db, 2, text_channel_id=998)
     nhl = SimpleNamespace(play_by_play=AsyncMock(return_value=pbp))
-    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl, config=Config())))
     await invoke(cog.period, cog, _interaction(999))
     clock[0] += 9
     again = _interaction(999)
@@ -994,7 +1078,7 @@ async def test_period_command_bad_feed_still_answers(db):
         db, ScheduledGame(42, "EDM", "CAR", datetime(2026, 11, 21, tzinfo=UTC), "LIVE")
     )
     await store.update(db, 42, text_channel_id=999)
-    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl)))
+    cog = live_mod.Live(cast(Vezina, SimpleNamespace(db=db, nhl=nhl, config=Config())))
     inter = _interaction(999)
     await invoke(cog.period, cog, inter)
     assert "Couldn't read" in inter.followup.send.await_args.args[0]
@@ -1149,3 +1233,151 @@ async def test_catch_up_held_below_a_malformed_goal_summarises_once(env, pbp):
     assert "GOAL" in (_sent(env)[-1].description or "")
     assert await last(env.db) == pbp.plays[-1].sort_order
     assert env.cog.catching_up == {}
+
+
+# ---- end-of-period and end-of-game cards -------------------------------------------
+
+
+def _card_cog(db, nhl_fixture, charts):
+    """A cog whose NHL client returns the final game's feed, and `charts` as
+    successive shift charts (an Exception in it is raised)."""
+    nhl = SimpleNamespace(
+        play_by_play=AsyncMock(return_value=PlayByPlay.from_api(nhl_fixture("pbp_final"))),
+        boxscore=AsyncMock(return_value=nhl_fixture("boxscore_final")),
+        shift_charts=AsyncMock(side_effect=charts),
+    )
+    bot = SimpleNamespace(db=db, nhl=nhl, config=Config(), get_cog=lambda name: None, guilds=[])
+    return live_mod.Live(cast(Vezina, bot))
+
+
+async def test_period_card_waits_for_the_shift_charts_then_stops(db, nhl_fixture, monkeypatch):
+    from vezina.games.events import PeriodEnd, Score
+
+    await _final_game(db)
+    edit, slept = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(live_mod, "edit_webhook_message", edit)
+    monkeypatch.setattr(live_mod, "sleep", slept)
+    charts = nhl_fixture("shiftcharts_final")
+    lagging = {**charts, "data": [r for r in charts["data"] if r.get("period") == 1]}
+    cog = _card_cog(db, nhl_fixture, [RuntimeError("down"), lagging, lagging, charts])
+    event = PeriodEnd(0, 2, "REG", Score("EDM", "CAR", 4, 5))
+    await cog.period_card(7, event, 321)
+    # down, then lagging twice: never an incomplete card; complete: edited in, once
+    assert edit.await_count == 1 and slept.await_count == 3
+    (call,) = edit.await_args_list
+    assert call.args[2] == 321
+    embed = call.kwargs["embed"]
+    assert embed.title == "End of 2nd" and embed.description is None  # the image has the score
+    assert embed.image.url == "attachment://period.png"
+    file = call.kwargs["file"]
+    assert file.filename == "period.png" and "time on ice" in file.description
+
+
+async def test_period_card_gives_up_after_its_window_or_a_deleted_post(
+    db, nhl_fixture, monkeypatch
+):
+    from vezina.games.events import PeriodEnd, Score
+
+    await _final_game(db)
+    clock = iter([0.0, 100.0, 10_000.0])
+    monkeypatch.setattr(live_mod, "monotonic", lambda: next(clock))
+    slept = AsyncMock()
+    monkeypatch.setattr(live_mod, "sleep", slept)
+    edit = AsyncMock()
+    monkeypatch.setattr(live_mod, "edit_webhook_message", edit)
+    event = PeriodEnd(0, 2, "REG", Score("EDM", "CAR", 4, 5))
+    cog = _card_cog(db, nhl_fixture, [{"data": []}] * 5)
+    await cog.period_card(7, event, 321)
+    edit.assert_not_awaited()  # never complete: the post keeps its text
+    assert slept.await_count == 1
+
+    edit.side_effect = not_found()
+    monkeypatch.setattr(live_mod, "monotonic", lambda: 0.0)
+    cog = _card_cog(db, nhl_fixture, [nhl_fixture("shiftcharts_final")] * 5)
+    await cog.period_card(7, event, 321)
+    assert edit.await_count == 1  # the post is gone: no retry
+
+
+def _final_card_cog(db, nhl_fixture, odds_db=None):
+    cog = _summary_cog(db, nhl_fixture)
+    nhl = cog.bot.nhl
+    nhl.play_by_play = AsyncMock(return_value=PlayByPlay.from_api(nhl_fixture("pbp_final")))
+    cog.bot.odds_db = odds_db
+    return cog
+
+
+async def test_post_summary_waits_until_every_part_is_published(db, nhl_fixture, monkeypatch):
+    """A star's photo not out yet: no card (never an incomplete one) until it is."""
+    await _final_game(db)
+    sent = AsyncMock()
+    monkeypatch.setattr(live_mod, "send_webhook", sent)
+    cog = _final_card_cog(db, nhl_fixture)
+    headshot = cast(AsyncMock, cog.bot.nhl.headshot)
+    headshot.return_value = None
+    assert await cog.post_summary(7, now=SOON) is False
+    sent.assert_not_awaited()
+    assert await store.summary_pending(db) == [7]
+    headshot.return_value = _photo()
+    assert await cog.post_summary(7, now=SOON) is True
+    kwargs = sent.await_args_list[-1].kwargs
+    assert kwargs["file"].description.startswith("CAR WIN · Final: EDM 4 - 7 CAR")
+    urls = [c.args[0] for c in headshot.await_args_list]
+    assert all(u.startswith("https://assets.nhle.com/") for u in urls)
+
+
+async def test_post_summary_posts_late_data_however_late(db, nhl_fixture, monkeypatch):
+    """The photos arriving two hours after the final: the card, then."""
+    await _final_game(db)
+    sent = AsyncMock()
+    monkeypatch.setattr(live_mod, "send_webhook", sent)
+    cog = _final_card_cog(db, nhl_fixture)
+    headshot = cast(AsyncMock, cog.bot.nhl.headshot)
+    headshot.return_value = None
+    assert await cog.post_summary(7, now=LATE) is False
+    headshot.return_value = _photo()
+    assert await cog.post_summary(7, now=datetime(2026, 11, 21, 23, 0, tzinfo=UTC)) is True
+    assert sent.await_args_list[-1].kwargs["file"].filename == "final.png"
+
+
+async def test_post_summary_retries_when_drawing_fails(db, nhl_fixture, monkeypatch):
+    from vezina.games import final_card
+
+    await _final_game(db)
+    sent = AsyncMock()
+    monkeypatch.setattr(live_mod, "send_webhook", sent)
+    real = final_card.render
+    monkeypatch.setattr(final_card, "render", MagicMock(side_effect=OSError("font")))
+    cog = _final_card_cog(db, nhl_fixture)
+    assert await cog.post_summary(7, now=SOON) is False
+    sent.assert_not_awaited()  # no text instead
+    monkeypatch.setattr(final_card, "render", real)
+    assert await cog.post_summary(7, now=SOON) is True
+    assert sent.await_args_list[-1].kwargs["file"].filename == "final.png"
+
+
+async def test_underdog_line_from_the_closing_odds(db, nhl_fixture, tmp_path):
+    from vezina.odds import cache as odds_cache
+    from vezina.odds.cache import Event, Price, Usage
+
+    pbp = PlayByPlay.from_api(nhl_fixture("pbp_final"))
+    assert (await _final_card_cog(db, nhl_fixture).underdog(pbp)) == ""  # [parlays] off
+    odds = await odds_cache.open_cache(str(tmp_path / "odds.sqlite3"))
+    try:
+        start = datetime(2026, 11, 21, 0, tzinfo=UTC)
+        await odds_cache.save_fetch(
+            odds,
+            "theoddsapi",
+            at=datetime(2026, 11, 20, 23, tzinfo=UTC),
+            endpoint="/odds",
+            markets=("moneyline",),
+            usage=Usage(),
+            events=[Event("theoddsapi", "e1", "EDM", "CAR", start, pbp.game_id)],
+            prices=[
+                Price("e1", "moneyline", "CAR", None, 2650, "dk"),
+                Price("e1", "moneyline", "EDM", None, 1500, "dk"),
+            ],
+        )
+        cog = _final_card_cog(db, nhl_fixture, odds)
+        assert await cog.underdog(pbp) == "UNDERDOG WIN · CAR +165"
+    finally:
+        await odds.close()

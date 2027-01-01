@@ -17,6 +17,8 @@ debug = false             # true registers /debug wipe-user (moderators): delete
                           # /debug settle-example. For a test server only; leave it off.
 setup = false             # true registers /cutover (map, plan, run, swears, ...): enable it for a server migration
                           # or a swear jar backfill, then turn it off again (restart the bot after changing it)
+server_name = ""          # end-of-game card: the server's name, over its invite link (env SERVER_NAME wins)
+invite_link = ""          # end-of-game card: the invite link, large, under the boxscore (env INVITE_LINK wins)
 
 [roles]                   # role names /setup creates and features look up
 admin = "Bettmens"        # the admin role (not created): /setup's role order wants it above Moderator and the bot
@@ -45,6 +47,8 @@ events_enabled = true     # put upcoming games on the server as Discord schedule
 events_days = 14          # ... every game starting within this many days (earliest first: max 100 events per server)
 events_sync_minutes = 15.0  # how often the events are checked against the NHL schedule (> 0)
 events_reserve = 10       # event slots (of 100) left free for the server's own events (under 100)
+underdog_max_chance = 0.40  # end-of-game card: an upset when the winner's closing moneyline chance was at most this (needs [parlays] odds)
+summary_max_wait_minutes = 180  # the game summary waits this long for the NHL's data (the channel's archive waits too); then none is posted
 
 [standings]
 refresh_minutes = 10      # > 0; stock trading pauses while the standings are out of date

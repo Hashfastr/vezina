@@ -3,6 +3,14 @@ finished onboarding (send_to_onboarding, retried with backoff), their
 completion roles for anyone who has (restore_member), decided on join by
 admit. Shared by cogs.onboarding, cogs.exile (a release lets them back in)
 and cogs.debug (/debug wipe-user sends them back to the start).
+
+No role while Discord's own gates are open (`awaiting_discord`: Member.pending,
+the server's rules screening not yet accepted). A member holding any role is
+exempt from the server's verification level (phone, account age), and a role
+added while they are pending completes their screening for them, so a role
+given at join would let them skip both. They are admitted (Unverified, or a
+returning member's roles) once Discord clears them (cogs.onboarding
+on_member_update); every sweep skips them meanwhile.
 """
 
 from __future__ import annotations
@@ -69,11 +77,20 @@ async def restore_member(
 UNVERIFIED_RETRY_DELAYS = (5.0, 30.0, 120.0)
 
 
+def awaiting_discord(member: discord.Member) -> bool:
+    """Whether Discord still holds `member` at its own gates: the server's rules
+    screening not yet accepted (Member.pending; always False on a server without
+    screening). The bot gives them no role until it clears: see the module doc."""
+    return bool(getattr(member, "pending", False))
+
+
 async def still_ungated(bot: Any, member: discord.Member) -> bool:
     """Whether an Unverified add (a retry, or the gate sweep's) still applies:
-    the member is still here, not exiled (cogs.exile owns their roles) and
-    hasn't finished onboarding. Called under member_lock before adding it."""
-    if member.guild.get_member(member.id) is None:
+    the member is still here, past Discord's own gates (awaiting_discord), not
+    exiled (cogs.exile owns their roles) and hasn't finished onboarding. Called
+    under member_lock before adding it."""
+    current = member.guild.get_member(member.id)
+    if current is None or awaiting_discord(current):
         return False
     if await exile_store.is_exiled(bot.db, member.id):
         return False
@@ -122,9 +139,14 @@ async def admit(
     first click. The privacy cog's on_member_join clears the profile's left_at
     marker. Exiled members are left to cogs.exile: any role here would show
     them channels. `also_remove` (role objects) are taken off in the same
-    request (cogs.exile.release: Exiled). Returns False if their roles
-    couldn't be changed (logged)."""
+    request (cogs.exile.release: Exiled). A member Discord still holds at its
+    own gates (awaiting_discord) gets nothing yet: cogs.onboarding admits them
+    when that clears. Returns False if their roles couldn't be changed
+    (logged)."""
     if await exile_store.is_exiled(bot.db, member.id):
+        return True
+    if awaiting_discord(member):
+        log.info("%s joined; waiting for Discord's rules screening before any role", member.id)
         return True
     profile = await store.get_profile(bot.db, member.id)
     if is_onboarded(profile):

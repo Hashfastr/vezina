@@ -3,7 +3,8 @@ registered only with `[bot] debug = true` (setup adds no cog otherwise).
 
 Shows moderators what a game channel looks like: the pre-game embed, every
 live event (same embeds, GIFs and siren as games.live_render via the Live
-cog's rules) and the post-game summary, posted through a #game-sim webhook
+cog's rules; each period end with its card, games.card_posts) and the
+end-of-game card (the summary embed if it can't be drawn), posted through a #game-sim webhook
 `delay` seconds apart. Nothing touches the games table, so no real channels,
 topics or archives are involved. One simulation runs at a time;
 /gamesim clear wipes the channel between runs.
@@ -23,10 +24,11 @@ from discord import app_commands
 from discord.ext import commands
 
 from vezina import names
-from vezina.games import sim, store
+from vezina.games import card_posts, sim, store
 from vezina.games.choices import game_choices_for
-from vezina.games.live_render import event_embed
-from vezina.games.postgame import postgame_embed
+from vezina.games.events import PeriodEnd
+from vezina.games.live_render import event_embed, period_end_image_embed
+from vezina.games.period_card import PeriodCard
 from vezina.games.render import pregame_post, season_matchup
 from vezina.nhl.models import PlayByPlay, parse_goalies, parse_three_stars
 from vezina.permissions import MODERATOR, moderator_only
@@ -172,19 +174,50 @@ class GameSim(commands.Cog):
         standings = await self.fetch(nhl.standings)
         rows = {s.abbrev: s for s in standings or ()}
         start = pbp.start_utc or discord.utils.utcnow()
-        embed, image = await asyncio.to_thread(pregame_post, away, home, start, rows, landing)
+        invite = card_posts.invite(self.bot)
+        embed, image = await asyncio.to_thread(
+            pregame_post, away, home, start, rows, landing, invite
+        )
         await send_webhook(self.bot, url, embed=embed, file=image)
         for event in events:
+            if isinstance(event, PeriodEnd) and event.ends_game:
+                continue  # the game summary below takes its place, as live
             await asyncio.sleep(delay)
             image, file = media(await event_gif(db, event), default_for(event.key))
-            await send_webhook(self.bot, url, embed=event_embed(event, image, siren), file=file)
+            embed = event_embed(event, image, siren)
+            if isinstance(event, PeriodEnd):  # a replayed game's shift charts are complete
+                now = discord.utils.utcnow()
+                card = await card_posts.build_period_card(self.bot, pbp.game_id, event, now)
+                if card is not None and card.ice is not None:  # never an incomplete card
+                    file = await self.card_file(card)
+                    if file is not None:
+                        embed = period_end_image_embed(event, card_posts.period_image_url())
+            await send_webhook(self.bot, url, embed=embed, file=file)
 
         boxscore = await self.fetch(nhl.boxscore, pbp.game_id)
         stars = parse_three_stars(landing) if landing else []
         goalies = parse_goalies(boxscore) if boxscore else []
+        card, gaps, file = None, ("the boxscore",), None
+        if boxscore is not None:
+            card, gaps = await card_posts.build_final_card(
+                self.bot, pbp.game_id, stars, goalies, boxscore
+            )
+        if card is not None and not gaps:
+            file = await card_posts.final_card_file(card)
         await asyncio.sleep(delay)
-        await send_webhook(self.bot, url, embed=postgame_embed(away, home, stars, goalies))
-        await channel.send("🧪 Simulation finished.")
+        if card is not None and file is not None:
+            await send_webhook(self.bot, url, embed=card_posts.final_embed(card), file=file)
+            await channel.send("🧪 Simulation finished.")
+        else:  # as live: never an incomplete summary (the note is for the moderators)
+            why = ", ".join(gaps) or "the image couldn't be drawn"
+            await channel.send(f"🧪 Simulation finished (no game summary: missing {why}).")
+
+    async def card_file(self, card: PeriodCard) -> discord.File | None:
+        try:
+            return await card_posts.period_card_file(card, self.bot)
+        except Exception:
+            log.exception("sim: end-of-period card failed; posting the text")
+            return None
 
     async def fetch[T](self, call: Callable[..., Awaitable[T]], *args: Any) -> T | None:
         """NHL data for the sim; None when unavailable (that part is left out)."""
